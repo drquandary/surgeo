@@ -174,6 +174,8 @@ namespace Surgeo.Editor
         /// <summary>Shader.Find("Universal Render Pipeline/Lit"), falling back to Standard, then to any shader Unity offers.</summary>
         public static Shader DefaultLitShader()
         {
+            // On the PC ray tracing path (HDRP active) new materials use HDRP Lit (same _BaseColor, _Metallic, _Smoothness).
+            if (Rendering.SurgeoHdrpSetup.IsActive) { Shader hd = Shader.Find("HDRP/Lit"); if (hd != null) return hd; }
             Shader shader = Shader.Find(UrpLitShader);
             if (shader == null) shader = Shader.Find("Standard");
             if (shader == null) shader = Shader.Find("Diffuse");

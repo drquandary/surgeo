@@ -92,9 +92,21 @@ namespace Surgeo.Editor.Rendering
             }
         }
 
+        /// <summary>
+        /// Whether desktop builds use the PC ray tracing path (HDRP, Direct3D 12, DLSS). On by default; -surgeo-urp builds
+        /// the earlier URP / Direct3D 11 player (the DLSS 5 Autopilot feeder route).
+        /// </summary>
+        public static bool UseHdrp => !SurgeoCommandLine.Has("-surgeo-urp");
+
         static BuildReport BuildWith(string folder, string scenePath, bool rebuildScene)
         {
-            SurgeoRenderingSetup.EnsureReady();
+            bool hdrp = UseHdrp;
+            if (hdrp) SurgeoHdrpSetup.EnsureReady();
+            else
+            {
+                SurgeoRenderSettings settings = SurgeoRenderingSetup.Setup();
+                GraphicsSettings.defaultRenderPipeline = settings.DesktopPipeline;
+            }
             TissueMaterialLibrary.EnsureAll();
             scenePath = PickScene(scenePath, rebuildScene);
             if (scenePath == null)
@@ -102,7 +114,13 @@ namespace Surgeo.Editor.Rendering
                 Debug.LogError("Surgeo: no scene to build (the surgery demo needs the BodyParts3D samples; the validation scene could not be made either).");
                 return null;
             }
-            ConfigurePlayer();
+            if (hdrp)
+            {
+                var scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
+                Debug.Log("Surgeo: " + scenePath + " for HDRP: " + SurgeoHdrpScene.Apply(scene) + ".");
+                EditorSceneManager.SaveScene(scene);
+            }
+            ConfigurePlayer(hdrp);
             DisableXROnStandalone();
             AssetDatabase.SaveAssets();
 
@@ -172,10 +190,13 @@ namespace Surgeo.Editor.Rendering
         }
 
         /// <summary>Player settings for the Windows build that the DLSS 5 feeder route needs.</summary>
-        public static void ConfigurePlayer()
+        public static void ConfigurePlayer() => ConfigurePlayer(false);
+
+        /// <summary>Player settings; hdrp: Direct3D 12 (ray tracing needs it) instead of Direct3D 11.</summary>
+        public static void ConfigurePlayer(bool hdrp)
         {
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
-            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D11 });
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { hdrp ? GraphicsDeviceType.Direct3D12 : GraphicsDeviceType.Direct3D11 });
             PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
             PlayerSettings.defaultIsNativeResolution = true;
             PlayerSettings.resizableWindow = true;

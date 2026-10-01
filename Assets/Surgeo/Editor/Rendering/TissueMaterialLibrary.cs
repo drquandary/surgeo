@@ -295,6 +295,8 @@ namespace Surgeo.Editor.Rendering
             EnsureRoomTextures(regenerate);
             foreach (string look in LookNames) ForTissue(look);
             foreach (string name in RoomMaterialNames) Room(name);
+            // Other generated materials (scene props, parts) follow the active pipeline too.
+            if (SurgeoHdrpSetup.IsActive) HdrpMaterials.ConvertFolder(SurgeoRenderingSetup.Root.Substring(0, SurgeoRenderingSetup.Root.LastIndexOf('/')));
             AssetDatabase.SaveAssets();
         }
 
@@ -322,6 +324,12 @@ namespace Surgeo.Editor.Rendering
             }
             ApplyOverrides(tissue, recipe, ref albedo, ref mask);
             TissueLook l = LookFor(tissue);
+            if (SurgeoHdrpSetup.IsActive)
+            {
+                // PC ray tracing path: the same look as an HDRP material (HdrpMaterials).
+                HdrpMaterials.Tissue(material, tissue, albedo, mask, l);
+                return material;
+            }
             material.SetTexture("_BaseMap", albedo);
             material.SetTexture("_MaskMap", mask);
             material.SetColor("_BaseColor", l.Tint);
@@ -373,7 +381,22 @@ namespace Surgeo.Editor.Rendering
             Shader lit = Shader.Find(LitShaderName);
             if (lit == null) lit = SurgeoEditorUtil.DefaultLitShader();
             Material m = LoadOrCreate(MaterialFolder + "/Room_" + name + ".mat", lit, "Room_" + name);
+            if (SurgeoHdrpSetup.IsActive && lit != null && lit.name == LitShaderName)
+            {
+                // PC ray tracing path: configure a URP Lit copy as below, then carry it over to HDRP Lit.
+                var urp = new Material(lit);
+                try { ConfigureRoom(urp, name); HdrpMaterials.FromUrpLit(urp, m); }
+                finally { UnityEngine.Object.DestroyImmediate(urp); }
+                return m;
+            }
             if (m.shader != lit) m.shader = lit;
+            ConfigureRoom(m, name);
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
+        static void ConfigureRoom(Material m, string name)
+        {
             ResetLit(m);
             switch (name)
             {
@@ -431,8 +454,6 @@ namespace Surgeo.Editor.Rendering
                     break;
             }
             m.enableInstancing = true;
-            EditorUtility.SetDirty(m);
-            return m;
         }
 
         /// <summary>Light colour of the surgical lamps and the ceiling panels (about 4800 K).</summary>

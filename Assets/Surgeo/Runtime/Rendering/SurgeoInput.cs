@@ -6,7 +6,7 @@ using UnityEngine.InputSystem;
 namespace Surgeo.Runtime
 {
     /// <summary>Keys the desktop helpers read (a small subset, so both input backends can map them).</summary>
-    public enum SurgeoKey { W, A, S, D, R, F, LeftShift, F1, F2, F3, F4, F8, F12, P, L, H, Backspace }
+    public enum SurgeoKey { W, A, S, D, R, F, LeftShift, F1, F2, F3, F4, F8, F9, F12, P, L, H, Backspace }
 
     /// <summary>
     /// Keyboard and mouse reads for the desktop view and render helpers, through the Input System package when it is
@@ -73,6 +73,7 @@ namespace Surgeo.Runtime
                 case SurgeoKey.F3: return k.f3Key;
                 case SurgeoKey.F4: return k.f4Key;
                 case SurgeoKey.F8: return k.f8Key;
+                case SurgeoKey.F9: return k.f9Key;
                 case SurgeoKey.P: return k.pKey;
                 case SurgeoKey.L: return k.lKey;
                 case SurgeoKey.H: return k.hKey;
@@ -97,6 +98,7 @@ namespace Surgeo.Runtime
                 case SurgeoKey.F3: return KeyCode.F3;
                 case SurgeoKey.F4: return KeyCode.F4;
                 case SurgeoKey.F8: return KeyCode.F8;
+                case SurgeoKey.F9: return KeyCode.F9;
                 case SurgeoKey.P: return KeyCode.P;
                 case SurgeoKey.L: return KeyCode.L;
                 case SurgeoKey.H: return KeyCode.H;

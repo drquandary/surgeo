@@ -31,6 +31,8 @@ namespace Surgeo.Runtime
         public void Apply()
         {
             if (_camera == null) return;
+            // On the HDRP (PC ray tracing) path SurgeoHdrpCamera owns anti aliasing and upscaling.
+            if (!(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset)) return;
             var data = _camera.GetUniversalAdditionalCameraData();
             bool low = SurgeoRenderingProfile.IsLowQuality;
             _camera.allowHDR = !low;
@@ -45,6 +47,7 @@ namespace Surgeo.Runtime
         void Update()
         {
             if (SurgeoRenderingProfile.IsLowQuality) return;
+            if (!(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset)) return;
             if (!SurgeoInput.KeyDown(SurgeoKey.F8)) return;
             DesktopAntialiasing = DesktopAntialiasing == AntialiasingMode.None ? AntialiasingMode.SubpixelMorphologicalAntiAliasing : AntialiasingMode.None;
             Apply();
