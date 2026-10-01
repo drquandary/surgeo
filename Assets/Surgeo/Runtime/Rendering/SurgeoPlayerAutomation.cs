@@ -91,6 +91,7 @@ namespace Surgeo.Runtime
                     if (m == null) continue;
                     var zero = new Vector3[m.vertexCount];
                     m.SetUVs(3, zero);
+                    m.SetUVs(SoftBodyRenderer.RestZUVChannel, new Vector2[zero.Length]); // the rest normal's z is in UV1
                     Debug.Log("Surgeo: rest normals of '" + r.name + "' set to zero (" + zero.Length + " vertices).");
                 }
             string dump = SurgeoCommandLine.RawValue("-surgeo-dump-meshes");

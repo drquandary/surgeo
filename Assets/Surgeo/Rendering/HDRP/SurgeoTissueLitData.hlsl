@@ -199,12 +199,6 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
     float3 objectScale = float3(length(o2w._m00_m10_m20), length(o2w._m01_m11_m21), length(o2w._m02_m12_m22));
     float3 positionOS = hasRest ? float3(input.texCoord2.xy, input.texCoord1.x) : TransformWorldToObject(input.positionRWS);
     float3 mapNormalOS = hasRest ? restNormalOS : TransformWorldToObjectNormal(normalWS);
-    // Sharper triplanar blend: HDRP weighs the three projections by (|n| - 0.2)^3, so a projection that sees the surface
-    // almost edge on still adds a few percent, and its texture, stretched along the surface, shows as streaks (seen on
-    // the side of the abdomen). Cubing the normal before HDRP's weights drops those small shares; a projection now
-    // starts to count when the surface is 30 degrees off its axis (was 12 degrees).
-    float3 cubed = mapNormalOS * mapNormalOS * mapNormalOS;
-    mapNormalOS = dot(cubed, cubed) > 1e-12 ? normalize(cubed) : mapNormalOS;
     float3 standInRWS = TransformObjectToWorld(positionOS * objectScale);
     float3 weightNormalWS = TransformObjectToWorldNormal(mapNormalOS);
 
@@ -228,9 +222,9 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     // and UV1 is corrupt when we use surface gradient. In case UV1 aren't required we set them to 0, so we ensure there is no garbage.
     // When using lightmaps, the uv1 is always valid but we don't update _UVMappingMask.y to 1
     // So when we are using them, we just need to keep the UVs as is.
-#if !defined(LIGHTMAP_ON) && defined(SURFACE_GRADIENT)
-    input.texCoord1 = (_UVMappingMask.y + _UVDetailsMappingMask.y + _UVMappingMaskEmissive.y) > 0 ? input.texCoord1 : 0;
-#endif
+    // Surgeo: Lit sets UV1 to zero here when no map uses it (against garbage UV1 on some SpeedTree meshes). Surgeo soft
+    // bodies carry the rest frame's z in UV1 (see GetLayerTexCoord below), so it is kept; a mesh without UV1 reads zero.
+
 
 // Don't dither if displaced tessellation (we're fading out the displacement instead to match the next LOD)
 #if !defined(SHADER_STAGE_RAY_TRACING) && !defined(_TESSELLATION_DISPLACEMENT)
