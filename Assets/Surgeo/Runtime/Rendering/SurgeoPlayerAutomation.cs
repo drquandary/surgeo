@@ -247,7 +247,9 @@ namespace Surgeo.Runtime
             if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
             run.BeginScriptedRun();
             Debug.Log("Surgeo: demo surgery started.");
-            while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < 240f)
+            // Recording renders and saves every frame again (seconds per frame with ray tracing): the run may take much longer.
+            float limit = string.IsNullOrEmpty(recordFolder) ? 240f : 3600f;
+            while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < limit)
             {
                 frames++;
                 float dt = Time.unscaledDeltaTime;
