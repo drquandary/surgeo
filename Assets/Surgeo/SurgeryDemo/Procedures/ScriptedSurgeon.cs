@@ -2,18 +2,21 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using Surgeo.Core;
 using Surgeo.Core.Deformable;
+using Surgeo.Core.Tissue;
 using Surgeo.Runtime;
 
 namespace Surgeo.Demo
 {
     /// <summary>
     /// Plays a simplified open appendectomy on the full body patient with visible instruments: skin incision, the
-    /// wound held open by two retractors, the external oblique split, the terminal ileum moved aside, the appendix
+    /// wound held open by two retractors, the abdominal wall split, the terminal ileum moved aside, the appendix
     /// grasped, divided at its base and put in a kidney dish. Everything the tissue does is the soft body simulation:
-    /// the cuts are blade sweeps through the skin, muscle and appendix bodies, the retractors and the forceps hold
-    /// particles with attachment constraints that move with the instrument, and the divided appendix falls into the
-    /// dish under gravity. What is scripted is the path of the instruments, like a recording of a surgeon's hands.
+    /// the cuts are blade sweeps through the layered abdominal wall and the appendix wall (<see cref="LayeredTissueBody"/>),
+    /// the retractors grip the wound edges (LayeredTissueBody.GripWoundEdge) and the forceps hold particles with
+    /// attachment constraints that move with the instrument, and the divided appendix falls into the dish under gravity.
+    /// What is scripted is the path of the instruments, like a recording of a surgeon's hands.
     /// The other organs are static meshes: they do not move and the appendix does not collide with them.
     ///
     /// Keys (desktop): P starts, pauses and resumes; Backspace resets the patient and the instruments. The plan
@@ -27,9 +30,10 @@ namespace Surgeo.Demo
         public AppendectomyProcedure Procedure;
         [Tooltip("Patient root: every plan point below is in its local space.")]
         public Transform Patient;
-        public SoftBodyObject Skin;
-        public SoftBodyObject Muscle;
-        public SoftBodyObject Appendix;
+        [Tooltip("The abdominal wall at the incision (layered: skin, fat, fascia, muscle).")]
+        public LayeredTissueBody Wall;
+        [Tooltip("The appendix wall (a hollow organ, its base rim pinned).")]
+        public LayeredTissueBody Appendix;
         public SoftBodyObject[] Ileum = Array.Empty<SoftBodyObject>();
         public SoftBodyRestSupport AppendixSupport;
 
@@ -50,24 +54,32 @@ namespace Surgeo.Demo
         public Vector3 IncisionEnd;
         [Tooltip("Outward skin normal at the incision (unit).")]
         public Vector3 SkinNormal = Vector3.forward;
-        [Tooltip("Depth below the skin surface that the muscle sweep reaches.")]
-        public float MuscleDepth = 0.018f;
-        [Tooltip("Share of the skin incision that the muscle split takes (centred).")]
+        [Tooltip("Depth below the skin surface that the deepening strokes reach: the wall thickness at the line plus 5 mm. Used when the wall cannot be measured (the built wall's own columns are measured at the start of the run).")]
+        public float WallDepth = 0.036f;
+        [Tooltip("How far the deepening strokes reach below the wall's bottom (m).")]
+        public float DeepenMargin = 0.005f;
+        [Tooltip("How far below the skin layer the skin incision reaches (m).")]
+        public float SkinMargin = 0.0015f;
+        [Tooltip("Share of the skin incision that the wall split takes (centred).")]
         [Range(0.3f, 1f)] public float MuscleSplitShare = 0.8f;
         [Tooltip("How far each retractor pulls its wound edge.")]
-        public float WoundHalfOpening = 0.016f;
+        public float WoundHalfOpening = 0.018f;
+        [Tooltip("Radius (m) of a retractor's grip on its wound edge: the particles it moves, with a share that fades out with the distance.")]
+        public float RetractRadius = 0.045f;
         public Vector3 IleumPushPoint;
         public Vector3 IleumPushDirection = Vector3.right;
         public float IleumPushDistance = 0.02f;
         public float IleumGrabRadius = 0.012f;
         public Vector3 AppendixGraspPoint;
-        public float AppendixGrabRadius = 0.006f;
+        public float AppendixGrabRadius = 0.007f;
         public float AppendixLiftHeight = 0.012f;
         public Vector3 AppendixCutPoint;
         [Tooltip("Direction of the appendix at the cut (unit, towards the tip).")]
         public Vector3 AppendixAxis = Vector3.right;
         [Tooltip("Half size of the cut across the appendix (blade reach and travel either side of its centre).")]
-        public float AppendixCutHalfSize = 0.013f;
+        public float AppendixCutHalfSize = 0.011f;
+        [Tooltip("Blade steps of the stroke across the appendix.")]
+        public int AppendixCutSteps = 40;
 
         [Header("Playback")]
         [Tooltip("1 = real time plan (about 50 s).")]
@@ -91,7 +103,7 @@ namespace Surgeo.Demo
 
         public static readonly string[] PhaseTitles =
         {
-            "Ready (P to start)", "Skin incision", "Skin edges retracted", "External oblique split", "Terminal ileum moved aside",
+            "Ready (P to start)", "Skin incision", "Skin edges retracted", "Abdominal wall split", "Terminal ileum moved aside",
             "Appendix grasped", "Appendix divided at the base", "Appendix out, in the dish", "Done"
         };
 
@@ -103,7 +115,16 @@ namespace Surgeo.Demo
             public Vector3 Last;
         }
 
+        /// <summary>A retractor's grip on a wound edge of the wall: it follows the reference point's travel since the grip.</summary>
+        private struct WallGrip
+        {
+            public LayeredTissueBody.WoundRetraction Grip;
+            public Transform Point;
+            public Vector3 Start;
+        }
+
         private readonly List<Hold> _holds = new List<Hold>();
+        private readonly List<WallGrip> _wallGrips = new List<WallGrip>();
         private readonly List<int> _scratch = new List<int>(256);
         private readonly Dictionary<Transform, Pose> _restPoses = new Dictionary<Transform, Pose>();
         private readonly WaitForFixedUpdate _wait = new WaitForFixedUpdate();
@@ -175,6 +196,13 @@ namespace Surgeo.Demo
         {
             foreach (Hold h in _holds) if (h.Body != null) h.Body.RemoveAttachments(h.Owner);
             _holds.Clear();
+            ReleaseWall();
+        }
+
+        private void ReleaseWall()
+        {
+            if (Wall != null) foreach (WallGrip g in _wallGrips) Wall.ReleaseRetraction(g.Grip);
+            _wallGrips.Clear();
         }
 
         /// <summary>For the log: particles of a body more than 30 mm from their rest position (a strip hanging down shows here).</summary>
@@ -311,6 +339,65 @@ namespace Surgeo.Demo
                 h.Last = now;
                 _holds[i] = h;
             }
+            if (Wall != null)
+                foreach (WallGrip g in _wallGrips)
+                    if (g.Point != null) Wall.SetRetraction(g.Grip, g.Point.position - g.Start);
+        }
+
+        /// <summary>
+        /// Grips the wound edge of the wall incision that lies towards a direction from the centre (world) and lets it
+        /// follow the reference point.
+        /// </summary>
+        private int GripWall(IncisionRecord rec, Vector3 centre, Vector3 towards, int owner, Transform point)
+        {
+            if (Wall == null || Wall.Model == null || rec == null || point == null) return 0;
+            LayeredTissueBody.WoundRetraction grip = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, owner);
+            _wallGrips.Add(new WallGrip { Grip = grip, Point = point, Start = point.position });
+            return grip.Count;
+        }
+
+        /// <summary>
+        /// Which side of the incision (0 SideA, 1 SideB) lies towards a direction from the centre: from the rest
+        /// positions of the columns on side 0 (LayeredTissueModel.CollectSideColumns), so it works before the wound gapes.
+        /// </summary>
+        private int SideToward(IncisionRecord rec, Vector3 centre, Vector3 towards)
+        {
+            LayeredTissueModel m = Wall.Model;
+            Matrix4x4 toWorld = Wall.Body.SimToWorld;
+            var cols = new List<int>(128);
+            m.CollectSideColumns(rec, 0, CoreConvert.ToVec3(Wall.Body.WorldToSim.MultiplyPoint3x4(centre)), RetractRadius * Wall.Body.WorldToSimScale, cols);
+            Vec3[] rest = Wall.Body.State.RestPositions;
+            float sum = 0f;
+            foreach (int c in cols) sum += Vector3.Dot(toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(rest[m.Node(c, 0)])) - centre, towards);
+            return sum >= 0f ? 0 : 1;
+        }
+
+        /// <summary>
+        /// The wall's rest thickness (world metres) at the columns whose top lies within radius of the line from a to b:
+        /// the median and the largest. False when the wall is not built or no column is near.
+        /// </summary>
+        private bool WallThicknessAlong(Vector3 a, Vector3 b, float radius, out float median, out float max)
+        {
+            median = max = 0f;
+            if (Wall == null || Wall.Model == null || Wall.Body == null || Wall.Body.State == null) return false;
+            LayeredTissueModel m = Wall.Model;
+            Matrix4x4 toWorld = Wall.Body.SimToWorld;
+            float scale = Wall.Body.SimToWorldScale;
+            Vec3[] rest = Wall.Body.State.RestPositions;
+            var list = new List<float>();
+            for (int c = 0; c < m.ColumnCount; c++)
+            {
+                Vector3 top = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(rest[m.Node(c, 0)]));
+                Vector3 ab = b - a;
+                float t = Mathf.Clamp01(Vector3.Dot(top - a, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+                if ((a + ab * t - top).sqrMagnitude > radius * radius) continue;
+                list.Add(m.ColumnThickness(c) * scale);
+            }
+            if (list.Count == 0) return false;
+            list.Sort();
+            median = list[list.Count / 2];
+            max = list[list.Count - 1];
+            return true;
         }
 
         /// <summary>Attaches the given particles at their current world positions and lets them follow the reference point.</summary>
@@ -330,35 +417,12 @@ namespace Surgeo.Demo
                 if (_holds[i].Body != null) _holds[i].Body.RemoveAttachments(owner);
                 _holds.RemoveAt(i);
             }
-        }
-
-        /// <summary>Particles of the body on one side of the incision: perpendicular distance in [min, max] on that side, along the middle share of the line.</summary>
-        private List<int> EdgeBand(SoftBodyObject body, Vector3 start, Vector3 end, Vector3 perp, float side, float min, float max, float share)
-        {
-            var result = new List<int>();
-            if (body == null || body.State == null) return result;
-            Vector3 dir = (end - start);
-            float length = dir.magnitude;
-            dir /= Mathf.Max(1e-6f, length);
-            var seen = new HashSet<int>();
-            float margin = (1f - share) * 0.5f;
-            for (float a = margin; a <= 1f - margin + 1e-4f; a += 0.004f / Mathf.Max(0.01f, length))
+            for (int i = _wallGrips.Count - 1; i >= 0; i--)
             {
-                Vector3 c = start + dir * (length * a) + perp * (side * (min + max) * 0.5f);
-                _scratch.Clear();
-                body.FindParticlesNear(c, (max - min) * 0.5f + 0.004f, _scratch);
-                foreach (int p in _scratch)
-                {
-                    if (seen.Contains(p)) continue;
-                    Vector3 w = body.GetParticleWorldPosition(p);
-                    float along = Vector3.Dot(w - start, dir) / length;
-                    float across = Vector3.Dot(w - start, perp) * side;
-                    if (along < margin || along > 1f - margin || across < min || across > max) continue;
-                    seen.Add(p);
-                    result.Add(p);
-                }
+                if (_wallGrips[i].Grip == null || _wallGrips[i].Grip.Owner != owner) continue;
+                if (Wall != null) Wall.ReleaseRetraction(_wallGrips[i].Grip);
+                _wallGrips.RemoveAt(i);
             }
-            return result;
         }
 
         private void SetJaws(float open)
@@ -396,12 +460,16 @@ namespace Surgeo.Demo
         private void Done(string milestone)
         {
             string status = Procedure != null ? Procedure.Status() : "";
-            Debug.Log("[Surgeo] Scripted surgeon finished '" + Phase + "' (" + milestone + "): " + status + "; " + DropReport(Skin) + "; " + DropReport(Muscle));
+            Debug.Log("[Surgeo] Scripted surgeon finished '" + Phase + "' (" + milestone + "): " + status + "; " + DropReport(Wall != null ? Wall.Body : null) + "; " + DropReport(Appendix != null ? Appendix.Body : null));
             Milestone?.Invoke(milestone);
         }
 
-        /// <summary>One cut through one body along a straight blade path, in steps (each step is one blade sweep).</summary>
-        private IEnumerator Slice(CuttableObject target, Transform instrument, Transform tip, Quaternion rotation, Vector3 from, Vector3 to, Vector3 edgeTop, Vector3 edgeBottom, Vector3 bladeNormal, int steps, float seconds, Action<bool, CutResult> each)
+        /// <summary>
+        /// One cut through one body along a straight blade path, in steps (each step is one blade sweep from edgeTop
+        /// (the heel) to edgeBottom (the tip) at the path point). The scalpel is drawn with its tip at the path point
+        /// plus tipShown.
+        /// </summary>
+        private IEnumerator Slice(CuttableObject target, Transform instrument, Transform tip, Quaternion rotation, Vector3 from, Vector3 to, Vector3 edgeTop, Vector3 edgeBottom, Vector3 bladeNormal, int steps, float seconds, Action<bool, CutResult> each, Vector3 tipShown = default)
         {
             float perStep = seconds / Mathf.Max(0.05f, Speed) / steps;
             for (int i = 0; i < steps; i++)
@@ -415,7 +483,7 @@ namespace Surgeo.Demo
                 CutResult r = null;
                 bool did = target != null && target.TryCut(in sweep, 5f, out r);
                 each?.Invoke(did, r);
-                Pose pose = PoseFor(instrument, tip, p1, rotation);
+                Pose pose = PoseFor(instrument, tip, p1 + tipShown, rotation);
                 instrument.SetPositionAndRotation(pose.position, pose.rotation);
                 FollowHolds();
                 for (float t = 0f; t < perStep; t += Time.fixedDeltaTime) yield return _wait;
@@ -435,9 +503,21 @@ namespace Surgeo.Demo
             Vector3 dir = (end - start).normalized;
             Vector3 perp = Vector3.Cross(n, dir).normalized; // in the skin plane, across the incision
             Vector3 mid = (start + end) * 0.5f;
-            CuttableObject skinCut = Skin != null ? Skin.GetComponent<CuttableObject>() : null;
-            CuttableObject muscleCut = Muscle != null ? Muscle.GetComponent<CuttableObject>() : null;
+            CuttableObject wallCut = Wall != null ? Wall.GetComponent<CuttableObject>() : null;
             CuttableObject appendixCut = Appendix != null ? Appendix.GetComponent<CuttableObject>() : null;
+
+            // Depths from the wall itself: the skin layer's share of the median column under the line, and the thickest
+            // column under it for the strokes through the wall.
+            float skinDepth = 0.004f, wallDepth = WallDepth;
+            if (WallThicknessAlong(start, end, 0.006f, out float medianThickness, out float maxThickness))
+            {
+                LayeredTissueModel m = Wall.Model;
+                float full = m.LevelDepth[m.LevelCount - 1];
+                float skinShare = full > 0f ? m.LevelDepth[AppendectomyProcedure.LayerBottomLevel(m, 0)] / full : 0.08f;
+                skinDepth = medianThickness * skinShare + SkinMargin;
+                wallDepth = maxThickness + DeepenMargin;
+            }
+            Debug.Log("[Surgeo] Scripted surgeon: skin incision " + (skinDepth * 1000f).ToString("0.0") + " mm deep, wall split " + (wallDepth * 1000f).ToString("0.0") + " mm deep.");
 
             // Scalpel held like a pen: blade forward along the cut, tip down into the tissue.
             Vector3 scalpelForward = (dir * 0.55f - n * 0.85f).normalized;
@@ -446,14 +526,16 @@ namespace Surgeo.Demo
             // The camera looks from the surgeon's side (the patient's right) unless the person takes over.
             float yaw = SurgeonYaw(mid);
 
-            // 1. Skin incision.
+            // 1. Skin incision: one stroke along the line, the blade tip just under the skin layer.
             Enter(1);
             Look(mid, yaw + 10f, 58f, 0.30f);
             yield return Move(Scalpel, ScalpelTip, start + n * 0.06f, scalpelRot, 1.4f);
             yield return Move(Scalpel, ScalpelTip, start - n * 0.003f, scalpelRot, 0.6f);
-            int skinSteps = 0;
-            yield return Slice(skinCut, Scalpel, ScalpelTip, scalpelRot, start, end, n * 0.01f, -n * 0.012f, perp, 26, 3.2f, (did, r) => { if (did) skinSteps++; });
-            Debug.Log("[Surgeo] Scripted surgeon: skin incision " + skinSteps + " of 26 blade steps cut, " + (Vector3.Distance(start, end) * 1000f).ToString("0") + " mm line; " + (Procedure != null ? Procedure.WoundPairReport() : "") + "; " + PieceReport(Skin));
+            int skinSteps = StrokeSteps(start, end), cutSteps = 0;
+            if (Wall != null) Wall.ResetBlade();
+            yield return Slice(wallCut, Scalpel, ScalpelTip, scalpelRot, start, end, n * 0.01f, -n * skinDepth, perp, skinSteps, 3.2f, (did, r) => { if (did) cutSteps++; }, -n * Mathf.Min(skinDepth, 0.003f));
+            if (Wall != null) Wall.ResetBlade();
+            Debug.Log("[Surgeo] Scripted surgeon: skin incision " + cutSteps + " cuts in " + skinSteps + " blade steps, " + (Vector3.Distance(start, end) * 1000f).ToString("0") + " mm line; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Move(Scalpel, ScalpelTip, end + n * 0.06f, scalpelRot, 0.5f);
             yield return Home(Scalpel, 1.0f);
             Done("01_skin_incision");
@@ -462,41 +544,47 @@ namespace Surgeo.Demo
             Enter(2);
             Quaternion RetractorRot(float side) => Quaternion.LookRotation((-perp * side - n * 0.5f).normalized, n);
             Vector3 edgeA = mid + perp * 0.005f, edgeB = mid - perp * 0.005f;
+            IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, edgeB + n * 0.05f, RetractorRot(-1f), 1.2f);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA - n * 0.006f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, edgeB - n * 0.006f, RetractorRot(-1f), 0.6f);
-            int heldA = Grab(Skin, EdgeBand(Skin, start, end, perp, 1f, 0.002f, 0.016f, 0.8f), _ownerCranial, RetractorCranialBlade);
-            int heldB = Grab(Skin, EdgeBand(Skin, start, end, perp, -1f, 0.002f, 0.016f, 0.8f), _ownerCaudal, RetractorCaudalBlade);
+            int heldA = GripWall(rec, mid, perp, _ownerCranial, RetractorCranialBlade);
+            int heldB = GripWall(rec, mid, -perp, _ownerCaudal, RetractorCaudalBlade);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA + perp * WoundHalfOpening + n * 0.002f, RetractorRot(1f),
                                  RetractorCaudal, RetractorCaudalBlade, edgeB - perp * WoundHalfOpening + n * 0.002f, RetractorRot(-1f), 1.2f);
-            Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundPairReport() : ""));
+            Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("02_skin_open");
 
-            // 3. Split the external oblique along the same line, then hold its edges open too.
+            // 3. Split the wall along the same line (starting and ending inside the skin incision, so the strokes only
+            // deepen it): a first stroke to about the middle of the wall, a second through it. Then the retractors let
+            // go, move down into the wound and take both edges again, now every layer down to the cut.
             Enter(3);
             Look(mid - n * 0.01f, yaw + 12f, 66f, 0.28f);
             float shrink = (1f - MuscleSplitShare) * 0.5f;
             Vector3 mStart = Vector3.Lerp(start, end, shrink), mEnd = Vector3.Lerp(start, end, 1f - shrink);
-            yield return Move(Scalpel, ScalpelTip, mStart + n * 0.05f, scalpelRot, 1.4f);
-            yield return Move(Scalpel, ScalpelTip, mStart - n * (MuscleDepth * 0.6f), scalpelRot, 0.6f);
-            int muscleSteps = 0;
-            yield return Slice(muscleCut, Scalpel, ScalpelTip, scalpelRot, mStart, mEnd, -n * 0.001f, -n * MuscleDepth, perp, 22, 2.8f, (did, r) => { if (did) muscleSteps++; });
-            Debug.Log("[Surgeo] Scripted surgeon: muscle split " + muscleSteps + " of 22 blade steps cut; " + PieceReport(Muscle));
-            yield return Move(Scalpel, ScalpelTip, mEnd + n * 0.06f, scalpelRot, 0.5f);
+            int splitSteps = StrokeSteps(mStart, mEnd), splitCuts = 0;
+            float[] depths = { Mathf.Max(skinDepth, wallDepth * 0.55f), wallDepth };
+            for (int k = 0; k < depths.Length; k++)
+            {
+                yield return Move(Scalpel, ScalpelTip, mStart + n * 0.05f, scalpelRot, k == 0 ? 1.4f : 0.6f);
+                yield return Move(Scalpel, ScalpelTip, mStart - n * Mathf.Min(depths[k], 0.012f), scalpelRot, 0.6f);
+                if (Wall != null) Wall.ResetBlade();
+                yield return Slice(wallCut, Scalpel, ScalpelTip, scalpelRot, mStart, mEnd, n * 0.01f, -n * depths[k], perp, splitSteps, 2.8f, (did, r) => { if (did) splitCuts++; }, -n * Mathf.Min(depths[k], 0.012f));
+                if (Wall != null) Wall.ResetBlade();
+                yield return Move(Scalpel, ScalpelTip, mEnd + n * 0.05f, scalpelRot, 0.5f);
+            }
+            Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
             Vector3 deepA = RetractorCranialBlade.position - n * 0.012f, deepB = RetractorCaudalBlade.position - n * 0.012f;
-            // Blades down to the muscle (the skin holds stay where they are: detach them from the moving blades first).
-            var skinHolds = new List<Hold>(_holds);
-            _holds.Clear();
+            ReleaseWall();
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepA - perp * (WoundHalfOpening - 0.004f), RetractorRot(1f),
                                  RetractorCaudal, RetractorCaudalBlade, deepB + perp * (WoundHalfOpening - 0.004f), RetractorRot(-1f), 0.8f);
-            int mA = Grab(Muscle, EdgeBand(Muscle, mStart, mEnd, perp, 1f, 0.0015f, 0.014f, 0.8f), _ownerCranial, RetractorCranialBlade);
-            int mB = Grab(Muscle, EdgeBand(Muscle, mStart, mEnd, perp, -1f, 0.0015f, 0.014f, 0.8f), _ownerCaudal, RetractorCaudalBlade);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepA + perp * 0.002f, RetractorRot(1f),
-                                 RetractorCaudal, RetractorCaudalBlade, deepB - perp * 0.002f, RetractorRot(-1f), 1.2f);
-            _holds.AddRange(skinHolds);
-            for (int i = 0; i < _holds.Count; i++) { Hold h = _holds[i]; h.Last = h.Point.position; _holds[i] = h; }
-            Debug.Log("[Surgeo] Scripted surgeon: muscle edges held: " + mA + " and " + mB + " particles.");
+            rec = Wall != null ? Wall.NearestIncision(mid) : null;
+            int mA = GripWall(rec, mid, perp, _ownerCranial, RetractorCranialBlade);
+            int mB = GripWall(rec, mid, -perp, _ownerCaudal, RetractorCaudalBlade);
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepA + perp * 0.004f, RetractorRot(1f),
+                                 RetractorCaudal, RetractorCaudalBlade, deepB - perp * 0.004f, RetractorRot(-1f), 1.2f);
+            Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("03_muscle_split");
 
@@ -526,22 +614,24 @@ namespace Surgeo.Demo
             Enter(5);
             Vector3 grasp = W(AppendixGraspPoint);
             Quaternion forcepsRot = Quaternion.LookRotation(Ortho(-perp, n), n);
+            SoftBodyObject appendixBody = Appendix != null ? Appendix.Body : null;
             yield return Move(Forceps, ForcepsJaws, mid + n * 0.08f, forcepsRot, 1.3f);
             yield return Jaws(0f, 1f, 0.3f);
             yield return Move(Forceps, ForcepsJaws, grasp, forcepsRot, 1.6f);
             yield return Jaws(1f, 0.15f, 0.4f);
             _scratch.Clear();
-            if (Appendix != null && Appendix.State != null) Appendix.FindParticlesNear(grasp, AppendixGrabRadius, _scratch);
-            int appendixHeld = Grab(Appendix, new List<int>(_scratch), _ownerForceps, ForcepsJaws);
+            if (appendixBody != null && appendixBody.State != null) appendixBody.FindParticlesNear(grasp, AppendixGrabRadius, _scratch);
+            int appendixHeld = Grab(appendixBody, new List<int>(_scratch), _ownerForceps, ForcepsJaws);
             yield return Move(Forceps, ForcepsJaws, grasp + n * AppendixLiftHeight, forcepsRot, 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: appendix held at " + appendixHeld + " particles, lifted " + (AppendixLiftHeight * 1000f).ToString("0") + " mm.");
             yield return Wait(0.4f);
             Done("05_appendix_grasped");
 
-            // 6. Divide the appendix at its base: a cut across it, between the anchored base and the forceps.
+            // 6. Divide the appendix at its base: one stroke across it, between the pinned base and the forceps, the
+            // blade edge reaching past both sides of the tube so the stroke cuts the wall all the way round.
             Enter(6);
             Vector3 axis = D(AppendixAxis);
-            Vector3 cutCenter = CurrentCentreNearPlane(Appendix, W(AppendixCutPoint), axis, 0.003f);
+            Vector3 cutCenter = CurrentCentreNearPlane(appendixBody, W(AppendixCutPoint), axis, 0.003f);
             Vector3 edgeDir = Ortho(n, axis);
             Vector3 travel = Vector3.Cross(edgeDir, axis).normalized;
             Vector3 cutForward = (travel * 0.35f - edgeDir * 0.9f).normalized;
@@ -549,49 +639,36 @@ namespace Surgeo.Demo
             Vector3 cutFrom = cutCenter - travel * AppendixCutHalfSize, cutTo = cutCenter + travel * AppendixCutHalfSize;
             yield return Move(Scalpel, ScalpelTip, mid + n * 0.07f, cutRot, 1.4f);
             yield return Move(Scalpel, ScalpelTip, cutFrom, cutRot, 1.4f);
-            // One sweep across the whole appendix (a volume body divides cleanly in one cut); the blade is shown
-            // travelling across it and the cut is made when the blade reaches the middle.
-            yield return Move(Scalpel, ScalpelTip, Vector3.Lerp(cutFrom, cutTo, 0.5f), cutRot, 0.8f);
-            var divide = new BladeSweep(
-                CoreConvert.ToVec3(cutFrom + edgeDir * AppendixCutHalfSize), CoreConvert.ToVec3(cutFrom - edgeDir * AppendixCutHalfSize),
-                CoreConvert.ToVec3(cutTo + edgeDir * AppendixCutHalfSize), CoreConvert.ToVec3(cutTo - edgeDir * AppendixCutHalfSize),
-                CoreConvert.ToVec3(axis), 0.3f, 5f, 7331);
-            CutResult divideResult = null;
-            bool divided = appendixCut != null && appendixCut.TryCut(in divide, 5f, out divideResult);
-            if (!divided) Debug.LogWarning("[Surgeo] Scripted surgeon: the appendix cut was refused: " + (divideResult != null ? divideResult.Reason : "no cuttable"));
-            // A blade that passes exactly through vertices can leave a triangle or two joining the sides; a second and
-            // third pass a millimetre to either side finish the division (a surgeon's second stroke).
-            int passes = 1;
-            float[] offsets = { 0.001f, -0.001f };
-            for (int k = 0; k < offsets.Length && Procedure != null && appendixCut != null; k++)
+            int divideCuts = 0, passes = 0;
+            // A second stroke 1 mm to either side when a strand still joins the pieces (a surgeon's second stroke).
+            float[] offsets = { 0f, 0.001f, -0.001f };
+            for (int k = 0; k < offsets.Length && Appendix != null; k++)
             {
-                Procedure.ComputePieces();
-                if (Procedure.AppendixPieces >= 2 && Procedure.FreePieceFraction >= Procedure.FreePieceMinFraction) break;
+                if (k > 0 && Procedure != null)
+                {
+                    Procedure.ComputePieces();
+                    if (Procedure.AppendixPieces >= 2 && Procedure.FreePieceFraction >= Procedure.FreePieceMinFraction) break;
+                }
                 Vector3 o = axis * offsets[k];
-                var again = new BladeSweep(
-                    CoreConvert.ToVec3(cutFrom + o + edgeDir * AppendixCutHalfSize), CoreConvert.ToVec3(cutFrom + o - edgeDir * AppendixCutHalfSize),
-                    CoreConvert.ToVec3(cutTo + o + edgeDir * AppendixCutHalfSize), CoreConvert.ToVec3(cutTo + o - edgeDir * AppendixCutHalfSize),
-                    CoreConvert.ToVec3(axis), 0.3f, 5f, 7331);
-                if (appendixCut.TryCut(in again, 5f, out _)) passes++;
+                if (k > 0) yield return Move(Scalpel, ScalpelTip, cutFrom + o, cutRot, 0.4f);
+                Appendix.ResetBlade();
+                yield return Slice(appendixCut, Scalpel, ScalpelTip, cutRot, cutFrom + o, cutTo + o, edgeDir * AppendixCutHalfSize, -edgeDir * AppendixCutHalfSize, axis,
+                                   Mathf.Max(4, AppendixCutSteps), 1.6f, (did, r) => { if (did) divideCuts++; });
+                Appendix.ResetBlade();
+                passes++;
             }
-            yield return Move(Scalpel, ScalpelTip, cutTo, cutRot, 0.8f);
             yield return Wait(0.3f);
             int released = 0;
             if (Procedure != null)
             {
                 Procedure.ComputePieces();
-                if (AppendixSupport != null && Procedure.FreePieceParticles.Count > 0)
+                if (Procedure.FreePieceParticles.Count > 0)
                 {
                     released = Procedure.FreePieceParticles.Count;
-                    AppendixSupport.Release(new List<int>(Procedure.FreePieceParticles));
+                    // The free piece keeps only the forceps: its rest support lets go (nothing else holds it).
+                    if (AppendixSupport != null) AppendixSupport.Release(new List<int>(Procedure.FreePieceParticles));
                 }
-                Debug.Log("[Surgeo] Scripted surgeon: appendix cut " + (divided ? "made" : "refused") + " in " + passes + " pass(es); " + Procedure.AppendixPieces + " pieces, free piece " + released + " particles (" + (Procedure.FreePieceFraction * 100f).ToString("0") + " %).");
-                if (Procedure.AppendixPieces < 2 && Appendix != null && Appendix.State != null)
-                {
-                    Matrix4x4 w2s = Appendix.WorldToSim;
-                    Vector3 simPoint = w2s.MultiplyPoint3x4(cutCenter), simAxis = w2s.MultiplyVector(axis).normalized;
-                    Debug.Log("[Surgeo] Scripted surgeon: still joined across the cut plane: " + SoftBodyPieces.CrossingSummary(Appendix.State, Appendix.State.Positions, CoreConvert.ToVec3(simPoint), CoreConvert.ToVec3(simAxis), 0.0004f * Appendix.WorldToSimScale));
-                }
+                Debug.Log("[Surgeo] Scripted surgeon: appendix stroke " + divideCuts + " cuts in " + passes + " pass(es); " + Procedure.AppendixPieces + " pieces, free piece " + released + " particles (" + (Procedure.FreePieceFraction * 100f).ToString("0") + " %); " + PieceReport(appendixBody));
             }
             yield return Move(Scalpel, ScalpelTip, mid + n * 0.07f, cutRot, 0.8f);
             yield return Home(Scalpel, 1.0f);
@@ -626,6 +703,9 @@ namespace Surgeo.Demo
             _running = false;
             // The simulated hands come back with the next reset (Backspace), so the finished wound stays in clear view.
         }
+
+        /// <summary>Blade steps for a stroke: about one per millimetre and a half (the wall gathers a millimetre of travel per cut).</summary>
+        private static int StrokeSteps(Vector3 from, Vector3 to) => Mathf.Clamp(Mathf.CeilToInt(Vector3.Distance(from, to) / 0.0015f), 8, 120);
 
         /// <summary>
         /// Yaw of a camera that looks at the point from the patient's right side, where the surgeon stands: the side of

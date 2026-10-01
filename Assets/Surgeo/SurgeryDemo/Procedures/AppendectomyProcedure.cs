@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Surgeo.Core;
 using Surgeo.Core.Deformable;
+using Surgeo.Core.Tissue;
 using Surgeo.Runtime;
 
 namespace Surgeo.Demo
@@ -21,31 +23,35 @@ namespace Surgeo.Demo
 
     /// <summary>
     /// Tracks a simplified open appendectomy through what happens to the tissue, not through who did it (the scripted
-    /// surgeon, the simulated hands or a VR user): a skin incision (cut length on the skin patch), the external oblique
-    /// split (cut length on the muscle patch), the wound opened (the two skin edges pulled apart), the terminal ileum
-    /// moved aside (displacement of the ileum soft bodies), the appendix grasped and lifted (its displacement), the
-    /// appendix divided (the appendix body in two pieces, one of them no longer joined to the anchored base) and the
-    /// appendix removed (the free piece far from where the appendix lay). Steps complete in order. The procedure only
-    /// reads the physics; it never moves anything.
+    /// surgeon, the simulated hands or a VR user). The abdominal wall and the appendix are layered tissue
+    /// (<see cref="LayeredTissueBody"/>), so the steps are read from their incision records: a skin incision (the rest
+    /// length of the incision path cut at least through the skin layer), the wall split (the path cut at least to the
+    /// bottom of the muscle layer, or through the wall), the wound opened (the median distance between the two wound
+    /// edges), the terminal ileum moved aside (displacement of the ileum soft bodies), the appendix grasped and lifted
+    /// (its displacement), the appendix divided (the appendix wall in two or more pieces, one of them without the pinned
+    /// base rim) and the appendix removed (the free piece far from where the appendix lay). Steps complete in order.
+    /// The procedure only reads the physics; it never moves anything.
     /// </summary>
     [AddComponentMenu("Surgeo/Demo/Appendectomy Procedure")]
     public class AppendectomyProcedure : MonoBehaviour
     {
         [Header("Parts")]
         public PatientAssembly Patient;
-        public SoftBodyObject Skin;
-        public SoftBodyObject Muscle;
-        public SoftBodyObject Appendix;
+        [Tooltip("The abdominal wall at the incision (skin, fat, fascia, muscle).")]
+        public LayeredTissueBody Wall;
+        [Tooltip("The appendix wall (a hollow organ); its open base rim is pinned.")]
+        public LayeredTissueBody Appendix;
         [Tooltip("Bowel moved aside to reach the appendix (optional; without it the step completes with the wound).")]
         public SoftBodyObject[] Ileum = Array.Empty<SoftBodyObject>();
-        [Tooltip("Holds the base of the appendix (where it joins the caecum).")]
-        public SoftBodyRegionAnchor AppendixBase;
 
         [Header("Thresholds")]
-        [Tooltip("Total length (m) of the new cut edges on the skin (every sheet the blade went through counts) that makes an incision.")]
+        [Tooltip("Rest length (m) of the incision path cut at least through the skin layer that makes a skin incision.")]
         public float MinSkinIncision = 0.03f;
+        [Tooltip("Rest length (m) of the incision path cut at least to the bottom of the muscle layer that makes the wall split.")]
         public float MinMuscleIncision = 0.025f;
-        [Tooltip("Median distance (m) between the two skin edges that counts as an opened wound.")]
+        [Tooltip("Name of the wall layer whose bottom the split must reach (the deepest layer when not found).")]
+        public string MuscleLayer = "Muscle";
+        [Tooltip("Median distance (m) between the two wound edges (top surface) that counts as an opened wound.")]
         public float WoundOpenDistance = 0.015f;
         [Tooltip("Largest particle displacement (m) of the ileum that counts as moved aside.")]
         public float IleumDisplacement = 0.01f;
@@ -65,6 +71,7 @@ namespace Surgeo.Demo
         public float SkinIncisionLength { get; private set; }
         public float MuscleIncisionLength { get; private set; }
         public float WoundSeparation { get; private set; }
+        public float WoundSeparationMax { get; private set; }
         public float IleumMaxDisplacement { get; private set; }
         public float AppendixMaxDisplacement { get; private set; }
         public int AppendixPieces { get; private set; }
@@ -78,95 +85,26 @@ namespace Surgeo.Demo
 
         public static readonly string[] StepTitles =
         {
-            "Not started", "Skin incision", "External oblique split", "Wound opened", "Terminal ileum moved aside",
+            "Not started", "Skin incision", "Abdominal wall split", "Wound opened", "Terminal ileum moved aside",
             "Appendix grasped", "Appendix divided at the base", "Appendix removed", "Completed"
         };
 
         private readonly bool[] _done = new bool[9];
-        private readonly List<int> _side0 = new List<int>(128), _side1 = new List<int>(128);
         private readonly List<int> _freeParticles = new List<int>(512);
-        private int[] _labels = Array.Empty<int>(), _parent = Array.Empty<int>();
-        private CuttableObject _skinCut, _muscleCut;
+        private readonly List<int> _pieceOf = new List<int>(4096);
         private ResearchSessionLogger _logger;
         private Vector3 _appendixRestCentroid;
-        private bool _restCentroidKnown;
+        private SoftBodyState _restCentroidState;
         private int _counter;
 
         private void OnEnable()
         {
             StartTime = Time.time;
-            Subscribe();
-        }
-
-        private void OnDisable() { Unsubscribe(); }
-
-        private void Subscribe()
-        {
-            Unsubscribe();
-            _skinCut = Skin != null ? Skin.GetComponent<CuttableObject>() : null;
-            _muscleCut = Muscle != null ? Muscle.GetComponent<CuttableObject>() : null;
-            if (_skinCut != null) _skinCut.Cut += OnSkinCut;
-            if (_muscleCut != null) _muscleCut.Cut += OnMuscleCut;
             if (LogMarkers && _logger == null) _logger = FindAnyObjectByType<ResearchSessionLogger>();
-        }
-
-        private void Unsubscribe()
-        {
-            if (_skinCut != null) _skinCut.Cut -= OnSkinCut;
-            if (_muscleCut != null) _muscleCut.Cut -= OnMuscleCut;
-            _skinCut = _muscleCut = null;
-        }
-
-        private static float Length(Vector3[] polyline)
-        {
-            float sum = 0f;
-            if (polyline != null) for (int i = 1; i < polyline.Length; i++) sum += Vector3.Distance(polyline[i - 1], polyline[i]);
-            return sum;
-        }
-
-        private void OnSkinCut(CutEvent e)
-        {
-            SkinIncisionLength += Length(e.Polyline);
-            CollectEdgePairs(e.Body);
-            if (SkinIncisionLength >= MinSkinIncision) Mark(AppendectomyStep.SkinIncised);
-        }
-
-        /// <summary>
-        /// Pairs every particle on the new edges of a cut with the particle it was split from: a cut duplicates a
-        /// particle in place, so the original and its duplicate share the rest position. The wound opening is the median
-        /// distance of these pairs (<see cref="MeasureWoundSeparation"/>).
-        /// </summary>
-        private void CollectEdgePairs(SoftBodyObject body)
-        {
-            CutResult result = body != null ? body.LastCutResult : null;
-            if (result == null || body.State == null) return;
-            var byRest = new Dictionary<(float, float, float), int>();
-            var seen = new HashSet<int>();
-            Surgeo.Core.Vec3[] rest = body.State.RestPositions;
-            int n = body.State.ParticleCount;
-            foreach (var boundary in result.Boundaries)
-                foreach (int p in boundary.Particles)
-                {
-                    if (p < 0 || p >= n || !seen.Add(p)) continue;
-                    var key = (rest[p].x, rest[p].y, rest[p].z);
-                    if (byRest.TryGetValue(key, out int q)) { _side0.Add(q); _side1.Add(p); byRest.Remove(key); }
-                    else byRest[key] = p;
-                }
-        }
-
-        private void OnMuscleCut(CutEvent e)
-        {
-            MuscleIncisionLength += Length(e.Polyline);
-            if (MuscleIncisionLength >= MinMuscleIncision) Mark(AppendectomyStep.MuscleSplit);
         }
 
         private void FixedUpdate()
         {
-            if (!_restCentroidKnown && Appendix != null && Appendix.State != null)
-            {
-                _appendixRestCentroid = RestCentroid(Appendix);
-                _restCentroidKnown = true;
-            }
             if (++_counter < Mathf.Max(1, CheckInterval)) return;
             _counter = 0;
             Measure();
@@ -175,14 +113,16 @@ namespace Surgeo.Demo
         /// <summary>Takes every measurement now and advances the steps they complete.</summary>
         public void Measure()
         {
-            WoundSeparation = MeasureWoundSeparation();
+            MeasureWall();
+            if (SkinIncisionLength >= MinSkinIncision) Mark(AppendectomyStep.SkinIncised);
+            if (MuscleIncisionLength >= MinMuscleIncision) Mark(AppendectomyStep.MuscleSplit);
             if (WoundSeparation >= WoundOpenDistance) Mark(AppendectomyStep.WoundOpened);
 
             IleumMaxDisplacement = 0f;
             if (Ileum != null) foreach (SoftBodyObject b in Ileum) IleumMaxDisplacement = Mathf.Max(IleumMaxDisplacement, MaxDisplacement(b));
             if (IleumMaxDisplacement >= IleumDisplacement || Ileum == null || Ileum.Length == 0) Mark(AppendectomyStep.IleumRetracted);
 
-            AppendixMaxDisplacement = MaxDisplacement(Appendix);
+            AppendixMaxDisplacement = Appendix != null ? MaxDisplacement(Appendix.Body) : 0f;
             if (AppendixMaxDisplacement >= AppendixLift) Mark(AppendectomyStep.AppendixGrasped);
 
             ComputePieces();
@@ -191,9 +131,84 @@ namespace Surgeo.Demo
             if (_done[(int)AppendectomyStep.AppendixRemoved]) Mark(AppendectomyStep.Completed);
         }
 
+        // ------------------------------------------------------------------ the abdominal wall
+
         /// <summary>
-        /// Labels the appendix pieces. The free piece is the largest piece without a particle of the anchored base;
-        /// its particles, share and centre are kept for the scripted surgeon and the removal check.
+        /// Incision lengths and the wound opening on the wall: the rest length of every incision path segment whose two
+        /// points are cut at least through the skin layer (skin incision) and at least to the bottom of the muscle layer
+        /// (wall split; a cut through the wall counts too), and the median distance between the two wound edges of the
+        /// incision nearest the middle of the cuts (LayeredTissueBody.WoundGap).
+        /// </summary>
+        public void MeasureWall()
+        {
+            SkinIncisionLength = MuscleIncisionLength = WoundSeparation = WoundSeparationMax = 0f;
+            if (Wall == null || Wall.Model == null || Wall.Body == null || Wall.Body.State == null) return;
+            LayeredTissueModel m = Wall.Model;
+            int skinLevel = LayerBottomLevel(m, 0);
+            int muscleLevel = Math.Min(m.LevelCount, LayerBottomLevel(m, LayerIndex(m, MuscleLayer)));
+            float scale = Wall.Body.SimToWorldScale;
+            SkinIncisionLength = CutLength(m, skinLevel) * scale;
+            MuscleIncisionLength = CutLength(m, muscleLevel) * scale;
+            IncisionRecord rec = LongestIncision(m);
+            if (rec != null)
+            {
+                WoundSeparation = Wall.WoundGap(rec, out float max);
+                WoundSeparationMax = max;
+            }
+        }
+
+        /// <summary>The level at the bottom of a layer: how many element layers the layers down to it have (0 for no layer).</summary>
+        public static int LayerBottomLevel(LayeredTissueModel model, int layer)
+        {
+            int level = 0;
+            if (model == null || layer < 0) return 0;
+            int[] intervals = model.IntervalLayer;
+            for (int l = 0; l < intervals.Length; l++) if (intervals[l] <= layer) level = l + 1;
+            return level;
+        }
+
+        /// <summary>Index of the layer with this name (ignoring case), or the deepest layer.</summary>
+        public static int LayerIndex(LayeredTissueModel model, string name)
+        {
+            var layers = model.Spec.Layers;
+            for (int i = 0; i < layers.Count; i++) if (string.Equals(layers[i].Name, name, StringComparison.OrdinalIgnoreCase)) return i;
+            return layers.Count - 1;
+        }
+
+        /// <summary>
+        /// Rest length (simulation space) of the incision paths between consecutive points that are both cut at least
+        /// minLevels levels deep (IncisionRecord.Levels: the node levels separated there).
+        /// </summary>
+        public static float CutLength(LayeredTissueModel model, int minLevels)
+        {
+            if (model == null || model.State == null || minLevels < 1) return 0f;
+            Vec3[] rest = model.State.RestPositions;
+            double sum = 0;
+            foreach (IncisionRecord rec in model.Incisions.Incisions)
+                for (int i = 0; i + 1 < rec.Count; i++)
+                {
+                    if (rec.Levels[i] < minLevels || rec.Levels[i + 1] < minLevels) continue;
+                    sum += Vec3.Distance(rest[model.Node(rec.SideA[i], 0)], rest[model.Node(rec.SideA[i + 1], 0)]);
+                }
+            return (float)sum;
+        }
+
+        /// <summary>The incision with the longest rest path (the main wound), or null.</summary>
+        public static IncisionRecord LongestIncision(LayeredTissueModel model)
+        {
+            IncisionRecord best = null;
+            if (model == null) return null;
+            foreach (IncisionRecord rec in model.Incisions.Incisions)
+                if (best == null || rec.RestLength > best.RestLength) best = rec;
+            return best;
+        }
+
+        // ------------------------------------------------------------------ the appendix
+
+        /// <summary>
+        /// Labels the appendix pieces (LayeredTissueModel.CountPieces). The base pieces hold a pinned particle (the open
+        /// rim where the appendix joins the caecum); the free piece is the largest piece without one. Its particles,
+        /// share and centre are kept for the scripted surgeon and the removal check.
         /// </summary>
         public void ComputePieces()
         {
@@ -201,76 +216,64 @@ namespace Surgeo.Demo
             AppendixPieces = 0;
             FreePieceFraction = 0f;
             FreePieceDistance = 0f;
-            if (Appendix == null || Appendix.State == null) return;
-            SoftBodyState s = Appendix.State;
-            int n = s.ParticleCount;
-            if (_labels.Length < n) { _labels = new int[n * 2]; _parent = new int[n * 2]; }
-            int count = SoftBodyPieces.Label(s, _labels, _parent);
+            if (Appendix == null || Appendix.Model == null || Appendix.Body == null || Appendix.Body.State == null) return;
+            SoftBodyObject body = Appendix.Body;
+            SoftBodyState s = body.State;
+            if (!ReferenceEquals(_restCentroidState, s))
+            {
+                _appendixRestCentroid = RestCentroid(body);
+                _restCentroidState = s;
+            }
+            int count = Appendix.Model.CountPieces(_pieceOf);
             AppendixPieces = count;
             if (count < 2) return;
-            var baseLabels = new HashSet<int>();
-            if (AppendixBase != null) foreach (int p in AppendixBase.PinnedParticles) if (p >= 0 && p < n) baseLabels.Add(_labels[p]);
-            if (baseLabels.Count == 0) baseLabels.Add(0);
-            int[] sizes = SoftBodyPieces.Sizes(_labels, count, n);
+            int n = Math.Min(s.ParticleCount, _pieceOf.Count);
+            var held = new bool[count];
+            var sizes = new int[count];
+            for (int i = 0; i < n; i++)
+            {
+                sizes[_pieceOf[i]]++;
+                if ((s.Flags[i] & ParticleFlags.Pinned) != 0 || (s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f)) held[_pieceOf[i]] = true;
+            }
             int free = -1;
             for (int k = 0; k < count; k++)
             {
-                if (baseLabels.Contains(k)) continue;
+                if (held[k]) continue;
                 if (free < 0 || sizes[k] > sizes[free]) free = k;
             }
             if (free < 0) return;
             Vector3 sum = Vector3.zero;
             for (int i = 0; i < n; i++)
             {
-                if (_labels[i] != free) continue;
+                if (_pieceOf[i] != free) continue;
                 _freeParticles.Add(i);
-                sum += Appendix.GetParticleWorldPosition(i);
+                sum += body.GetParticleWorldPosition(i);
             }
             FreePieceFraction = n > 0 ? (float)_freeParticles.Count / n : 0f;
             FreePieceCentroid = _freeParticles.Count > 0 ? sum / _freeParticles.Count : Vector3.zero;
-            FreePieceDistance = _restCentroidKnown ? Vector3.Distance(FreePieceCentroid, _appendixRestCentroid) : 0f;
+            FreePieceDistance = Vector3.Distance(FreePieceCentroid, _appendixRestCentroid);
         }
 
         /// <summary>The particles of the free piece found by the last <see cref="ComputePieces"/>.</summary>
         public IReadOnlyList<int> FreePieceParticles => _freeParticles;
 
-        /// <summary>
-        /// Median distance (m) between the paired edge particles of the skin incision. The median, not the mean: a few
-        /// pairs can come from particles the cutter placed at the same rest point without being a split pair.
-        /// </summary>
-        public float MeasureWoundSeparation()
+        /// <summary>For logs: the wall incisions, how deep they are cut and the wound opening now.</summary>
+        public string WoundReport()
         {
-            if (Skin == null || Skin.State == null || _side0.Count == 0) return 0f;
-            int n = Skin.State.ParticleCount;
-            _distances.Clear();
-            for (int i = 0; i < _side0.Count; i++)
-            {
-                int p = _side0[i], q = _side1[i];
-                if (p < 0 || q < 0 || p >= n || q >= n) continue;
-                _distances.Add(Vector3.Distance(Skin.GetParticleWorldPosition(p), Skin.GetParticleWorldPosition(q)));
-            }
-            if (_distances.Count == 0) return 0f;
-            _distances.Sort();
-            return _distances[_distances.Count / 2];
-        }
-
-        private readonly List<float> _distances = new List<float>(256);
-
-        /// <summary>For logs: how many edge pairs the wound measure uses and their smallest, median and largest distance now.</summary>
-        public string WoundPairReport()
-        {
-            if (Skin == null || Skin.State == null || _side0.Count == 0) return "wound pairs 0";
-            var d = new List<float>(_side0.Count);
-            int n = Skin.State.ParticleCount;
-            for (int i = 0; i < _side0.Count; i++)
-            {
-                int p = _side0[i], q = _side1[i];
-                if (p < 0 || q < 0 || p >= n || q >= n) continue;
-                d.Add(Vector3.Distance(Skin.GetParticleWorldPosition(p), Skin.GetParticleWorldPosition(q)));
-            }
-            if (d.Count == 0) return "wound pairs 0";
-            d.Sort();
-            return "wound pairs " + d.Count + ": min " + (d[0] * 1000f).ToString("0.0") + " mm, median " + (d[d.Count / 2] * 1000f).ToString("0.0") + " mm, max " + (d[d.Count - 1] * 1000f).ToString("0.0") + " mm";
+            if (Wall == null || Wall.Model == null) return "no wall";
+            MeasureWall();
+            LayeredTissueModel m = Wall.Model;
+            int open = 0, through = 0;
+            foreach (IncisionRecord rec in m.Incisions.Incisions)
+                for (int i = 0; i < rec.Count; i++)
+                {
+                    if (!rec.IsOpen(i)) continue;
+                    open++;
+                    if (rec.Levels[i] >= m.LevelCount) through++;
+                }
+            return "wall incisions " + m.Incisions.Count + ", open points " + open + " (through the wall " + through + "), cut through the skin " +
+                   (SkinIncisionLength * 1000f).ToString("0") + " mm, to the muscle bottom " + (MuscleIncisionLength * 1000f).ToString("0") +
+                   " mm, wound median " + (WoundSeparation * 1000f).ToString("0.0") + " mm, max " + (WoundSeparationMax * 1000f).ToString("0.0") + " mm";
         }
 
         /// <summary>Largest distance (world metres) of any particle from its rest position.</summary>
@@ -322,21 +325,19 @@ namespace Surgeo.Demo
             Step = AppendectomyStep.NotStarted;
             StepTime = 0f;
             StartTime = Time.time;
-            SkinIncisionLength = MuscleIncisionLength = WoundSeparation = 0f;
+            SkinIncisionLength = MuscleIncisionLength = WoundSeparation = WoundSeparationMax = 0f;
             IleumMaxDisplacement = AppendixMaxDisplacement = 0f;
             AppendixPieces = 0;
             FreePieceFraction = FreePieceDistance = 0f;
-            _side0.Clear();
-            _side1.Clear();
             _freeParticles.Clear();
+            _restCentroidState = null;
             if (Patient != null) Patient.ResetPatient();
-            Subscribe();
             Restarted?.Invoke(this);
         }
 
         public string Status()
         {
-            return "step " + Step + ", skin cut edges " + (SkinIncisionLength * 1000f).ToString("0") + " mm, muscle cut edges " + (MuscleIncisionLength * 1000f).ToString("0") +
+            return "step " + Step + ", skin cut " + (SkinIncisionLength * 1000f).ToString("0") + " mm, wall cut to the muscle bottom " + (MuscleIncisionLength * 1000f).ToString("0") +
                    " mm, wound " + (WoundSeparation * 1000f).ToString("0") + " mm, ileum moved " + (IleumMaxDisplacement * 1000f).ToString("0") +
                    " mm, appendix moved " + (AppendixMaxDisplacement * 1000f).ToString("0") + " mm, pieces " + AppendixPieces +
                    ", free piece " + (FreePieceFraction * 100f).ToString("0") + " % at " + (FreePieceDistance * 1000f).ToString("0") + " mm";

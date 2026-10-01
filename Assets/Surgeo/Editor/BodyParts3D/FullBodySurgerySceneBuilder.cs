@@ -9,6 +9,9 @@ using UnityEngine.SceneManagement;
 using Surgeo.Core;
 using Surgeo.Core.Deformable;
 using Surgeo.Core.Geometry;
+using Surgeo.Core.Spatial;
+using Surgeo.Core.Tissue;
+using Surgeo.Core.Topology;
 using Surgeo.Demo;
 using Surgeo.Editor.Rendering;
 using Surgeo.Runtime;
@@ -22,12 +25,15 @@ namespace Surgeo.Editor.BodyParts3D
     /// material lying on the operating table, and a simplified open appendectomy that the ScriptedSurgeon plays with
     /// visible instruments (key P) while AppendectomyProcedure recognises the steps.
     ///
-    /// What is simulated: a window of the real skin and of the right external oblique around a low right iliac
-    /// (Lanz type) incision is cut out of the static meshes and becomes two cuttable surface soft bodies whose rims are
-    /// pinned to the static rest (same vertices, so no seam); the appendix is a cuttable volume soft body held at its
-    /// base, and the terminal ileum in front of it (two parts) are volume soft bodies held at their far ends. All
-    /// other parts are static meshes: they do not move and nothing collides with them. The anatomy decides the plan:
-    /// the incision follows the skin surface, the grasp and cut points follow the appendix axis near its base.
+    /// What is simulated: a window of the real skin around a low right iliac (Lanz type) incision is cut out of the
+    /// static skin and of the right external oblique under it and becomes one layered abdominal wall
+    /// (<see cref="LayeredTissueBody"/>: skin, fat, fascia, muscle, each column as thick as the skin to the back of the
+    /// external oblique there) whose rim is pinned to the static rest (same vertices as the skin, so no seam). The
+    /// appendix is a hollow organ wall (a layered Shell swept along the BodyParts3D appendix) with its open base rim
+    /// pinned; the terminal ileum in front of it (two parts) are volume soft bodies held at their far ends; the right
+    /// kidney and a liver segment are cuttable volumetric organs (<see cref="VolumetricOrganBody"/>) held where they lie.
+    /// All other parts are static meshes: they do not move and nothing collides with them. The anatomy decides the
+    /// plan: the incision follows the skin surface, the grasp and cut points follow the appendix axis near its base.
     ///
     /// Frames: the patient root's local space is the catalog frame (X = patient's left, Y = up, Z = posterior,
     /// metres). The root turns it so the patient lies on the back with the head at +x; the patient's left is -z.
@@ -42,6 +48,14 @@ namespace Surgeo.Editor.BodyParts3D
         public const string ExternalObliqueId = "FJ1452"; // right external oblique
         public const string AppendixId = "FJ2565";
         public static readonly string[] IleumIds = { "FJ2598", "FJ2599" }; // distal part of ileum, ileocecal junction
+        public const string KidneyId = "FJ3147"; // right kidney
+        public const string LiverSegmentId = "FJ2824"; // hepatovenous segment VIII (the organ cutting lab's liver piece)
+        /// <summary>Edge length of the wrapped organ surfaces (OrganSurface.ShrinkWrap), as in the organ cutting lab.</summary>
+        public const float OrganWrapEdge = 0.0025f;
+        /// <summary>Ring spacing of the swept appendix wall (HollowOrganMesh.Sweep), as in the hollow organ lab.</summary>
+        public const float AppendixSpacing = 0.0015f;
+        /// <summary>Range of the per column wall thickness, as a factor of the spec's total thickness.</summary>
+        public const float MinThicknessScale = 0.4f, MaxThicknessScale = 2.5f;
 
         // The plan in the BodyParts3D source frame (millimetres: x left, y posterior, z up), converted with SourceToCatalog.
         /// <summary>Centre of the incision on the body surface (source x, source z): over the base of the appendix.</summary>
@@ -65,7 +79,7 @@ namespace Surgeo.Editor.BodyParts3D
         [MenuItem("Surgeo/BodyParts3D/Create Full Body Appendectomy Scene", priority = 74)]
         public static void CreateMenu()
         {
-            if (!EditorUtility.DisplayDialog("Surgeo", "Create the full body appendectomy scene? It needs the BodyParts3D catalog (all meshes are imported the first time) and generates five soft bodies. The current scene must be saved first.", "Create", "Cancel")) return;
+            if (!EditorUtility.DisplayDialog("Surgeo", "Create the full body appendectomy scene? It needs the BodyParts3D catalog (all meshes are imported the first time) and generates the layered abdominal wall, the appendix wall, the ileum and two cuttable organs. The current scene must be saved first.", "Create", "Cancel")) return;
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
             try { Build(ScenePath); }
             finally { EditorUtility.ClearProgressBar(); }
@@ -124,11 +138,22 @@ namespace Surgeo.Editor.BodyParts3D
             MeshRegionExtractor.SplitTriangles(skin, t => skinClass[t] == 0, out MeshData skinRest, out _, "Skin", "unused");
             MeshRegionExtractor.SplitTriangles(muscle, t => muscleClass[t] == 1, out MeshData muscleWindow, out _, "ExternalObliqueWindow", "unused");
             MeshRegionExtractor.SplitTriangles(muscle, t => muscleClass[t] == 0, out MeshData muscleRest, out _, "RightExternalOblique", "unused");
-            MeshData skinPatch = MeshSubdivision.Midpoint(skinWindow, 2, "SkinWindow");
+            // One subdivision: columns about 4.5 mm apart (the wall's cuts refine near the blade by themselves).
+            MeshData skinPatch = MeshSubdivision.Midpoint(skinWindow, 1, "SkinWindow");
             Debug.Log("Surgeo: skin window: " + skinNote + ", " + skinPatch.TriangleCount + " triangles after subdivision; muscle window: " + muscleNote + ".");
 
+            // ---- the abdominal wall: one layered body on the skin window, each column as thick as the skin to the back
+            // of the external oblique there
+            LayeredTissueSpec wallSpec = LayeredTissueSpec.AbdominalWall();
+            wallSpec.PinRim = true;
+            wallSpec.PinBottom = false;
+            wallSpec.AllowThroughCut = true;
+            float[] wallScale = WallThicknessScale(skinPatch, muscle, wallSpec.TotalThickness, out string thicknessNote);
+            Debug.Log("Surgeo: abdominal wall thickness (skin to the back of the external oblique): " + thicknessNote + ".");
+
             // ---- the plan
-            Plan plan = MakePlan(skinPatch, muscleWindow, appendix, IleumIds.Select(id => catalog.Find(id)).Where(e => e?.Mesh != null).Select(e => CoreConvert.ToMeshData(e.Mesh, e.Id)).ToList());
+            Plan plan = MakePlan(skinPatch, appendix, IleumIds.Select(id => catalog.Find(id)).Where(e => e?.Mesh != null).Select(e => CoreConvert.ToMeshData(e.Mesh, e.Id)).ToList());
+            plan.WallDepth = WallDepthAlong(skinPatch, wallScale, wallSpec.TotalThickness, plan.IncisionStart, plan.IncisionEnd, 0.006f) + 0.005f;
             Debug.Log("Surgeo: plan: " + plan);
 
             // ---- scene, table, patient root
@@ -163,7 +188,12 @@ namespace Surgeo.Editor.BodyParts3D
 
             // ---- static parts
             EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.25f);
+            BodyPartEntry kidneyEntry = catalog.Find(KidneyId), liverEntry = catalog.Find(LiverSegmentId);
+            if (kidneyEntry?.Mesh == null) Debug.LogWarning("Surgeo: no right kidney (" + KidneyId + ") in the catalog; it is left out of the simulation.");
+            if (liverEntry?.Mesh == null) Debug.LogWarning("Surgeo: no liver segment (" + LiverSegmentId + ") in the catalog; it is left out of the simulation.");
             var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SkinId, ExternalObliqueId, AppendixId };
+            if (kidneyEntry?.Mesh != null) replaced.Add(KidneyId);
+            if (liverEntry?.Mesh != null) replaced.Add(LiverSegmentId);
             foreach (string id in IleumIds) replaced.Add(id);
             int placed = 0;
             var staticParts = new List<(BodyPartEntry part, GameObject go)>();
@@ -184,48 +214,44 @@ namespace Surgeo.Editor.BodyParts3D
             placed += 2;
 
             // ---- soft bodies
-            EditorUtility.DisplayProgressBar("Surgeo", "Generating the skin window", 0.35f);
-            BuildSettings skinSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
-            skinSettings.Resolution = ResolutionPreset.Custom;
-            skinSettings.TargetSurfaceTriangles = Mathf.Max(8000, skinPatch.TriangleCount + 100);
-            skinSettings.MaxParticles = 20000;
-            skinSettings.RecalculateNormals = false; // keep the scan's normals so the window shades like the skin around it
-            SoftBodyObject skinBody = CreateBody(SaveMesh(skinPatch, "SkinWindow_Mesh"), "Skin window", "Skin", SimulationMode.Surface, skinSettings, Group(skinEntry.Look), skinMat, true, out BuildReport skinReport);
-            skinBody.KeepSourceNormals = true;
-            // No tearing in the windows: holding a 16 mm retraction with 2.5 mm triangles would tear the wound ends into
-            // loose strips (the cuts are what opens the tissue here, not tears).
-            skinBody.TearThresholdOverride = 0f;
-            skinBody.gameObject.AddComponent<SoftBodyRimAnchor>();
-            skinBody.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
-            LogReport("skin window", skinReport);
+            EditorUtility.DisplayProgressBar("Surgeo", "The abdominal wall", 0.35f);
+            var wallMats = new Material[wallSpec.Layers.Count + 2];
+            wallMats[0] = skinMat;
+            for (int i = 0; i < wallSpec.Layers.Count; i++) wallMats[1 + i] = TissueMaterialLibrary.ForTissue(wallSpec.Layers[i].Look);
+            wallMats[wallMats.Length - 1] = TissueMaterialLibrary.ForTissue("Muscle");
+            LayeredTissueBody wall = CreateLayered("Abdominal wall (layered tissue)", SaveMesh(skinPatch, "SkinWindow_Mesh"), wallSpec, Group(skinEntry.Look), wallMats, false);
+            wall.ThicknessScale = wallScale;
+            wall.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
 
-            EditorUtility.DisplayProgressBar("Surgeo", "Generating the muscle window", 0.45f);
-            BuildSettings muscleSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
-            muscleSettings.Resolution = ResolutionPreset.Custom;
-            muscleSettings.TargetSurfaceTriangles = 6000;
-            muscleSettings.MaxParticles = 12000;
-            muscleSettings.RecalculateNormals = false;
-            SoftBodyObject muscleBody = CreateBody(SaveMesh(muscleWindow, "ExternalObliqueWindow_Mesh"), "External oblique window", "Muscle", SimulationMode.Surface, muscleSettings, Group(muscleEntry.Look), muscleMat, true, out BuildReport muscleReport);
-            muscleBody.KeepSourceNormals = true;
-            muscleBody.TearThresholdOverride = 0f;
-            muscleBody.gameObject.AddComponent<SoftBodyRimAnchor>();
-            muscleBody.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
-            LogReport("muscle window", muscleReport);
+            EditorUtility.DisplayProgressBar("Surgeo", "The appendix wall", 0.5f);
+            MeshData appendixWall = AppendixWallSurface(appendix, AppendixSpacing, out Vec3[] appendixLine, out float[] appendixRadii);
+            LayeredTissueSpec bowelSpec = LayeredTissueSpec.BowelWall();
+            // The muscle coat is under a little tension (illustrative, as in the hollow organ lab), so an opened wall gapes.
+            bowelSpec.Layers[0].InPlanePrestretch = 0.97f;
+            bowelSpec.Layers[1].InPlanePrestretch = 0.97f;
+            var bowelMats = new Material[bowelSpec.Layers.Count + 2];
+            bowelMats[0] = bowelMat;
+            for (int i = 0; i < bowelSpec.Layers.Count; i++) bowelMats[1 + i] = TissueMaterialLibrary.ForTissue(bowelSpec.Layers[i].Look);
+            bowelMats[bowelMats.Length - 1] = TissueMaterialLibrary.ForTissue("Mucosa");
+            LayeredTissueBody appendixTissue = CreateLayered("Appendix (hollow organ wall)", SaveMesh(appendixWall, "AppendixWall_Mesh"), bowelSpec, Group(appendixEntry.Look), bowelMats, true);
+            var appendixSupport = appendixTissue.gameObject.AddComponent<SoftBodyRestSupport>();
+            appendixSupport.Compliance = 0.05f;
+            float lineLength = 0f;
+            for (int i = 1; i < appendixLine.Length; i++) lineLength += Vec3.Distance(appendixLine[i - 1], appendixLine[i]);
+            Debug.Log("Surgeo: appendix wall: " + appendixWall.VertexCount + " surface vertices, centre line " + (lineLength * 1000f).ToString("0") + " mm, radius " +
+                      (appendixRadii.Min() * 1000f).ToString("0.0") + " to " + (appendixRadii.Max() * 1000f).ToString("0.0") + " mm, open (pinned) end at " + CoreConvert.ToVector3(appendixLine[0]).ToString("F3") + ".");
 
-            EditorUtility.DisplayProgressBar("Surgeo", "Generating the appendix", 0.55f);
+            EditorUtility.DisplayProgressBar("Surgeo", "The kidney and the liver segment", 0.55f);
+            var organs = new List<VolumetricOrganBody>();
+            if (kidneyEntry?.Mesh != null)
+                organs.Add(CreateOrgan(kidneyEntry, VolumetricOrganSpec.Kidney(), Group(kidneyEntry.Look), catalog.MaterialFor(kidneyEntry.Look) ?? TissueMaterialLibrary.ForTissue("Kidney"), TissueMaterialLibrary.ForTissue("Spleen")));
+            if (liverEntry?.Mesh != null)
+                organs.Add(CreateOrgan(liverEntry, VolumetricOrganSpec.Liver(), Group(liverEntry.Look), catalog.MaterialFor(liverEntry.Look) ?? TissueMaterialLibrary.ForTissue("Liver"), TissueMaterialLibrary.ForTissue("Spleen")));
+
             BuildSettings organSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
             organSettings.Resolution = ResolutionPreset.Custom;
             organSettings.TargetSurfaceTriangles = 3000;
             organSettings.MaxParticles = 8000;
-            organSettings.VoxelResolution = 48;
-            SoftBodyObject appendixBody = CreateBody(appendixEntry.Mesh, "Appendix", "GenericSoft", SimulationMode.Volume, organSettings, Group(appendixEntry.Look), bowelMat, true, out BuildReport appendixReport);
-            var appendixSupport = appendixBody.gameObject.AddComponent<SoftBodyRestSupport>();
-            appendixSupport.Compliance = 0.05f;
-            var appendixBase = appendixBody.gameObject.AddComponent<SoftBodyRegionAnchor>();
-            appendixBase.LocalCenter = plan.AppendixBase;
-            appendixBase.Radius = 0.0055f;
-            LogReport("appendix", appendixReport);
-
             var ileumBodies = new List<SoftBodyObject>();
             foreach (string id in IleumIds)
             {
@@ -247,17 +273,15 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- patient assembly and procedure
             var assembly = root.AddComponent<PatientAssembly>();
             assembly.Table = table.transform;
-            assembly.Skin = skinBody;
-            assembly.Organ = appendixBody;
-            assembly.OtherSoftBodies = new List<SoftBodyObject> { muscleBody };
-            assembly.OtherSoftBodies.AddRange(ileumBodies);
+            assembly.Skin = wall.GetComponent<SoftBodyObject>();
+            assembly.Organ = appendixTissue.GetComponent<SoftBodyObject>();
+            assembly.OtherSoftBodies = new List<SoftBodyObject>(ileumBodies);
+            foreach (VolumetricOrganBody organ in organs) assembly.OtherSoftBodies.Add(organ.GetComponent<SoftBodyObject>());
             var procedure = root.AddComponent<AppendectomyProcedure>();
             procedure.Patient = assembly;
-            procedure.Skin = skinBody;
-            procedure.Muscle = muscleBody;
-            procedure.Appendix = appendixBody;
+            procedure.Wall = wall;
+            procedure.Appendix = appendixTissue;
             procedure.Ileum = ileumBodies.ToArray();
-            procedure.AppendixBase = appendixBase;
 
             // ---- drape over the legs and pelvis, below the operating window
             EditorUtility.DisplayProgressBar("Surgeo", "Draping", 0.7f);
@@ -303,9 +327,8 @@ namespace Surgeo.Editor.BodyParts3D
             var surgeon = surgeonGo.AddComponent<ScriptedSurgeon>();
             surgeon.Procedure = procedure;
             surgeon.Patient = rootT;
-            surgeon.Skin = skinBody;
-            surgeon.Muscle = muscleBody;
-            surgeon.Appendix = appendixBody;
+            surgeon.Wall = wall;
+            surgeon.Appendix = appendixTissue;
             surgeon.Ileum = ileumBodies.ToArray();
             surgeon.AppendixSupport = appendixSupport;
             surgeon.Scalpel = tools.Scalpel; surgeon.ScalpelTip = tools.ScalpelTip;
@@ -317,7 +340,7 @@ namespace Surgeo.Editor.BodyParts3D
             surgeon.IncisionStart = plan.IncisionStart;
             surgeon.IncisionEnd = plan.IncisionEnd;
             surgeon.SkinNormal = plan.SkinNormal;
-            surgeon.MuscleDepth = plan.MuscleDepth;
+            surgeon.WallDepth = plan.WallDepth;
             surgeon.IleumPushPoint = plan.IleumPush;
             surgeon.IleumPushDirection = plan.IleumPushDirection;
             surgeon.AppendixGraspPoint = plan.AppendixGrasp;
@@ -342,14 +365,14 @@ namespace Surgeo.Editor.BodyParts3D
             SceneRigBuilder.SaveScene(scene, scenePath);
             AssetDatabase.SaveAssets();
             EditorUtility.ClearProgressBar();
-            Debug.Log("Surgeo: full body appendectomy scene with " + placed + " static parts and " + (3 + ileumBodies.Count) + " soft bodies saved to " + scenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
+            Debug.Log("Surgeo: full body appendectomy scene with " + placed + " static parts and " + (2 + ileumBodies.Count + organs.Count) + " soft bodies saved to " + scenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
             return surgeon;
         }
 
         public const string Instructions =
             "Full body appendectomy: all BodyParts3D parts on the table; a simplified open appendectomy through a low right iliac incision.\n" +
             "P plays the scripted surgeon (P again pauses), Backspace resets. L cycles the layers (drape, skin, muscles, organs), H hides the panel.\n" +
-            "Simulated: the skin and external oblique windows (cuttable surface soft bodies pinned at their rims), the terminal ileum (moved aside) and the appendix (cut at its base and carried to the kidney dish). The other parts are static and do not collide.\n" +
+            "Simulated: the abdominal wall at the incision (layered skin, fat, fascia and muscle, pinned at its rim), the terminal ileum (moved aside), the appendix wall (a hollow organ, cut at its base and carried to the kidney dish), and the right kidney and a liver segment (cuttable organs). The other parts are static and do not collide.\n" +
             "Desktop: F1 surgeon, F2 close up, F3 full body, F4 room; middle mouse drag orbits, W/S closer or farther. The simulated hands (mouse) are hidden from the start of the script until Backspace.";
 
         /// <summary>
@@ -449,17 +472,22 @@ namespace Surgeo.Editor.BodyParts3D
         public struct Plan
         {
             public Vector3 IncisionStart, IncisionEnd, IncisionCentre, SkinNormal;
-            public float MuscleDepth;
+            /// <summary>Depth below the skin that the strokes through the wall reach: the thickest wall column under the line plus 5 mm.</summary>
+            public float WallDepth;
             public Vector3 AppendixBase, AppendixAxis, AppendixCut, AppendixGrasp;
             public Vector3 IleumPush, IleumPushDirection;
 
             public override string ToString() =>
-                "incision " + IncisionStart.ToString("F3") + " to " + IncisionEnd.ToString("F3") + ", normal " + SkinNormal.ToString("F2") + ", muscle depth " + (MuscleDepth * 1000f).ToString("0") +
+                "incision " + IncisionStart.ToString("F3") + " to " + IncisionEnd.ToString("F3") + ", normal " + SkinNormal.ToString("F2") + ", wall depth " + (WallDepth * 1000f).ToString("0") +
                 " mm; appendix base " + AppendixBase.ToString("F3") + ", axis " + AppendixAxis.ToString("F2") + ", cut " + AppendixCut.ToString("F3") + ", grasp " + AppendixGrasp.ToString("F3") +
                 "; ileum push " + IleumPush.ToString("F3") + " towards " + IleumPushDirection.ToString("F2");
         }
 
-        public static Plan MakePlan(MeshData skinPatch, MeshData muscleWindow, MeshData appendix, IList<MeshData> ileum)
+        /// <summary>
+        /// The plan from the anatomy (the wall depth is set by the caller from the wall's thickness, see
+        /// <see cref="WallDepthAlong"/>).
+        /// </summary>
+        public static Plan MakePlan(MeshData skinPatch, MeshData appendix, IList<MeshData> ileum)
         {
             var plan = new Plan();
             Vector3 c = Mm(IncisionCentreMm.x, 0f, IncisionCentreMm.y);
@@ -468,16 +496,7 @@ namespace Surgeo.Editor.BodyParts3D
             plan.IncisionEnd = OnSurface(skinPatch, c.x + half, c.y, out _);
             plan.IncisionCentre = OnSurface(skinPatch, c.x, c.y, out Vector3 normal);
             plan.SkinNormal = normal;
-            // Muscle depth: the deepest muscle surface under the line, below the skin, plus a margin.
-            float depth = 0.008f;
-            for (int i = 0; i <= 10; i++)
-            {
-                float x = Mathf.Lerp(c.x - half, c.x + half, i / 10f);
-                float skinZ = OnSurface(skinPatch, x, c.y, out _).z;
-                float deep = DeepestZ(muscleWindow, x, c.y);
-                if (!float.IsNaN(deep)) depth = Mathf.Max(depth, deep - skinZ);
-            }
-            plan.MuscleDepth = depth + 0.006f;
+            plan.WallDepth = LayeredTissueSpec.AbdominalWall().TotalThickness + 0.005f;
 
             // Appendix: the end nearest the caecum (smallest x, lateral) is the base; the local axis there points to the tip.
             Vec3 baseEnd = appendix.Positions[0];
@@ -590,6 +609,190 @@ namespace Surgeo.Editor.BodyParts3D
                 n++;
             }
             return n > 0 ? sum * (1f / n) : o + a * distance;
+        }
+
+        // ------------------------------------------------------------------ abdominal wall and appendix wall
+
+        /// <summary>Outward vertex normals of a surface from its triangle winding (area weighted, unit; zero where undefined).</summary>
+        public static Vec3[] VertexNormals(MeshData mesh)
+        {
+            var normals = new Vec3[mesh.VertexCount];
+            int[] tri = mesh.Triangles;
+            for (int t = 0; t + 2 < tri.Length; t += 3)
+            {
+                Vec3 a = mesh.Positions[tri[t]], b = mesh.Positions[tri[t + 1]], c = mesh.Positions[tri[t + 2]];
+                Vec3 fn = Vec3.Cross(b - a, c - a);
+                normals[tri[t]] += fn; normals[tri[t + 1]] += fn; normals[tri[t + 2]] += fn;
+            }
+            for (int i = 0; i < normals.Length; i++) normals[i] = normals[i].LengthSq > 1e-30f ? normals[i].Normalized : Vec3.Zero;
+            return normals;
+        }
+
+        /// <summary>
+        /// Thickness of the abdominal wall at every vertex of the window, as a factor of the spec's total thickness
+        /// (LayeredTissueBody.ThicknessScale): a ray from the vertex inward (against its outward normal) through the
+        /// whole external oblique; the distance to its second hit (the back face of the muscle) is the wall there. With
+        /// one hit only, that hit plus 10 mm. Vertices whose ray misses the muscle take the mean of their measured
+        /// neighbours (spreading over the surface), or the median when nothing near was measured. Each factor is clamped
+        /// to [MinThicknessScale, MaxThicknessScale]. note gets the smallest, median and largest thickness (mm).
+        /// </summary>
+        public static float[] WallThicknessScale(MeshData window, MeshData muscle, float specTotal, out string note)
+        {
+            int n = window.VertexCount;
+            var thickness = new float[n];
+            var known = new bool[n];
+            Vec3[] normals = VertexNormals(window);
+            var bvh = new TriangleBVH(muscle.Positions, muscle.Triangles);
+            const float reach = 0.15f, skip = 1e-4f;
+            int twoHits = 0, oneHit = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Vec3 nrm = normals[i];
+                if (nrm.LengthSq < 0.5f) continue;
+                Vec3 origin = window.Positions[i], inward = -nrm;
+                if (bvh.Raycast(origin, inward, out float first, reach) < 0) continue;
+                if (bvh.Raycast(origin + inward * (first + skip), inward, out float second, reach) >= 0)
+                {
+                    thickness[i] = first + skip + second;
+                    twoHits++;
+                }
+                else
+                {
+                    thickness[i] = first + 0.01f;
+                    oneHit++;
+                }
+                known[i] = true;
+            }
+            var measured = new List<float>();
+            for (int i = 0; i < n; i++) if (known[i]) measured.Add(thickness[i]);
+            measured.Sort();
+            float median = measured.Count > 0 ? measured[measured.Count / 2] : specTotal;
+            // Spread the measured values to the vertices whose rays missed, ring by ring.
+            TopologyMesh topo = TopologyMesh.Build(n, window.Triangles);
+            var nb = new List<int>(16);
+            int filled = 0, fromMedian = 0;
+            for (int round = 0; round < 64; round++)
+            {
+                var next = new List<(int v, float t)>();
+                for (int i = 0; i < n; i++)
+                {
+                    if (known[i]) continue;
+                    topo.GetVertexNeighbours(i, nb);
+                    float sum = 0f; int count = 0;
+                    foreach (int j in nb) if (known[j]) { sum += thickness[j]; count++; }
+                    if (count > 0) next.Add((i, sum / count));
+                }
+                if (next.Count == 0) break;
+                foreach (var (v, t) in next) { thickness[v] = t; known[v] = true; filled++; }
+            }
+            for (int i = 0; i < n; i++) if (!known[i]) { thickness[i] = median; known[i] = true; fromMedian++; }
+            var scale = new float[n];
+            var final = new List<float>(n);
+            for (int i = 0; i < n; i++)
+            {
+                scale[i] = Mathf.Clamp(thickness[i] / Mathf.Max(1e-6f, specTotal), MinThicknessScale, MaxThicknessScale);
+                final.Add(scale[i] * specTotal);
+            }
+            final.Sort();
+            note = n == 0 ? "no vertices" :
+                "min " + (final[0] * 1000f).ToString("0.0") + " mm, median " + (final[n / 2] * 1000f).ToString("0.0") + " mm, max " + (final[n - 1] * 1000f).ToString("0.0") +
+                " mm (spec " + (specTotal * 1000f).ToString("0.0") + " mm; " + twoHits + " columns measured to the back of the muscle, " + oneHit + " to its front plus 10 mm, " +
+                filled + " filled from neighbours, " + fromMedian + " set to the median " + (median * 1000f).ToString("0.0") + " mm; factors clamped to " +
+                MinThicknessScale.ToString("0.0") + " to " + MaxThicknessScale.ToString("0.0") + ")";
+            return scale;
+        }
+
+        /// <summary>The thickest wall (metres) at the window vertices within radius of the line from a to b (catalog frame); the spec's total when none is near.</summary>
+        public static float WallDepthAlong(MeshData window, float[] scale, float specTotal, Vector3 a, Vector3 b, float radius)
+        {
+            float best = 0f;
+            Vector3 ab = b - a;
+            for (int i = 0; i < window.VertexCount; i++)
+            {
+                Vector3 p = CoreConvert.ToVector3(window.Positions[i]);
+                float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+                if ((a + ab * t - p).sqrMagnitude > radius * radius) continue;
+                float s = scale != null && i < scale.Length ? scale[i] : 1f;
+                best = Mathf.Max(best, s * specTotal);
+            }
+            return best > 0f ? best : specTotal;
+        }
+
+        /// <summary>
+        /// The outer surface of the appendix wall in the catalog frame (not recentred): the centre line and calibre of
+        /// the BodyParts3D appendix (HollowOrganMesh.Centreline, from its base: the end nearest the caecum, the vertex
+        /// with the smallest x, as MakePlan picks it) and a clean tube swept along it with a closed tip. The tube starts
+        /// open at the base, so its rim there is the pinned end of the layered wall.
+        /// </summary>
+        public static MeshData AppendixWallSurface(MeshData appendix, float spacing, out Vec3[] line, out float[] radii)
+        {
+            Vec3 baseEnd = appendix.Positions[0];
+            foreach (Vec3 p in appendix.Positions) if (p.x < baseEnd.x) baseEnd = p;
+            HollowOrganMesh.Centreline(appendix, baseEnd, 24, 3, out line, out radii);
+            return HollowOrganMesh.Sweep(line, radii, spacing, true, "AppendixWall");
+        }
+
+        /// <summary>
+        /// A layered tissue body under the parent with an identity local transform (its surface stays in the catalog
+        /// frame), set up as in the cutting and hollow organ labs; the tissue is built when the scene starts.
+        /// </summary>
+        private static LayeredTissueBody CreateLayered(string name, Mesh surface, LayeredTissueSpec spec, Transform parent, Material[] materials, bool showBottom)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>();
+            go.AddComponent<MeshRenderer>().sharedMaterials = materials;
+            var body = go.AddComponent<SoftBodyObject>();
+            body.Substeps = 6;
+            body.ParallelConstraints = true;
+            body.SolverIterations = 1;
+            body.Cuttable = true;
+            body.MinimumCutSpeed = 0f;
+            body.SimulateWhenInvisible = true;
+            // Collisions stay on (the default): the appendix lands in the kidney dish, the simulated hands push the wall.
+            var tissue = go.AddComponent<LayeredTissueBody>();
+            tissue.SurfaceMesh = surface;
+            tissue.Spec = spec;
+            var renderer = go.AddComponent<LayeredTissueRenderer>();
+            renderer.ShowRim = true;
+            renderer.ShowBottom = showBottom;
+            go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 4000;
+            return tissue;
+        }
+
+        /// <summary>
+        /// A cuttable volumetric organ from a catalog part, in the catalog frame (no recentring): the wrapped surface
+        /// (OrganSurface.ShrinkWrap) is simulated, the catalog mesh is the detail it is drawn onto. Cuts are prepared on
+        /// the background worker, the drawing deforms on the GPU where available (Windows), and a soft support on every
+        /// particle (<see cref="VolumetricOrganSupport"/>) keeps the organ where it lies.
+        /// </summary>
+        private static VolumetricOrganBody CreateOrgan(BodyPartEntry entry, VolumetricOrganSpec spec, Transform parent, Material capsule, Material cut)
+        {
+            MeshData raw = CoreConvert.ToMeshData(entry.Mesh, entry.Id);
+            MeshData wrap = OrganSurface.ShrinkWrap(raw, OrganWrapEdge);
+            Mesh surface = SaveMesh(wrap, entry.Id + "_wrap");
+            var go = new GameObject(entry.Name + " " + entry.Id + " (cuttable organ)");
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>();
+            go.AddComponent<MeshRenderer>().sharedMaterials = new[] { capsule, cut };
+            var body = go.AddComponent<SoftBodyObject>();
+            body.Substeps = 6;
+            body.SolverIterations = 1;
+            body.ParallelConstraints = true;
+            body.Cuttable = true;
+            body.MinimumCutSpeed = 0f;
+            body.SimulateWhenInvisible = true;
+            body.CollisionLayers = 0; // held by a soft support; the tools act through attachments and cuts
+            var organ = go.AddComponent<VolumetricOrganBody>();
+            organ.SurfaceMesh = surface;
+            organ.DetailMesh = entry.Mesh;
+            organ.Spec = spec;
+            organ.BackgroundCutting = true;
+            go.AddComponent<VolumetricOrganRenderer>().GpuDeformation = true;
+            go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 4000;
+            go.AddComponent<VolumetricOrganSupport>();
+            Debug.Log("Surgeo: " + entry.Id + " " + entry.Name + ": wrapped surface " + wrap.VertexCount + " vertices (source " + raw.VertexCount + ").");
+            return organ;
         }
 
         // ------------------------------------------------------------------ helpers

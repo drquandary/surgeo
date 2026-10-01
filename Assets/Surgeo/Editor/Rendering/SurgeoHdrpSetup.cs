@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using Surgeo.Runtime;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -136,7 +137,8 @@ namespace Surgeo.Editor.Rendering
         static void EnsureGlobalSettings()
         {
             // HDRenderPipelineGlobalSettings.Ensure(bool) is internal; it creates the asset with every resource when missing.
-            MethodInfo ensure = typeof(HDRenderPipelineGlobalSettings).GetMethod("Ensure", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            Type globals = typeof(HDRenderPipeline).Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipelineGlobalSettings");
+            MethodInfo ensure = globals?.GetMethod("Ensure", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             if (ensure != null) ensure.Invoke(null, new object[] { true });
             else Debug.LogWarning("Surgeo: HDRenderPipelineGlobalSettings.Ensure not found (HDRP version change?); open Window > Rendering > HDRP Wizard once.");
         }

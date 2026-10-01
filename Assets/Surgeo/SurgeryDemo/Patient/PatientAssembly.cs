@@ -96,7 +96,7 @@ namespace Surgeo.Demo
             }
         }
 
-        /// <summary>Rebuilds every soft body from its asset (undoes cuts and deformation) and puts the foreign object back.</summary>
+        /// <summary>Rebuilds every soft body (from its asset, or its tissue model) to undo cuts and deformation, and puts the foreign object back.</summary>
         public void ResetPatient()
         {
             ResetBody(Skin);
@@ -121,7 +121,13 @@ namespace Surgeo.Demo
         {
             if (body == null) return;
             if (body.IsRigid) return;
-            if (body.Asset != null && body.Asset.HasData) body.InitializeRuntime();
+            // Layered tissue and volumetric organs build their simulation from their own model: rebuild both, so the
+            // model (incisions, split columns, tetrahedra) and the state stay in step.
+            var layered = body.GetComponent<LayeredTissueBody>();
+            var organ = body.GetComponent<VolumetricOrganBody>();
+            if (layered != null) layered.Build();
+            else if (organ != null) organ.Build();
+            else if (body.Asset != null && body.Asset.HasData) body.InitializeRuntime();
             else body.ResetToRest();
             // Rim anchors, skinned drivers and similar helpers lost their attachments with the old state.
             var parts = body.GetComponents<IPatientPartReset>();
