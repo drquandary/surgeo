@@ -179,6 +179,10 @@ namespace Surgeo.Runtime
             int frames = 0;
             float worst = 0f;
             var deltas = new List<float>(8192);
+            // CPU and GPU frame times (a build with frame timing stats on: SurgeoDesktopBuild -surgeo-profile-build).
+            var cpuMain = new List<float>(8192); var cpuRender = new List<float>(8192); var gpu = new List<float>(8192);
+            var timing = new FrameTiming[1];
+            bool timings = FrameTimingManager.IsFeatureEnabled();
             int hitches = 0, gcLast = System.GC.CollectionCount(0);
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
@@ -192,6 +196,16 @@ namespace Surgeo.Runtime
                 worst = Mathf.Max(worst, dt);
                 if (frames > 1) deltas.Add(dt);
                 // Long frames, with when they happened (the first 20).
+                if (timings && frames > 1)
+                {
+                    FrameTimingManager.CaptureFrameTimings();
+                    if (FrameTimingManager.GetLatestTimings(1, timing) > 0)
+                    {
+                        if (timing[0].cpuMainThreadFrameTime > 0) cpuMain.Add((float)timing[0].cpuMainThreadFrameTime * 0.001f);
+                        if (timing[0].cpuRenderThreadFrameTime > 0) cpuRender.Add((float)timing[0].cpuRenderThreadFrameTime * 0.001f);
+                        if (timing[0].gpuFrameTime > 0) gpu.Add((float)timing[0].gpuFrameTime * 0.001f);
+                    }
+                }
                 int gcNow = System.GC.CollectionCount(0);
                 if (frames > 1 && dt > 0.25f && hitches++ < 20)
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run (garbage collections since the last frame " +
@@ -232,6 +246,8 @@ namespace Surgeo.Runtime
             float seconds = Time.realtimeSinceStartup - start;
             Debug.Log("Surgeo: demo surgery " + (run.ScriptedRunFinished ? "finished" : "timed out") + " after " + seconds.ToString("0.0") + " s, " + frames + " frames (mean " + (seconds * 1000f / Mathf.Max(1, frames)).ToString("0.0") + " ms, worst " + (worst * 1000f).ToString("0.0") + " ms): " + run.StatusLine);
             Debug.Log("Surgeo: demo surgery frame times: " + FrameStats(deltas) + ".");
+            if (timings)
+                Debug.Log("Surgeo: demo surgery CPU main thread: " + FrameStats(cpuMain) + "; CPU render thread: " + FrameStats(cpuRender) + "; GPU: " + FrameStats(gpu) + ".");
         }
 
         /// <summary>Median, 95th and 99th percentile and the share of frames over 33.3 ms of the frame times (seconds).</summary>
