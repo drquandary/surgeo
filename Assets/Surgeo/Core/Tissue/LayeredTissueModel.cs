@@ -26,6 +26,8 @@ namespace Surgeo.Core.Tissue
         public int Incisions;
         /// <summary>Of those, closed loops (a hollow organ cut all the way round).</summary>
         public int Loops;
+        /// <summary>The blade crossed the surface but the path was too short or too shallow to cut (it may be on the next step).</summary>
+        public bool PathTooShort;
         public double Milliseconds;
         /// <summary>Time spent refining the surface near the path (part of Milliseconds).</summary>
         public double RefineMilliseconds;
@@ -36,7 +38,7 @@ namespace Surgeo.Core.Tissue
         {
             Cut = false; Reason = ""; IncisionId = -1; Continued = false; PathColumns = 0; NewColumns = 0;
             DuplicatedColumns = 0; DeepenedColumns = 0; RefinedEdges = 0; DeepestLevel = 0; MovedColumns = 0; Milliseconds = 0;
-            Incisions = 0; Loops = 0;
+            Incisions = 0; Loops = 0; PathTooShort = false;
             RefineMilliseconds = 0; RebuildMilliseconds = 0;
         }
 
@@ -720,6 +722,81 @@ namespace Surgeo.Core.Tissue
             _lastTip1 = sweep.Tip1;
         }
 
+        /// <summary>
+        /// Hollow organs, at the end of a stroke: closes the small gaps a stroke left between incision ends it made. Where
+        /// the blade crosses a tube, its front and back wall cuts meet at the flanks; a coarse blade step can end each
+        /// wall cut one or two columns short of the other (or of its own start, round the tube), so the organ stays joined
+        /// by a strand the blade passed through. For every pair of incision ends (an open tip, or a closed start) within
+        /// maxGap of each other whose columns both lie inside the quad swept by this stroke (within tol), the wall is cut
+        /// from one end to the other (a short through cut that continues the first incision and joins the second), as a
+        /// surgeon would finish a cut with a snip. Ends the stroke did not pass between are left alone. Returns the
+        /// number of gaps closed; result accumulates the cuts.
+        /// </summary>
+        public int CloseStrokeGaps(float maxGap, float tol, LayeredCutResult result)
+        {
+            if (!Spec.Shell || !_hasStroke || State == null) return 0;
+            BladeSweep stroke = _depthSweep;
+            stroke.Quad(out Vec3 qa, out Vec3 qb, out Vec3 qc, out Vec3 qd);
+            int closed = 0;
+            var scratch = new LayeredCutResult();
+            for (int round = 0; round < 8; round++)
+            {
+                RefreshTop();
+                // Incision ends inside the stroke's quad: (record, column).
+                var ends = new List<(IncisionRecord rec, int col)>();
+                foreach (IncisionRecord rec in Incisions.Incisions)
+                {
+                    if (rec.Closed || rec.Count < 2) continue;
+                    if (rec.Tip >= 0) ends.Add((rec, rec.Tip));
+                    if (!rec.IsOpen(0)) ends.Add((rec, rec.SideA[0]));
+                }
+                bool Inside(int col)
+                {
+                    Vec3 p = _topPos[col];
+                    float d1 = Vec3.Distance(p, MathUtil.ClosestPointOnTriangle(p, qa, qb, qc, out _));
+                    float d2 = Vec3.Distance(p, MathUtil.ClosestPointOnTriangle(p, qa, qc, qd, out _));
+                    return Math.Min(d1, d2) <= tol;
+                }
+                int bestA = -1, bestB = -1;
+                float bestD = maxGap;
+                for (int i = 0; i < ends.Count; i++)
+                    for (int j = i + 1; j < ends.Count; j++)
+                    {
+                        int a = ends[i].col, b = ends[j].col;
+                        if (a == b) continue;
+                        // The two ends of one incision close it into a loop only when it is long enough to go round.
+                        if (ReferenceEquals(ends[i].rec, ends[j].rec) && ends[i].rec.Count < MinLoopColumns) continue;
+                        float d = Vec3.Distance(_topPos[a], _topPos[b]);
+                        if (d > bestD || !Inside(a) || !Inside(b)) continue;
+                        bestD = d; bestA = a; bestB = b;
+                    }
+                if (bestA < 0) break;
+                // A blade along the wall's normal, from well outside to well inside, moved from one end to the other.
+                // One normal for both ends (their mean, made square to the gap): the snip's quad is then flat and holds the
+                // columns between the ends from top to bottom.
+                Vec3 pa = _topPos[bestA], pb = _topPos[bestB];
+                Vec3 gap = (pb - pa).Normalized;
+                Vec3 n = ColumnCurrentNormal(bestA) + ColumnCurrentNormal(bestB);
+                n = (n - gap * Vec3.Dot(n, gap)).Normalized;
+                if (!(n.LengthSq > 0.5f)) break;
+                float reach = 2f * Math.Max(ColumnThickness(bestA), ColumnThickness(bestB)) + Spec.RefineEdgeLength;
+                // The snip starts and ends a little past the two ends, so both lie inside its quad.
+                Vec3 sa = pa - gap * (0.25f * Spec.RefineEdgeLength), sb = pb + gap * (0.25f * Spec.RefineEdgeLength);
+                var snip = new BladeSweep(sa + n * reach, sa - n * reach, sb + n * reach, sb - n * reach, stroke.Normal, Math.Max(stroke.Speed, 0.01f), stroke.Force, stroke.ToolId);
+                _hasStroke = false; // its own stroke: the depth is measured in the snip's quad
+                bool did = Cut(in snip, scratch);
+                if (!did) break;
+                closed++;
+                result.DuplicatedColumns += scratch.DuplicatedColumns;
+                result.PathColumns += scratch.PathColumns;
+                result.Loops += scratch.Loops;
+                result.Milliseconds += scratch.Milliseconds;
+                _hasStroke = true;
+                _depthSweep = stroke;
+            }
+            return closed;
+        }
+
         /// <summary>Deepens the open points of existing incisions the blade passes through.</summary>
         private int DeepenAlong(in BladeSweep stepSweep)
         {
@@ -898,7 +975,7 @@ namespace Surgeo.Core.Tissue
                 }
                 while (path.Count > 0 && levels[0] < 1) { path.RemoveAt(0); levels.RemoveAt(0); }
                 while (path.Count > 0 && levels[levels.Count - 1] < 1) { path.RemoveAt(path.Count - 1); levels.RemoveAt(levels.Count - 1); }
-                if (path.Count < 2) { result.Reason = "path too short or too shallow"; return false; }
+                if (path.Count < 2) { result.Reason = "path too short or too shallow"; result.PathTooShort = true; return false; }
                 for (int i = 0; i < levels.Count; i++) if (levels[i] < 1) levels[i] = 1;
             }
 

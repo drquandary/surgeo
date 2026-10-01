@@ -214,6 +214,55 @@ namespace Surgeo.Tests
             Assert.AreEqual(2, m.CountPieces());
         }
 
+        /// <summary>
+        /// The blade of a stroke across a vertical tube (radius 5 mm, closed tip at 80 mm), edge horizontal and 40 mm
+        /// long, moved in x from -12 to +12 mm at height y in n steps. Steps are gathered to MinCutAdvance and a step that
+        /// is too short to cut keeps its start, as LayeredTissueBody does; at the end the stroke's gaps are closed.
+        /// </summary>
+        private static LayeredTissueModel CrossStroke(float y, int n, float fromX, float toX, out int gaps)
+        {
+            var line = new List<Vec3>();
+            var radii = new List<float>();
+            for (int k = 0; k <= 8; k++) { line.Add(new Vec3(0f, 0.01f * k, 0f)); radii.Add(0.005f); }
+            MeshData tube = HollowOrganMesh.Sweep(line, radii, 0.0015f, true, "tube");
+            var spec = LayeredTissueSpec.BowelWall();
+            var m = LayeredTissueModel.Build(tube, spec, out SoftBodyAssetData asset, LayeredTissueModel.ShellThicknessScale(tube, spec.TotalThickness));
+            m.Attach(SoftBodyState.FromAsset(asset, MaterialPresetData.ByName(spec.Layers[0].Preset)));
+            var r = new LayeredCutResult();
+            Vec3 ab = new Vec3(fromX, y, 0.02f), at = new Vec3(fromX, y, -0.02f);
+            for (int k = 1; k <= n; k++)
+            {
+                float x = fromX + (toX - fromX) * k / n;
+                Vec3 b = new Vec3(x, y, 0.02f), t = new Vec3(x, y, -0.02f);
+                if (Vec3.Distance((ab + at) * 0.5f, (b + t) * 0.5f) < spec.MinCutAdvance) continue;
+                bool did = m.Cut(BladeSweep.FromSegments(ab, at, b, t, 1f / 60f), r);
+                AssertValid(m);
+                if (did || !r.PathTooShort) { ab = b; at = t; }
+            }
+            gaps = m.CloseStrokeGaps(0.006f, 0.0015f, new LayeredCutResult());
+            AssertValid(m);
+            return m;
+        }
+
+        [Test]
+        public void CoarseStepsAcrossATubeStillDivideIt([Values(0.015f, 0.025f, 0.045f)] float y, [Values(24, 40, 56, 80, 140)] int steps)
+        {
+            LayeredTissueModel m = CrossStroke(y, steps, -0.012f, 0.012f, out int gaps);
+            TestContext.WriteLine("gaps closed " + gaps + ", incisions " + m.Incisions.Count);
+            Assert.AreEqual(2, m.CountPieces(), "the stroke divides the tube");
+        }
+
+        [Test]
+        public void GapsOutsideTheStrokeStayClosed()
+        {
+            // The blade passes the middle of the tube only (x from -2 to +2 mm): front and back wall are cut, but their
+            // ends are 9 mm apart round the flanks, which the blade never reached. Nothing is closed, the tube holds.
+            LayeredTissueModel m = CrossStroke(0.025f, 20, -0.002f, 0.002f, out int gaps);
+            Assert.AreEqual(0, gaps);
+            Assert.AreEqual(1, m.CountPieces());
+            Assert.GreaterOrEqual(m.Incisions.Count, 1);
+        }
+
         [Test]
         public void LongitudinalCutInSmallStepsIsOneIncision()
         {

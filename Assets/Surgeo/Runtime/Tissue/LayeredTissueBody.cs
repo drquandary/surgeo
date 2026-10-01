@@ -101,8 +101,31 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ cutting (SoftBodyObject.CutHandler)
 
-        /// <summary>Forget the last blade position (call when the blade leaves the tissue or jumps).</summary>
-        public void ResetBlade() => _hasAnchor = false;
+        [Tooltip("Hollow organ: at the end of a stroke (ResetBlade), incision ends this close (metres) that the blade passed between are cut through to each other (LayeredTissueModel.CloseStrokeGaps). 0 turns it off.")]
+        public float CloseStrokeGap = 0.006f;
+        /// <summary>Gaps closed at the end of the last stroke (hollow organs).</summary>
+        public int LastGapsClosed { get; private set; }
+        private readonly LayeredCutResult _gapResult = new LayeredCutResult();
+
+        /// <summary>
+        /// Forget the last blade position (call when the blade leaves the tissue or jumps, and at the end of a stroke).
+        /// For a hollow organ it first closes the small gaps the stroke left between its cuts (see CloseStrokeGap).
+        /// </summary>
+        public void ResetBlade()
+        {
+            _hasAnchor = false;
+            LastGapsClosed = 0;
+            if (Model == null || !Spec.Shell || CloseStrokeGap <= 0f || Body == null || Body.State == null) return;
+            _gapResult.Clear();
+            int before = Body.State.ParticleCount;
+            LastGapsClosed = Model.CloseStrokeGaps(CloseStrokeGap, Math.Max(0.001f, Spec.RefineEdgeLength), _gapResult);
+            if (LastGapsClosed > 0)
+            {
+                CutCount += LastGapsClosed;
+                Body.NotifyTopologyChanged();
+                Debug.Log("Surgeo: '" + name + "': " + LastGapsClosed + " gap(s) between the cuts of the stroke closed (" + (Body.State.ParticleCount - before) + " new particles).");
+            }
+        }
 
         public bool Cut(SoftBodyObject body, in BladeSweep simSweep, CutResult result)
         {
@@ -121,8 +144,13 @@ namespace Surgeo.Runtime
             var sweep = new BladeSweep(_anchorBase, _anchorTip, simSweep.Base1, simSweep.Tip1, simSweep.Normal, simSweep.Speed, simSweep.Force, simSweep.ToolId);
             int before = body.State.ParticleCount;
             bool did = Model.Cut(in sweep, LastCut);
-            _anchorBase = simSweep.Base1;
-            _anchorTip = simSweep.Tip1;
+            // A hollow organ step whose crossing was too short to cut (the blade just touching the flank of a tube) keeps
+            // its anchor: the next step cuts from there, so the start of the stroke is not skipped.
+            if (did || !(Spec.Shell && LastCut.PathTooShort))
+            {
+                _anchorBase = simSweep.Base1;
+                _anchorTip = simSweep.Tip1;
+            }
             result.Milliseconds = LastCut.Milliseconds;
             if (!did) { result.Reason = LastCut.Reason; return false; }
 
