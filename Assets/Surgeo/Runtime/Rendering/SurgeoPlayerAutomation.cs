@@ -26,6 +26,8 @@ namespace Surgeo.Runtime
     ///                                 the procedure was in at every frame.
     ///   -surgeo-record-fps n          frames per second of the recording (default 30)
     ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
+    ///   -surgeo-dump-meshes folder    with -surgeo-screenshot: just before it, write the drawn mesh of every
+    ///                                 layered tissue (positions, normals, UV2, UV3, submesh triangles) as text
     ///   -surgeo-hide a,b              hide the renderers whose object name contains one of these texts (case is
     ///                                 ignored), to find which object draws what in a picture
     /// Nothing happens without these arguments.
@@ -68,6 +70,8 @@ namespace Surgeo.Runtime
             float left = delay - (Time.realtimeSinceStartup - start);
             if (left > 0f) yield return new WaitForSecondsRealtime(left);
             if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit")) yield break;
+            string dump = SurgeoCommandLine.RawValue("-surgeo-dump-meshes");
+            if (!string.IsNullOrEmpty(dump)) DumpLayeredMeshes(dump);
             string path = SurgeoCommandLine.RawValue("-surgeo-screenshot");
             if (!string.IsNullOrEmpty(path))
             {
@@ -146,6 +150,35 @@ namespace Surgeo.Runtime
             Destroy(tex);
             Debug.Log("Surgeo: recorded " + frame + " frames (" + (frame / _recordFps).ToString("0.0") + " s of video) in " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s to " + folder);
             _recordDone = true;
+        }
+
+        /// <summary>Writes the drawn mesh of every layered tissue as text: v x y z nx ny nz u2x u2y u2z u3x u3y u3z, then s submesh a b c.</summary>
+        static void DumpLayeredMeshes(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (LayeredTissueRenderer r in FindObjectsByType<LayeredTissueRenderer>(FindObjectsSortMode.None))
+            {
+                Mesh m = r.Mesh;
+                if (m == null) continue;
+                var v = new List<Vector3>(); var n = new List<Vector3>(); var u2 = new List<Vector3>(); var u3 = new List<Vector3>();
+                m.GetVertices(v); m.GetNormals(n); m.GetUVs(2, u2); m.GetUVs(3, u3);
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < v.Count; i++)
+                {
+                    Vector3 a = v[i], b = i < n.Count ? n[i] : Vector3.zero, c = i < u2.Count ? u2[i] : Vector3.zero, d = i < u3.Count ? u3[i] : Vector3.zero;
+                    sb.AppendFormat(ci, "v {0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}\n", a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
+                }
+                for (int sm = 0; sm < m.subMeshCount; sm++)
+                {
+                    int[] t = m.GetTriangles(sm);
+                    for (int k = 0; k + 2 < t.Length; k += 3) sb.Append("s ").Append(sm).Append(' ').Append(t[k]).Append(' ').Append(t[k + 1]).Append(' ').Append(t[k + 2]).Append('\n');
+                }
+                string file = Path.Combine(folder, r.gameObject.name.Replace(' ', '_').Replace('(', '_').Replace(')', '_') + ".txt");
+                File.WriteAllText(file, sb.ToString());
+                Matrix4x4 o2w = r.transform.localToWorldMatrix;
+                Debug.Log("Surgeo: dumped " + v.Count + " vertices of '" + r.gameObject.name + "' to " + file + " (object to world " + o2w.ToString("F4").Replace("\n", " | ") + ").");
+            }
         }
 
         /// <summary>Disables the renderers whose object name contains one of the texts, and logs them.</summary>

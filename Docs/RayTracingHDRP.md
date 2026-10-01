@@ -27,7 +27,7 @@ The simulation, the cutting and the scenes are the same on both paths. Only mate
 | Reflections | Screen Space Reflection set to ray tracing, quality mode, 1 sample, 1 bounce |
 | Global illumination | Global Illumination set to ray tracing, performance mode |
 | Ambient occlusion | Screen Space Ambient Occlusion with ray tracing |
-| Shadows | Ray traced soft shadows on every light that casts shadows. Lamp heads have a 12 mm radius; the ceiling light has an 8 degree angular diameter. |
+| Shadows | Ray traced soft shadows on every light that casts shadows, 2 samples per pixel with the denoiser. Lamp heads have a 12 mm radius; the ceiling light has an 8 degree angular diameter. |
 | Subsurface scattering | HDRP diffusion profiles, one per tissue family: skin, fat, muscle, organ, vessel and pale tissue |
 
 Soft bodies are marked as dynamic geometry for the ray tracing acceleration structure (`SurgeoHdrpCamera`). Every frame it follows the deforming and cut tissue, and also new pieces that a cut makes.
@@ -53,7 +53,7 @@ Room materials become HDRP Lit with the same colours, maps, metallic and smoothn
 
 ## Light units and exposure
 
-The scenes were tuned with URP light intensities. On HDRP, point and spot lights use candela and the ceiling light uses lux, with the same numbers. A fixed exposure of EV100 = -1.91 gives about the URP brightness. URP has no 1/pi in its diffuse term; an exposure multiplier of pi means 1 / (1.2 x 2^EV100) = pi. This is not measured operating room photometry.
+The scenes were tuned with URP light intensities. On HDRP, point and spot lights use candela and the ceiling light uses lux, with the same numbers. HDRP puts its own defaults on a light that gets HDRP light data for the first time (600 lumen for point and spot lights, 100,000 lux for a directional light), so the scene builders keep each intensity in `SurgeoHdrpLight`, which sets it again when the light wakes up. Without it the first HDRP build was white (the ceiling light at 100,000 lux). A fixed exposure of EV100 = -1.91 gives about the URP brightness. URP has no 1/pi in its diffuse term; an exposure multiplier of pi means 1 / (1.2 x 2^EV100) = pi. This is not measured operating room photometry.
 
 ## DLSS and command line
 
@@ -63,6 +63,7 @@ The scenes were tuned with URP light intensities. On HDRP, point and spot lights
 | --- | --- |
 | `-surgeo-dlss off\|performance\|balanced\|quality\|ultra` | DLSS mode (default: quality). F9 cycles off, quality and performance. |
 | `-surgeo-rt off` | Turns the ray traced effects back to their screen space versions, for comparisons. |
+| `-surgeo-rt-skip reflections,gi,ao,shadows` | Turns single ray traced effects back, to measure what each costs. |
 | `-surgeo-aa taa\|smaa\|fxaa\|none` | Anti aliasing when DLSS is off (default: TAA). |
 
 On the first frame the player log says what the GPU supports and what is in use: graphics API, ray tracing, DLSS detected, and the number of dynamic ray tracing renderers.
