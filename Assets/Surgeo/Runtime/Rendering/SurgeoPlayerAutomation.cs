@@ -26,6 +26,8 @@ namespace Surgeo.Runtime
     ///                                 the procedure was in at every frame.
     ///   -surgeo-record-fps n          frames per second of the recording (default 30)
     ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
+    ///   -surgeo-hide a,b              hide the renderers whose object name contains one of these texts (case is
+    ///                                 ignored), to find which object draws what in a picture
     /// Nothing happens without these arguments.
     /// </summary>
     public sealed class SurgeoPlayerAutomation : MonoBehaviour
@@ -33,7 +35,7 @@ namespace Surgeo.Runtime
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
         {
-            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit") && !SurgeoCommandLine.Has("-surgeo-demo-incision") && !SurgeoCommandLine.Has("-surgeo-demo-surgery")) return;
+            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit") && !SurgeoCommandLine.Has("-surgeo-demo-incision") && !SurgeoCommandLine.Has("-surgeo-demo-surgery") && SurgeoCommandLine.RawValue("-surgeo-hide") == null) return;
             var go = new GameObject("Surgeo Player Automation") { hideFlags = HideFlags.HideInHierarchy };
             DontDestroyOnLoad(go);
             go.AddComponent<SurgeoPlayerAutomation>();
@@ -45,6 +47,12 @@ namespace Surgeo.Runtime
             string d = SurgeoCommandLine.Value("-surgeo-shot-delay");
             if (d != null) float.TryParse(d, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out delay);
             float start = Time.realtimeSinceStartup;
+            string hide = SurgeoCommandLine.RawValue("-surgeo-hide");
+            if (!string.IsNullOrEmpty(hide))
+            {
+                yield return null; // after the bodies built their renderers
+                HideRenderers(hide.Split(','));
+            }
             if (SurgeoCommandLine.Has("-surgeo-demo-incision"))
             {
                 yield return new WaitForSeconds(1.5f);
@@ -138,6 +146,22 @@ namespace Surgeo.Runtime
             Destroy(tex);
             Debug.Log("Surgeo: recorded " + frame + " frames (" + (frame / _recordFps).ToString("0.0") + " s of video) in " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s to " + folder);
             _recordDone = true;
+        }
+
+        /// <summary>Disables the renderers whose object name contains one of the texts, and logs them.</summary>
+        static void HideRenderers(string[] texts)
+        {
+            var names = new List<string>();
+            foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                foreach (string t in texts)
+                {
+                    string k = t.Trim();
+                    if (k.Length == 0 || r.gameObject.name.IndexOf(k, System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    r.enabled = false;
+                    names.Add(r.gameObject.name);
+                    break;
+                }
+            Debug.Log("Surgeo: hidden " + names.Count + " renderers: " + string.Join(", ", names) + ".");
         }
 
         /// <summary>Plays the scene's scripted procedure (see -surgeo-demo-surgery), with a screenshot per step when asked.</summary>
