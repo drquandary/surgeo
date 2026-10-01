@@ -73,12 +73,15 @@ namespace Surgeo.Editor.Rendering
 
         static void ConvertLight(Light l, ref int rtShadows)
         {
-            float intensity = l.intensity;
+            // The URP intensity: kept by SurgeoHdrpLight (the scene builders add it; HDRP's light data puts its own
+            // defaults on the light: 600 lumen for point and spot lights, 100,000 lux for a directional light).
+            var keep = l.GetComponent<SurgeoHdrpLight>();
+            float intensity = keep != null ? keep.Intensity : l.intensity;
             var hd = l.GetComponent<HDAdditionalLightData>();
             if (hd == null) hd = l.gameObject.AddComponent<HDAdditionalLightData>();
             // URP intensities, same numbers: candela for point and spot lights, lux for directional (SurgeoHdrpSetup).
-            l.lightUnit = l.type == LightType.Directional ? LightUnit.Lux : LightUnit.Candela;
-            l.intensity = intensity;
+            keep = SurgeoHdrpLight.Keep(l, intensity);
+            EditorUtility.SetDirty(keep);
             bool shadows = l.shadows != LightShadows.None;
             if (shadows && (l.type == LightType.Spot || l.type == LightType.Directional || l.type == LightType.Point))
             {

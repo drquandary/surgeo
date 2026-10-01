@@ -130,6 +130,10 @@ namespace Surgeo.Runtime
             Debug.Log("Surgeo: HDRP camera: graphics " + SystemInfo.graphicsDeviceType + ", ray tracing supported " + SystemInfo.supportsRayTracing +
                       (RayTracing ? " (on)" : " (off by -surgeo-rt off)") + ", DLSS detected " + HDDynamicResolutionPlatformCapabilities.DLSSDetected +
                       ", DLSS " + Dlss + ", anti aliasing " + _data.antialiasing + ", dynamic ray tracing renderers " + _marked.Count + ".");
+            var sb = new System.Text.StringBuilder("Surgeo: HDRP lights:");
+            foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.InstanceID))
+                if (l.enabled) sb.Append(' ').Append(l.name).Append(' ').Append(l.type).Append(' ').Append(l.intensity.ToString("0.###")).Append(' ').Append(l.lightUnit).Append(';');
+            Debug.Log(sb.ToString());
         }
     }
 }

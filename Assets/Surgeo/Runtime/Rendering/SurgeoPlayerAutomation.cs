@@ -154,6 +154,8 @@ namespace Surgeo.Runtime
             float start = Time.realtimeSinceStartup;
             int frames = 0;
             float worst = 0f;
+            var deltas = new List<float>(8192);
+            int hitches = 0;
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
             if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
@@ -162,7 +164,12 @@ namespace Surgeo.Runtime
             while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < 240f)
             {
                 frames++;
-                worst = Mathf.Max(worst, Time.unscaledDeltaTime);
+                float dt = Time.unscaledDeltaTime;
+                worst = Mathf.Max(worst, dt);
+                if (frames > 1) deltas.Add(dt);
+                // Long frames, with when they happened (the first 20).
+                if (frames > 1 && dt > 0.25f && hitches++ < 20)
+                    Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run.");
                 while (pending.Count > 0)
                 {
                     string name = pending.Dequeue();
@@ -197,6 +204,20 @@ namespace Surgeo.Runtime
             }
             float seconds = Time.realtimeSinceStartup - start;
             Debug.Log("Surgeo: demo surgery " + (run.ScriptedRunFinished ? "finished" : "timed out") + " after " + seconds.ToString("0.0") + " s, " + frames + " frames (mean " + (seconds * 1000f / Mathf.Max(1, frames)).ToString("0.0") + " ms, worst " + (worst * 1000f).ToString("0.0") + " ms): " + run.StatusLine);
+            Debug.Log("Surgeo: demo surgery frame times: " + FrameStats(deltas) + ".");
+        }
+
+        /// <summary>Median, 95th and 99th percentile and the share of frames over 33.3 ms of the frame times (seconds).</summary>
+        public static string FrameStats(List<float> deltas)
+        {
+            if (deltas == null || deltas.Count == 0) return "no frames";
+            var d = new List<float>(deltas);
+            d.Sort();
+            float P(float q) => d[Mathf.Clamp(Mathf.CeilToInt(q * d.Count) - 1, 0, d.Count - 1)] * 1000f;
+            int over = 0;
+            foreach (float x in d) if (x > 1f / 30f) over++;
+            return d.Count + " frames, median " + P(0.5f).ToString("0.0") + " ms, p95 " + P(0.95f).ToString("0.0") + " ms, p99 " + P(0.99f).ToString("0.0") +
+                   " ms, " + (100f * over / d.Count).ToString("0.0") + " % over 33.3 ms";
         }
 
         /// <summary>The scripted incision (see -surgeo-demo-incision). Logs what it did.</summary>

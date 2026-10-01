@@ -34,6 +34,7 @@ namespace Surgeo.Editor
             var light = lightGo.AddComponent<Light>();
             light.type = LightType.Directional;
             light.intensity = 1.2f;
+            Surgeo.Runtime.SurgeoHdrpLight.Keep(light, 1.2f);
             light.shadows = LightShadows.Soft;
             lightGo.transform.rotation = Quaternion.Euler(50f, -30f, 0f);
             return scene;

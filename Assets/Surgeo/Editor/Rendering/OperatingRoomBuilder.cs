@@ -161,6 +161,7 @@ namespace Surgeo.Editor.Rendering
             light.innerSpotAngle = 14f;
             light.range = 4f;
             light.intensity = LampIntensity;
+            Surgeo.Runtime.SurgeoHdrpLight.Keep(light, LampIntensity);
             light.useColorTemperature = true;
             light.colorTemperature = 4800f;
             light.color = Color.white;
@@ -411,6 +412,7 @@ namespace Surgeo.Editor.Rendering
                 light.type = LightType.Point;
                 light.range = 5f;
                 light.intensity = PanelLightIntensity;
+                Surgeo.Runtime.SurgeoHdrpLight.Keep(light, PanelLightIntensity);
                 light.useColorTemperature = true;
                 light.colorTemperature = 4500f;
                 light.color = Color.white;
@@ -436,6 +438,7 @@ namespace Surgeo.Editor.Rendering
             // Large ceiling panels: light from high above, soft and slightly weaker shadows than the lamps.
             sun.transform.rotation = Quaternion.Euler(72f, 25f, 0f);
             sun.intensity = CeilingLightIntensity;
+            Surgeo.Runtime.SurgeoHdrpLight.Keep(sun, CeilingLightIntensity);
             sun.useColorTemperature = true;
             sun.colorTemperature = 4500f;
             sun.color = Color.white;

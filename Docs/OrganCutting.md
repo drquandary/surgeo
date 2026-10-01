@@ -202,6 +202,24 @@ and the presets (Muscle, GenericSoft) are placeholders, not measurements. What c
   stays the same (the flat placement cut the corner off a curved wall). Largest rest volume change in 1,050 random
   cases: 0.06 % (was 0.38 %).
 
+### Round 9 fixes (hollow organs and the layered wall)
+
+* A shell stroke step that is too short to make a path (`LayeredCutResult.PathTooShort`) no longer moves the start
+  of the stroke. `LayeredTissueBody` keeps the old start, so the next step makes a longer path that crosses the
+  wall. Before this, the first step into a wall and the last step out of it could both be lost when the blade
+  moved in coarse steps, and the wall cuts of one stroke did not join.
+* At the end of a stroke (`LayeredTissueBody.ResetBlade`), `LayeredTissueModel.CloseStrokeGaps` closes the gaps
+  between incision ends that lie inside the quad that the stroke swept and are closer than
+  `LayeredTissueBody.CloseStrokeGap` (6 mm). It makes one short cut across each gap. Gaps outside the stroke quad
+  stay closed. Test: a tube crossed in 3 heights and 5 step sizes is always divided into two pieces; in a grid of
+  70 stepped transections, 5 left the tube in one piece before the fix and 0 after it.
+* Layered patch (not a shell): `LayeredTissueSpec.AllowThroughCut` lets a blade cut through every level of a patch
+  (before, a patch cut stopped at `Spec.MaxCutLevel`, by default above the bottom level, so a patch could not be
+  cut in two). `LayeredTissueBody.ThicknessScale` gives each column its
+  own thickness, as a factor of the spec thickness, and the cut depth uses the column's own levels
+  (`LevelForDepth(column, depth)`; before, it used the spec thickness, so a thick column was cut too shallow).
+  The full body scene uses both for the abdominal wall (`Docs/FullBodySurgery.md`).
+
 ## References
 
 * Lee, D., Kim, T., Choi, Y.-J., et al. (2022). Volumetric object modeling using internal shape preserving
