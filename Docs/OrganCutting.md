@@ -211,8 +211,17 @@ and the presets (Muscle, GenericSoft) are placeholders, not measurements. What c
 * At the end of a stroke (`LayeredTissueBody.ResetBlade`), `LayeredTissueModel.CloseStrokeGaps` closes the gaps
   between incision ends that lie inside the quad that the stroke swept and are closer than
   `LayeredTissueBody.CloseStrokeGap` (6 mm). It makes one short cut across each gap. Gaps outside the stroke quad
-  stay closed. Test: a tube crossed in 3 heights and 5 step sizes is always divided into two pieces; in a grid of
-  70 stepped transections, 5 left the tube in one piece before the fix and 0 after it.
+  stay closed. A gap whose snip finds no path (for example when an open point of one incision lies between the two
+  ends) is left; `LayeredTissueModel.LastGapFailure` says why.
+* A step that starts behind the last blade position on the line of the stroke (its start was held back because the
+  step before it was too short) stays part of the stroke (`UpdateStroke`). Before, it started a new stroke quad, and
+  columns cut early in the stroke were not deepened through the wall later.
+* Measured with plain .NET 8, a tube (radius 5 mm, rings 1.5 mm apart) crossed by one stepped stroke at 315 positions
+  (3 heights, each moved in 21 steps of 0.05 mm, and 5 step counts from 24 to 140): 310 divide it in one stroke. The 5
+  that stay joined lie next to a ring of columns (heights 15.45, 25.45 and 25.50 mm); each was divided by one or two
+  more strokes 1 mm to either side, which is what the scripted surgeon of the full body scene does. No model was
+  invalid. The cases depend on float rounding: in Unity (Mono), 3 of the 15 cases of the unit test
+  `CoarseStepsAcrossATubeStillDivideIt` need the second stroke, while .NET 8 divides all 15 in one.
 * Layered patch (not a shell): `LayeredTissueSpec.AllowThroughCut` lets a blade cut through every level of a patch
   (before, a patch cut stopped at `Spec.MaxCutLevel`, by default above the bottom level, so a patch could not be
   cut in two). `LayeredTissueBody.ThicknessScale` gives each column its

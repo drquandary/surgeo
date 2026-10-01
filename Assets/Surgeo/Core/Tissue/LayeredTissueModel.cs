@@ -797,7 +797,7 @@ namespace Surgeo.Core.Tissue
                 var snip = new BladeSweep(sa + n * reach, sa - n * reach, sb + n * reach, sb - n * reach, stroke.Normal, Math.Max(stroke.Speed, 0.01f), stroke.Force, stroke.ToolId);
                 _hasStroke = false; // its own stroke: the depth is measured in the snip's quad
                 bool did = Cut(in snip, scratch);
-                if (!did) { LastGapFailure = scratch.ToString() + " (reason " + scratch.Reason + ", gap " + (Vec3.Distance(pa, pb) * 1000f).ToString("0.00") + " mm)"; break; }
+                if (!did) { LastGapFailure = scratch.ToString() + " (gap " + (Vec3.Distance(pa, pb) * 1000f).ToString("0.00") + " mm)"; _hasStroke = true; _depthSweep = stroke; break; }
                 closed++;
                 result.DuplicatedColumns += scratch.DuplicatedColumns;
                 result.PathColumns += scratch.PathColumns;
