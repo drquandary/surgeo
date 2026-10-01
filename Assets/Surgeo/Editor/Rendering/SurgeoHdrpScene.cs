@@ -87,7 +87,7 @@ namespace Surgeo.Editor.Rendering
             {
                 hd.useRayTracedShadows = true;
                 hd.useScreenSpaceShadows = true;
-                hd.numRayTracingSamples = 2; // 4 cost about 8 ms of GPU time per frame on an RTX 4090 at 1600 x 900 (Docs/RayTracingHDRP.md)
+                hd.numRayTracingSamples = 2; // with 4 samples, turning the ray traced shadows off saved about 8 ms of GPU time per frame (RTX 4090, 1600 x 900, Docs/RayTracingHDRP.md)
                 hd.filterTracedShadow = true;
                 if (l.type == LightType.Directional) hd.angularDiameter = CeilingAngle;
                 else hd.shapeRadius = LampRadius;
