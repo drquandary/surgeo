@@ -187,16 +187,18 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
 #endif
 
     // Surgeo: planar and triplanar mapping in the rest frame. A Surgeo soft body mesh carries its rest position (object
-    // axes, object units) in UV2 and its rest normal in UV3. The mapping is done in object space scaled to metres (so
+    // axes, object units) in UV2 and its rest normal in UV3. HDRP passes UV2 and UV3 on as two components only, so the
+    // z of both comes from UV1 (rest position z, rest normal z; SoftBodyRenderer.RestZUVChannel). Without it a surface
+    // facing sideways mapped its texture with z = 0 and showed it as stripes. The mapping is done in object space scaled to metres (so
     // _TexWorldScale is tiles per metre on every body), through a stand in position whose object space position is
     // the scaled rest position, and the triplanar weights come from the rest normal. The shading normal stays the
     // current one (set again below), so lighting follows the deformed surface.
     float3 normalWS = input.tangentToWorld[2].xyz;
-    float3 restNormalOS = input.texCoord3.xyz;
+    float3 restNormalOS = float3(input.texCoord3.xy, input.texCoord1.y);
     bool hasRest = dot(restNormalOS, restNormalOS) > 0.25;
     float4x4 o2w = GetObjectToWorldMatrix();
     float3 objectScale = float3(length(o2w._m00_m10_m20), length(o2w._m01_m11_m21), length(o2w._m02_m12_m22));
-    float3 positionOS = hasRest ? input.texCoord2.xyz : TransformWorldToObject(input.positionRWS);
+    float3 positionOS = hasRest ? float3(input.texCoord2.xy, input.texCoord1.x) : TransformWorldToObject(input.positionRWS);
     float3 mapNormalOS = hasRest ? restNormalOS : TransformWorldToObjectNormal(normalWS);
     float3 standInRWS = TransformObjectToWorld(positionOS * objectScale);
     float3 weightNormalWS = TransformObjectToWorldNormal(mapNormalOS);

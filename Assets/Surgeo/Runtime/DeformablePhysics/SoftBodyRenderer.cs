@@ -36,6 +36,7 @@ namespace Surgeo.Runtime
         private Vec3[] _restSimNormals = Array.Empty<Vec3>();
         private Vector3[] _restLocal = Array.Empty<Vector3>();
         private Vector3[] _restNormalsLocal = Array.Empty<Vector3>();
+        private Vector2[] _restZ = Array.Empty<Vector2>();
         private Vec3[] _normalDelta = Array.Empty<Vec3>();
         private bool _restDirty = true;
         private int[] _triangles = Array.Empty<int>();
@@ -62,6 +63,18 @@ namespace Surgeo.Runtime
         public const int RestPositionUVChannel = 2;
         /// <summary>UV channel with the rest normal of each vertex (mesh local space, xyz).</summary>
         public const int RestNormalUVChannel = 3;
+        /// <summary>
+        /// UV channel 1 repeats the z of both: (rest position z, rest normal z). HDRP hands UV2 and UV3 to its shaders as
+        /// two components only, so Surgeo/TissueHDRP reads the third from here (Surgeo/Tissue on URP reads UV2 and UV3).
+        /// </summary>
+        public const int RestZUVChannel = 1;
+
+        /// <summary>Fills dst (grown when short) with (rest position z, rest normal z) of the first n vertices.</summary>
+        public static void FillRestZ(Vector3[] restPositions, Vector3[] restNormals, int n, ref Vector2[] dst)
+        {
+            if (dst == null || dst.Length < n) dst = new Vector2[Math.Max(n, 16) + n / 4];
+            for (int i = 0; i < n; i++) dst[i] = new Vector2(restPositions[i].z, restNormals[i].z);
+        }
 
         public Mesh Mesh => _mesh;
         public RenderMeshState RenderState => _render;
@@ -176,6 +189,8 @@ namespace Surgeo.Runtime
             }
             _mesh.SetUVs(RestPositionUVChannel, _restLocal, 0, n, StreamFlags);
             _mesh.SetUVs(RestNormalUVChannel, _restNormalsLocal, 0, n, StreamFlags);
+            FillRestZ(_restLocal, _restNormalsLocal, n, ref _restZ);
+            _mesh.SetUVs(RestZUVChannel, _restZ, 0, n, StreamFlags);
             _restDirty = false;
         }
 

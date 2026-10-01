@@ -36,7 +36,7 @@ Soft bodies are marked as dynamic geometry for the ray tracing acceleration stru
 
 `Surgeo/TissueHDRP` (`Assets/Surgeo/Rendering/HDRP`) is a copy of HDRP 17.0.4's `Lit.shader` with one change, in `SurgeoTissueLitData.hlsl`:
 
-* The triplanar texture mapping reads the body's rest frame: UV2 is the rest position and UV3 the rest normal. The Surgeo soft body renderers write these. So the tissue pattern stays attached to tissue that stretches, is cut or falls apart.
+* The triplanar texture mapping reads the body's rest frame: UV2 is the rest position and UV3 the rest normal. The Surgeo soft body renderers write these. HDRP passes UV2 and UV3 on to its shaders with two components only, so the renderers also write UV1 = (rest position z, rest normal z) and the shader takes the z from there. (The first HDRP build read z = 0: where the tissue faces sideways, the texture showed as stripes, and elsewhere the shader fell back to the current position, so the texture slid over deforming tissue.) So the tissue pattern stays attached to tissue that stretches, is cut or falls apart.
 * Static anatomy has no rest frame and uses its object space.
 
 Everything else is HDRP's own Lit code, including every ray tracing and path tracing pass. When the HDRP version in `Packages/manifest.json` changes, copy the shader again.

@@ -178,8 +178,7 @@ rest, `VolumetricOrganBody.ResetUncut`). The frame times are in `Docs/RayTracing
 Tests on the same day: Unity EditMode 12 of 12; the Core tests with plain .NET 8, 268 of 268.
 
 What was looked at by eye: the step screenshots of the runs (close up view) with ray tracing on and off. Lighting,
-the wet skin, the fat and muscle in the wound and the steel are as intended; one fault is open (see Limits: a striped
-band at the lower edge of the wall).
+the wet skin, the fat and muscle in the wound and the steel are as intended.
 
 ## DLSS 5 preview
 
@@ -222,10 +221,6 @@ is a neural image filter and adds no anatomical or physical accuracy.
   and no suturing.
 * The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
   the static bowel.
-* Open fault: a band at the lower (flank side) edge of the wall window shows the skin texture stretched into stripes.
-  It is in the wall (hiding the static skin shows it on the wall; hiding the wall removes it) and is the same with ray
-  tracing off. It is not from the drawn rim (off in this scene now) or from the rest normals (fixed this round; the
-  check in the log shows 0 vertices off). The cause is not found yet.
 * The instruments are visual and scripted. The simulated hands (mouse) are hidden from the start of the script
   until Backspace. After a reset they can grab and cut, but the script does not react to what they did.
 * The full body scene is for desktop only. A Quest cannot run 2,234 parts with these materials.

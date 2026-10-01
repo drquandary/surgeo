@@ -19,7 +19,7 @@ namespace Surgeo.Runtime
         [StructLayout(LayoutKind.Sequential)]
         public struct DeformedVertex { public Vector3 Position,Normal; }
         [StructLayout(LayoutKind.Sequential)]
-        public struct StaticVertex { public Vector2 Uv; public Vector3 RestPosition,RestNormal; }
+        public struct StaticVertex { public Vector2 Uv,RestZ; public Vector3 RestPosition,RestNormal; } // RestZ: UV1 (SoftBodyRenderer.RestZUVChannel)
 
         [BurstCompile]
         public struct BuildCsrJob : IJob
@@ -84,8 +84,8 @@ namespace Surgeo.Runtime
             {
                 Vec3 x=Mul(ToLocal,RestPositions[v]); x+=ToLocalOffset;
                 Vec3 n=Mul(NormalToLocal,RestNormals[v]); float l=math.sqrt(LengthSq(n));
-                return new StaticVertex { RestPosition=new Vector3(x.x,x.y,x.z),Uv=new Vector2(x.x,x.z),
-                    RestNormal=l>1e-10f ? new Vector3(n.x/l,n.y/l,n.z/l) : new Vector3(0,1,0) };
+                Vector3 rn=l>1e-10f ? new Vector3(n.x/l,n.y/l,n.z/l) : new Vector3(0,1,0);
+                return new StaticVertex { RestPosition=new Vector3(x.x,x.y,x.z),Uv=new Vector2(x.x,x.z),RestNormal=rn,RestZ=new Vector2(x.z,rn.z) };
             }
         }
         // The CPU mesh copy retains rest attributes; the GPU owns the live position/normal stream. This initializes
@@ -288,6 +288,7 @@ namespace Surgeo.Runtime
             [WriteOnly] public NativeArray<Vector3> RestLocal;
             [WriteOnly] public NativeArray<Vector3> RestNormalLocal;
             [WriteOnly] public NativeArray<Vector2> Uv0;
+            [WriteOnly] public NativeArray<Vector2> RestZ;
 
             public void Execute(int v)
             {
@@ -296,8 +297,10 @@ namespace Surgeo.Runtime
                 Vec3 n = Mul(NormalToLocal, RestNormals[v]);
                 float l = math.sqrt(LengthSq(n));
                 RestLocal[v] = new Vector3(x.x, x.y, x.z);
-                RestNormalLocal[v] = l > 1e-10f ? new Vector3(n.x / l, n.y / l, n.z / l) : new Vector3(0f, 1f, 0f);
+                Vector3 rn = l > 1e-10f ? new Vector3(n.x / l, n.y / l, n.z / l) : new Vector3(0f, 1f, 0f);
+                RestNormalLocal[v] = rn;
                 Uv0[v] = new Vector2(x.x, x.z);
+                RestZ[v] = new Vector2(x.z, rn.z);
             }
         }
 

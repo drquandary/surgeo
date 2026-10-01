@@ -126,6 +126,7 @@ namespace Surgeo.Runtime
             Grow(ref _restLocalN, n);
             Grow(ref _restNormalLocalN, n);
             Grow(ref _uv0N, n);
+            Grow(ref _restZN, n);
             NativeArray<Vec3>.Copy(_render.RestPositions, 0, _restPos, 0, n);
             Matrix4x4 m = SimToLocal;
             Matrix4x4 mn = m.inverse.transpose;
@@ -134,7 +135,7 @@ namespace Surgeo.Runtime
                 RestPositions = _restPos, RestNormals = _restNormalsSim,
                 ToLocal = new Mat3(m.m00, m.m01, m.m02, m.m10, m.m11, m.m12, m.m20, m.m21, m.m22), ToLocalOffset = new Vec3(m.m03, m.m13, m.m23),
                 NormalToLocal = new Mat3(mn.m00, mn.m01, mn.m02, mn.m10, mn.m11, mn.m12, mn.m20, mn.m21, mn.m22),
-                RestLocal = _restLocalN, RestNormalLocal = _restNormalLocalN, Uv0 = _uv0N
+                RestLocal = _restLocalN, RestNormalLocal = _restNormalLocalN, Uv0 = _uv0N, RestZ = _restZN
             }.Schedule(n, 512);
             h.Complete();
             restProfile.Dispose();
@@ -146,6 +147,7 @@ namespace Surgeo.Runtime
             _mesh.SetUVs(0, _uv0N, 0, n, Flags);
             _mesh.SetUVs(SoftBodyRenderer.RestPositionUVChannel, _restLocalN, 0, n, Flags);
             _mesh.SetUVs(SoftBodyRenderer.RestNormalUVChannel, _restNormalLocalN, 0, n, Flags);
+            _mesh.SetUVs(SoftBodyRenderer.RestZUVChannel, _restZN, 0, n, Flags);
             _mesh.subMeshCount = 2;
             _mesh.SetTriangles(_render.OuterTriangles, 0, false, 0);
             _mesh.SetTriangles(_render.CutTriangles, 1, false, 0);
@@ -164,7 +166,7 @@ namespace Surgeo.Runtime
 
         private NativeArray<Vec3> _restPos;
         private NativeArray<Vector3> _restLocalN, _restNormalLocalN;
-        private NativeArray<Vector2> _uv0N;
+        private NativeArray<Vector2> _uv0N, _restZN;
 
         private void UpdatePositions()
         {
@@ -319,7 +321,7 @@ namespace Surgeo.Runtime
             void D<T>(ref NativeArray<T> a) where T : struct { if (a.IsCreated) a.Dispose(); a = default; }
             D(ref _positions); D(ref _copyParticles); D(ref _used); D(ref _start); D(ref _copyList); D(ref _particles); D(ref _vertexCopy);
             D(ref _cutTriangles); D(ref _dmInv); D(ref _fInvT); D(ref _particleF); D(ref _copyWeight); D(ref _weights); D(ref _restNormalsSim);
-            D(ref _outVertices); D(ref _outNormals); D(ref _restPos); D(ref _restLocalN); D(ref _restNormalLocalN); D(ref _uv0N);
+            D(ref _outVertices); D(ref _outNormals); D(ref _restPos); D(ref _restLocalN); D(ref _restNormalLocalN); D(ref _uv0N); D(ref _restZN);
         }
 
         private void OnDestroy()

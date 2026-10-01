@@ -41,6 +41,7 @@ namespace Surgeo.Runtime
         private Vector3[] _normals = Array.Empty<Vector3>();
         private Vector3[] _restLocal = Array.Empty<Vector3>();
         private Vector3[] _restNormals = Array.Empty<Vector3>();
+        private Vector2[] _restZ = Array.Empty<Vector2>();
         private Vector2[] _uv0 = Array.Empty<Vector2>();
         private int _vertexCount;
         private readonly System.Diagnostics.Stopwatch _clock = new System.Diagnostics.Stopwatch();
@@ -142,6 +143,8 @@ namespace Surgeo.Runtime
             _mesh.SetUVs(0, _uv0, 0, _vertexCount, Flags);
             _mesh.SetUVs(SoftBodyRenderer.RestPositionUVChannel, _restLocal, 0, _vertexCount, Flags);
             _mesh.SetUVs(SoftBodyRenderer.RestNormalUVChannel, _restNormals, 0, _vertexCount, Flags);
+            SoftBodyRenderer.FillRestZ(_restLocal, _restNormals, _vertexCount, ref _restZ);
+            _mesh.SetUVs(SoftBodyRenderer.RestZUVChannel, _restZ, 0, _vertexCount, Flags);
             _mesh.subMeshCount = subCount;
             for (int s = 0; s < subCount; s++) _mesh.SetTriangles(_indices[s], s, false, 0);
             _mesh.RecalculateBounds();
