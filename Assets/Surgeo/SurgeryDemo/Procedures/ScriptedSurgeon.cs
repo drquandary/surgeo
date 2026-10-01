@@ -78,6 +78,12 @@ namespace Surgeo.Demo
         public Vector3 AppendixAxis = Vector3.right;
         [Tooltip("Half size of the cut across the appendix (blade reach and travel either side of its centre).")]
         public float AppendixCutHalfSize = 0.011f;
+        [Tooltip("Instruments going back to the tray first rise this far (m).")]
+        public float HomeLift = 0.1f;
+        [Tooltip("Height above the wound (m) the free appendix is lifted to before it is carried to the dish, so it clears the drape.")]
+        public float RemovalLift = 0.16f;
+        [Tooltip("Angle of the retractor handles above the skin (degrees).")]
+        public float RetractorHandleAngle = 45f;
         [Tooltip("Blade steps of the stroke across the appendix.")]
         public int AppendixCutSteps = 40;
 
@@ -323,7 +329,12 @@ namespace Surgeo.Demo
         private IEnumerator Home(Transform instrument, float seconds)
         {
             if (instrument == null || !_restPoses.TryGetValue(instrument, out Pose rest)) yield break;
-            yield return Move(instrument, instrument, rest.position, rest.rotation, seconds);
+            // Straight up out of the wound first, then across to the tray, so the instrument does not sweep through the
+            // patient or the drape on its way back (nothing collides with them).
+            Vector3 up = instrument.position + Vector3.up * HomeLift;
+            if (up.y < rest.position.y + 0.05f) up.y = rest.position.y + 0.05f;
+            yield return Move(instrument, instrument, up, instrument.rotation, seconds * 0.35f);
+            yield return Move(instrument, instrument, rest.position, rest.rotation, seconds * 0.65f);
         }
 
         private void FollowHolds()
@@ -555,7 +566,10 @@ namespace Surgeo.Demo
 
             // 2. Retractors hold the skin edges apart (cranial side = +perp).
             Enter(2);
-            Quaternion RetractorRot(float side) => Quaternion.LookRotation((-perp * side - n * 0.5f).normalized, n);
+            // Handle from its end down to the blade: across the wound and down at RetractorHandleAngle, so the handle rises
+            // out of the wound clear of the skin.
+            float tanHandle = Mathf.Tan(Mathf.Clamp(RetractorHandleAngle, 10f, 80f) * Mathf.Deg2Rad);
+            Quaternion RetractorRot(float side) => Quaternion.LookRotation((-perp * side - n * tanHandle).normalized, n);
             Vector3 edgeA = mid + perp * 0.005f, edgeB = mid - perp * 0.005f;
             IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, edgeB + n * 0.05f, RetractorRot(-1f), 1.2f);
@@ -690,11 +704,15 @@ namespace Surgeo.Demo
             // 7. Take the appendix out and let it go over the kidney dish.
             Enter(7);
             Look(mid + n * 0.04f, yaw + 10f, 45f, 0.42f, 1.0f);
-            yield return Move(Forceps, ForcepsJaws, mid + n * 0.10f, forcepsRot, 1.8f);
+            yield return Move(Forceps, ForcepsJaws, mid + n * RemovalLift, forcepsRot, 1.8f);
             if (DishDrop != null)
             {
                 Look(DishDrop.position - Vector3.up * 0.03f, SurgeonYaw(DishDrop.position) + 20f, 50f, 0.38f, 1.4f);
-                yield return Move(Forceps, ForcepsJaws, DishDrop.position + Vector3.up * 0.05f, forcepsRot, 1.6f);
+                // Across at the lifted height (the hanging piece clears the drape), then down into the dish.
+                Vector3 over = DishDrop.position + Vector3.up * 0.05f;
+                over.y = Mathf.Max(over.y, (mid + n * RemovalLift).y);
+                yield return Move(Forceps, ForcepsJaws, over, forcepsRot, 1.2f);
+                yield return Move(Forceps, ForcepsJaws, DishDrop.position + Vector3.up * 0.05f, forcepsRot, 0.6f);
                 yield return Move(Forceps, ForcepsJaws, DishDrop.position, forcepsRot, 0.6f);
             }
             yield return Jaws(0.15f, 1f, 0.3f);
