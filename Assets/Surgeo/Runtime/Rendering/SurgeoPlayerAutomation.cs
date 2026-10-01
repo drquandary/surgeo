@@ -28,6 +28,7 @@ namespace Surgeo.Runtime
     ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
     ///   -surgeo-dump-meshes folder    with -surgeo-screenshot: just before it, write the drawn mesh of every
     ///                                 layered tissue (positions, normals, UV2, UV3, submesh triangles) as text
+    ///   -surgeo-normal-scale x        set the normal map strength (_NormalScale) of every material, for checks
     ///   -surgeo-hide a,b              hide the renderers whose object name contains one of these texts (case is
     ///                                 ignored), to find which object draws what in a picture
     /// Nothing happens without these arguments.
@@ -37,7 +38,7 @@ namespace Surgeo.Runtime
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
         {
-            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit") && !SurgeoCommandLine.Has("-surgeo-demo-incision") && !SurgeoCommandLine.Has("-surgeo-demo-surgery") && SurgeoCommandLine.RawValue("-surgeo-hide") == null) return;
+            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit") && !SurgeoCommandLine.Has("-surgeo-demo-incision") && !SurgeoCommandLine.Has("-surgeo-demo-surgery") && SurgeoCommandLine.RawValue("-surgeo-hide") == null && SurgeoCommandLine.RawValue("-surgeo-normal-scale") == null) return;
             var go = new GameObject("Surgeo Player Automation") { hideFlags = HideFlags.HideInHierarchy };
             DontDestroyOnLoad(go);
             go.AddComponent<SurgeoPlayerAutomation>();
@@ -49,6 +50,17 @@ namespace Surgeo.Runtime
             string d = SurgeoCommandLine.Value("-surgeo-shot-delay");
             if (d != null) float.TryParse(d, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out delay);
             float start = Time.realtimeSinceStartup;
+            string ns = SurgeoCommandLine.RawValue("-surgeo-normal-scale");
+            if (!string.IsNullOrEmpty(ns) && float.TryParse(ns, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float scale))
+            {
+                yield return null;
+                int count = 0;
+                var seen = new HashSet<Material>();
+                foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
+                    foreach (Material m in r.sharedMaterials)
+                        if (m != null && seen.Add(m) && m.HasProperty("_NormalScale")) { m.SetFloat("_NormalScale", scale); count++; }
+                Debug.Log("Surgeo: normal map strength " + scale + " on " + count + " materials.");
+            }
             string hide = SurgeoCommandLine.RawValue("-surgeo-hide");
             if (!string.IsNullOrEmpty(hide))
             {
