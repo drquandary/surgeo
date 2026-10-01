@@ -51,6 +51,16 @@ namespace Surgeo.Runtime
             else if (d == "quality") Dlss = DlssMode.Quality;
             else if (d == "ultra") Dlss = DlssMode.UltraPerformance;
             if (SurgeoCommandLine.Value("-surgeo-rt") == "off") RayTracing = false;
+            if (SurgeoCommandLine.Has("-surgeo-no-sss"))
+            {
+                // Check: subsurface scattering off for this camera.
+                _data.customRenderingSettings = true;
+                FrameSettingsOverrideMask mask = _data.renderingPathCustomFrameSettingsOverrideMask;
+                mask.mask[(uint)FrameSettingsField.SubsurfaceScattering] = true;
+                _data.renderingPathCustomFrameSettingsOverrideMask = mask;
+                _data.renderingPathCustomFrameSettings.SetEnabled(FrameSettingsField.SubsurfaceScattering, false);
+                Debug.Log("Surgeo: subsurface scattering off (-surgeo-no-sss).");
+            }
             string skip = SurgeoCommandLine.Value("-surgeo-rt-skip");
             if (!string.IsNullOrEmpty(skip))
                 foreach (string k in skip.Split(','))
