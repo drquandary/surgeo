@@ -106,7 +106,8 @@ median GPU time per frame; one run each, so differences of 1 to 2 ms are within 
 | Shadows skipped | 19.3 ms | 25.9 ms |
 | All off (`-surgeo-rt off`) | 7.7 ms | 16.9 ms |
 
-The ray traced shadows were the largest single cost (about 8 ms), so they now use 2 samples. DLSS did not change the
+The ray traced shadows were the largest single cost (about 8 ms), so they now use 2 samples. With 2 samples, the same
+profiling build gave a GPU median of 21.1 ms (CPU main thread 23.0 ms, mean frame 31.7 ms). DLSS did not change the
 frame time at this window size: the cost is not in the pixel count. About 8 ms of GPU time stays when every single
 effect is skipped in turn; that is the ray tracing set up (the acceleration structure over 2,229 static parts and the
 6 deforming meshes, rebuilt every frame) and the effects together. With frame timing stats on, every frame was

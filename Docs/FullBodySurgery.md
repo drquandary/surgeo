@@ -163,13 +163,14 @@ tetrahedra (2,157 particles, 3.8 s to build).
 Scripted run in the desktop build (1600 x 900 window, `-surgeo-demo-surgery`), the same in every run on this day:
 all 8 steps recognised, in order, at 4.7 s (skin incised), 14.9 s (muscle split and wound opened), 28.8 s (ileum
 retracted), 34.3 s (appendix grasped), 39.9 s (appendix divided) and 43.9 s (appendix removed, completed), in
-simulation time; with the instrument paths changed last (higher carry to the dish), 43.7 s. Skin incision: 38 cuts in 38 blade steps along a 57 mm line, 2.8 mm deep; 56 mm cut through the skin.
+simulation time. With the final instrument paths (higher carry to the dish) the run on the final build gave 4.7 s,
+14.8 s, 28.7 s, 34.3 s, 39.9 s and 43.6 s. Skin incision: 38 cuts in 38 blade steps along a 57 mm line, 2.8 mm deep; 56 mm cut through the skin.
 Retractors: 260 and 275 particles on the skin edges, wound gap median 20.7 mm (largest 35.2 mm). Wall split: 22 cuts
 in 62 blade steps, 24.7 mm deep; 50 mm of incision cut to the bottom of the muscle layer (55 of 61 incision points
 through the wall); the wall stays in one piece; then 1,541 and 1,631 particles held through the wall. Ileum: 135
 particles moved 20 mm. Appendix: 591 particles grasped and lifted 12 mm; one stroke of 40 blade steps (10 cuts) divides
-it into 2 pieces, the free piece 4,232 particles (84 %), which ended in the kidney dish 506 mm from where the appendix
-lay (run before the last path change). No abdominal wall particle is more than 30 mm from its rest position at any step (largest 18 mm, at the
+it into 2 pieces, the free piece 4,232 particles (84 %), which ends in the kidney dish 506 to 507 mm from where the
+appendix lay. No abdominal wall particle is more than 30 mm from its rest position at any step (largest 18 mm, at the
 retracted edges).
 
 Cut cost in that run: the slowest whole cut call (model, simulation update and drawing data) 23.7 ms on the wall and
