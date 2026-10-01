@@ -155,7 +155,7 @@ namespace Surgeo.Runtime
             int frames = 0;
             float worst = 0f;
             var deltas = new List<float>(8192);
-            int hitches = 0;
+            int hitches = 0, gcLast = System.GC.CollectionCount(0);
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
             if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
@@ -168,8 +168,11 @@ namespace Surgeo.Runtime
                 worst = Mathf.Max(worst, dt);
                 if (frames > 1) deltas.Add(dt);
                 // Long frames, with when they happened (the first 20).
+                int gcNow = System.GC.CollectionCount(0);
                 if (frames > 1 && dt > 0.25f && hitches++ < 20)
-                    Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run.");
+                    Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run (garbage collections since the last frame " +
+                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB).");
+                gcLast = gcNow;
                 while (pending.Count > 0)
                 {
                     string name = pending.Dequeue();

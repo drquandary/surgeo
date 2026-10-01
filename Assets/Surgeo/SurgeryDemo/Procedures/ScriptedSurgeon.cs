@@ -472,6 +472,10 @@ namespace Surgeo.Demo
         private IEnumerator Slice(CuttableObject target, Transform instrument, Transform tip, Quaternion rotation, Vector3 from, Vector3 to, Vector3 edgeTop, Vector3 edgeBottom, Vector3 bladeNormal, int steps, float seconds, Action<bool, CutResult> each, Vector3 tipShown = default)
         {
             float perStep = seconds / Mathf.Max(0.05f, Speed) / steps;
+            // Timing for the log: the whole TryCut call (model, simulation update, drawing data) and the model's own share.
+            double callMax = 0, callSum = 0, modelMax = 0;
+            int slow = 0;
+            var clock = new System.Diagnostics.Stopwatch();
             for (int i = 0; i < steps; i++)
             {
                 while (Paused) yield return _wait;
@@ -481,13 +485,22 @@ namespace Surgeo.Demo
                     CoreConvert.ToVec3(p1 + edgeTop), CoreConvert.ToVec3(p1 + edgeBottom),
                     CoreConvert.ToVec3(bladeNormal), 0.3f, 5f, 7331);
                 CutResult r = null;
+                clock.Restart();
                 bool did = target != null && target.TryCut(in sweep, 5f, out r);
+                double ms = clock.Elapsed.TotalMilliseconds;
+                callMax = Math.Max(callMax, ms);
+                callSum += ms;
+                if (ms > 100.0) slow++;
+                if (r != null) modelMax = Math.Max(modelMax, r.Milliseconds);
                 each?.Invoke(did, r);
                 Pose pose = PoseFor(instrument, tip, p1 + tipShown, rotation);
                 instrument.SetPositionAndRotation(pose.position, pose.rotation);
                 FollowHolds();
                 for (float t = 0f; t < perStep; t += Time.fixedDeltaTime) yield return _wait;
             }
+            Debug.Log("[Surgeo] Scripted surgeon: " + (target != null ? target.name : "nothing") + " stroke of " + steps + " blade steps: cut call mean " +
+                      (callSum / Math.Max(1, steps)).ToString("0.0") + " ms, slowest " + callMax.ToString("0.0") + " ms (cut model slowest " + modelMax.ToString("0.0") +
+                      " ms), " + slow + " calls over 100 ms.");
         }
 
         // ------------------------------------------------------------------ the procedure
