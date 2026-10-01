@@ -188,8 +188,7 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
 
     // Surgeo: planar and triplanar mapping in the rest frame. A Surgeo soft body mesh carries its rest position (object
     // axes, object units) in UV2 and its rest normal in UV3. HDRP passes UV2 and UV3 on as two components only, so the
-    // z of both comes from UV1 (rest position z, rest normal z; SoftBodyRenderer.RestZUVChannel). Without it a surface
-    // facing sideways mapped its texture with z = 0 and showed it as stripes. The mapping is done in object space scaled to metres (so
+    // z of both comes from UV1 (rest position z, rest normal z; SoftBodyRenderer.RestZUVChannel). The mapping is done in object space scaled to metres (so
     // _TexWorldScale is tiles per metre on every body), through a stand in position whose object space position is
     // the scaled rest position, and the triplanar weights come from the rest normal. The shading normal stays the
     // current one (set again below), so lighting follows the deformed surface.
@@ -200,6 +199,12 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
     float3 objectScale = float3(length(o2w._m00_m10_m20), length(o2w._m01_m11_m21), length(o2w._m02_m12_m22));
     float3 positionOS = hasRest ? float3(input.texCoord2.xy, input.texCoord1.x) : TransformWorldToObject(input.positionRWS);
     float3 mapNormalOS = hasRest ? restNormalOS : TransformWorldToObjectNormal(normalWS);
+    // Sharper triplanar blend: HDRP weighs the three projections by (|n| - 0.2)^3, so a projection that sees the surface
+    // almost edge on still adds a few percent, and its texture, stretched along the surface, shows as streaks (seen on
+    // the side of the abdomen). Cubing the normal before HDRP's weights drops those small shares; a projection now
+    // starts to count when the surface is 30 degrees off its axis (was 12 degrees).
+    float3 cubed = mapNormalOS * mapNormalOS * mapNormalOS;
+    mapNormalOS = dot(cubed, cubed) > 1e-12 ? normalize(cubed) : mapNormalOS;
     float3 standInRWS = TransformObjectToWorld(positionOS * objectScale);
     float3 weightNormalWS = TransformObjectToWorldNormal(mapNormalOS);
 
