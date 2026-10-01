@@ -26,6 +26,7 @@ namespace Surgeo.Runtime
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(SoftBodyObject))]
+    [DefaultExecutionOrder(-200)] // built before helpers that read the state in their Start (rest support, procedures)
     public sealed class LayeredTissueBody : MonoBehaviour, ISoftBodyCutHandler
     {
         [Header("Patch (local space, metres)")]
@@ -39,6 +40,8 @@ namespace Surgeo.Runtime
 
         [Header("Tissue")]
         public LayeredTissueSpec Spec = LayeredTissueSpec.AbdominalWall();
+        [Tooltip("Optional: thickness of every column (per SurfaceMesh vertex) as a factor of the spec's total thickness (all layers scale). Ignored for a Shell (its wall is fitted to the lumen).")]
+        public float[] ThicknessScale;
         public bool BuildOnStart = true;
 
         public LayeredTissueModel Model { get; private set; }
@@ -70,7 +73,8 @@ namespace Surgeo.Runtime
             Body = GetComponent<SoftBodyObject>();
             MeshData surface = SurfaceMesh != null ? CoreConvert.ToMeshData(SurfaceMesh, SurfaceMesh.name) : TissuePatchMesh.Grid(Width, Length, Spacing, CurvatureRadius);
             // A hollow organ wall grows inward from the outer surface: keep it thinner than half the lumen.
-            float[] thickness = Spec.Shell ? LayeredTissueModel.ShellThicknessScale(surface, Spec.TotalThickness) : null;
+            float[] thickness = Spec.Shell ? LayeredTissueModel.ShellThicknessScale(surface, Spec.TotalThickness)
+                : (ThicknessScale != null && ThicknessScale.Length == surface.VertexCount ? ThicknessScale : null);
             Model = LayeredTissueModel.Build(surface, Spec, out SoftBodyAssetData asset, thickness);
             asset.SourceName = name;
             Body.ExternalRenderer = true;

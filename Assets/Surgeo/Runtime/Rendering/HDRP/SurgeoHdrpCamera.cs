@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.HighDefinition;
 
@@ -122,7 +121,7 @@ namespace Surgeo.Runtime
                 foreach (Renderer r in body.GetComponentsInChildren<Renderer>(true))
                 {
                     if (!_marked.Add(r.GetInstanceID())) continue;
-                    r.rayTracingMode = RayTracingMode.DynamicGeometry;
+                    r.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
                 }
         }
 

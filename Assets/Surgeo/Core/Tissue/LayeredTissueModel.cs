@@ -749,7 +749,7 @@ namespace Surgeo.Core.Tissue
             return count;
         }
 
-        private int MaxCutLevel => Spec.Shell ? LevelCount :
+        private int MaxCutLevel => Spec.Shell || Spec.AllowThroughCut ? LevelCount :
             (Spec.MaxCutLevel >= 1 ? Math.Min(Spec.MaxCutLevel, LevelCount - 1) : Math.Max(1, LevelCount - 2));
 
         private void Deepen(int a, int b, int level)
@@ -2278,7 +2278,7 @@ namespace Surgeo.Core.Tissue
             float full = LevelDepth[LevelCount - 1];
             float thickness = ColumnThickness(column);
             float scale = full > 0f && thickness > 0f ? thickness / full : 1f;
-            if (Spec.Shell)
+            if (Spec.Shell || Spec.AllowThroughCut)
             {
                 float last = (LevelDepth[LevelCount - 1] - LevelDepth[LevelCount - 2]) * scale;
                 if (depth >= thickness + 0.05f * last) return LevelCount;
@@ -2290,7 +2290,8 @@ namespace Surgeo.Core.Tissue
         private int CutLevel(int col, Vec3 p, in BladeSweep sweep)
         {
             // A patch of tissue is cut from above: the depth is how far the tip is below the surface.
-            if (!Spec.Shell) return LevelForDepth(DepthBelow(p, ColumnCurrentNormal(col), in sweep));
+            // The column's own thickness scales its levels (a patch built with per column thickness).
+            if (!Spec.Shell) return LevelForDepth(col, DepthBelow(p, ColumnCurrentNormal(col), in sweep));
             // A hollow organ is crossed from any side (the blade enters one wall and leaves through the other, or passes
             // sideways through the flank of a tube): the depth is how far the column, from its top inward, runs inside
             // the quad swept since the stroke began.

@@ -483,6 +483,56 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void ThroughCutFlagCutsTheWholeWall()
+        {
+            // The abdominal wall over the peritoneal cavity: no floor, a deep enough blade cuts every level.
+            LayeredTissueSpec spec = LayeredTissueSpec.AbdominalWall();
+            spec.AllowThroughCut = true;
+            spec.PinBottom = false;
+            var model = Make(0.040f, 0.030f, 0.003f, out SoftBodyState s, spec);
+            double mass0 = model.TotalMass();
+            var result = new LayeredCutResult();
+            Assert.IsTrue(model.Cut(Stroke(-0.010f, 0.0004f, 0.010f, 0.0004f, spec.TotalThickness + 0.01f), result), result.ToString());
+            IncisionRecord rec = model.Incisions.Incisions[0];
+            int open = 0;
+            for (int i = 0; i < rec.Count; i++) if (rec.IsOpen(i)) { open++; Assert.AreEqual(model.LevelCount, rec.Levels[i], "cut through, bottom level included"); }
+            Assert.Greater(open, 3);
+            Assert.IsNull(model.Validate());
+            AssertConforming(s);
+            Assert.AreEqual(mass0, model.TotalMass(), 1e-5 * mass0);
+            Assert.AreEqual(1, model.CountPieces(), "a slit that ends inside the wall keeps it in one piece");
+
+            // Without the flag the same blade stops one level above the bottom.
+            var floor = Make(0.040f, 0.030f, 0.003f, out _, LayeredTissueSpec.AbdominalWall());
+            Assert.IsTrue(floor.Cut(Stroke(-0.010f, 0.0004f, 0.010f, 0.0004f, spec.TotalThickness + 0.01f), result), result.ToString());
+            IncisionRecord rec2 = floor.Incisions.Incisions[0];
+            for (int i = 0; i < rec2.Count; i++) if (rec2.IsOpen(i)) Assert.Less(rec2.Levels[i], floor.LevelCount);
+        }
+
+        [Test]
+        public void ColumnThicknessScaleSetsTheCutDepth()
+        {
+            // A wall built at half thickness: a blade at half the depth reaches the same level as on a full wall.
+            LayeredTissueSpec spec = LayeredTissueSpec.AbdominalWall();
+            MeshData mesh = TissuePatchMesh.Grid(0.040f, 0.030f, 0.003f, 0f);
+            var half = new float[mesh.VertexCount];
+            for (int i = 0; i < half.Length; i++) half[i] = 0.5f;
+            var thin = LayeredTissueModel.Build(mesh, spec, out SoftBodyAssetData asset, half);
+            thin.Attach(SoftBodyState.FromAsset(asset, MaterialPresetData.ByName(spec.Layers[0].Preset)));
+            var full = Make(0.040f, 0.030f, 0.003f, out _, LayeredTissueSpec.AbdominalWall());
+            var r = new LayeredCutResult();
+            Assert.IsTrue(full.Cut(Stroke(-0.010f, 0.0004f, 0.010f, 0.0004f, 0.012f), r), r.ToString());
+            Assert.IsTrue(thin.Cut(Stroke(-0.010f, 0.0004f, 0.010f, 0.0004f, 0.006f), r), r.ToString());
+            IncisionRecord a = full.Incisions.Incisions[0], b = thin.Incisions.Incisions[0];
+            int la = -1, lb = -1;
+            for (int i = 0; i < a.Count; i++) if (a.IsOpen(i)) la = Math.Max(la, a.Levels[i]);
+            for (int i = 0; i < b.Count; i++) if (b.IsOpen(i)) lb = Math.Max(lb, b.Levels[i]);
+            Assert.Greater(la, 1);
+            Assert.AreEqual(la, lb, "the levels follow the column's thickness");
+            Assert.IsNull(thin.Validate());
+        }
+
+        [Test]
         public void SecondPassDeepensTheWound()
         {
             var model = Make(0.040f, 0.030f, 0.003f, out SoftBodyState s);

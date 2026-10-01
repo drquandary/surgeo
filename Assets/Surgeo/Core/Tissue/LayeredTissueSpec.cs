@@ -78,6 +78,11 @@ namespace Surgeo.Core.Tissue
         /// flank of a tube cuts it too.
         /// </summary>
         public bool Shell;
+        /// <summary>
+        /// A patch (not Shell) that a deep enough blade cuts through, bottom level included, instead of stopping one level
+        /// above the bottom: the whole abdominal wall over the peritoneal cavity. Use with PinBottom false.
+        /// </summary>
+        public bool AllowThroughCut;
 
         public int LevelCount
         {
