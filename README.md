@@ -47,8 +47,9 @@ What is verified, and how:
   closed surface with internal links) with incisions that stop inside, a wound held open, and cuts through that
   take the kidney pole and the end of the liver off as closed pieces. Both labs ran in the desktop build (hollow
   528 fps mean, solid 330 fps mean, 1600 x 900, RTX 4090) with a valid model after every step.
-* Full body appendectomy (`Docs/FullBodySurgery.md`): in the desktop build the scripted operation completes all 8
-  steps the simulation recognises, in 46.4 s at a mean frame time of 17.0 ms (1600 x 900, RTX 4090).
+* Full body appendectomy (`Docs/FullBodySurgery.md`): with the layered abdominal wall, the hollow appendix and the
+  volumetric kidney and liver segment, the scripted operation in the HDRP desktop build completes all 8 steps the
+  simulation recognises (52 s run; mean frame 27.6 ms with ray tracing, 13.3 ms without; 1600 x 900, RTX 4090).
 * Burst and managed backends: besides the Unity test, a stand in harness runs the Burst job code outside Unity in
   three job orders over 12 scenarios (drops, grabs off a floor, a rolling stiff ball, squeezing, tearing,
   attachments, cutting cloth and solids while simulating); both backends give bitwise identical particles.
