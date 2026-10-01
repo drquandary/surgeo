@@ -138,7 +138,11 @@ namespace Surgeo.Runtime
             for (int v = 0; v < _vertexCount; v++)
             {
                 Vector3 nrm = _restNormals[v];
-                _restNormals[v] = nrm.sqrMagnitude > 1e-20f ? nrm.normalized : Vector3.up;
+                // Not Vector3.normalized: it returns zero below a length of 1e-5, and the summed face normals of
+                // millimetre triangles (in metres) are often that short. A zero rest normal turns the shader's rest
+                // frame off for the vertex, and the texture then slides over the tissue when it moves.
+                float len = nrm.magnitude;
+                _restNormals[v] = len > 1e-20f ? nrm / len : Vector3.up;
             }
 
             _mesh.Clear();

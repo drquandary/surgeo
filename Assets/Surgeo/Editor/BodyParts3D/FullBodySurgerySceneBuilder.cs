@@ -754,7 +754,9 @@ namespace Surgeo.Editor.BodyParts3D
             tissue.SurfaceMesh = surface;
             tissue.Spec = spec;
             var renderer = go.AddComponent<LayeredTissueRenderer>();
-            renderer.ShowRim = true;
+            // The rim of a window cut out of the body lies inside the body; drawn, its skin band showed through the
+            // static skin around the window edge.
+            renderer.ShowRim = false;
             renderer.ShowBottom = showBottom;
             go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 4000;
             return tissue;

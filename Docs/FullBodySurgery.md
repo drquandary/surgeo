@@ -15,17 +15,26 @@ tissue parameters come from the material presets (`Docs/MaterialPresets.md`), no
 
 Simulated (soft bodies):
 
-* A window of the real skin (FJ2810) around the incision. It is a cuttable surface soft body, pinned at its rim to
-  the static skin. The window uses the same vertices as the rest of the skin, so there is no seam.
-* A window of the right external oblique (FJ1452) under it, set up the same way.
-* The appendix (FJ2565). It is a cuttable volume soft body, held at its base.
+* The abdominal wall under the incision. A window of the real skin (FJ2810) becomes one layered tissue body
+  (`LayeredTissueBody`, `LayeredTissueSpec.AbdominalWall`): skin, fat, fascia and muscle in columns under each skin
+  vertex. Each column is as thick as the body there, from the skin to the back of the right external oblique
+  (FJ1452), measured by a ray from the skin vertex inward (`WallThicknessScale`). The rim of the window is pinned to
+  the static skin (same vertices, so there is no seam), and a rest support holds the wall softly in place
+  (`SoftBodyRestSupport`). A blade can cut through every level of the wall (`AllowThroughCut`).
+* The appendix (FJ2565) as a hollow organ: a layered wall (`LayeredTissueSpec.BowelWall`, a shell) swept along the
+  centre line of the BodyParts3D appendix (`HollowOrganMesh.Centreline`, `HollowOrganMesh.Sweep`). The open end at the
+  caecum is pinned; the tip is closed. A cut can go into the wall, through it, or across the whole tube.
 * The terminal ileum (FJ2598, distal part of ileum, and FJ2599, ileocecal junction). These are volume soft bodies,
   held at their far ends so the part in front of the appendix can move.
+* The right kidney (FJ3147) and a liver segment (FJ2824, hepatovenous segment VIII) as cuttable volumetric organs
+  (`VolumetricOrganBody`, the model of `Docs/OrganCutting.md`), held where they lie by a soft support on every
+  particle (`VolumetricOrganSupport`). The scripted operation does not cut them; the hands (mouse) can.
 
 Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
-through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The retractors, the
-Deaver retractor and the forceps hold particles with attachment constraints that move with the instrument. After
-the division, the free piece of the appendix is released and falls into the kidney dish under gravity.
+through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The retractors grip
+the wound edges of the wall (`LayeredTissueBody.GripWoundEdge`); the Deaver retractor and the forceps hold particles
+with attachment constraints that move with the instrument. After the division, the free piece of the appendix is
+released and falls into the kidney dish under gravity.
 
 Static: all other parts (bones, organs, vessels, nerves, the rest of the skin and muscles). They do not move and
 nothing collides with them.
@@ -46,14 +55,18 @@ The plan is computed from the anatomy when the scene is built:
 
 The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the full run is about 50 s:
 
-1. Skin incision: 26 blade sweeps along the line, each from 10 mm above to 12 mm below the skin.
-2. Two Langenbeck retractors take the skin edges (a band 2 to 16 mm from the cut) and pull each edge 16 mm.
-3. External oblique split: 22 sweeps to the muscle depth. The retractors then move down and hold the muscle edges.
+1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm. The blade tip goes to the bottom of the
+   skin layer (the skin share of the median wall thickness under the line, plus 1.5 mm).
+2. Two Langenbeck retractors grip the two skin edges of the incision and pull them apart.
+3. Abdominal wall split: two more strokes along 80 % of the line, the first to 55 % of the full depth and the second to
+   the full depth (the thickest column under the line plus 5 mm), so the cut goes through the wall. The retractors then grip the wound
+   edges through the whole wall.
 4. A Deaver retractor holds the ileum particles within 12 mm of the push point and moves them 20 mm aside.
-5. Babcock forceps grasp the appendix particles within 6 mm of the grasp point and lift them 12 mm.
-6. Division at the base: one sweep through the full cross section, then up to two more passes 1 mm on each side
-   when the pieces are still joined (a single sweep can leave a few bridging triangles). The largest piece without
-   base anchor particles is the free piece. It is released from the rest support.
+5. Babcock forceps grasp the appendix particles within 7 mm of the grasp point and lift them 12 mm.
+6. Division at the base: one stroke of 40 blade steps across the appendix, then up to two more passes 1 mm to each side
+   when the pieces are still joined. At the end of each stroke, gaps between the cuts of the stroke are closed
+   (`LayeredTissueModel.CloseStrokeGaps`). The largest piece without base anchor particles is the free piece. It is
+   released from the rest support.
 7. The forceps lift the free piece 10 cm, carry it to the kidney dish and open. The piece falls into the dish.
 8. The Deaver retractor lets the ileum go and goes back to the tray. The two Langenbeck retractors stay in the wound
    and hold it open.
@@ -63,18 +76,17 @@ labels). It does not listen to the script. The steps must complete in order:
 
 | Step | Recognised when |
 | --- | --- |
-| Skin incised | the cut lines in the skin window add up to at least 30 mm |
-| Muscle split | the cut lines in the muscle window add up to at least 25 mm |
-| Wound opened | the median separation of the skin wound edge pairs is at least 15 mm |
+| Skin incised | the incision lines cut at least through the skin layer add up to at least 30 mm |
+| Muscle split | the incision lines cut at least to the bottom of the muscle layer add up to at least 25 mm |
+| Wound opened | the median distance between the two wound edges of the longest incision is at least 15 mm |
 | Ileum retracted | an ileum particle moved at least 10 mm from its rest position |
 | Appendix grasped | an appendix particle moved at least 6 mm from its rest position |
 | Appendix divided | the appendix is in two or more pieces and a piece without base anchors holds at least 30 % of the particles |
 | Appendix removed | the centre of that free piece is at least 90 mm from the rest centre of the appendix |
 | Completed | all of the above |
 
-A cut duplicates each particle on the cut line in place, so the two wound edge particles of a pair have the same
-rest position. The wound measure is the median distance of these pairs. The median is used because a few pairs can
-be particles at the same rest point that were not split from each other.
+Each condition is checked on its own. A step shows as done when it and all steps before it are done, so "wound
+opened" (true while the retractors hold the skin edges apart) shows together with "muscle split".
 
 ## Controls
 
@@ -109,8 +121,18 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
 * Skin and muscle windows: BodyParts3D skin and muscles are thin closed shells (two sheets). The window keeps only
   the front sheet (triangle normal towards -Z) in the largest connected piece inside the window box. The back sheet
   under the window is left out. Other front slivers stay in the static mesh (`WindowClasses`). The skin window is
-  subdivided twice (`MeshSubdivision.Midpoint`) so the cut has fine triangles. The soft body keeps the source
-  normals at rest (`SoftBodyObject.KeepSourceNormals`), so the window shades like the rest of the skin.
+  subdivided once (`MeshSubdivision.Midpoint`, columns about 4.5 mm apart; the layered model refines its triangles
+  near the blade by itself) and becomes the top of the layered abdominal wall. The external oblique window is cut out
+  of the static muscle; the wall's muscle layer takes its place.
+* Wall thickness: for every skin window vertex, a ray goes inward against the vertex normal through the external
+  oblique mesh (`WallThicknessScale`). The distance to the back of the muscle sets the column thickness, as a factor
+  of the spec thickness (31.5 mm), clamped to 0.4 to 2.5. A column whose ray finds only the front of the muscle gets
+  that distance plus 10 mm; a column whose ray misses the muscle takes the mean of its measured neighbours.
+* Appendix wall: `HollowOrganMesh.Centreline` finds the centre line and radius of the BodyParts3D appendix from its
+  base (the end nearest the caecum); `HollowOrganMesh.Sweep` builds an even tube along it (rings 1.5 mm apart, closed
+  tip). The muscle coat of the wall has an in plane prestretch of 0.97 (illustrative), so an opened wall gapes.
+* Kidney and liver segment: `OrganSurface.ShrinkWrap` makes a clean closed surface (2.5 mm edges) around the
+  BodyParts3D mesh; `VolumetricOrganBody` fills it with tetrahedra when the scene starts.
 * Skin conformer: some BodyParts3D parts reach through the skin (neck muscles, sternum, superficial veins).
   `SkinConformer` pushes their vertices 1.5 mm under the outer skin sheet. The head (above 1.43 m) and parts that
   stand out more than 12 mm (they lie in a body opening such as the orbit or the nose) are left alone. The build log
