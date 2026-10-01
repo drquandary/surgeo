@@ -74,7 +74,9 @@ namespace Surgeo.Runtime
             body.MaxTrianglesPerCut = Mathf.Max(1, MaxTrianglesPerCut);
             body.ExtraCutForce = Mathf.Max(0f, CuttingThreshold);
             if (DebugBoundaries && body.DebugOptions != null) { body.DebugOptions.BoundaryEdges = true; body.DebugOptions.CutIntersections = true; }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             bool did = body.ApplyCut(in sweep, out result);
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             LastReason = did ? null : result?.Reason;
             if(result!=null && result.Pending)
             {
@@ -83,8 +85,14 @@ namespace Surgeo.Runtime
             }
             if (!did) return false;
             Publish(body,sweep,result);
+            double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            double applyMs = (t1 - t0) * f, publishMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t1) * f;
+            if (applyMs + publishMs > SoftBodyObject.SlowTopologyMs && _slowLogs++ < 30)
+                Debug.Log("Surgeo: '" + name + "' cut call took " + (applyMs + publishMs).ToString("0.0") + " ms: apply " + applyMs.ToString("0.0") + " ms (model " +
+                          result.Milliseconds.ToString("0.0") + " ms), publish " + publishMs.ToString("0.0") + " ms.");
             return true;
         }
+        private int _slowLogs;
         private void Publish(SoftBodyObject body,in BladeSweep sweep,CutResult result)
         {
             var ev = new CutEvent

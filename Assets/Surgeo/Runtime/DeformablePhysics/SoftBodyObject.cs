@@ -640,6 +640,7 @@ namespace Surgeo.Runtime
         public void NotifyTopologyChanged()
         {
             if (State == null) return;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             State.UpdateBounds();
             _solver?.Wake();
             _hashDirty = true;
@@ -648,8 +649,29 @@ namespace Surgeo.Runtime
                 _renderer.RebuildTopology();
                 _renderer.Apply(State);
             }
-            TopologyChanged?.Invoke(this);
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            string slowest = null;
+            double slowestMs = 0;
+            Action<SoftBodyObject> handlers = TopologyChanged;
+            if (handlers != null)
+                foreach (Delegate d in handlers.GetInvocationList())
+                {
+                    long h0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    ((Action<SoftBodyObject>)d)(this);
+                    double ms = TicksToMs(System.Diagnostics.Stopwatch.GetTimestamp() - h0);
+                    if (ms > slowestMs) { slowestMs = ms; slowest = (d.Target != null ? d.Target.GetType().Name : "static") + "." + d.Method.Name; }
+                }
+            double total = TicksToMs(System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+            // A topology change that takes long is logged with its parts (the first 30), to find slow listeners.
+            if (total > SlowTopologyMs && _slowTopologyLogs++ < 30)
+                Debug.Log("Surgeo: '" + name + "' topology change took " + total.ToString("0.0") + " ms: drawing data " + TicksToMs(t1 - t0).ToString("0.0") +
+                          " ms, slowest listener " + (slowest ?? "none") + " " + slowestMs.ToString("0.0") + " ms.");
         }
+
+        /// <summary>Topology changes slower than this (ms) are logged with their parts.</summary>
+        public static double SlowTopologyMs = 50.0;
+        private int _slowTopologyLogs;
+        private static double TicksToMs(long ticks) => ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
         // ------------------------------------------------------------------ cutting
 
