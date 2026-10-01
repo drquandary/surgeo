@@ -143,35 +143,48 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
 
 ## Verification
 
-Measured on the test PC (Unity 6000.0.80f1, RTX 4090, Windows 11), on 23 September 2026.
+Measured on the test PC (Unity 6000.0.80f1, RTX 4090, Windows 11) on 1 October 2026, with the PC ray tracing path
+(HDRP, `Docs/RayTracingHDRP.md`).
 
-Scene build (batch mode): 2,231 static parts and 5 soft bodies in 37 to 68 s. Skin window: 224 front triangles
-(232 back triangles left out, no slivers), 3,584 triangles after subdivision, 1,897 particles at 2.5 mm. Muscle
-window: 4,045 front triangles (57 triangles in 25 slivers kept static), 2,176 particles at 2.6 mm. Appendix: 351
-particles (128 inside). Ileum: 414 and 172 particles. Skin conformer: 117 parts came within 1.5 mm of the outer
-skin or went through it; 29,081 vertices were moved under it. Muscle depth under the incision: 24 mm. Desktop
-build: 248 MB, 0 errors, 0 warnings.
+Scene build (batch mode, 105 s): 2,229 static parts and 6 soft bodies. Skin window: 224 front triangles (232 back
+triangles left out, no slivers), 896 triangles after one subdivision. Abdominal wall thickness (skin to the back of the
+external oblique): 12.6 mm smallest, 16.5 mm median, 30.3 mm largest (403 columns measured to the back of the muscle,
+1 to its front, 97 filled from neighbours). Wall depth along the incision: 25 mm. Appendix wall: 1,101 surface
+vertices, centre line 77 mm, radius 3.4 to 4.9 mm. Kidney and liver segment: wrapped surfaces of 10,242 vertices each.
+Ileum: 414 and 172 particles. Desktop build: 360 MB, 0 errors, 0 warnings.
 
-Scripted run in the desktop build (1600 x 900 window, `-surgeo-demo-surgery`), the same in two runs with different
-camera views: all 8 steps recognised, in order, at 3.9 s (skin incised), 14.6 s (muscle split and wound opened),
-23.8 s (ileum retracted), 29.3 s (appendix grasped), 34.0 s (appendix divided) and 38.0 s (appendix removed,
-completed); the run ends after 46.4 s, 2,730 frames, mean frame 17.0 ms, worst 172 ms. Skin incision 26 of 26
-blade steps cut, muscle split 22 of 22. Wound edge pairs 77, median separation 25 mm while the retractors hold it.
-Ileum: 135 particles held and moved 20 mm. Appendix: 28 particles grasped and lifted 12 mm; divided in 3 passes into
-2 pieces, the free piece 457 particles (80 %), which ends in the kidney dish 504 mm from where the appendix lay. No
-skin or muscle window particle is more than 30 mm from its rest position at any step (a check for strips hanging
-down; before the fix below, some went 220 mm down).
+At start: abdominal wall 501 columns, 3,006 particles, 13,440 tetrahedra, 6 levels; appendix wall 1,101 columns,
+4,404 particles, 19,620 tetrahedra; kidney 6,878 tetrahedra (1,645 particles, 3.3 s to build); liver segment 9,359
+tetrahedra (2,157 particles, 3.8 s to build).
 
-Tests: Unity EditMode 10 of 10 and PlayMode 186 of 186 pass (including the new tests for mesh subdivision, the
-scene helpers, pieces after a cut, the rest support, the region anchor, KeepSourceNormals and the appendectomy
-steps); the Core tests pass with plain .NET 8, 159 of 159.
+Scripted run in the desktop build (1600 x 900 window, `-surgeo-demo-surgery`), the same in every run on this day:
+all 8 steps recognised, in order, at 4.7 s (skin incised), 14.9 s (muscle split and wound opened), 28.8 s (ileum
+retracted), 34.3 s (appendix grasped), 39.9 s (appendix divided) and 43.9 s (appendix removed, completed), in
+simulation time. Skin incision: 38 cuts in 38 blade steps along a 57 mm line, 2.8 mm deep; 56 mm cut through the skin.
+Retractors: 260 and 275 particles on the skin edges, wound gap median 20.7 mm (largest 35.2 mm). Wall split: 22 cuts
+in 62 blade steps, 24.7 mm deep; 50 mm of incision cut to the bottom of the muscle layer (55 of 61 incision points
+through the wall); the wall stays in one piece; then 1,541 and 1,631 particles held through the wall. Ileum: 135
+particles moved 20 mm. Appendix: 591 particles grasped and lifted 12 mm; one stroke of 40 blade steps (10 cuts) divides
+it into 2 pieces, the free piece 4,232 particles (84 %), which ends in the kidney dish 506 mm from where the appendix
+lay. No abdominal wall particle is more than 30 mm from its rest position at any step (largest 18 mm, at the
+retracted edges).
 
-What was looked at by eye: the step screenshots of every run from the close up and from the right flank, and the
-render check images of the five views. The incision is continuous with the skin texture (no seam at the window).
+Cut cost in that run: the slowest whole cut call (model, simulation update and drawing data) 23.7 ms on the wall and
+25.3 ms on the appendix. Before two fixes of this round, a wall cut call took 100 to 1,300 ms: the rest support
+sorted every particle near each new particle by distance (quadratic in the count; it now asks for the set only), and
+the start of the run rebuilt the uncut kidney and liver (7 to 11 s; an uncut volumetric organ now only goes back to
+rest, `VolumetricOrganBody.ResetUncut`). The frame times are in `Docs/RayTracingHDRP.md`.
+
+Tests on the same day: Unity EditMode 12 of 12; the Core tests with plain .NET 8, 268 of 268.
+
+What was looked at by eye: the step screenshots of the runs (close up view) with ray tracing on and off. Lighting,
+the wet skin, the fat and muscle in the wound and the steel are as intended; one fault is open (see Limits: a striped
+band at the lower edge of the wall).
 
 ## DLSS 5 preview
 
-Done on the test PC on 23 September 2026 with DLSS 5 Autopilot, installed into a copy of the desktop build
+This section is about the earlier URP desktop build of this scene (before the layered wall, the hollow appendix and
+the organs; today `-surgeo-urp`). Done on the test PC on 23 September 2026 with DLSS 5 Autopilot, installed into a copy of the desktop build
 (`SurgeoFullBody_DLSS5`), so the build itself stays unchanged. `dlss5-autopilot.exe <copy> --check` reported
 DirectX 11, route feeder, status ready (RTX 4090, driver 616.56). The install (`--route feeder`) wrote 18 files
 into the copy: ReShade 6.8.0 as `dxgi.dll`, DLSS5-Feeder v1.17.0-beta.1, LumeniteFX Kernel 2.0 for the motion
@@ -199,17 +212,20 @@ is a neural image filter and adds no anatomical or physical accuracy.
 
 ## Limits
 
-* Only the skin window, the muscle window, the appendix and the terminal ileum are soft bodies. The other parts do
-  not move and do not collide, so the appendix passes through static tissue when it is lifted.
+* Only the abdominal wall under the incision, the appendix, the terminal ileum, the right kidney and the liver segment
+  are soft bodies. The other parts do not move and do not collide, so the appendix passes through static tissue when
+  it is lifted.
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
-  sheath or aponeurosis), so the operation splits the external oblique only. The mesoappendix (FJ3397) is a static
-  part: it is not divided, and the appendix is not tied off. There is no bleeding and no suturing.
-* The skin is a zero thickness surface in the simulation. The wound edges look like thin strips, not like a cut
-  through skin and fat.
-* Tearing is off for the skin and muscle windows. With tearing on, the 16 mm retraction tore the 2.5 mm triangles
-  at the wound ends into loose strips, and those strips hung down through the body (nothing collides with the static
-  parts). The rest support also holds narrow strips that the blade passes leave (cut edge particles with no inside
-  neighbour, `SoftBodyRestSupport`), so they stay in place instead of hanging.
+  sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
+  muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The
+  mesoappendix (FJ3397) is a static part: it is not divided, and the appendix is not tied off. There is no bleeding
+  and no suturing.
+* The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
+  the static bowel.
+* Open fault: a band at the lower (flank side) edge of the wall window shows the skin texture stretched into stripes.
+  It is in the wall (hiding the static skin shows it on the wall; hiding the wall removes it) and is the same with ray
+  tracing off. It is not from the drawn rim (off in this scene now) or from the rest normals (fixed this round; the
+  check in the log shows 0 vertices off). The cause is not found yet.
 * The instruments are visual and scripted. The simulated hands (mouse) are hidden from the start of the script
   until Backspace. After a reset they can grab and cut, but the script does not react to what they did.
 * The full body scene is for desktop only. A Quest cannot run 2,234 parts with these materials.

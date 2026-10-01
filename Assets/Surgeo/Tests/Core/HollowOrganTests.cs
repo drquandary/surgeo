@@ -253,6 +253,16 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void HeldBackStepStaysInTheStroke()
+        {
+            // At this height and step size a step is held back (too short to cut) and the next step starts behind the
+            // last blade position, on the stroke's line. It must stay part of the stroke, so the columns cut early are
+            // deepened through the wall later (before the fix two points stayed at level 1 and the tube held).
+            LayeredTissueModel m = CrossStroke(0.01495f, 80, -0.012f, 0.012f, out _);
+            Assert.AreEqual(2, m.CountPieces(), "the stroke divides the tube");
+        }
+
+        [Test]
         public void GapsOutsideTheStrokeStayClosed()
         {
             // The blade passes the middle of the tube only (x from -2 to +2 mm): front and back wall are cut, but their

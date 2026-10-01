@@ -277,7 +277,8 @@ namespace Surgeo.Tests
             go.transform.position = new Vector3(0f, 1f, 0f);
             go.AddComponent<MeshFilter>();
             go.AddComponent<MeshRenderer>();
-            go.AddComponent<SoftBodyObject>();
+            // No camera sees the test object: it must simulate anyway (the full body scene sets this too).
+            go.AddComponent<SoftBodyObject>().SimulateWhenInvisible = true;
             var wall = go.AddComponent<LayeredTissueBody>();
             wall.SurfaceMesh = CoreConvert.ToUnityMesh(tube);
             wall.Spec = LayeredTissueSpec.BowelWall();
@@ -322,10 +323,12 @@ namespace Surgeo.Tests
             support.Release(new List<int>(procedure.FreePieceParticles));
             var grabbed = new List<int>(procedure.FreePieceParticles);
             foreach (int p in grabbed) wall.Body.AddAttachment(p, wall.Body.GetParticleWorldPosition(p), 1e-6f, 1f, 77);
+            int steps0 = s.StepCount;
             for (int i = 0; i < 60; i++)
             {
                 wall.Body.MoveAttachments(77, w => w + new Vector3(0f, 0.0025f, 0.0015f));
                 yield return new WaitForFixedUpdate();
+                if (i % 15 == 14) { procedure.Measure(); TestContext.WriteLine("carry step " + (i + 1) + ": " + procedure.Status() + ", solver steps " + (s.StepCount - steps0) + ", attachments " + s.Attachments.Count); }
             }
             procedure.Measure();
             Assert.Greater(procedure.FreePieceDistance, 0.05f, "free piece carried away: " + procedure.Status());

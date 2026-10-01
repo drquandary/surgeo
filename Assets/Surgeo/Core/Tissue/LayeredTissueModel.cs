@@ -702,7 +702,12 @@ namespace Surgeo.Core.Tissue
         {
             if (!Spec.Shell) { _depthSweep = sweep; return; }
             float tol = 1e-4f + 0.1f * Math.Max(1e-5f, Spec.RefineEdgeLength);
-            bool joined = _hasStroke && Vec3.Distance(sweep.Base0, _lastBase1) <= tol && Vec3.Distance(sweep.Tip0, _lastTip1) <= tol;
+            // Joined: this step starts where the last one ended, or (a step whose start was held back because the step
+            // before it was too short to cut, LayeredTissueBody) on the line the stroke has swept so far.
+            bool joined = _hasStroke &&
+                ((Vec3.Distance(sweep.Base0, _lastBase1) <= tol && Vec3.Distance(sweep.Tip0, _lastTip1) <= tol) ||
+                 (Vec3.Distance(sweep.Base0, MathUtil.ClosestPointOnSegment(sweep.Base0, _depthSweep.Base0, _lastBase1, out _)) <= tol &&
+                  Vec3.Distance(sweep.Tip0, MathUtil.ClosestPointOnSegment(sweep.Tip0, _depthSweep.Tip0, _lastTip1, out _)) <= tol));
             if (joined)
             {
                 Vec3 first = _depthSweep.TravelDirection, now = sweep.TravelDirection;
@@ -732,8 +737,15 @@ namespace Surgeo.Core.Tissue
         /// surgeon would finish a cut with a snip. Ends the stroke did not pass between are left alone. Returns the
         /// number of gaps closed; result accumulates the cuts.
         /// </summary>
+        /// <summary>How far a gap snip runs past each end, as a fraction of RefineEdgeLength.</summary>
+        public static float GapSnipOverrun = 0.25f;
+
+        /// <summary>Why the last gap snip of <see cref="CloseStrokeGaps"/> did not cut (null when none failed), for logs and tests.</summary>
+        public string LastGapFailure { get; private set; }
+
         public int CloseStrokeGaps(float maxGap, float tol, LayeredCutResult result)
         {
+            LastGapFailure = null;
             if (!Spec.Shell || !_hasStroke || State == null) return 0;
             BladeSweep stroke = _depthSweep;
             stroke.Quad(out Vec3 qa, out Vec3 qb, out Vec3 qc, out Vec3 qd);
@@ -781,11 +793,11 @@ namespace Surgeo.Core.Tissue
                 if (!(n.LengthSq > 0.5f)) break;
                 float reach = 2f * Math.Max(ColumnThickness(bestA), ColumnThickness(bestB)) + Spec.RefineEdgeLength;
                 // The snip starts and ends a little past the two ends, so both lie inside its quad.
-                Vec3 sa = pa - gap * (0.25f * Spec.RefineEdgeLength), sb = pb + gap * (0.25f * Spec.RefineEdgeLength);
+                Vec3 sa = pa - gap * (GapSnipOverrun * Spec.RefineEdgeLength), sb = pb + gap * (GapSnipOverrun * Spec.RefineEdgeLength);
                 var snip = new BladeSweep(sa + n * reach, sa - n * reach, sb + n * reach, sb - n * reach, stroke.Normal, Math.Max(stroke.Speed, 0.01f), stroke.Force, stroke.ToolId);
                 _hasStroke = false; // its own stroke: the depth is measured in the snip's quad
                 bool did = Cut(in snip, scratch);
-                if (!did) break;
+                if (!did) { LastGapFailure = scratch.ToString() + " (reason " + scratch.Reason + ", gap " + (Vec3.Distance(pa, pb) * 1000f).ToString("0.00") + " mm)"; break; }
                 closed++;
                 result.DuplicatedColumns += scratch.DuplicatedColumns;
                 result.PathColumns += scratch.PathColumns;

@@ -78,4 +78,38 @@ DLSS here is the DLSS that Unity integrates through HDRP's dynamic resolution (`
 
 ## Measured
 
-See the section added after the round 9 runs.
+Test PC: RTX 4090, Windows 11, Unity 6000.0.80f1, 1 October 2026. Full body appendectomy desktop build
+(`Docs/FullBodySurgery.md`), 1600 x 900 window, the scripted operation (`-surgeo-demo-surgery`), 52 s per run. The
+first line of every run logs Direct3D 12, ray tracing supported, DLSS detected, and 6 renderers marked as dynamic ray
+tracing geometry (the 6 soft bodies).
+
+Frame time over the whole operation (normal build). The medians and percentiles are multiples of 8.3 ms, which
+points to vertical sync on a 120 Hz display, so compare the means:
+
+| Setting | Mean frame | Median | 95th percentile |
+| --- | --- | --- | --- |
+| Ray tracing on, DLSS quality, ray traced shadows 2 samples | 27.6 ms | 25.0 ms | 41.7 ms |
+| Ray tracing on, DLSS quality, ray traced shadows 4 samples | 32.9 ms | 33.3 ms | 50.0 ms |
+| Ray tracing on, DLSS off (TAA), 4 samples | 32.2 ms | 33.3 ms | 50.0 ms |
+| Ray tracing off (`-surgeo-rt off`), DLSS quality | 13.3 ms | 16.7 ms | 16.7 ms |
+
+What each ray traced effect costs (build with frame timing stats, `-surgeo-profile-build`; shadows at 4 samples;
+median GPU time per frame; one run each, so differences of 1 to 2 ms are within the run to run spread):
+
+| Run | GPU median | CPU main thread median |
+| --- | --- | --- |
+| All ray traced effects on | 27.6 ms | 32.9 ms |
+| Reflections skipped | 27.0 ms | 37.6 ms |
+| Global illumination skipped | 25.0 ms | 33.2 ms |
+| Ambient occlusion skipped | 28.5 ms | 36.4 ms |
+| Shadows skipped | 19.3 ms | 25.9 ms |
+| All off (`-surgeo-rt off`) | 7.7 ms | 16.9 ms |
+
+The ray traced shadows were the largest single cost (about 8 ms), so they now use 2 samples. DLSS did not change the
+frame time at this window size: the cost is not in the pixel count. About 8 ms of GPU time stays when every single
+effect is skipped in turn; that is the ray tracing set up (the acceleration structure over 2,229 static parts and the
+6 deforming meshes, rebuilt every frame) and the effects together. With frame timing stats on, every frame was
+slower (an earlier run with all effects on gave a GPU median of 38.7 ms), so use these numbers to compare effects,
+not as absolute costs.
+
+The operation itself was the same in every run: all 8 steps, completed at 43.9 s of simulation time.
