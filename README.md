@@ -99,6 +99,12 @@ Windows Desktop Build (DLSS 5 ready)** makes a flat screen Windows build set up 
 (Direct3D 11, no MSAA, borderless window, render scale 100 %). The Quest keeps a lighter tier of the same look. Details,
 controls and limits: `Docs/Rendering.md`.
 
+**PC ray tracing (RTX).** **Surgeo > Rendering > Use HDRP Ray Tracing (PC)** switches the desktop half of the project to
+HDRP on Direct3D 12: ray traced reflections, global illumination, ambient occlusion and soft shadows, subsurface
+scattering diffusion profiles per tissue, and NVIDIA DLSS. Soft bodies are dynamic ray tracing geometry, so the
+reflections and shadows follow cut and deforming tissue. Desktop builds use it by default (`-surgeo-urp` for the
+Direct3D 11 URP build); the Quest stays on URP. Details, measured frame times and limits: `Docs/RayTracingHDRP.md`.
+
 ## Full body anatomy (BodyParts3D)
 
 With the full BodyParts3D 4.0 download in `SampleModels/BodyParts3D/BP3D_4.0` (not in the repository),
@@ -111,10 +117,12 @@ the whole body. Scripts load parts by FJ id from the catalog asset. Details and 
 
 **Surgeo > BodyParts3D > Create Full Body Appendectomy Scene** puts all 2,234 parts, textured, on the operating
 table and adds a simplified open appendectomy. P plays it: a scripted surgeon cuts the skin, holds the wound open,
-splits the external oblique, moves the terminal ileum aside, grasps the appendix, divides it at the base and puts it
-in a kidney dish. The skin and muscle windows, the appendix and the ileum are soft bodies; the cuts, grasps and the
-fall into the dish are simulated; the instrument paths are scripted; the other parts are static. A step panel shows
-what the simulation recognised. Desktop only (DLSS 5 ready). Details, keys, command line options and limits:
+splits the abdominal wall, moves the terminal ileum aside, grasps the appendix, divides it at the base and puts it
+in a kidney dish. The abdominal wall under the incision is layered tissue (skin, fat, fascia, muscle, as thick as
+the body there), the appendix is a hollow organ wall, the terminal ileum is a pair of volume soft bodies, and the
+right kidney and a liver segment are cuttable volumetric organs; the cuts, grasps and the fall into the dish are
+simulated; the instrument paths are scripted; the other parts are static. A step panel shows what the simulation
+recognised. Desktop only (HDRP ray tracing by default). Details, keys, command line options and limits:
 `Docs/FullBodySurgery.md`.
 
 ## Layered tissue cutting (prototype)

@@ -29,6 +29,7 @@ namespace Surgeo.Runtime
     ///   -surgeo-dump-meshes folder    with -surgeo-screenshot: just before it, write the drawn mesh of every
     ///                                 layered tissue (positions, normals, UV2, UV3, submesh triangles) as text
     ///   -surgeo-normal-scale x        set the normal map strength (_NormalScale) of every material, for checks
+    ///   -surgeo-zero-rest-normals     with -surgeo-screenshot: set the layered tissue rest normals (UV3) to zero, a check
     ///   -surgeo-hide a,b              hide the renderers whose object name contains one of these texts (case is
     ///                                 ignored), to find which object draws what in a picture
     /// Nothing happens without these arguments.
@@ -82,6 +83,16 @@ namespace Surgeo.Runtime
             float left = delay - (Time.realtimeSinceStartup - start);
             if (left > 0f) yield return new WaitForSecondsRealtime(left);
             if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit")) yield break;
+            if (SurgeoCommandLine.Has("-surgeo-zero-rest-normals"))
+                foreach (LayeredTissueRenderer r in FindObjectsByType<LayeredTissueRenderer>(FindObjectsSortMode.None))
+                {
+                    // Check: without a rest normal the tissue shader maps the texture on the current surface.
+                    Mesh m = r.Mesh;
+                    if (m == null) continue;
+                    var zero = new Vector3[m.vertexCount];
+                    m.SetUVs(3, zero);
+                    Debug.Log("Surgeo: rest normals of '" + r.name + "' set to zero (" + zero.Length + " vertices).");
+                }
             string dump = SurgeoCommandLine.RawValue("-surgeo-dump-meshes");
             if (!string.IsNullOrEmpty(dump)) DumpLayeredMeshes(dump);
             string path = SurgeoCommandLine.RawValue("-surgeo-screenshot");
@@ -173,13 +184,14 @@ namespace Surgeo.Runtime
             {
                 Mesh m = r.Mesh;
                 if (m == null) continue;
-                var v = new List<Vector3>(); var n = new List<Vector3>(); var u2 = new List<Vector3>(); var u3 = new List<Vector3>();
-                m.GetVertices(v); m.GetNormals(n); m.GetUVs(2, u2); m.GetUVs(3, u3);
+                var v = new List<Vector3>(); var n = new List<Vector3>(); var u2 = new List<Vector3>(); var u3 = new List<Vector3>(); var u1 = new List<Vector2>();
+                m.GetVertices(v); m.GetNormals(n); m.GetUVs(2, u2); m.GetUVs(3, u3); m.GetUVs(1, u1);
                 var sb = new System.Text.StringBuilder();
                 for (int i = 0; i < v.Count; i++)
                 {
                     Vector3 a = v[i], b = i < n.Count ? n[i] : Vector3.zero, c = i < u2.Count ? u2[i] : Vector3.zero, d = i < u3.Count ? u3[i] : Vector3.zero;
-                    sb.AppendFormat(ci, "v {0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}\n", a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
+                    Vector2 e = i < u1.Count ? u1[i] : new Vector2(float.NaN, float.NaN);
+                    sb.AppendFormat(ci, "v {0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11} {12} {13}\n", a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z, e.x, e.y);
                 }
                 for (int sm = 0; sm < m.subMeshCount; sm++)
                 {

@@ -30,7 +30,8 @@ Simulated (soft bodies):
   (`VolumetricOrganBody`, the model of `Docs/OrganCutting.md`), held where they lie by a soft support on every
   particle (`VolumetricOrganSupport`). The scripted operation does not cut them; the hands (mouse) can.
 
-Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
+Scripted: the paths of the instruments, like a recording of a surgeon's hands. An instrument that goes back to the
+tray first rises 10 cm straight up (`HomeLift`), so it does not sweep through the patient or the drape. The instruments act on the tissue only
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The retractors grip
 the wound edges of the wall (`LayeredTissueBody.GripWoundEdge`); the Deaver retractor and the forceps hold particles
 with attachment constraints that move with the instrument. After the division, the free piece of the appendix is
@@ -57,7 +58,8 @@ The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the f
 
 1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm. The blade tip goes to the bottom of the
    skin layer (the skin share of the median wall thickness under the line, plus 1.5 mm).
-2. Two Langenbeck retractors grip the two skin edges of the incision and pull them apart.
+2. Two Langenbeck retractors grip the two skin edges of the incision and pull them apart. Their handles rise out
+   of the wound at 45 degrees (`RetractorHandleAngle`).
 3. Abdominal wall split: two more strokes along 80 % of the line, the first to 55 % of the full depth and the second to
    the full depth (the thickest column under the line plus 5 mm), so the cut goes through the wall. The retractors then grip the wound
    edges through the whole wall.
@@ -67,7 +69,8 @@ The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the f
    when the pieces are still joined. At the end of each stroke, gaps between the cuts of the stroke are closed
    (`LayeredTissueModel.CloseStrokeGaps`). The largest piece without base anchor particles is the free piece. It is
    released from the rest support.
-7. The forceps lift the free piece 10 cm, carry it to the kidney dish and open. The piece falls into the dish.
+7. The forceps lift the free piece 16 cm (`RemovalLift`, so the hanging piece clears the drape), carry it across
+   to above the kidney dish, lower it and open. The piece falls into the dish.
 8. The Deaver retractor lets the ileum go and goes back to the tray. The two Langenbeck retractors stay in the wound
    and hold it open.
 
@@ -221,6 +224,10 @@ is a neural image filter and adds no anatomical or physical accuracy.
   and no suturing.
 * The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
   the static bowel.
+* Nothing stops an instrument from passing through tissue: the paths are
+  set so that they stay clear of the skin and the drape, but the handles can still touch the skin in places, and the
+  scalpel and the retractor blades go into the tissue by design. Contact between the instruments and the soft tissue
+  (collision) is not built yet.
 * The instruments are visual and scripted. The simulated hands (mouse) are hidden from the start of the script
   until Backspace. After a reset they can grab and cut, but the script does not react to what they did.
 * The full body scene is for desktop only. A Quest cannot run 2,234 parts with these materials.
