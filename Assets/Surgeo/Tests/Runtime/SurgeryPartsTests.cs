@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Surgeo.Core;
+using Surgeo.Core.Tissue;
 using Surgeo.Core.Deformable;
 using Surgeo.Core.Geometry;
 using Surgeo.Demo;
@@ -264,50 +265,66 @@ namespace Surgeo.Tests
         [UnityTest]
         public IEnumerator ProcedureRecognisesDivisionAndRemoval()
         {
-            // A small volume cylinder standing in for the appendix: base anchored at one end, rest support, cut, lifted away.
-            MeshData tube = ProceduralMeshes.Cylinder(0.01f, 0.08f, 12, 8, "tube");
-            SoftBodyObject body = Body("appendix", tube, SimulationMode.Volume, new Vector3(0f, 1f, 0f), false, 16);
-            var support = body.gameObject.AddComponent<SoftBodyRestSupport>();
+            // A hollow tube standing in for the appendix wall (layered Shell, as in the full body scene): its open end at
+            // y = 0 is the pinned base, the tip at y = 80 mm is closed. A blade across it at 25 mm divides it.
+            var line = new List<Vec3>();
+            var radii = new List<float>();
+            for (int k = 0; k <= 8; k++) { line.Add(new Vec3(0f, 0.01f * k, 0f)); radii.Add(0.005f); }
+            MeshData tube = HollowOrganMesh.Sweep(line, radii, 0.0015f, true, "tube");
+            var go = new GameObject("appendix");
+            _created.Add(go);
+            go.SetActive(false);
+            go.transform.position = new Vector3(0f, 1f, 0f);
+            go.AddComponent<MeshFilter>();
+            go.AddComponent<MeshRenderer>();
+            go.AddComponent<SoftBodyObject>();
+            var wall = go.AddComponent<LayeredTissueBody>();
+            wall.SurfaceMesh = CoreConvert.ToUnityMesh(tube);
+            wall.Spec = LayeredTissueSpec.BowelWall();
+            go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 100000;
+            var support = go.AddComponent<SoftBodyRestSupport>();
             support.Compliance = 0.05f;
-            var baseAnchor = body.gameObject.AddComponent<SoftBodyRegionAnchor>();
-            Bounds3 rb = tube.ComputeBounds();
-            baseAnchor.LocalCenter = new Vector3(0f, rb.Min.y, 0f);
-            baseAnchor.Radius = 0.012f;
-            body.gameObject.AddComponent<CuttableObject>().MaxTrianglesPerCut = 100000;
             var procedureGo = new GameObject("procedure");
             _created.Add(procedureGo);
             procedureGo.SetActive(false);
             var procedure = procedureGo.AddComponent<AppendectomyProcedure>();
-            procedure.Appendix = body;
-            procedure.AppendixBase = baseAnchor;
+            procedure.Appendix = wall;
             procedure.RemovalDistance = 0.05f;
             procedure.CheckInterval = 1;
-            body.gameObject.SetActive(true);
+            go.SetActive(true);
             procedureGo.SetActive(true);
             for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
+            Assert.IsNotNull(wall.Model, "the wall is built");
             procedure.ComputePieces();
             Assert.AreEqual(1, procedure.AppendixPieces);
 
-            // Horizontal cut 2.5 cm above the base.
-            Vector3 c = body.WorldBounds.center;
-            float y = body.transform.TransformPoint(new Vector3(0f, rb.Min.y + 0.025f, 0f)).y;
-            var sweep = new BladeSweep(
-                CoreConvert.ToVec3(new Vector3(-0.03f, y, c.z - 0.03f)), CoreConvert.ToVec3(new Vector3(0.03f, y, c.z - 0.03f)),
-                CoreConvert.ToVec3(new Vector3(-0.03f, y, c.z + 0.03f)), CoreConvert.ToVec3(new Vector3(0.03f, y, c.z + 0.03f)),
-                Vec3.UnitY, 0.5f, 5f, 9);
-            Assert.IsTrue(body.GetComponent<CuttableObject>().TryCut(in sweep, 5f, out CutResult result), result != null ? result.Reason : "no result");
+            // Stepped blade across the tube at 25 mm, from one side to the other (the full body scene's division stroke).
+            float y = go.transform.TransformPoint(new Vector3(0f, 0.025f, 0f)).y;
+            wall.ResetBlade();
+            Vector3 prevBase = new Vector3(-0.012f, y, 0.02f), prevTip = new Vector3(-0.012f, y, -0.02f);
+            for (int k = 1; k <= 40; k++)
+            {
+                float x = -0.012f + 0.024f * k / 40f;
+                Vector3 b = new Vector3(x, y, 0.02f), t = new Vector3(x, y, -0.02f);
+                var sweep = BladeSweep.FromSegments(CoreConvert.ToVec3(prevBase), CoreConvert.ToVec3(prevTip), CoreConvert.ToVec3(b), CoreConvert.ToVec3(t), 1f / 60f);
+                wall.Body.ApplyCut(in sweep, out _);
+                prevBase = b; prevTip = t;
+                if (k % 4 == 0) yield return new WaitForFixedUpdate();
+            }
+            wall.ResetBlade();
             procedure.ComputePieces();
             Assert.GreaterOrEqual(procedure.AppendixPieces, 2, "the cut divides the tube");
             Assert.Greater(procedure.FreePieceFraction, 0.4f, "the free piece is the part away from the base");
-            foreach (int p in procedure.FreePieceParticles) Assert.IsFalse(baseAnchor.IsPinned(p), "no base particle in the free piece");
+            SoftBodyState s = wall.Body.State;
+            foreach (int p in procedure.FreePieceParticles) Assert.AreEqual((ParticleFlags)0, s.Flags[p] & ParticleFlags.Pinned, "no base particle in the free piece");
 
             // Release it and carry it away with an attachment: the procedure sees the removal.
             support.Release(new List<int>(procedure.FreePieceParticles));
             var grabbed = new List<int>(procedure.FreePieceParticles);
-            foreach (int p in grabbed) body.AddAttachment(p, body.GetParticleWorldPosition(p), 1e-6f, 1f, 77);
+            foreach (int p in grabbed) wall.Body.AddAttachment(p, wall.Body.GetParticleWorldPosition(p), 1e-6f, 1f, 77);
             for (int i = 0; i < 60; i++)
             {
-                body.MoveAttachments(77, w => w + new Vector3(0f, 0.0025f, 0.0015f));
+                wall.Body.MoveAttachments(77, w => w + new Vector3(0f, 0.0025f, 0.0015f));
                 yield return new WaitForFixedUpdate();
             }
             procedure.Measure();
