@@ -23,6 +23,8 @@ namespace Surgeo.Runtime
 
         public DlssMode Dlss = DlssMode.Quality;
         public bool RayTracing = true;
+        [Tooltip("Single ray traced effects back to their screen space versions (-surgeo-rt-skip reflections,gi,ao,shadows), to measure what each costs.")]
+        public bool SkipReflections, SkipGlobalIllumination, SkipAmbientOcclusion, SkipShadows;
         public HDAdditionalCameraData.AntialiasingMode FallbackAntialiasing = HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing;
         [Tooltip("Seconds between scans for new soft body renderers (cut pieces).")]
         public float RescanInterval = 0.5f;
@@ -49,6 +51,16 @@ namespace Surgeo.Runtime
             else if (d == "quality") Dlss = DlssMode.Quality;
             else if (d == "ultra") Dlss = DlssMode.UltraPerformance;
             if (SurgeoCommandLine.Value("-surgeo-rt") == "off") RayTracing = false;
+            string skip = SurgeoCommandLine.Value("-surgeo-rt-skip");
+            if (!string.IsNullOrEmpty(skip))
+                foreach (string k in skip.Split(','))
+                {
+                    string t = k.Trim();
+                    if (t == "reflections") SkipReflections = true;
+                    else if (t == "gi") SkipGlobalIllumination = true;
+                    else if (t == "ao") SkipAmbientOcclusion = true;
+                    else if (t == "shadows") SkipShadows = true;
+                }
             string aa = SurgeoCommandLine.Value("-surgeo-aa");
             if (aa == "taa") FallbackAntialiasing = HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing;
             else if (aa == "smaa") FallbackAntialiasing = HDAdditionalCameraData.AntialiasingMode.SubpixelMorphologicalAntiAliasing;
@@ -73,10 +85,11 @@ namespace Surgeo.Runtime
             SetRayTracingOverride(!RayTracing);
         }
 
-        /// <summary>A high priority volume that switches the ray traced effects back to their screen space versions.</summary>
+        /// <summary>A high priority volume that switches ray traced effects back to their screen space versions (all when off, else the skipped ones).</summary>
         void SetRayTracingOverride(bool off)
         {
-            if (!off) { if (_rtOff != null) _rtOff.enabled = false; return; }
+            bool refl = off || SkipReflections, gi = off || SkipGlobalIllumination, ao = off || SkipAmbientOcclusion, shadows = off || SkipShadows;
+            if (!refl && !gi && !ao && !shadows) { if (_rtOff != null) _rtOff.enabled = false; return; }
             if (_rtOff == null)
             {
                 var go = new GameObject("Surgeo RT Off Volume");
@@ -84,17 +97,18 @@ namespace Surgeo.Runtime
                 _rtOff = go.AddComponent<Volume>();
                 _rtOff.isGlobal = true;
                 _rtOff.priority = 1000f;
-                VolumeProfile p = ScriptableObject.CreateInstance<VolumeProfile>();
-                var ssr = p.Add<ScreenSpaceReflection>(true); ssr.tracing.Override(RayCastingMode.RayMarching);
-                var gi = p.Add<GlobalIllumination>(true); gi.tracing.Override(RayCastingMode.RayMarching);
-                var ao = p.Add<ScreenSpaceAmbientOcclusion>(true); ao.rayTracing.Override(false);
-                _rtOff.sharedProfile = p;
+                _rtOff.sharedProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+            }
+            VolumeProfile p = _rtOff.sharedProfile;
+            if (refl && !p.Has<ScreenSpaceReflection>()) p.Add<ScreenSpaceReflection>(true).tracing.Override(RayCastingMode.RayMarching);
+            if (gi && !p.Has<GlobalIllumination>()) p.Add<GlobalIllumination>(true).tracing.Override(RayCastingMode.RayMarching);
+            if (ao && !p.Has<ScreenSpaceAmbientOcclusion>()) p.Add<ScreenSpaceAmbientOcclusion>(true).rayTracing.Override(false);
+            if (shadows)
                 foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None))
                 {
                     var hd = l.GetComponent<HDAdditionalLightData>();
                     if (hd != null) hd.useRayTracedShadows = false;
                 }
-            }
             _rtOff.enabled = true;
         }
 
@@ -128,7 +142,7 @@ namespace Surgeo.Runtime
         void LogState()
         {
             Debug.Log("Surgeo: HDRP camera: graphics " + SystemInfo.graphicsDeviceType + ", ray tracing supported " + SystemInfo.supportsRayTracing +
-                      (RayTracing ? " (on)" : " (off by -surgeo-rt off)") + ", DLSS detected " + HDDynamicResolutionPlatformCapabilities.DLSSDetected +
+                      (RayTracing ? " (on" + (SkipReflections ? ", reflections skipped" : "") + (SkipGlobalIllumination ? ", global illumination skipped" : "") + (SkipAmbientOcclusion ? ", ambient occlusion skipped" : "") + (SkipShadows ? ", shadows skipped" : "") + ")" : " (off by -surgeo-rt off)") + ", DLSS detected " + HDDynamicResolutionPlatformCapabilities.DLSSDetected +
                       ", DLSS " + Dlss + ", anti aliasing " + _data.antialiasing + ", dynamic ray tracing renderers " + _marked.Count + ".");
             var sb = new System.Text.StringBuilder("Surgeo: HDRP lights:");
             foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.InstanceID))

@@ -153,6 +153,7 @@ namespace Surgeo.Runtime
             _mesh.RecalculateBounds();
             _modelVersion = model.Version;
             LastRebuildMilliseconds = _clock.Elapsed.TotalMilliseconds;
+            if (!_frameChecked) { _frameChecked = true; LogRestFrame(); }
         }
 
         private void UpdatePositions()
@@ -197,6 +198,35 @@ namespace Surgeo.Runtime
                     n[a] += fn; n[b] += fn; n[c] += fn;
                 }
             }
+        }
+
+        private bool _frameChecked;
+
+        /// <summary>
+        /// Once, for the log: how far the drawn surface is from the rest frame the tissue shader maps its textures with
+        /// (UV2 rest position, UV3 rest normal), per submesh. At the first build the two should agree.
+        /// </summary>
+        private void LogRestFrame()
+        {
+            var sb = new System.Text.StringBuilder("Surgeo: '" + name + "' rest frame check:");
+            for (int s = 0; s < _indices.Length; s++)
+            {
+                int count = 0, turned = 0, axisX = 0, axisY = 0, axisZ = 0;
+                float far = 0f;
+                for (int v = 0; v < _vertexCount; v++)
+                {
+                    if (_subOf[v] != s) continue;
+                    count++;
+                    far = Mathf.Max(far, Vector3.Distance(_vertices[v], _restLocal[v]));
+                    if (Vector3.Dot(_normals[v], _restNormals[v]) < 0.9f) turned++;
+                    Vector3 a = new Vector3(Mathf.Abs(_restNormals[v].x), Mathf.Abs(_restNormals[v].y), Mathf.Abs(_restNormals[v].z));
+                    if (a.x >= a.y && a.x >= a.z) axisX++; else if (a.y >= a.z) axisY++; else axisZ++;
+                }
+                if (count == 0) continue;
+                sb.Append(" submesh ").Append(s).Append(": ").Append(count).Append(" vertices, farthest from rest ").Append((far * 1000f).ToString("0.0"))
+                  .Append(" mm, normal turned over 25 degrees from rest ").Append(turned).Append(", main rest normal axis x/y/z ").Append(axisX).Append('/').Append(axisY).Append('/').Append(axisZ).Append(';');
+            }
+            Debug.Log(sb.ToString());
         }
 
         private void EnsureCapacity(int count)
