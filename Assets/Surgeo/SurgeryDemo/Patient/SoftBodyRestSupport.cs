@@ -195,7 +195,7 @@ namespace Surgeo.Demo
             {
                 _softened.Add(i);
                 _near.Clear();
-                body.FindParticlesNear(body.GetParticleWorldPosition(i), CutRadius, _near);
+                body.FindParticlesNear(body.GetParticleWorldPosition(i), CutRadius, _near, false, false);
                 for (int k = 0; k < _near.Count; k++) _softened.Add(_near[k]);
             }
             Pin();

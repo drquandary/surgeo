@@ -122,11 +122,12 @@ namespace Surgeo.Demo
             if (body == null) return;
             if (body.IsRigid) return;
             // Layered tissue and volumetric organs build their simulation from their own model: rebuild both, so the
-            // model (incisions, split columns, tetrahedra) and the state stay in step.
+            // model (incisions, split columns, tetrahedra) and the state stay in step. A volumetric organ that no blade
+            // reached keeps its model and only goes back to rest (its build takes seconds).
             var layered = body.GetComponent<LayeredTissueBody>();
             var organ = body.GetComponent<VolumetricOrganBody>();
             if (layered != null) layered.Build();
-            else if (organ != null) organ.Build();
+            else if (organ != null) { if (!organ.ResetUncut()) organ.Build(); } // an uncut organ only goes back to rest
             else if (body.Asset != null && body.Asset.HasData) body.InitializeRuntime();
             else body.ResetToRest();
             // Rim anchors, skinned drivers and similar helpers lost their attachments with the old state.

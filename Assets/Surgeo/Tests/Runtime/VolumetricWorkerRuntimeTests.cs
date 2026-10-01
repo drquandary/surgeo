@@ -34,6 +34,23 @@ namespace Surgeo.Tests
         }
         private static BladeSweep Sweep(float x) => BladeSweep.FromSegments(new Vec3(x,.02f,0),new Vec3(x,-.02f,0),new Vec3(x+.002f,.02f,0),new Vec3(x+.002f,-.02f,0),1f/60f);
         [UnityTest]
+        public IEnumerator UncutOrganResetsToRestWithoutRebuildAndCutOrganDoesNot()
+        {
+            var organ=Organ(); yield return null;
+            var model=organ.Model; var state=organ.Body.State;
+            Assert.IsTrue(organ.IsUncut);
+            state.Positions[0]=state.Positions[0]+new Vec3(.003f,0,0);
+            Assert.IsTrue(organ.ResetUncut());
+            Assert.AreSame(model,organ.Model); Assert.AreSame(state,organ.Body.State);
+            Assert.Less(Vec3.Distance(state.Positions[0],state.RestPositions[0]),1e-6f);
+            organ.Body.ApplyCut(Sweep(0f),out _);
+            Assert.IsFalse(organ.IsUncut); Assert.IsFalse(organ.ResetUncut());
+            int deadline=Time.frameCount+600;
+            while(organ.CuttingPending) { Assert.Less(Time.frameCount,deadline); yield return null; }
+            organ.Build();
+            Assert.IsTrue(organ.IsUncut);
+        }
+        [UnityTest]
         public IEnumerator QueuedRequestsCompleteInOrderAndUploadPreparedSurface()
         {
             var organ=Organ(); int completed=0,acceptedCuts=0; long previous=0;

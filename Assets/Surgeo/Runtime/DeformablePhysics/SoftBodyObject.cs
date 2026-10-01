@@ -441,7 +441,7 @@ namespace Surgeo.Runtime
         // ------------------------------------------------------------------ queries
 
         /// <summary>Particles within worldRadius of worldPoint, closest first, appended to result. Returns how many were added.</summary>
-        public int FindParticlesNear(Vector3 worldPoint, float worldRadius, List<int> result, bool boundaryOnly = false)
+        public int FindParticlesNear(Vector3 worldPoint, float worldRadius, List<int> result, bool boundaryOnly = false, bool sortByDistance = true)
         {
             if (State == null || result == null) return 0;
             RebuildHashIfDirty();
@@ -462,7 +462,9 @@ namespace Surgeo.Runtime
                 if (Vec3.DistanceSq(pos[i], p) > r2) continue;
                 result.Add(i);
             }
-            // Insertion sort by distance (results are short).
+            // Insertion sort by distance (results are short). Callers that only need the set skip it: with a large
+            // radius in a dense body the sort is quadratic in the result count.
+            if (!sortByDistance) return result.Count - start;
             for (int i = start + 1; i < result.Count; i++)
             {
                 int v = result[i];

@@ -34,6 +34,23 @@ namespace Surgeo.Runtime
         public VolumetricOrganRenderer TissueRenderer { get; private set; }
         public VolumetricCutResult LastCut { get; } = new VolumetricCutResult();
         public int CutCount { get; private set; }
+        /// <summary>
+        /// True while no blade has reached the organ since the last build: the model and the state still have the built
+        /// topology, so a reset only has to put the particles back at rest (<see cref="ResetUncut"/>), not rebuild.
+        /// </summary>
+        public bool IsUncut => Model != null && Body != null && Body.State != null && !_cutTried;
+        private bool _cutTried;
+
+        /// <summary>
+        /// Puts an uncut organ back at rest without rebuilding it (a build takes seconds for a large organ). False when
+        /// the organ was cut (or a cut was asked for) since the last build: then call <see cref="Build"/>.
+        /// </summary>
+        public bool ResetUncut()
+        {
+            if (!IsUncut) return false;
+            Body.ResetToRest();
+            return true;
+        }
         public double MaxCutMilliseconds { get; private set; }
         public double TotalCutMilliseconds { get; private set; }
         public double BuildMilliseconds { get; private set; }
@@ -73,6 +90,7 @@ namespace Surgeo.Runtime
             if (TissueRenderer == null) TissueRenderer = gameObject.AddComponent<VolumetricOrganRenderer>();
             TissueRenderer.Bind(this, DetailMesh != null ? CoreConvert.ToMeshData(DetailMesh, DetailMesh.name) : null);
             StartCutWorker();
+            _cutTried = false;
             CutCount = 0;
             MaxCutMilliseconds = 0;
             TotalCutMilliseconds = 0;
@@ -96,6 +114,7 @@ namespace Surgeo.Runtime
         public bool Cut(SoftBodyObject body, in BladeSweep simSweep, CutResult result)
         {
             if (Model == null) { result.Reason = "not built"; return false; }
+            _cutTried = true;
             if(_cutWorker!=null) return QueueSweep(simSweep,result);
             int before = body.State.ParticleCount;
             bool did = Model.Cut(in simSweep, LastCut, Time.fixedDeltaTime);
