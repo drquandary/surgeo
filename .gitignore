@@ -1,0 +1,30 @@
+# Unity
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+RenderCheck/
+[Uu]ser[Ss]ettings/
+*.csproj
+!Tools/DotnetTests/**/*.csproj
+*.sln
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.vs/
+.idea/
+# dotnet
+Tools/DotnetTests/**/bin/
+Tools/DotnetTests/**/obj/
+Tools/DotnetTests/**/TestResults/
+# Full BodyParts3D download (about 665 MB), see SampleModels/BodyParts3D/BP3D_4.0/README.md
+SampleModels/BodyParts3D/BP3D_4.0/*
+!SampleModels/BodyParts3D/BP3D_4.0/README.md
+# Meshes imported from it (one asset per part)
+Assets/Surgeo/Generated/BodyParts3D/Meshes/

@@ -1,0 +1,55 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0661d3cc6093f2046b0d1d43aa9e7655, type: 3}
+  m_Name: PhysicsHandSettings
+  m_EditorClassIdentifier: 
+  WristPositionGain: 1
+  WristRotationGain: 1
+  MaxWristSpeed: 8
+  MaxWristAngularSpeed: 40
+  WristMass: 0.4
+  WristLinearDamping: 0
+  WristAngularDamping: 0.05
+  SnapDistance: 0.5
+  FingerDriveSpring: 40
+  FingerDriveDamper: 1.5
+  FingerDriveMaxForce: 60
+  RelaxedDriveFactor: 0.2
+  MassPerBone: 0.02
+  FingerExtensionLimit: 15
+  FingerFlexionLimit: 110
+  FingerAbductionLimit: 20
+  FingerTwistLimit: 5
+  ThumbFlexionLimit: 80
+  ThumbAbductionLimit: 40
+  ThumbTwistLimit: 30
+  ThumbMetacarpalRadius: 0.011
+  ProximalRadius: 0.009
+  IntermediateRadius: 0.008
+  DistalRadius: 0.0075
+  TipRadius: 0.0065
+  PalmBoxSize: {x: 0.075, y: 0.024, z: 0.08}
+  FingersCollideWithPalm: 0
+  HandPhysicsMaterial: {fileID: 0}
+  HandFriction: 0.8
+  HandLayerName: PhysicsHand
+  FallbackHandScale: 1
+  BreakForcePerGrip: 300
+  SoftAttachRadius: 0.015
+  SoftAttachCompliance: 0.000001
+  SoftGrabCurlThreshold: 0.5
+  SoftGrabCurlRelease: 0.3
+  SoftContactDistance: 0.015
+  OppositionDot: -0.3
+  GraspSteps: 3
+  ReleaseSteps: 5
+  SoftFrictionScale: 2

@@ -1,0 +1,1069 @@
+using System;
+using System.Collections.Generic;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// Burst compatible copies of the Core constraint and collision kernels.
+    ///
+    /// Why copies: Burst provides intrinsics for System.Math but not for System.MathF (Burst 1.8 manual, "C#/.NET
+    /// System namespace support", lists System.Math only; MathF calls fail to compile). The Core kernels and Vec3.Length,
+    /// Vec3.Normalized, Vec3.Min/Max/Abs all use MathF, so every kernel that touches them is duplicated here with
+    /// Unity.Mathematics (math.sqrt, math.abs, math.acos, math.max) and the same operation order, which keeps the
+    /// results identical to the managed backend up to the last ulp of acos. Core methods that only use Vec3 operators,
+    /// Dot, Cross and LengthSq (ConstraintKernels.SolveVolume, AccumulateGlobalVolume, GlobalVolumeDeltaLambda,
+    /// MathUtil.ClosestPointOnSegment, Quat.Rotate, Bounds3.Contains, CollisionShape.VelocityAt) are called directly.
+    /// Static readonly fields (Vec3.Zero, Vec3.UnitY) are avoided on purpose; literals are used instead. The methods
+    /// are plain static callees of the [BurstCompile] jobs below (no function pointers, no direct call attribute needed).
+    /// </summary>
+    public static class BurstKernels
+    {
+        private const float MinDenominator = ConstraintKernels.MinDenominator;
+        private const float MinLength = ConstraintKernels.MinLength;
+        private const float SmallEpsilon = MathUtil.SmallEpsilon;
+        private const float Tiny = 1e-9f;
+
+        // ------------------------------------------------------------------ constraints
+
+        /// <summary>Copy of ConstraintKernels.SolveDistance.</summary>
+        public static bool SolveDistance(ref Vec3 p0, ref Vec3 p1, float w0, float w1, float rest, float compliance, float invH2, ref float lambda, out float strain)
+        {
+            float dx = p1.x - p0.x, dy = p1.y - p0.y, dz = p1.z - p0.z;
+            float len = math.sqrt(dx * dx + dy * dy + dz * dz);
+            strain = rest > MinLength ? len / rest - 1f : 0f;
+            float wsum = w0 + w1;
+            if (len < MinLength || wsum < MinDenominator) return false;
+            float alpha = compliance * invH2;
+            float c = len - rest;
+            float dLambda = (-c - alpha * lambda) / (wsum + alpha);
+            lambda += dLambda;
+            float s = dLambda / len;
+            float cx = dx * s, cy = dy * s, cz = dz * s;
+            p0.x -= cx * w0; p0.y -= cy * w0; p0.z -= cz * w0;
+            p1.x += cx * w1; p1.y += cy * w1; p1.z += cz * w1;
+            return true;
+        }
+
+        /// <summary>Copy of ConstraintKernels.SolveBendingDihedral.</summary>
+        public static void SolveBendingDihedral(ref Vec3 p1, ref Vec3 p2, ref Vec3 p3, ref Vec3 p4, float w1, float w2, float w3, float w4,
+            float restAngle, float compliance, float invH2, ref float lambda)
+        {
+            float wsum = w1 + w2 + w3 + w4;
+            if (wsum < MinDenominator) return;
+            Vec3 e2 = p2 - p1, e3 = p3 - p1, e4 = p4 - p1;
+            Vec3 c23 = Vec3.Cross(e2, e3);
+            Vec3 c24 = Vec3.Cross(e2, e4);
+            float l23 = math.sqrt(c23.LengthSq), l24 = math.sqrt(c24.LengthSq);
+            if (l23 < MinLength || l24 < MinLength) return;
+            float inv23 = 1f / l23, inv24 = 1f / l24;
+            Vec3 n1 = c23 * inv23, n2 = c24 * inv24;
+            float d = Vec3.Dot(n1, n2);
+            if (d < -1f) d = -1f; else if (d > 1f) d = 1f;
+            float sinTheta = math.sqrt(math.max(0f, 1f - d * d));
+            if (sinTheta < 1e-4f) return;
+
+            Vec3 q3 = (Vec3.Cross(e2, n2) + Vec3.Cross(n1, e2) * d) * inv23;
+            Vec3 q4 = (Vec3.Cross(e2, n1) + Vec3.Cross(n2, e2) * d) * inv24;
+            Vec3 q2 = -(Vec3.Cross(e3, n2) + Vec3.Cross(n1, e3) * d) * inv23 - (Vec3.Cross(e4, n1) + Vec3.Cross(n2, e4) * d) * inv24;
+            Vec3 q1 = -q2 - q3 - q4;
+
+            float invSin = 1f / sinTheta;
+            float gradSum = (w1 * q1.LengthSq + w2 * q2.LengthSq + w3 * q3.LengthSq + w4 * q4.LengthSq) * invSin * invSin;
+            if (gradSum < MinDenominator) return;
+            float c = math.acos(d) - restAngle;
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (gradSum + alpha);
+            lambda += dLambda;
+            float s = dLambda * invSin;
+            p1 += q1 * (s * w1);
+            p2 += q2 * (s * w2);
+            p3 += q3 * (s * w3);
+            p4 += q4 * (s * w4);
+        }
+
+        /// <summary>Copy of ConstraintKernels.SolveAttachment.</summary>
+        public static void SolveAttachment(ref Vec3 p, float w, Vec3 target, float compliance, float weight, float invH2, ref float lambda, out float force)
+        {
+            force = math.abs(lambda) * invH2;
+            if (w < MinDenominator || weight <= 0f) return;
+            float dx = p.x - target.x, dy = p.y - target.y, dz = p.z - target.z;
+            float c = math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!math.isfinite(c) || c < MinLength) return; // a target that is not finite is ignored
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (w + alpha);
+            lambda += dLambda;
+            float s = dLambda * w * weight / c;
+            p.x += dx * s; p.y += dy * s; p.z += dz * s;
+            force = math.abs(lambda) * invH2;
+        }
+
+        // ------------------------------------------------------------------ collision queries (copies of ShapeQueries)
+
+        public static bool Penetrates(in CollisionShape s, Vec3 p, float radius, out Vec3 normal, out float depth)
+        {
+            float signed = ClosestFeature(in s, p, out normal, out _);
+            depth = radius - signed;
+            return depth > 0f;
+        }
+
+        public static float ClosestFeature(in CollisionShape s, Vec3 p, out Vec3 normal, out Vec3 point)
+        {
+            switch (s.Type)
+            {
+                case CollisionShapeType.Sphere:
+                    return SphereLike(s.Center, s.Radius, p, out normal, out point);
+                case CollisionShapeType.Capsule:
+                    {
+                        Vec3 onAxis = MathUtil.ClosestPointOnSegment(p, s.Center, s.P1, out _);
+                        return SphereLike(onAxis, s.Radius, p, out normal, out point);
+                    }
+                case CollisionShapeType.Box:
+                    return BoxDistance(in s, p, out normal, out point);
+                case CollisionShapeType.Plane:
+                    {
+                        normal = s.Axis;
+                        float d = Vec3.Dot(p - s.Center, s.Axis);
+                        point = p - normal * d;
+                        return d;
+                    }
+                case CollisionShapeType.Triangle:
+                    return TriangleDistance(in s, p, out normal, out point);
+                default:
+                    normal = new Vec3(0f, 1f, 0f);
+                    point = p;
+                    return float.MaxValue;
+            }
+        }
+
+        private static float SphereLike(Vec3 center, float radius, Vec3 p, out Vec3 normal, out Vec3 point)
+        {
+            Vec3 d = p - center;
+            float len = math.sqrt(d.LengthSq);
+            normal = len > Tiny ? d * (1f / len) : new Vec3(0f, 1f, 0f);
+            point = center + normal * radius;
+            return len - radius;
+        }
+
+        private static float BoxDistance(in CollisionShape s, Vec3 p, out Vec3 normal, out Vec3 point)
+        {
+            Quat inv = s.Rotation.Conjugate;
+            Vec3 local = inv.Rotate(p - s.Center);
+            Vec3 he = s.HalfExtents;
+            float qx = math.abs(local.x) - he.x, qy = math.abs(local.y) - he.y, qz = math.abs(local.z) - he.z;
+            if (qx <= 0f && qy <= 0f && qz <= 0f)
+            {
+                Vec3 nLocal;
+                float signed;
+                if (qx >= qy && qx >= qz) { nLocal = new Vec3(local.x >= 0f ? 1f : -1f, 0f, 0f); signed = qx; }
+                else if (qy >= qz) { nLocal = new Vec3(0f, local.y >= 0f ? 1f : -1f, 0f); signed = qy; }
+                else { nLocal = new Vec3(0f, 0f, local.z >= 0f ? 1f : -1f); signed = qz; }
+                Vec3 pLocal = local - nLocal * signed;
+                normal = s.Rotation.Rotate(nLocal);
+                point = s.Rotation.Rotate(pLocal) + s.Center;
+                return signed;
+            }
+            Vec3 clamped = new Vec3(math.max(-he.x, math.min(he.x, local.x)), math.max(-he.y, math.min(he.y, local.y)), math.max(-he.z, math.min(he.z, local.z)));
+            Vec3 d = local - clamped;
+            float len = math.sqrt(d.LengthSq);
+            Vec3 nl = len > Tiny ? d * (1f / len) : new Vec3(0f, 1f, 0f);
+            normal = s.Rotation.Rotate(nl);
+            point = s.Rotation.Rotate(clamped) + s.Center;
+            return len;
+        }
+
+        private static float TriangleDistance(in CollisionShape s, Vec3 p, out Vec3 normal, out Vec3 point)
+        {
+            Vec3 closest = ClosestPointOnTriangle(p, s.Center, s.P1, s.P2);
+            Vec3 d = p - closest;
+            float len = math.sqrt(d.LengthSq);
+            if (len > Tiny) normal = d * (1f / len);
+            else
+            {
+                Vec3 n = Vec3.Cross(s.P1 - s.Center, s.P2 - s.Center);
+                float nl = math.sqrt(n.LengthSq);
+                normal = nl > MathUtil.Epsilon ? n * (1f / nl) : new Vec3(0f, 0f, 0f);
+                if (normal.LengthSq < 0.5f) normal = new Vec3(0f, 1f, 0f);
+            }
+            point = closest + normal * s.Radius;
+            return len - s.Radius;
+        }
+
+        /// <summary>Copy of MathUtil.ClosestPointOnTriangle without the barycentric output (Ericson 5.1.5).</summary>
+        /// <summary>Copy of Mat3.TryInverse with math.abs.</summary>
+        public static bool TryInverse(Mat3 m, out Mat3 inv)
+        {
+            float det = m.Determinant;
+            if (math.abs(det) < 1e-12f) { inv = Mat3.Identity; return false; }
+            float id = 1f / det;
+            inv = new Mat3(
+                (m.m11 * m.m22 - m.m12 * m.m21) * id, (m.m02 * m.m21 - m.m01 * m.m22) * id, (m.m01 * m.m12 - m.m02 * m.m11) * id,
+                (m.m12 * m.m20 - m.m10 * m.m22) * id, (m.m00 * m.m22 - m.m02 * m.m20) * id, (m.m02 * m.m10 - m.m00 * m.m12) * id,
+                (m.m10 * m.m21 - m.m11 * m.m20) * id, (m.m01 * m.m20 - m.m00 * m.m21) * id, (m.m00 * m.m11 - m.m01 * m.m10) * id);
+            return true;
+        }
+
+        /// <summary>Copy of Mat3.PolarRotation with math.abs.</summary>
+        public static Mat3 PolarRotation(Mat3 a)
+        {
+            Mat3 r = a;
+            if (math.abs(r.Determinant) < 1e-12f) return Mat3.Identity;
+            for (int i = 0; i < 12; i++)
+            {
+                if (!TryInverse(r.Transposed, out Mat3 rit)) return Mat3.Identity;
+                Mat3 next = (r + rit) * 0.5f;
+                float diff = 0f;
+                diff += math.abs(next.m00 - r.m00) + math.abs(next.m01 - r.m01) + math.abs(next.m02 - r.m02);
+                diff += math.abs(next.m10 - r.m10) + math.abs(next.m11 - r.m11) + math.abs(next.m12 - r.m12);
+                diff += math.abs(next.m20 - r.m20) + math.abs(next.m21 - r.m21) + math.abs(next.m22 - r.m22);
+                r = next;
+                if (diff < 1e-7f) break;
+            }
+            if (r.Determinant < 0f)
+            {
+                r.m02 = -r.m02; r.m12 = -r.m12; r.m22 = -r.m22;
+            }
+            return r;
+        }
+
+        /// <summary>Copy of ShapeMatching.SolveCluster over NativeArrays.</summary>
+        public static bool SolveCluster(NativeArray<Vec3> positions, NativeArray<Vec3> restPositions, NativeArray<float> invMass, int particleCount,
+            NativeArray<int> clusterIndices, int start, int end, float stiffness, float massAlphaTilde, int iterations)
+        {
+            // Reference member: every offset below is relative to it.
+            int first = -1;
+            for (int i = start; i < end; i++)
+            {
+                int p = clusterIndices[i];
+                if (p < 0 || p >= particleCount || invMass[p] <= 0f) continue;
+                first = p;
+                break;
+            }
+            if (first < 0) return false;
+            Vec3 pRef = positions[first], qRef = restPositions[first];
+
+            // Centres of mass, relative to the reference member.
+            Vec3 c = new Vec3(0f, 0f, 0f), c0 = new Vec3(0f, 0f, 0f);
+            float mass = 0f;
+            for (int i = start; i < end; i++)
+            {
+                int p = clusterIndices[i];
+                if (p < 0 || p >= particleCount) continue;
+                float w = invMass[p];
+                if (w <= 0f) continue;
+                float m = 1f / w;
+                c += (positions[p] - pRef) * m;
+                c0 += (restPositions[p] - qRef) * m;
+                mass += m;
+            }
+            if (mass <= 0f) return false;
+            float invMassSum = 1f / mass;
+            c *= invMassSum;
+            c0 *= invMassSum;
+            if (massAlphaTilde > 0f)
+            {
+                float fraction = 1f / (1f + massAlphaTilde);
+                stiffness = iterations > 1 ? 1f - math.pow(1f - fraction, 1f / iterations) : fraction;
+            }
+
+            // Covariance A = sum m (p - c)(q - c0)^T, accumulated as nine floats.
+            float a00 = 0f, a01 = 0f, a02 = 0f, a10 = 0f, a11 = 0f, a12 = 0f, a20 = 0f, a21 = 0f, a22 = 0f;
+            for (int i = start; i < end; i++)
+            {
+                int p = clusterIndices[i];
+                if (p < 0 || p >= particleCount) continue;
+                float w = invMass[p];
+                if (w <= 0f) continue;
+                float m = 1f / w;
+                Vec3 u = (positions[p] - pRef) - c;
+                Vec3 q = (restPositions[p] - qRef) - c0;
+                a00 += m * u.x * q.x; a01 += m * u.x * q.y; a02 += m * u.x * q.z;
+                a10 += m * u.y * q.x; a11 += m * u.y * q.y; a12 += m * u.y * q.z;
+                a20 += m * u.z * q.x; a21 += m * u.z * q.y; a22 += m * u.z * q.z;
+            }
+            float scale = math.max(math.abs(a00), math.max(math.abs(a01), math.abs(a02)));
+            scale = math.max(scale, math.max(math.abs(a10), math.max(math.abs(a11), math.abs(a12))));
+            scale = math.max(scale, math.max(math.abs(a20), math.max(math.abs(a21), math.abs(a22))));
+            if (scale < 1e-30f) return false;
+            float inv = 1f / scale;
+            var a = new Mat3(a00 * inv, a01 * inv, a02 * inv, a10 * inv, a11 * inv, a12 * inv, a20 * inv, a21 * inv, a22 * inv);
+            if (math.abs(a.Determinant) < 1e-9f) return false;
+            Mat3 r = PolarRotation(a);
+
+            // Correction d = goal - p = R (q - c0) - (p - c). Its mass weighted mean is removed so the cluster adds no momentum.
+            Vec3 mean = new Vec3(0f, 0f, 0f);
+            for (int i = start; i < end; i++)
+            {
+                int p = clusterIndices[i];
+                if (p < 0 || p >= particleCount) continue;
+                float w = invMass[p];
+                if (w <= 0f) continue;
+                Vec3 d = r * ((restPositions[p] - qRef) - c0) - ((positions[p] - pRef) - c);
+                mean += d * (1f / w);
+            }
+            mean *= invMassSum;
+
+            for (int i = start; i < end; i++)
+            {
+                int p = clusterIndices[i];
+                if (p < 0 || p >= particleCount) continue;
+                if (invMass[p] <= 0f) continue;
+                Vec3 d = r * ((restPositions[p] - qRef) - c0) - ((positions[p] - pRef) - c);
+                Vec3 cur = positions[p];
+                positions[p] = cur + (d - mean) * stiffness;
+            }
+            return true;
+        }
+
+        public static Vec3 ClosestPointOnTriangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c)
+        {
+            Vec3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vec3.Dot(ab, ap), d2 = Vec3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) return a;
+
+            Vec3 bp = p - b;
+            float d3 = Vec3.Dot(ab, bp), d4 = Vec3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) return b;
+
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f)
+            {
+                float denom = d1 - d3;
+                float v = denom > SmallEpsilon ? d1 / denom : 0f;
+                return a + ab * v;
+            }
+
+            Vec3 cp = p - c;
+            float d5 = Vec3.Dot(ab, cp), d6 = Vec3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) return c;
+
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f)
+            {
+                float denom = d2 - d6;
+                float w = denom > SmallEpsilon ? d2 / denom : 0f;
+                return a + ac * w;
+            }
+
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f)
+            {
+                float denom = (d4 - d3) + (d5 - d6);
+                float w = denom > SmallEpsilon ? (d4 - d3) / denom : 0f;
+                return b + (c - b) * w;
+            }
+
+            float den = va + vb + vc;
+            if (math.abs(den) < SmallEpsilon) return a;
+            float inv = 1f / den;
+            float vv = vb * inv, ww = vc * inv;
+            return a + ab * vv + ac * ww;
+        }
+    }
+
+    // ---------------------------------------------------------------------- jobs
+
+    /// <summary>
+    /// Substep 1b: inverse masses for the constraint passes, with particles the previous collision pass found resting on
+    /// a collider scaled by SolverSettings.ContactMassScale (same as XPBDSolverCore).
+    /// </summary>
+    [BurstCompile]
+    public struct ContactMassJob : IJobParallelFor
+    {
+        [ReadOnly] public NativeArray<float> InvMass;
+        [ReadOnly] public NativeArray<byte> Supported;
+        public NativeArray<float> SolveInvMass;
+        public float Scale;
+
+        public void Execute(int i)
+        {
+            SolveInvMass[i] = Supported[i] != 0 ? InvMass[i] * Scale : InvMass[i];
+        }
+    }
+
+    /// <summary>Substep 1: x_prev = x, v += g h, x += v h (pinned particles stay).</summary>
+    [BurstCompile]
+    public struct PredictJob : IJobParallelFor
+    {
+        public NativeArray<Vec3> Positions;
+        public NativeArray<Vec3> PrevPositions;
+        public NativeArray<Vec3> Velocities;
+        [ReadOnly] public NativeArray<float> InvMass;
+        public Vec3 GravityH;
+        public float H;
+
+        public void Execute(int i)
+        {
+            Vec3 p = Positions[i];
+            PrevPositions[i] = p;
+            if (InvMass[i] <= 0f) return;
+            Vec3 v = Velocities[i] + GravityH;
+            Velocities[i] = v;
+            Positions[i] = p + v * H;
+        }
+    }
+
+    /// <summary>
+    /// Substep 2 to 4 in one single threaded job (Gauss Seidel needs sequential access): reset multipliers, run the
+    /// iterations over distance, dihedral bending, tetrahedral volume, global volume and attachments, then break
+    /// attachments over their force limit (weight set to 0, flag raised for the main thread to remove them) and, on the
+    /// last substep, collect the indices of Structural and Lattice constraints whose strain exceeds the tear threshold
+    /// (removed on the main thread with the same descending swap back order as the managed solver).
+    /// </summary>
+    [BurstCompile]
+    public struct SolveConstraintsJob : IJob
+    {
+        public NativeArray<Vec3> Positions;
+        /// <summary>True inverse masses (used by shape matching and attachments).</summary>
+        [ReadOnly] public NativeArray<float> InvMass;
+        /// <summary>Inverse masses for every other constraint: InvMass with supported contacts scaled (ContactMassScale).</summary>
+        [ReadOnly] public NativeArray<float> SolveInvMass;
+        public int ParticleCount;
+
+        [ReadOnly] public NativeArray<DistanceConstraintData> Distance;
+        public int DistanceCount;
+        public NativeArray<float> LambdaDistance;
+        [ReadOnly] public NativeArray<BendingConstraintData> Bending;
+        public int BendingCount;
+        public NativeArray<float> LambdaBending;
+        [ReadOnly] public NativeArray<VolumeConstraintData> Volume;
+        public int VolumeCount;
+        public NativeArray<float> LambdaVolume;
+        public NativeArray<AttachmentConstraintData> Attachments;
+        public int AttachmentCount;
+        public NativeArray<float> LambdaAttachment;
+        public NativeArray<byte> BrokenFlags;
+
+        [ReadOnly] public NativeArray<int> RawTriangles;
+        public int TriangleSlotCount;
+        public GlobalVolumeConstraintData GlobalVolume;
+        [ReadOnly] public NativeArray<Vec3> RestPositions;
+        [ReadOnly] public NativeArray<int> ClusterIndices;
+        [ReadOnly] public NativeArray<ShapeMatchClusterData> Clusters;
+        public int ClusterCount;
+        public int ClusterIndexCount;
+        public NativeArray<Vec3> GradScratch;
+        public NativeArray<float> Stats;
+
+        public float InvH2;
+        public int Iterations;
+        public bool Tear;
+        public float TearThreshold;
+        public NativeList<int> TornIndices;
+
+        public void Execute()
+        {
+            for (int i = 0; i < DistanceCount; i++) LambdaDistance[i] = 0f;
+            for (int i = 0; i < BendingCount; i++) LambdaBending[i] = 0f;
+            for (int i = 0; i < VolumeCount; i++) LambdaVolume[i] = 0f;
+            for (int i = 0; i < AttachmentCount; i++) LambdaAttachment[i] = 0f;
+            float lambdaGlobal = 0f;
+
+            for (int it = 0; it < Iterations; it++) Solve(ref lambdaGlobal);
+
+            // Attachment breaking: |lambda| / h^2 is the force the attachment carried this substep.
+            for (int i = 0; i < AttachmentCount; i++)
+            {
+                AttachmentConstraintData a = Attachments[i];
+                if (a.BreakForce <= 0f || a.Weight <= 0f) continue;
+                float force = math.abs(LambdaAttachment[i]) * InvH2;
+                if (force <= a.BreakForce) continue;
+                a.Weight = 0f;
+                Attachments[i] = a;
+                BrokenFlags[i] = 1;
+            }
+
+            if (Tear && TearThreshold > 0f)
+            {
+                for (int i = 0; i < DistanceCount; i++)
+                {
+                    DistanceConstraintData c = Distance[i];
+                    if (c.Type != DistanceConstraintType.Structural && c.Type != DistanceConstraintType.Lattice) continue;
+                    if (c.RestLength <= ConstraintKernels.MinLength) continue;
+                    Vec3 d = Positions[c.A] - Positions[c.B];
+                    float strain = math.sqrt(d.LengthSq) / c.RestLength - 1f;
+                    if (strain > TearThreshold) TornIndices.Add(i);
+                }
+            }
+        }
+
+        private void Solve(ref float lambdaGlobal)
+        {
+            for (int i = 0; i < DistanceCount; i++)
+            {
+                DistanceConstraintData c = Distance[i];
+                Vec3 pa = Positions[c.A], pb = Positions[c.B];
+                float lam = LambdaDistance[i];
+                if (BurstKernels.SolveDistance(ref pa, ref pb, SolveInvMass[c.A], SolveInvMass[c.B], c.RestLength, c.Compliance, InvH2, ref lam, out _))
+                {
+                    Positions[c.A] = pa;
+                    Positions[c.B] = pb;
+                    LambdaDistance[i] = lam;
+                }
+            }
+
+            for (int i = 0; i < BendingCount; i++)
+            {
+                BendingConstraintData c = Bending[i];
+                Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
+                float lam = LambdaBending[i];
+                BurstKernels.SolveBendingDihedral(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestAngle, c.Compliance, InvH2, ref lam);
+                Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
+                LambdaBending[i] = lam;
+            }
+
+            for (int i = 0; i < VolumeCount; i++)
+            {
+                VolumeConstraintData c = Volume[i];
+                Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
+                float lam = LambdaVolume[i];
+                ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+                Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
+                LambdaVolume[i] = lam;
+            }
+
+            if (GlobalVolume.Enabled && GlobalVolume.RestVolume > 0f) SolveGlobalVolume(ref lambdaGlobal);
+
+            // Same loop as ShapeMatching.SolveClusters.
+            for (int k = 0; k < ClusterCount; k++)
+            {
+                ShapeMatchClusterData cl = Clusters[k];
+                if (cl.Stiffness <= 0f || cl.Count < 2) continue;
+                int end = cl.Start + cl.Count;
+                if (cl.Start < 0 || end > ClusterIndexCount) continue;
+                BurstKernels.SolveCluster(Positions, RestPositions, InvMass, ParticleCount, ClusterIndices, cl.Start, end, cl.Stiffness, cl.MassCompliance * InvH2, Iterations);
+            }
+
+            for (int i = 0; i < AttachmentCount; i++)
+            {
+                AttachmentConstraintData a = Attachments[i];
+                Vec3 p = Positions[a.Particle];
+                float lam = LambdaAttachment[i];
+                BurstKernels.SolveAttachment(ref p, InvMass[a.Particle], a.Target, a.Compliance, a.Weight, InvH2, ref lam, out _);
+                Positions[a.Particle] = p;
+                LambdaAttachment[i] = lam;
+            }
+        }
+
+        /// <summary>Same passes as ConstraintKernels.SolveGlobalVolume, built from its two element kernels.</summary>
+        private void SolveGlobalVolume(ref float lambda)
+        {
+            int n = ParticleCount;
+            var zero = new Vec3(0f, 0f, 0f);
+            for (int i = 0; i < n; i++) GradScratch[i] = zero;
+            float volume = 0f;
+            int end = TriangleSlotCount * 3;
+            for (int i = 0; i + 2 < end; i += 3)
+            {
+                int a = RawTriangles[i];
+                if (a < 0) continue;
+                int b = RawTriangles[i + 1], c = RawTriangles[i + 2];
+                Vec3 ga = GradScratch[a], gb = GradScratch[b], gc = GradScratch[c];
+                ConstraintKernels.AccumulateGlobalVolume(Positions[a], Positions[b], Positions[c], ref ga, ref gb, ref gc, ref volume);
+                GradScratch[a] = ga; GradScratch[b] = gb; GradScratch[c] = gc;
+            }
+            float gradSum = 0f;
+            for (int i = 0; i < n; i++) gradSum += SolveInvMass[i] * GradScratch[i].LengthSq;
+            float dLambda = ConstraintKernels.GlobalVolumeDeltaLambda(volume, GlobalVolume.RestVolume, GlobalVolume.Pressure, GlobalVolume.Compliance, InvH2, gradSum, ref lambda);
+            if (dLambda != 0f)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float w = SolveInvMass[i];
+                    if (w > 0f) Positions[i] += GradScratch[i] * (dLambda * w);
+                }
+            }
+            Stats[0] = volume;
+        }
+    }
+
+    /// <summary>
+    /// ParallelConstraints: one colour of distance constraints (no two share a particle), in parallel. Same kernel and
+    /// order of operations per constraint as SolveConstraintsJob.
+    /// </summary>
+    [BurstCompile]
+    public struct SolveDistanceColorJob : IJobParallelFor
+    {
+        [NativeDisableParallelForRestriction] public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> SolveInvMass;
+        [ReadOnly] public NativeArray<DistanceConstraintData> Distance;
+        [NativeDisableParallelForRestriction] public NativeArray<float> LambdaDistance;
+        public int Start;
+        public float InvH2;
+
+        public void Execute(int k)
+        {
+            int i = Start + k;
+            DistanceConstraintData c = Distance[i];
+            Vec3 pa = Positions[c.A], pb = Positions[c.B];
+            float lam = LambdaDistance[i];
+            if (BurstKernels.SolveDistance(ref pa, ref pb, SolveInvMass[c.A], SolveInvMass[c.B], c.RestLength, c.Compliance, InvH2, ref lam, out _))
+            {
+                Positions[c.A] = pa;
+                Positions[c.B] = pb;
+                LambdaDistance[i] = lam;
+            }
+        }
+    }
+
+    /// <summary>ParallelConstraints: one colour of tetrahedral volume constraints, in parallel.</summary>
+    [BurstCompile]
+    public struct SolveVolumeColorJob : IJobParallelFor
+    {
+        [NativeDisableParallelForRestriction] public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> SolveInvMass;
+        [ReadOnly] public NativeArray<VolumeConstraintData> Volume;
+        [NativeDisableParallelForRestriction] public NativeArray<float> LambdaVolume;
+        public int Start;
+        public float InvH2;
+
+        public void Execute(int k)
+        {
+            int i = Start + k;
+            VolumeConstraintData c = Volume[i];
+            Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
+            float lam = LambdaVolume[i];
+            ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+            Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
+            LambdaVolume[i] = lam;
+        }
+    }
+
+    /// <summary>ParallelConstraints: zeroes the distance and volume multipliers at the start of a substep.</summary>
+    [BurstCompile]
+    public struct ClearLambdasJob : IJobParallelFor
+    {
+        public NativeArray<float> LambdaDistance;
+        public NativeArray<float> LambdaVolume;
+        public int DistanceCount, VolumeCount;
+
+        public void Execute(int i)
+        {
+            if (i < DistanceCount) LambdaDistance[i] = 0f;
+            if (i < VolumeCount) LambdaVolume[i] = 0f;
+        }
+    }
+
+    /// <summary>
+    /// Substep 5: every free particle against every shape whose expanded bounds contain it, shapes in index order (the
+    /// same order as the managed solver, so the result is identical). Contacts and contact normals are recorded on the
+    /// last substep only; the queue is drained and sorted by (particle, shape) on the main thread.
+    /// </summary>
+    [BurstCompile]
+    public struct CollideJob : IJobParallelFor
+    {
+        public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<Vec3> PrevPositions;
+        [ReadOnly] public NativeArray<float> InvMass;
+        [ReadOnly] public NativeArray<CollisionShape> Shapes;
+        [ReadOnly] public NativeArray<Bounds3> ShapeBounds;
+        [ReadOnly] public NativeArray<float> ShapeMu;
+        public int ShapeCount;
+        public float ContactRadius;
+        public float H;
+        public bool Record;
+        public NativeArray<Vec3> ContactNormals;
+        public NativeQueue<ContactRecord>.ParallelWriter Contacts;
+        /// <summary>Written for every particle: 1 when pushed out along a normal within 60 degrees of Up.</summary>
+        public NativeArray<byte> Supported;
+        public Vec3 Up;
+
+        public void Execute(int i)
+        {
+            Vec3 lastNormal = new Vec3(0f, 0f, 0f);
+            byte supported = 0;
+            if (InvMass[i] > 0f)
+            {
+                Vec3 p = Positions[i];
+                Vec3 prev = PrevPositions[i];
+                bool moved = false;
+                for (int s = 0; s < ShapeCount; s++)
+                {
+                    Bounds3 b = ShapeBounds[s];
+                    if (!b.Contains(p)) continue;
+                    CollisionShape shape = Shapes[s];
+                    if (!BurstKernels.Penetrates(in shape, p, ContactRadius, out Vec3 normal, out float depth)) continue;
+                    if (Vec3.Dot(normal, Up) > 0.5f) supported = 1;
+                    p += normal * depth;
+                    float mu = ShapeMu[s];
+                    if (mu > 0f)
+                    {
+                        Vec3 disp = (p - prev) - shape.VelocityAt(p) * H;
+                        Vec3 tangential = disp - normal * Vec3.Dot(disp, normal);
+                        float tLen = math.sqrt(tangential.LengthSq);
+                        if (tLen > 1e-12f)
+                        {
+                            float limit = mu * depth;
+                            if (tLen <= limit) p -= tangential;
+                            else p -= tangential * (limit / tLen);
+                        }
+                    }
+                    moved = true;
+                    if (Record)
+                    {
+                        lastNormal = normal;
+                        Contacts.Enqueue(new ContactRecord
+                        {
+                            Particle = i,
+                            ShapeIndex = s,
+                            ShapeId = shape.Id,
+                            Normal = normal,
+                            Depth = depth,
+                            Point = p - normal * ContactRadius
+                        });
+                    }
+                }
+                if (moved) Positions[i] = p;
+            }
+            Supported[i] = supported;
+            if (Record) ContactNormals[i] = lastNormal;
+        }
+    }
+
+    /// <summary>Substep 6: v = (x - x_prev) / h, damping, speed clamp.</summary>
+    [BurstCompile]
+    public struct UpdateVelocitiesJob : IJobParallelFor
+    {
+        [ReadOnly] public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<Vec3> PrevPositions;
+        [ReadOnly] public NativeArray<float> InvMass;
+        public NativeArray<Vec3> Velocities;
+        public float InvH;
+        public float DampFactor;
+        public float MaxV;
+        public float MaxV2;
+
+        public void Execute(int i)
+        {
+            if (InvMass[i] <= 0f) return;
+            Vec3 v = (Positions[i] - PrevPositions[i]) * InvH;
+            v *= DampFactor;
+            float v2 = v.LengthSq;
+            if (v2 > MaxV2 && v2 > 0f) v *= MaxV / math.sqrt(v2);
+            Velocities[i] = v;
+        }
+    }
+
+    // ---------------------------------------------------------------------- driver
+
+    /// <summary>
+    /// Job based XPBD backend. One step schedules, per substep, Predict (parallel), SolveConstraints (single job),
+    /// Collide (parallel, when shapes exist) and UpdateVelocities (parallel), chained on one JobHandle per body so
+    /// several bodies run concurrently on the worker threads. Finish completes the chain, copies the particle arrays
+    /// back into the managed state and applies the deferred list edits (broken attachments, torn constraints) in the
+    /// same order the managed solver would have. Shape matching clusters and contact mass scaling run in the jobs.
+    /// Self collision is managed only: a body with it steps through the managed backend (same result, no parallelism).
+    /// Sleeping follows the managed solver's rules (see <see cref="SleepTracker"/>).
+    /// </summary>
+    public sealed class BurstSolverBackend : ISoftBodySolverBackend
+    {
+        public const int BatchSize = 64;
+
+        private readonly NativeSoftBodyBuffers _buffers = new NativeSoftBodyBuffers();
+        private readonly ManagedSolverBackend _fallback = new ManagedSolverBackend();
+        private readonly SleepTracker _sleep = new SleepTracker();
+        private readonly List<int> _brokenOwners = new List<int>(8);
+        private readonly List<DistanceConstraintData> _torn = new List<DistanceConstraintData>(16);
+        private static readonly Comparison<ContactRecord> ContactOrder = CompareContacts;
+
+        private JobHandle _handle;
+        private bool _scheduled;
+        private bool _usedFallback;
+        private bool _skipped;
+        private SolverSettings _settings;
+        private CollisionShape[] _shapes;
+        private int _shapeCount;
+        private float _lastVolume;
+        private float _dt;
+        private int _supportParticleVersion = int.MinValue;
+        private readonly List<int> _tearScratch = new List<int>(64);
+        private readonly DeformationDamping _deformationDamping = new DeformationDamping();
+
+        public string Name => _usedFallback ? "Burst (managed step: self collision)" : "Burst";
+        public bool IsSleeping => _usedFallback ? _fallback.IsSleeping : _sleep.IsSleeping;
+        public IReadOnlyList<int> BrokenAttachmentOwners => _usedFallback ? _fallback.BrokenAttachmentOwners : _brokenOwners;
+        public IReadOnlyList<DistanceConstraintData> TornConstraintsThisStep => _usedFallback ? _fallback.TornConstraintsThisStep : _torn;
+        public float LastEnclosedVolume => _usedFallback ? _fallback.LastEnclosedVolume : _lastVolume;
+        public bool UsedManagedFallbackLastStep => _usedFallback;
+
+        public void Begin(SoftBodyState state, SolverSettings settings, float dt, CollisionShape[] shapes, int shapeCount)
+        {
+            if (_scheduled) { _handle.Complete(); _scheduled = false; }
+            _brokenOwners.Clear();
+            _torn.Clear();
+            _skipped = false;
+            if (state == null || settings == null) { _skipped = true; return; }
+            if (settings.SelfCollision)
+            {
+                _usedFallback = true;
+                _fallback.Begin(state, settings, dt, shapes, shapeCount);
+                return;
+            }
+            _usedFallback = false;
+            if (shapes == null) shapeCount = 0;
+            else if (shapeCount > shapes.Length) shapeCount = shapes.Length;
+            if (!(dt > 0f)) { _skipped = true; return; }
+            _settings = settings;
+            _shapes = shapes;
+            _shapeCount = shapeCount;
+            _dt = dt;
+
+            if (_sleep.IsSleeping)
+            {
+                if (!_sleep.ShouldWake(state, settings, shapes, shapeCount))
+                {
+                    state.StepCount++;
+                    _skipped = true;
+                    return;
+                }
+                _sleep.Wake();
+            }
+
+            state.Contacts.Clear();
+            state.TornThisStep.Clear();
+
+            int n = state.ParticleCount;
+            int substeps = Math.Max(1, settings.Substeps);
+            int iterations = Math.Max(1, settings.Iterations);
+            float h = dt / substeps;
+            float invH = 1f / h;
+            float invH2 = invH * invH;
+            float damping = settings.DampingOverride >= 0f ? settings.DampingOverride : state.Material.Damping;
+            float dampFactor = MathF.Max(0f, 1f - damping * h);
+            float maxV = settings.MaxVelocity;
+            float contactRadius = state.ParticleRadius + settings.CollisionMargin;
+
+            using (CutProfiling.Measure(CutPhase.SolverUpload))
+                _buffers.SyncFromState(state, settings, shapes, shapeCount, contactRadius);
+            var b = _buffers;
+
+            // Contact mass scaling, same rules as XPBDSolverCore.
+            if (shapeCount <= 0 || state.ParticleVersion != _supportParticleVersion)
+            {
+                b.ClearSupport(n);
+                _supportParticleVersion = state.ParticleVersion;
+            }
+            bool contactMass = shapeCount > 0 && settings.ContactMassScale < 1f && settings.Gravity.LengthSq > 0f;
+            float contactScale = MathF.Max(1e-4f, settings.ContactMassScale);
+            Vec3 up = settings.Gravity.LengthSq > 0f ? -settings.Gravity.Normalized : Vec3.Zero;
+
+            JobHandle handle = default;
+            for (int s = 0; s < substeps; s++)
+            {
+                bool last = s == substeps - 1;
+                handle = new PredictJob
+                {
+                    Positions = b.Positions, PrevPositions = b.PrevPositions, Velocities = b.Velocities, InvMass = b.InvMass,
+                    GravityH = settings.Gravity * h, H = h
+                }.Schedule(n, BatchSize, handle);
+
+                if (contactMass)
+                {
+                    handle = new ContactMassJob
+                    {
+                        InvMass = b.InvMass, Supported = b.Supported, SolveInvMass = b.SolveInvMass, Scale = contactScale
+                    }.Schedule(n, BatchSize, handle);
+                }
+
+                NativeArray<float> solveInvMass = contactMass ? b.SolveInvMass : b.InvMass;
+                bool colored = b.Colored;
+                if (colored)
+                {
+                    // Distance then volume constraints, one colour after the other, each colour in parallel; the rest
+                    // (bending, global volume, clusters, attachments) in the serial job below.
+                    int clear = Math.Max(b.DistanceCount, b.VolumeCount);
+                    if (clear > 0)
+                        handle = new ClearLambdasJob { LambdaDistance = b.LambdaDistance, LambdaVolume = b.LambdaVolume, DistanceCount = b.DistanceCount, VolumeCount = b.VolumeCount }
+                            .Schedule(clear, 256, handle);
+                    for (int it = 0; it < iterations; it++)
+                    {
+                        for (int c = 0; c + 1 < b.DistanceColorStart.Count; c++)
+                        {
+                            int start = b.DistanceColorStart[c], count = b.DistanceColorStart[c + 1] - start;
+                            if (count <= 0) continue;
+                            // The overflow group (colour 64) may share particles: one batch, one thread.
+                            int batch = c == 64 ? count : BatchSize;
+                            handle = new SolveDistanceColorJob { Positions = b.Positions, SolveInvMass = solveInvMass, Distance = b.Distance, LambdaDistance = b.LambdaDistance, Start = start, InvH2 = invH2 }
+                                .Schedule(count, batch, handle);
+                        }
+                        for (int c = 0; c + 1 < b.VolumeColorStart.Count; c++)
+                        {
+                            int start = b.VolumeColorStart[c], count = b.VolumeColorStart[c + 1] - start;
+                            if (count <= 0) continue;
+                            int batch = c == 64 ? count : BatchSize;
+                            handle = new SolveVolumeColorJob { Positions = b.Positions, SolveInvMass = solveInvMass, Volume = b.Volume, LambdaVolume = b.LambdaVolume, Start = start, InvH2 = invH2 }
+                                .Schedule(count, batch, handle);
+                        }
+                    }
+                }
+
+                handle = new SolveConstraintsJob
+                {
+                    Positions = b.Positions, InvMass = b.InvMass, SolveInvMass = solveInvMass, ParticleCount = n,
+                    Distance = b.Distance, DistanceCount = colored ? 0 : b.DistanceCount, LambdaDistance = b.LambdaDistance,
+                    Bending = b.Bending, BendingCount = b.BendingCount, LambdaBending = b.LambdaBending,
+                    Volume = b.Volume, VolumeCount = colored ? 0 : b.VolumeCount, LambdaVolume = b.LambdaVolume,
+                    Attachments = b.Attachments, AttachmentCount = b.AttachmentCount, LambdaAttachment = b.LambdaAttachment, BrokenFlags = b.BrokenFlags,
+                    RawTriangles = b.RawTriangles, TriangleSlotCount = b.TriangleSlotCount, GlobalVolume = state.GlobalVolume,
+                    RestPositions = b.RestPositions, ClusterIndices = b.ClusterIndices, Clusters = b.Clusters, ClusterCount = b.ClusterCount, ClusterIndexCount = b.ClusterIndexCount,
+                    GradScratch = b.GradScratch, Stats = b.Stats,
+                    InvH2 = invH2, Iterations = iterations,
+                    // Tearing runs after Finish on the managed state (TearDetector), identical to the managed backend.
+                    Tear = false, TearThreshold = state.Material.TearThreshold, TornIndices = b.TornIndices
+                }.Schedule(handle);
+
+                if (shapeCount > 0)
+                {
+                    handle = new CollideJob
+                    {
+                        Positions = b.Positions, PrevPositions = b.PrevPositions, InvMass = b.InvMass,
+                        Shapes = b.Shapes, ShapeBounds = b.ShapeBounds, ShapeMu = b.ShapeMu, ShapeCount = shapeCount,
+                        ContactRadius = contactRadius, H = h, Record = last,
+                        ContactNormals = b.ContactNormals, Contacts = b.Contacts.AsParallelWriter(),
+                        Supported = b.Supported, Up = up
+                    }.Schedule(n, BatchSize, handle);
+                }
+
+                handle = new UpdateVelocitiesJob
+                {
+                    Positions = b.Positions, PrevPositions = b.PrevPositions, InvMass = b.InvMass, Velocities = b.Velocities,
+                    InvH = invH, DampFactor = dampFactor, MaxV = maxV, MaxV2 = maxV * maxV
+                }.Schedule(n, BatchSize, handle);
+            }
+            _handle = handle;
+            _scheduled = true;
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        public void Finish(SoftBodyState state)
+        {
+            if (_usedFallback) { _fallback.Finish(state); return; }
+            if (_skipped || !_scheduled) return;
+            using (CutProfiling.Measure(CutPhase.SolverComplete))
+                _handle.Complete();
+            _scheduled = false;
+            var b = _buffers;
+
+            using (CutProfiling.Measure(CutPhase.SolverReadback))
+                b.SyncToState(state, _shapeCount > 0);
+            _lastVolume = b.Stats[0];
+
+            // Contacts: the queue order depends on thread scheduling; sort by (particle, shape) so the managed and Burst
+            // backends report the same list in the same order.
+            var contacts = state.Contacts;
+            contacts.Clear();
+            while (b.Contacts.TryDequeue(out ContactRecord c)) contacts.Add(c);
+            if (contacts.Count > 1) contacts.Sort(ContactOrder);
+
+            // Broken attachments: remove flagged entries (descending, swap back) and remember their owners.
+            var att = state.Attachments;
+            bool removed = false;
+            int flagged = Math.Min(b.AttachmentCount, att.Count);
+            for (int i = flagged - 1; i >= 0; i--)
+            {
+                if (b.BrokenFlags[i] == 0) continue;
+                int owner = att.Items[i].Owner;
+                if (!_brokenOwners.Contains(owner)) _brokenOwners.Add(owner);
+                att.RemoveAtSwapBack(i);
+                removed = true;
+            }
+            if (removed) state.ConstraintVersion++;
+
+            // Deformation damping and tearing: the shared end of step code, on the particles just copied back.
+            _deformationDamping.Apply(state, _dt);
+            TearDetector.Update(state, _settings, _dt, _torn, _tearScratch);
+
+            state.UpdateBounds();
+            state.StepCount++;
+            _sleep.Update(state, _settings, _shapes, _shapeCount);
+        }
+
+        public void Wake()
+        {
+            _sleep.Wake();
+            _fallback.Wake();
+        }
+
+        public void Dispose()
+        {
+            if (_scheduled) { _handle.Complete(); _scheduled = false; }
+            _buffers.Dispose();
+            _fallback.Dispose();
+        }
+
+        private static int CompareContacts(ContactRecord a, ContactRecord b)
+        {
+            int c = a.Particle.CompareTo(b.Particle);
+            return c != 0 ? c : a.ShapeIndex.CompareTo(b.ShapeIndex);
+        }
+    }
+
+    /// <summary>Same sleep rules as XPBDSolverCore: every particle slower than SleepVelocity for 60 consecutive steps sleeps the body; it wakes on constraint, topology or particle changes, on attachments, or when a moved shape's bounds touch the body.</summary>
+    public sealed class SleepTracker
+    {
+        private bool _sleeping;
+        private int _counter;
+        private int _constraintVersion, _topologyVersion, _particleVersion;
+        private CollisionShape[] _shapes = new CollisionShape[8];
+        private int _shapeCount;
+
+        public bool IsSleeping => _sleeping;
+
+        public void Wake()
+        {
+            _sleeping = false;
+            _counter = 0;
+        }
+
+        public void Update(SoftBodyState state, SolverSettings settings, CollisionShape[] shapes, int shapeCount)
+        {
+            if (settings == null || settings.SleepVelocity <= 0f || state.Attachments.Count > 0) { _counter = 0; return; }
+            float threshold2 = settings.SleepVelocity * settings.SleepVelocity;
+            int n = state.ParticleCount;
+            Vec3[] vel = state.Velocities;
+            for (int i = 0; i < n; i++)
+            {
+                if (vel[i].LengthSq > threshold2) { _counter = 0; return; }
+            }
+            if (++_counter < XPBDSolverCore.SleepSteps) return;
+            _sleeping = true;
+            for (int i = 0; i < n; i++) if (state.InvMass[i] > 0f) vel[i] = Vec3.Zero;
+            _constraintVersion = state.ConstraintVersion;
+            _topologyVersion = state.TopologyVersion;
+            _particleVersion = state.ParticleVersion;
+            if (_shapes.Length < shapeCount) _shapes = new CollisionShape[Math.Max(shapeCount, _shapes.Length * 2)];
+            for (int s = 0; s < shapeCount; s++) _shapes[s] = shapes[s];
+            _shapeCount = shapeCount;
+        }
+
+        public bool ShouldWake(SoftBodyState state, SolverSettings settings, CollisionShape[] shapes, int shapeCount)
+        {
+            if (settings.SleepVelocity <= 0f) return true;
+            if (state.Attachments.Count > 0) return true;
+            if (state.ConstraintVersion != _constraintVersion || state.TopologyVersion != _topologyVersion || state.ParticleVersion != _particleVersion) return true;
+            if (shapeCount != _shapeCount) return true;
+            Bounds3 body = state.Bounds;
+            body.Expand(state.ParticleRadius + settings.CollisionMargin);
+            for (int s = 0; s < shapeCount; s++)
+            {
+                if (!ShapeMoved(in shapes[s], in _shapes[s])) continue;
+                Bounds3 b = shapes[s].GetBounds();
+                b.Expand(state.ParticleRadius + settings.CollisionMargin);
+                if (b.Intersects(body)) return true;
+            }
+            return false;
+        }
+
+        private static bool ShapeMoved(in CollisionShape a, in CollisionShape b)
+        {
+            if (a.Type != b.Type || a.Radius != b.Radius) return true;
+            if (a.Center != b.Center || a.P1 != b.P1 || a.P2 != b.P2 || a.Axis != b.Axis || a.HalfExtents != b.HalfExtents) return true;
+            return a.Rotation.x != b.Rotation.x || a.Rotation.y != b.Rotation.y || a.Rotation.z != b.Rotation.z || a.Rotation.w != b.Rotation.w;
+        }
+    }
+}

@@ -1,0 +1,270 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using Surgeo.Core.Deformable;
+using UnityEngine;
+// UnityEngine also declares a SimulationMode; the alias keeps the Surgeo enum unambiguous.
+using SimulationMode = Surgeo.Core.Deformable.SimulationMode;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// Command line automation for builds, used to check a desktop build without anyone at the keyboard:
+    ///   -surgeo-screenshot path.png   save a screenshot after the delay
+    ///   -surgeo-shot-delay seconds    wait before the screenshot (default 4, lets the bodies settle and probes render)
+    ///   -surgeo-quit                  quit after the screenshot
+    ///   -surgeo-demo-incision         after 1.5 s, cut an 8 cm incision along the body through the middle of the drape
+    ///                                 opening (a scripted scalpel, 16 blade steps) and hold the edges 1.2 cm apart
+    ///                                 like two retractors, to show the cut surface and what lies under it
+    ///   -surgeo-demo-surgery          after 2 s, play the scene's scripted procedure (an ISurgeoScriptedRun, the full
+    ///                                 body appendectomy) to the end; the final screenshot follows it
+    ///   -surgeo-step-shots folder     with -surgeo-demo-surgery: a screenshot at every step of the procedure
+    ///   -surgeo-record folder         with -surgeo-demo-surgery: every frame of the procedure as a JPG (frame_00000.jpg
+    ///                                 ...) for a video. The frame rate is fixed (Time.captureFramerate), so the video
+    ///                                 plays at real speed however long a frame takes to save. The main camera renders
+    ///                                 each frame again at the record size (no panels or HUD). frames.txt lists the step
+    ///                                 the procedure was in at every frame.
+    ///   -surgeo-record-fps n          frames per second of the recording (default 30)
+    ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
+    /// Nothing happens without these arguments.
+    /// </summary>
+    public sealed class SurgeoPlayerAutomation : MonoBehaviour
+    {
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Bootstrap()
+        {
+            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit") && !SurgeoCommandLine.Has("-surgeo-demo-incision") && !SurgeoCommandLine.Has("-surgeo-demo-surgery")) return;
+            var go = new GameObject("Surgeo Player Automation") { hideFlags = HideFlags.HideInHierarchy };
+            DontDestroyOnLoad(go);
+            go.AddComponent<SurgeoPlayerAutomation>();
+        }
+
+        IEnumerator Start()
+        {
+            float delay = 4f;
+            string d = SurgeoCommandLine.Value("-surgeo-shot-delay");
+            if (d != null) float.TryParse(d, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out delay);
+            float start = Time.realtimeSinceStartup;
+            if (SurgeoCommandLine.Has("-surgeo-demo-incision"))
+            {
+                yield return new WaitForSeconds(1.5f);
+                yield return DemoIncision();
+                yield return new WaitForSeconds(1.5f);
+            }
+            if (SurgeoCommandLine.Has("-surgeo-demo-surgery"))
+            {
+                yield return new WaitForSeconds(2f);
+                yield return DemoSurgery();
+                start = Time.realtimeSinceStartup;
+            }
+            float left = delay - (Time.realtimeSinceStartup - start);
+            if (left > 0f) yield return new WaitForSecondsRealtime(left);
+            if (SurgeoCommandLine.RawValue("-surgeo-screenshot") == null && !SurgeoCommandLine.Has("-surgeo-quit")) yield break;
+            string path = SurgeoCommandLine.RawValue("-surgeo-screenshot");
+            if (!string.IsNullOrEmpty(path))
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                yield return new WaitForEndOfFrame();
+                ScreenCapture.CaptureScreenshot(path);
+                Debug.Log("Surgeo: screenshot requested: " + path + " (" + Screen.width + "x" + Screen.height + ")");
+                // CaptureScreenshot writes at the end of the frame; give it a few frames.
+                for (int i = 0; i < 10; i++) yield return null;
+            }
+            if (SurgeoCommandLine.Has("-surgeo-quit")) Application.Quit();
+        }
+
+        const int DemoOwner = 4242;
+
+        bool _recording, _recordDone;
+        float _recordFps = 30f;
+
+        /// <summary>
+        /// Saves every frame as a JPG while the scripted run plays (see -surgeo-record). Time.captureFramerate makes each
+        /// frame advance the game by exactly 1 / fps, so saving does not slow the video down.
+        /// </summary>
+        IEnumerator Record(string folder, ISurgeoScriptedRun run)
+        {
+            _recordDone = false;
+            Camera cam = Camera.main;
+            if (cam == null)
+            {
+                foreach (Camera c in FindObjectsByType<Camera>(FindObjectsSortMode.None))
+                    if (c.isActiveAndEnabled && (cam == null || c.depth > cam.depth)) cam = c;
+            }
+            if (cam == null) { Debug.LogWarning("Surgeo: record: no camera."); _recordDone = true; yield break; }
+            int width = 1280, height = 720;
+            string size = SurgeoCommandLine.Value("-surgeo-record-size");
+            if (!string.IsNullOrEmpty(size))
+            {
+                string[] parts = size.ToLowerInvariant().Split('x');
+                if (parts.Length == 2 && int.TryParse(parts[0], out int w) && int.TryParse(parts[1], out int h) && w >= 64 && h >= 64) { width = w; height = h; }
+            }
+            string fpsArg = SurgeoCommandLine.Value("-surgeo-record-fps");
+            if (fpsArg != null && float.TryParse(fpsArg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fps) && fps >= 1f) _recordFps = fps;
+            Directory.CreateDirectory(folder);
+            var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { antiAliasing = 4 };
+            rt.Create();
+            var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
+            var steps = new System.Text.StringBuilder("frame\tstep\n");
+            int oldCapture = Time.captureFramerate;
+            Time.captureFramerate = Mathf.RoundToInt(_recordFps);
+            _recording = true;
+            int frame = 0;
+            float started = Time.realtimeSinceStartup;
+            Debug.Log("Surgeo: recording " + width + "x" + height + " at " + Time.captureFramerate + " fps to " + folder);
+            while (_recording)
+            {
+                yield return new WaitForEndOfFrame();
+                RenderTexture oldTarget = cam.targetTexture;
+                cam.targetTexture = rt;
+                cam.Render();
+                cam.targetTexture = oldTarget;
+                RenderTexture oldActive = RenderTexture.active;
+                RenderTexture.active = rt;
+                tex.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                tex.Apply(false);
+                RenderTexture.active = oldActive;
+                File.WriteAllBytes(Path.Combine(folder, "frame_" + frame.ToString("00000") + ".jpg"), tex.EncodeToJPG(92));
+                string status = run.StatusLine ?? "";
+                int semi = status.IndexOf(';');
+                steps.Append(frame).Append('\t').Append(status.StartsWith("step ") && semi > 5 ? status.Substring(5, semi - 5) : status).Append('\n');
+                frame++;
+            }
+            Time.captureFramerate = oldCapture;
+            File.WriteAllText(Path.Combine(folder, "frames.txt"), steps.ToString());
+            rt.Release();
+            Destroy(rt);
+            Destroy(tex);
+            Debug.Log("Surgeo: recorded " + frame + " frames (" + (frame / _recordFps).ToString("0.0") + " s of video) in " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s to " + folder);
+            _recordDone = true;
+        }
+
+        /// <summary>Plays the scene's scripted procedure (see -surgeo-demo-surgery), with a screenshot per step when asked.</summary>
+        IEnumerator DemoSurgery()
+        {
+            ISurgeoScriptedRun run = null;
+            foreach (MonoBehaviour m in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+                if (m is ISurgeoScriptedRun r) { run = r; break; }
+            if (run == null) { Debug.LogWarning("Surgeo: demo surgery: the scene has no scripted procedure."); yield break; }
+            string folder = SurgeoCommandLine.RawValue("-surgeo-step-shots");
+            var pending = new Queue<string>();
+            void OnMilestone(string name) => pending.Enqueue(name);
+            run.Milestone += OnMilestone;
+            float start = Time.realtimeSinceStartup;
+            int frames = 0;
+            float worst = 0f;
+            string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
+            _recording = false;
+            if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
+            run.BeginScriptedRun();
+            Debug.Log("Surgeo: demo surgery started.");
+            while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < 240f)
+            {
+                frames++;
+                worst = Mathf.Max(worst, Time.unscaledDeltaTime);
+                while (pending.Count > 0)
+                {
+                    string name = pending.Dequeue();
+                    if (!string.IsNullOrEmpty(folder))
+                    {
+                        Directory.CreateDirectory(folder);
+                        string path = Path.Combine(folder, name + ".png");
+                        yield return new WaitForEndOfFrame();
+                        ScreenCapture.CaptureScreenshot(path);
+                        Debug.Log("Surgeo: step screenshot " + path);
+                    }
+                }
+                yield return null;
+            }
+            // Screenshots of steps that finished in the last frame.
+            while (pending.Count > 0)
+            {
+                string name = pending.Dequeue();
+                if (string.IsNullOrEmpty(folder)) continue;
+                Directory.CreateDirectory(folder);
+                yield return new WaitForEndOfFrame();
+                ScreenCapture.CaptureScreenshot(Path.Combine(folder, name + ".png"));
+            }
+            run.Milestone -= OnMilestone;
+            if (_recording)
+            {
+                // One more second of the finished scene, then stop.
+                int tail = Mathf.Max(1, Mathf.RoundToInt(_recordFps));
+                for (int i = 0; i < tail; i++) yield return null;
+                _recording = false;
+                while (!_recordDone) yield return null;
+            }
+            float seconds = Time.realtimeSinceStartup - start;
+            Debug.Log("Surgeo: demo surgery " + (run.ScriptedRunFinished ? "finished" : "timed out") + " after " + seconds.ToString("0.0") + " s, " + frames + " frames (mean " + (seconds * 1000f / Mathf.Max(1, frames)).ToString("0.0") + " ms, worst " + (worst * 1000f).ToString("0.0") + " ms): " + run.StatusLine);
+        }
+
+        /// <summary>The scripted incision (see -surgeo-demo-incision). Logs what it did.</summary>
+        IEnumerator DemoIncision()
+        {
+            SoftBodyObject skin = null;
+            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+            {
+                if (!b.IsReady || b.IsRigid || !b.Cuttable || b.Mode != SimulationMode.Surface) continue;
+                if (skin == null || b.name == "Skin") skin = b;
+            }
+            if (skin == null) { Debug.LogWarning("Surgeo: demo incision: no cuttable surface soft body in the scene."); yield break; }
+            var cuttable = skin.GetComponent<CuttableObject>();
+
+            // Site: the first desktop view pivot (the middle of the drape opening), else the top centre of the body.
+            Vector3 site;
+            var view = FindFirstObjectByType<DesktopViewController>();
+            if (view != null && view.Views != null && view.Views.Length > 0) site = view.Views[0].Pivot;
+            else { Bounds wb = skin.WorldBounds; site = new Vector3(wb.center.x, wb.max.y, wb.center.z); }
+
+            // Height of the skin at the site now (the body may have settled since the scene was built).
+            var probe = new List<int>();
+            skin.FindParticlesNear(site, 0.08f, probe);
+            float bestY = float.NegativeInfinity;
+            foreach (int k in probe)
+            {
+                Vector3 w = skin.GetParticleWorldPosition(k);
+                if (new Vector2(w.x - site.x, w.z - site.z).sqrMagnitude < 0.02f * 0.02f) bestY = Mathf.Max(bestY, w.y);
+            }
+            if (!float.IsNegativeInfinity(bestY)) site.y = bestY;
+
+            const float length = 0.08f, reach = 0.04f;
+            const int steps = 16;
+            int cut = 0;
+            string reason = null;
+            for (int i = 0; i < steps; i++)
+            {
+                float xa = site.x - length * 0.5f + length * i / steps, xb = site.x - length * 0.5f + length * (i + 1) / steps;
+                var sweep = new BladeSweep(
+                    CoreConvert.ToVec3(new Vector3(xa, site.y + reach, site.z)), CoreConvert.ToVec3(new Vector3(xa, site.y - reach, site.z)),
+                    CoreConvert.ToVec3(new Vector3(xb, site.y + reach, site.z)), CoreConvert.ToVec3(new Vector3(xb, site.y - reach, site.z)),
+                    Surgeo.Core.Vec3.UnitZ, 0.3f, 5f, DemoOwner);
+                bool did = cuttable != null ? cuttable.TryCut(in sweep, 5f, out CutResult r) : skin.ApplyCut(in sweep, out r);
+                if (did) cut++; else if (reason == null && r != null) reason = r.Reason;
+                yield return new WaitForFixedUpdate();
+            }
+
+            // Retract: hold the skin 0.4 to 1.4 cm either side of the line 1.2 cm further out and a little up.
+            var near = new List<int>();
+            int held = 0;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (float x = site.x - length * 0.4f; x <= site.x + length * 0.4f + 1e-4f; x += 0.01f)
+                {
+                    near.Clear();
+                    skin.FindParticlesNear(new Vector3(x, site.y, site.z + side * 0.009f), 0.015f, near);
+                    foreach (int k in near)
+                    {
+                        Vector3 w = skin.GetParticleWorldPosition(k);
+                        float dz = w.z - site.z;
+                        if (dz * side < 0.004f || dz * side > 0.014f) continue;
+                        skin.AddAttachment(k, w + new Vector3(0f, 0.004f, side * 0.012f), 1e-6f, 1f, DemoOwner);
+                        held++;
+                    }
+                }
+            }
+            Debug.Log("Surgeo: demo incision at " + site.ToString("F3") + ": " + cut + " of " + steps + " blade steps cut" + (reason != null ? " (first refusal: " + reason + ")" : "") +
+                      ", " + held + " skin particles held open, " + skin.CountSurfaceComponents() + " surface pieces.");
+        }
+    }
+}

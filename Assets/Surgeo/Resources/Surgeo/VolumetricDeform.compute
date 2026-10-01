@@ -1,0 +1,132 @@
+#pragma kernel CopyMatrices
+#pragma kernel ParticleMatrices
+#pragma kernel DeformVertices
+#pragma kernel CutNormals
+#pragma target 5.0
+
+// Layouts match the 12-byte Vec3, 36-byte Mat3 and 24-byte position/normal vertex stream.
+// Precise arithmetic retains the reference's accumulation order, including CSR copy weighting.
+struct M3 { float3 r0; float3 r1; float3 r2; };
+StructuredBuffer<float3> _Positions;
+StructuredBuffer<int> _CopyParticles;
+StructuredBuffer<M3> _DmInv;
+StructuredBuffer<float> _CopyWeight;
+RWStructuredBuffer<M3> _CopyF;
+StructuredBuffer<int> _Used;
+StructuredBuffer<int> _Start;
+StructuredBuffer<int> _CopyList;
+RWStructuredBuffer<M3> _ParticleF;
+StructuredBuffer<int> _Particles;
+StructuredBuffer<float> _Weights;
+StructuredBuffer<float3> _RestNormals;
+StructuredBuffer<int> _VertexCopy;
+StructuredBuffer<int> _CutHead;
+StructuredBuffer<int> _CutNext;
+StructuredBuffer<int> _CutTriangles;
+RWByteAddressBuffer _Vertices;
+int _CopyCount, _UsedCount, _VertexCount;
+float4 _ToLocal0, _ToLocal1, _ToLocal2;
+float4 _Normal0, _Normal1, _Normal2;
+
+M3 Identity()
+{
+    M3 m; m.r0=float3(1,0,0); m.r1=float3(0,1,0); m.r2=float3(0,0,1); return m;
+}
+float3 Multiply(M3 m, float3 v)
+{
+    precise float3 result;
+    result.x=m.r0.x*v.x+m.r0.y*v.y+m.r0.z*v.z;
+    result.y=m.r1.x*v.x+m.r1.y*v.y+m.r1.z*v.z;
+    result.z=m.r2.x*v.x+m.r2.y*v.y+m.r2.z*v.z;
+    return result;
+}
+float SquaredLength(float3 v)
+{
+    precise float result=v.x*v.x+v.y*v.y+v.z*v.z; return result;
+}
+
+[numthreads(128,1,1)]
+void CopyMatrices(uint thread:SV_DispatchThreadID)
+{
+    int c=(int)thread;
+    if(c>=_CopyCount) return;
+    if(_CopyWeight[c]<=0) { _CopyF[c]=Identity(); return; }
+    precise float3 x0=_Positions[_CopyParticles[4*c]],x1=_Positions[_CopyParticles[4*c+1]];
+    precise float3 x2=_Positions[_CopyParticles[4*c+2]],x3=_Positions[_CopyParticles[4*c+3]];
+    precise float3 a=x1-x0,b=x2-x0,e=x3-x0;
+    M3 d=_DmInv[c];
+    precise float f00=a.x*d.r0.x+b.x*d.r1.x+e.x*d.r2.x,f01=a.x*d.r0.y+b.x*d.r1.y+e.x*d.r2.y,f02=a.x*d.r0.z+b.x*d.r1.z+e.x*d.r2.z;
+    precise float f10=a.y*d.r0.x+b.y*d.r1.x+e.y*d.r2.x,f11=a.y*d.r0.y+b.y*d.r1.y+e.y*d.r2.y,f12=a.y*d.r0.z+b.y*d.r1.z+e.y*d.r2.z;
+    precise float f20=a.z*d.r0.x+b.z*d.r1.x+e.z*d.r2.x,f21=a.z*d.r0.y+b.z*d.r1.y+e.z*d.r2.y,f22=a.z*d.r0.z+b.z*d.r1.z+e.z*d.r2.z;
+    precise float det=f00*(f11*f22-f12*f21)-f01*(f10*f22-f12*f20)+f02*(f10*f21-f11*f20);
+    if(!(abs(det)>=1e-12)) { _CopyF[c]=Identity(); return; }
+    precise float id=1.0/det;
+    M3 m;
+    precise float3 r0=float3((f11*f22-f12*f21)*id,(f12*f20-f10*f22)*id,(f10*f21-f11*f20)*id);
+    precise float3 r1=float3((f02*f21-f01*f22)*id,(f00*f22-f02*f20)*id,(f01*f20-f00*f21)*id);
+    precise float3 r2=float3((f01*f12-f02*f11)*id,(f02*f10-f00*f12)*id,(f00*f11-f01*f10)*id);
+    m.r0=r0; m.r1=r1; m.r2=r2;
+    _CopyF[c]=m;
+}
+
+[numthreads(128,1,1)]
+void ParticleMatrices(uint thread:SV_DispatchThreadID)
+{
+    int u=(int)thread;
+    if(u>=_UsedCount) return;
+    precise float3 s0=0,s1=0,s2=0;
+    precise float sw=0;
+    [loop] for(int k=_Start[u];k<_Start[u+1];k++)
+    {
+        int c=_CopyList[k]; precise float w=max(.05,_CopyWeight[c]); M3 m=_CopyF[c];
+        s0+=m.r0*w; s1+=m.r1*w; s2+=m.r2*w; sw+=w;
+    }
+    precise float inv=sw>0 ? 1.0/sw : 0;
+    M3 result; result.r0=s0*inv; result.r1=s1*inv; result.r2=s2*inv;
+    _ParticleF[_Used[u]]=result;
+}
+
+[numthreads(128,1,1)]
+void DeformVertices(uint thread:SV_DispatchThreadID)
+{
+    int v=(int)thread;
+    if(v>=_VertexCount) return;
+    int b=4*v;
+    int p0=_Particles[b],p1=_Particles[b+1],p2=_Particles[b+2],p3=_Particles[b+3];
+    precise float w0=_Weights[b],w1=_Weights[b+1],w2=_Weights[b+2],w3=_Weights[b+3];
+    precise float3 x=_Positions[p0]*w0+_Positions[p1]*w1+_Positions[p2]*w2+_Positions[p3]*w3;
+    float3 rn=_RestNormals[v];
+    precise float3 n=Multiply(_ParticleF[p0],rn)*w0+Multiply(_ParticleF[p1],rn)*w1+Multiply(_ParticleF[p2],rn)*w2+Multiply(_ParticleF[p3],rn)*w3;
+    if(!(SquaredLength(n)>1e-24)) n=Multiply(_CopyF[_VertexCopy[v]],rn);
+    if(!(SquaredLength(n)>1e-24)) n=rn;
+    M3 t; t.r0=_ToLocal0.xyz; t.r1=_ToLocal1.xyz; t.r2=_ToLocal2.xyz;
+    M3 nm; nm.r0=_Normal0.xyz; nm.r1=_Normal1.xyz; nm.r2=_Normal2.xyz;
+    precise float3 xl=Multiply(t,x)+float3(_ToLocal0.w,_ToLocal1.w,_ToLocal2.w);
+    precise float3 nl=Multiply(nm,n);
+    precise float l=sqrt(SquaredLength(nl));
+    precise float3 normal=l>1e-12 ? nl/l : float3(0,1,0);
+    _Vertices.Store3(24*v,asuint(xl)); _Vertices.Store3(24*v+12,asuint(normal));
+}
+
+[numthreads(128,1,1)]
+void CutNormals(uint thread:SV_DispatchThreadID)
+{
+    int v=(int)thread;
+    if(v>=_VertexCount) return;
+    // A reverse incidence list preserves the CPU's last NONDEGENERATE triangle rule. Each thread writes only its
+    // own normal, so adjacent triangles and repeated corners cannot race.
+    [loop] for(int entry=_CutHead[v];entry>=0;entry=_CutNext[entry])
+    {
+        int t=3*(int)((uint)entry/3u);
+        precise float3 a=asfloat(_Vertices.Load3(24*_CutTriangles[t]));
+        precise float3 b=asfloat(_Vertices.Load3(24*_CutTriangles[t+1]));
+        precise float3 c=asfloat(_Vertices.Load3(24*_CutTriangles[t+2]));
+        precise float3 u=b-a,w=c-a;
+        precise float3 n=float3(u.y*w.z-u.z*w.y,u.z*w.x-u.x*w.z,u.x*w.y-u.y*w.x);
+        precise float l=sqrt(SquaredLength(n));
+        if(!(l>1e-20)) continue;
+        precise float3 normal=n/l;
+        _Vertices.Store3(24*v+12,asuint(normal)); break;
+    }
+}
+

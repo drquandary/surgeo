@@ -1,0 +1,892 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Core.Geometry;
+using Surgeo.Demo;
+using Surgeo.Editor.Rendering;
+using Surgeo.Runtime;
+// UnityEngine also declares a SimulationMode (Physics.simulationMode); the alias keeps the Surgeo enum unambiguous.
+using SimulationMode = Surgeo.Core.Deformable.SimulationMode;
+
+namespace Surgeo.Editor.BodyParts3D
+{
+    /// <summary>
+    /// Surgeo > BodyParts3D > Create Full Body Appendectomy Scene: every BodyParts3D part (2,234) with its tissue
+    /// material lying on the operating table, and a simplified open appendectomy that the ScriptedSurgeon plays with
+    /// visible instruments (key P) while AppendectomyProcedure recognises the steps.
+    ///
+    /// What is simulated: a window of the real skin and of the right external oblique around a low right iliac
+    /// (Lanz type) incision is cut out of the static meshes and becomes two cuttable surface soft bodies whose rims are
+    /// pinned to the static rest (same vertices, so no seam); the appendix is a cuttable volume soft body held at its
+    /// base, and the terminal ileum in front of it (two parts) are volume soft bodies held at their far ends. All
+    /// other parts are static meshes: they do not move and nothing collides with them. The anatomy decides the plan:
+    /// the incision follows the skin surface, the grasp and cut points follow the appendix axis near its base.
+    ///
+    /// Frames: the patient root's local space is the catalog frame (X = patient's left, Y = up, Z = posterior,
+    /// metres). The root turns it so the patient lies on the back with the head at +x; the patient's left is -z.
+    /// The surgeon stands on the patient's right (+z side), the usual side for an appendectomy.
+    /// </summary>
+    public static class FullBodySurgerySceneBuilder
+    {
+        public const string ScenePath = "Assets/Surgeo/Scenes/FullBodyAppendectomy.unity";
+        public const string AssetFolder = "Assets/Surgeo/Generated/FullBodySurgery";
+
+        public const string SkinId = "FJ2810";
+        public const string ExternalObliqueId = "FJ1452"; // right external oblique
+        public const string AppendixId = "FJ2565";
+        public static readonly string[] IleumIds = { "FJ2598", "FJ2599" }; // distal part of ileum, ileocecal junction
+
+        // The plan in the BodyParts3D source frame (millimetres: x left, y posterior, z up), converted with SourceToCatalog.
+        /// <summary>Centre of the incision on the body surface (source x, source z): over the base of the appendix.</summary>
+        public static readonly Vector2 IncisionCentreMm = new Vector2(-82f, 876f);
+        public const float IncisionLengthMm = 56f;
+        /// <summary>Window cut out of skin and muscle (source x range, source z range).</summary>
+        public static readonly Vector4 WindowMm = new Vector4(-135f, -30f, 838f, 922f);
+        /// <summary>Only triangles in front of this depth (source y, mm) belong to the window (the front of the body).</summary>
+        public const float SkinWindowMaxYMm = -120f, MuscleWindowMaxYMm = -140f;
+
+        public const float TableHeight = 0.8f;
+        public static readonly Vector3 TableSize = new Vector3(2.1f, 0.05f, 0.9f);
+        public const float PadThickness = 0.02f;
+        /// <summary>Parts that reach through the outer skin are pushed this far under it (see SkinConformer).</summary>
+        public const float ConformDepth = 0.0015f;
+        /// <summary>A part higher than this outside the skin lies in a body opening (orbit, nose, mouth), not through the skin: left alone.</summary>
+        public const float ConformMaxProtrusion = 0.012f;
+        /// <summary>Only the body below the chin is conformed (catalog height, metres): the face has the openings.</summary>
+        public const float ConformMaxHeight = 1.43f;
+
+        [MenuItem("Surgeo/BodyParts3D/Create Full Body Appendectomy Scene", priority = 74)]
+        public static void CreateMenu()
+        {
+            if (!EditorUtility.DisplayDialog("Surgeo", "Create the full body appendectomy scene? It needs the BodyParts3D catalog (all meshes are imported the first time) and generates five soft bodies. The current scene must be saved first.", "Create", "Cancel")) return;
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            try { Build(ScenePath); }
+            finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        /// <summary>Batch mode: -executeMethod Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildFromCommandLine</summary>
+        public static void BuildFromCommandLine()
+        {
+            int code = 1;
+            try { code = Build(ScenePath) != null ? 0 : 1; }
+            catch (Exception e) { Debug.LogException(e); }
+            finally { EditorUtility.ClearProgressBar(); }
+            EditorApplication.Exit(code);
+        }
+
+        /// <summary>Catalog frame to the table: the patient on the back, head towards +x, patient's left towards -z.</summary>
+        public static Quaternion SupineRotation => Quaternion.LookRotation(Vector3.down, Vector3.right);
+
+        public static Vector3 Mm(float x, float y, float z) => BodyPartCatalog.SourceToCatalog(new Vector3(x, y, z));
+
+        // ------------------------------------------------------------------ build
+
+        public static ScriptedSurgeon Build(string scenePath)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (!SurgeoLayerSetup.IsSetUp()) SurgeoLayerSetup.SetupMenu();
+            BodyPartCatalog catalog = BodyParts3DCatalogBuilder.Load();
+            if (catalog == null || catalog.Count == 0 || catalog.Parts.Any(p => p.Mesh == null))
+                catalog = BodyParts3DCatalogBuilder.BuildCatalog(BodyParts3DCatalogBuilder.RootOf(catalog), true);
+            if (catalog == null || catalog.Count == 0) { Debug.LogError("Surgeo: no BodyParts3D catalog; see SampleModels/BodyParts3D/BP3D_4.0/README.md."); return null; }
+            BodyPartEntry skinEntry = catalog.Find(SkinId), muscleEntry = catalog.Find(ExternalObliqueId), appendixEntry = catalog.Find(AppendixId);
+            if (skinEntry?.Mesh == null || muscleEntry?.Mesh == null || appendixEntry?.Mesh == null)
+            {
+                Debug.LogError("Surgeo: the full body scene needs the skin, the right external oblique and the appendix meshes (" + SkinId + ", " + ExternalObliqueId + ", " + AppendixId + ").");
+                return null;
+            }
+            SurgeoRenderingSetup.EnsureReady();
+            TissueMaterialLibrary.EnsureAll();
+            SurgeoEditorUtil.EnsureFolder(AssetFolder);
+
+            // ---- anatomy in the catalog frame
+            EditorUtility.DisplayProgressBar("Surgeo", "Cutting the skin and muscle windows", 0.05f);
+            MeshData skin = CoreConvert.ToMeshData(skinEntry.Mesh, "Skin");
+            MeshData muscle = CoreConvert.ToMeshData(muscleEntry.Mesh, "RightExternalOblique");
+            MeshData appendix = CoreConvert.ToMeshData(appendixEntry.Mesh, "Appendix");
+            Vector3 w0 = Mm(WindowMm.x, 0f, WindowMm.z), w1 = Mm(WindowMm.y, 0f, WindowMm.w);
+            float skinMaxZ = SkinWindowMaxYMm * 0.001f, muscleMaxZ = MuscleWindowMaxYMm * 0.001f;
+            bool InWindow(Vec3 c, float maxZ) => c.x >= w0.x && c.x <= w1.x && c.y >= w0.y && c.y <= w1.y && c.z <= maxZ;
+            // Skin and muscle are thin closed shells (two sheets a few millimetres apart). The window keeps only the sheet
+            // that faces the front: one layer to cut and to hold open (the back sheet would hang in the wound as a second
+            // loose flap and is left out under the window). Front facing triangles that are not joined to the main
+            // window (slivers where the region wraps round the flank) stay in the static mesh.
+            int[] skinClass = WindowClasses(skin, c => InWindow(c, skinMaxZ), out string skinNote);
+            int[] muscleClass = WindowClasses(muscle, c => InWindow(c, muscleMaxZ), out string muscleNote);
+            MeshRegionExtractor.SplitTriangles(skin, t => skinClass[t] == 1, out MeshData skinWindow, out _, "SkinWindow", "unused");
+            MeshRegionExtractor.SplitTriangles(skin, t => skinClass[t] == 0, out MeshData skinRest, out _, "Skin", "unused");
+            MeshRegionExtractor.SplitTriangles(muscle, t => muscleClass[t] == 1, out MeshData muscleWindow, out _, "ExternalObliqueWindow", "unused");
+            MeshRegionExtractor.SplitTriangles(muscle, t => muscleClass[t] == 0, out MeshData muscleRest, out _, "RightExternalOblique", "unused");
+            MeshData skinPatch = MeshSubdivision.Midpoint(skinWindow, 2, "SkinWindow");
+            Debug.Log("Surgeo: skin window: " + skinNote + ", " + skinPatch.TriangleCount + " triangles after subdivision; muscle window: " + muscleNote + ".");
+
+            // ---- the plan
+            Plan plan = MakePlan(skinPatch, muscleWindow, appendix, IleumIds.Select(id => catalog.Find(id)).Where(e => e?.Mesh != null).Select(e => CoreConvert.ToMeshData(e.Mesh, e.Id)).ToList());
+            Debug.Log("Surgeo: plan: " + plan);
+
+            // ---- scene, table, patient root
+            EditorUtility.DisplayProgressBar("Surgeo", "Building the scene", 0.15f);
+            Scene scene = SceneRigBuilder.NewScene();
+            SceneRigBuilder.CreateGround(0f, TissueMaterialLibrary.Room("Floor"));
+            var tableTop = new Vector3(0f, TableHeight, 0.45f);
+            GameObject table = SceneRigBuilder.CreateTable(tableTop, TableSize, 0f, TissueMaterialLibrary.Room("Steel"));
+            var pad = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            pad.name = "Table Pad";
+            pad.transform.SetParent(table.transform, false);
+            pad.transform.position = tableTop + new Vector3(0f, PadThickness * 0.5f, 0f);
+            pad.transform.localScale = new Vector3(TableSize.x - 0.02f, PadThickness, TableSize.z - 0.02f);
+            pad.GetComponent<MeshRenderer>().sharedMaterial = TissueMaterialLibrary.Room("TablePad");
+            pad.isStatic = true;
+            float padTop = tableTop.y + PadThickness;
+
+            Bounds3 body = skin.ComputeBounds();
+            Quaternion rot = SupineRotation;
+            // scene = root + (Y, -Z, -X): lowest point (largest Z) on the pad, body centred on the table.
+            var rootPosition = new Vector3(tableTop.x - (body.Min.y + body.Max.y) * 0.5f, padTop + 0.003f + body.Max.z, tableTop.z + (body.Min.x + body.Max.x) * 0.5f);
+            var root = new GameObject(BodyPartBrowserWindow.RootName);
+            root.transform.SetPositionAndRotation(rootPosition, rot);
+            Transform Group(string look)
+            {
+                Transform g = root.transform.Find(look);
+                if (g != null) return g;
+                g = new GameObject(look).transform;
+                g.SetParent(root.transform, false);
+                return g;
+            }
+
+            // ---- static parts
+            EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.25f);
+            var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SkinId, ExternalObliqueId, AppendixId };
+            foreach (string id in IleumIds) replaced.Add(id);
+            int placed = 0;
+            var staticParts = new List<(BodyPartEntry part, GameObject go)>();
+            foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
+            {
+                if (replaced.Contains(part.Id)) continue;
+                GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
+                if (go == null) continue;
+                go.isStatic = true;
+                staticParts.Add((part, go));
+                placed++;
+            }
+            EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.3f);
+            ConformToSkin(skin, staticParts, muscleRest);
+            Material skinMat = catalog.MaterialFor(skinEntry.Look), muscleMat = catalog.MaterialFor(muscleEntry.Look), bowelMat = catalog.MaterialFor(appendixEntry.Look);
+            StaticMesh(skinRest, "Skin_WithWindow", skinEntry.Id + " " + skinEntry.Name, Group(skinEntry.Look), skinMat);
+            StaticMesh(muscleRest, "ExternalOblique_WithWindow", muscleEntry.Id + " " + muscleEntry.Name, Group(muscleEntry.Look), muscleMat);
+            placed += 2;
+
+            // ---- soft bodies
+            EditorUtility.DisplayProgressBar("Surgeo", "Generating the skin window", 0.35f);
+            BuildSettings skinSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
+            skinSettings.Resolution = ResolutionPreset.Custom;
+            skinSettings.TargetSurfaceTriangles = Mathf.Max(8000, skinPatch.TriangleCount + 100);
+            skinSettings.MaxParticles = 20000;
+            skinSettings.RecalculateNormals = false; // keep the scan's normals so the window shades like the skin around it
+            SoftBodyObject skinBody = CreateBody(SaveMesh(skinPatch, "SkinWindow_Mesh"), "Skin window", "Skin", SimulationMode.Surface, skinSettings, Group(skinEntry.Look), skinMat, true, out BuildReport skinReport);
+            skinBody.KeepSourceNormals = true;
+            // No tearing in the windows: holding a 16 mm retraction with 2.5 mm triangles would tear the wound ends into
+            // loose strips (the cuts are what opens the tissue here, not tears).
+            skinBody.TearThresholdOverride = 0f;
+            skinBody.gameObject.AddComponent<SoftBodyRimAnchor>();
+            skinBody.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
+            LogReport("skin window", skinReport);
+
+            EditorUtility.DisplayProgressBar("Surgeo", "Generating the muscle window", 0.45f);
+            BuildSettings muscleSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
+            muscleSettings.Resolution = ResolutionPreset.Custom;
+            muscleSettings.TargetSurfaceTriangles = 6000;
+            muscleSettings.MaxParticles = 12000;
+            muscleSettings.RecalculateNormals = false;
+            SoftBodyObject muscleBody = CreateBody(SaveMesh(muscleWindow, "ExternalObliqueWindow_Mesh"), "External oblique window", "Muscle", SimulationMode.Surface, muscleSettings, Group(muscleEntry.Look), muscleMat, true, out BuildReport muscleReport);
+            muscleBody.KeepSourceNormals = true;
+            muscleBody.TearThresholdOverride = 0f;
+            muscleBody.gameObject.AddComponent<SoftBodyRimAnchor>();
+            muscleBody.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
+            LogReport("muscle window", muscleReport);
+
+            EditorUtility.DisplayProgressBar("Surgeo", "Generating the appendix", 0.55f);
+            BuildSettings organSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
+            organSettings.Resolution = ResolutionPreset.Custom;
+            organSettings.TargetSurfaceTriangles = 3000;
+            organSettings.MaxParticles = 8000;
+            organSettings.VoxelResolution = 48;
+            SoftBodyObject appendixBody = CreateBody(appendixEntry.Mesh, "Appendix", "GenericSoft", SimulationMode.Volume, organSettings, Group(appendixEntry.Look), bowelMat, true, out BuildReport appendixReport);
+            var appendixSupport = appendixBody.gameObject.AddComponent<SoftBodyRestSupport>();
+            appendixSupport.Compliance = 0.05f;
+            var appendixBase = appendixBody.gameObject.AddComponent<SoftBodyRegionAnchor>();
+            appendixBase.LocalCenter = plan.AppendixBase;
+            appendixBase.Radius = 0.0055f;
+            LogReport("appendix", appendixReport);
+
+            var ileumBodies = new List<SoftBodyObject>();
+            foreach (string id in IleumIds)
+            {
+                BodyPartEntry e = catalog.Find(id);
+                if (e?.Mesh == null) continue;
+                EditorUtility.DisplayProgressBar("Surgeo", "Generating " + e.Name, 0.62f);
+                BuildSettings ileumSettings = organSettings.Clone();
+                ileumSettings.VoxelResolution = 18;
+                SoftBodyObject b = CreateBody(e.Mesh, e.Name + " " + e.Id, "GenericSoft", SimulationMode.Volume, ileumSettings, Group(e.Look), catalog.MaterialFor(e.Look), false, out BuildReport r);
+                b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.03f;
+                var ends = b.gameObject.AddComponent<SoftBodyRegionAnchor>();
+                ends.LocalCenter = plan.IleumPush;
+                ends.Radius = 0.024f;
+                ends.Outside = true;
+                LogReport(e.Name, r);
+                ileumBodies.Add(b);
+            }
+
+            // ---- patient assembly and procedure
+            var assembly = root.AddComponent<PatientAssembly>();
+            assembly.Table = table.transform;
+            assembly.Skin = skinBody;
+            assembly.Organ = appendixBody;
+            assembly.OtherSoftBodies = new List<SoftBodyObject> { muscleBody };
+            assembly.OtherSoftBodies.AddRange(ileumBodies);
+            var procedure = root.AddComponent<AppendectomyProcedure>();
+            procedure.Patient = assembly;
+            procedure.Skin = skinBody;
+            procedure.Muscle = muscleBody;
+            procedure.Appendix = appendixBody;
+            procedure.Ileum = ileumBodies.ToArray();
+            procedure.AppendixBase = appendixBase;
+
+            // ---- drape over the legs and pelvis, below the operating window
+            EditorUtility.DisplayProgressBar("Surgeo", "Draping", 0.7f);
+            Transform rootT = root.transform;
+            Vector3 site = rootT.TransformPoint(plan.IncisionCentre);
+            float drapeEdgeX = rootT.TransformPoint(Mm(0f, 0f, WindowMm.z - 6f)).x;
+            var drapeRenderers = BuildLowerDrape(tableTop + Vector3.up * PadThickness, TableSize, drapeEdgeX, new[] { skinRest, skinPatch }, rootT.localToWorldMatrix);
+
+            // ---- instruments, tray, dish
+            EditorUtility.DisplayProgressBar("Surgeo", "Instruments", 0.75f);
+            // A Mayo tray over the patient's knees, its stand beside the table on the far side.
+            Instruments tools = BuildInstruments(new Vector3(-0.5f, 1.2f, tableTop.z), tableTop.z - TableSize.z * 0.5f - 0.08f);
+
+            // ---- rig, hands, room, camera
+            GameObject rig = SceneRigBuilder.CreateXRRig(new Vector3(site.x, 0f, 1.25f));
+            rig.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            SceneRigBuilder.CreateHandTracking(rig.transform);
+            PhysicsHandSettings handSettings = SceneRigBuilder.HandSettings(AssetFolder);
+            Material glove = TissueMaterialLibrary.Room("Glove");
+            PhysicsHand left = SceneRigBuilder.CreatePhysicsHand(Handedness.Left, handSettings, rig.transform, glove, new Vector3(site.x + 0.2f, TableHeight + 0.35f, 0.95f));
+            PhysicsHand right = SceneRigBuilder.CreatePhysicsHand(Handedness.Right, handSettings, rig.transform, glove, new Vector3(site.x - 0.2f, TableHeight + 0.35f, 0.95f));
+            Camera camera = rig.GetComponentInChildren<Camera>();
+            string sceneName = System.IO.Path.GetFileNameWithoutExtension(scenePath);
+            string roomFolder = OperatingRoomBuilder.AssetFolderFor(sceneName);
+            OperatingRoomBuilder.Build(tableTop, TableSize, camera, false, null, roomFolder, site);
+            var view = camera.GetComponent<DesktopViewController>();
+            Vector3 bodyCentre = rootT.TransformPoint(new Vector3((body.Min.x + body.Max.x) * 0.5f, (body.Min.y + body.Max.y) * 0.5f, (body.Min.z + body.Max.z) * 0.5f));
+            view.Views = new[]
+            {
+                new DesktopViewController.View { Name = "Surgeon", Pivot = site, Yaw = 180f, Pitch = 58f, Distance = 0.45f },
+                new DesktopViewController.View { Name = "Close up", Pivot = site - Vector3.up * 0.025f, Yaw = 192f, Pitch = 74f, Distance = 0.2f },
+                new DesktopViewController.View { Name = "Full body", Pivot = bodyCentre + Vector3.up * 0.08f, Yaw = 148f, Pitch = 30f, Distance = 2.35f },
+                new DesktopViewController.View { Name = "Room", Pivot = bodyCentre + Vector3.up * 0.1f, Yaw = -40f, Pitch = 24f, Distance = 3.1f },
+                // Not on a key (F5 belongs to DLSS 5 Autopilot); -surgeo-view 5 picks it: the right flank beside the window.
+                new DesktopViewController.View { Name = "Right flank", Pivot = site + new Vector3(0f, -0.1f, 0.12f), Yaw = 180f, Pitch = 12f, Distance = 0.5f }
+            };
+            DesktopViewController.View v0 = view.Views[0];
+            Quaternion camRot = Quaternion.Euler(v0.Pitch, v0.Yaw, 0f);
+            camera.transform.SetPositionAndRotation(v0.Pivot - camRot * Vector3.forward * v0.Distance, camRot);
+
+            // ---- scripted surgeon, layers, HUD
+            var surgeonGo = new GameObject("Scripted Surgeon");
+            var surgeon = surgeonGo.AddComponent<ScriptedSurgeon>();
+            surgeon.Procedure = procedure;
+            surgeon.Patient = rootT;
+            surgeon.Skin = skinBody;
+            surgeon.Muscle = muscleBody;
+            surgeon.Appendix = appendixBody;
+            surgeon.Ileum = ileumBodies.ToArray();
+            surgeon.AppendixSupport = appendixSupport;
+            surgeon.Scalpel = tools.Scalpel; surgeon.ScalpelTip = tools.ScalpelTip;
+            surgeon.Forceps = tools.Forceps; surgeon.ForcepsJaws = tools.ForcepsJaws; surgeon.ForcepsJawA = tools.JawA; surgeon.ForcepsJawB = tools.JawB;
+            surgeon.RetractorCranial = tools.RetractorA; surgeon.RetractorCranialBlade = tools.RetractorABlade;
+            surgeon.RetractorCaudal = tools.RetractorB; surgeon.RetractorCaudalBlade = tools.RetractorBBlade;
+            surgeon.IleumRetractor = tools.Deaver; surgeon.IleumRetractorBlade = tools.DeaverBlade;
+            surgeon.DishDrop = tools.DishDrop;
+            surgeon.IncisionStart = plan.IncisionStart;
+            surgeon.IncisionEnd = plan.IncisionEnd;
+            surgeon.SkinNormal = plan.SkinNormal;
+            surgeon.MuscleDepth = plan.MuscleDepth;
+            surgeon.IleumPushPoint = plan.IleumPush;
+            surgeon.IleumPushDirection = plan.IleumPushDirection;
+            surgeon.AppendixGraspPoint = plan.AppendixGrasp;
+            surgeon.AppendixCutPoint = plan.AppendixCut;
+            surgeon.AppendixAxis = plan.AppendixAxis;
+            surgeon.HideDuringRun = new[] { left.gameObject, right.gameObject };
+            surgeon.Director = view;
+
+            var layers = root.AddComponent<AnatomyLayers>();
+            layers.Patient = rootT;
+            layers.Drape = drapeRenderers.ToArray();
+            var hud = surgeonGo.AddComponent<ProcedureHud>();
+            hud.Procedure = procedure;
+            hud.Surgeon = surgeon;
+            hud.Layers = layers;
+
+            SceneRigBuilder.CreateLogger("fullbody_appendectomy");
+            SceneRigBuilder.CreateNote("Full body appendectomy", Instructions + "\n" + BodyPartCatalog.Attribution + ".");
+
+            EditorUtility.DisplayProgressBar("Surgeo", "Baking reflections", 0.9f);
+            OperatingRoomBuilder.BakeReflections(roomFolder, sceneName);
+            SceneRigBuilder.SaveScene(scene, scenePath);
+            AssetDatabase.SaveAssets();
+            EditorUtility.ClearProgressBar();
+            Debug.Log("Surgeo: full body appendectomy scene with " + placed + " static parts and " + (3 + ileumBodies.Count) + " soft bodies saved to " + scenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
+            return surgeon;
+        }
+
+        public const string Instructions =
+            "Full body appendectomy: all BodyParts3D parts on the table; a simplified open appendectomy through a low right iliac incision.\n" +
+            "P plays the scripted surgeon (P again pauses), Backspace resets. L cycles the layers (drape, skin, muscles, organs), H hides the panel.\n" +
+            "Simulated: the skin and external oblique windows (cuttable surface soft bodies pinned at their rims), the terminal ileum (moved aside) and the appendix (cut at its base and carried to the kidney dish). The other parts are static and do not collide.\n" +
+            "Desktop: F1 surgeon, F2 close up, F3 full body, F4 room; middle mouse drag orbits, W/S closer or farther. The simulated hands (mouse) are hidden from the start of the script until Backspace.";
+
+        /// <summary>
+        /// Sorts the triangles of a thin shell for a window: 1 = the window (in the region, facing the front (-Z), and in
+        /// the largest connected piece of those), 2 = left out (in the region, facing back: the sheet under the window),
+        /// 0 = static (everything else, including front facing slivers not joined to the window).
+        /// </summary>
+        public static int[] WindowClasses(MeshData mesh, Func<Vec3, bool> inRegion, out string note)
+        {
+            int tc = mesh.TriangleCount;
+            var cls = new int[tc];
+            var candidate = new bool[tc];
+            int back = 0;
+            for (int t = 0; t < tc; t++)
+            {
+                if (!inRegion(mesh.TriangleCentroid(t))) continue;
+                if (mesh.TriangleNormal(t).z < 0f) candidate[t] = true;
+                else { cls[t] = 2; back++; }
+            }
+            // Connected pieces of the candidates (through shared vertices).
+            var parent = new int[mesh.VertexCount];
+            for (int i = 0; i < parent.Length; i++) parent[i] = i;
+            int Find(int i) { while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
+            for (int t = 0; t < tc; t++)
+            {
+                if (!candidate[t]) continue;
+                int a = Find(mesh.Triangles[t * 3]), b = Find(mesh.Triangles[t * 3 + 1]), c = Find(mesh.Triangles[t * 3 + 2]);
+                parent[b] = a; parent[Find(c)] = Find(a);
+            }
+            var size = new Dictionary<int, int>();
+            for (int t = 0; t < tc; t++)
+            {
+                if (!candidate[t]) continue;
+                int r = Find(mesh.Triangles[t * 3]);
+                size.TryGetValue(r, out int n);
+                size[r] = n + 1;
+            }
+            int best = -1, bestSize = 0, pieces = size.Count;
+            foreach (var kv in size) if (kv.Value > bestSize) { bestSize = kv.Value; best = kv.Key; }
+            int kept = 0, returned = 0;
+            for (int t = 0; t < tc; t++)
+            {
+                if (!candidate[t]) continue;
+                if (Find(mesh.Triangles[t * 3]) == best) { cls[t] = 1; kept++; }
+                else { cls[t] = 0; returned++; }
+            }
+            note = kept + " front triangles in the window, " + back + " back triangles left out, " + returned + " front triangles in " + (pieces - 1) + " separate slivers kept static";
+            return cls;
+        }
+
+        /// <summary>Pushes whatever reaches through the outer skin back under it (skin and hair parts excepted); logs what moved.</summary>
+        private static void ConformToSkin(MeshData skin, List<(BodyPartEntry part, GameObject go)> parts, MeshData muscleRest)
+        {
+            SkinConformer conformer = SkinConformer.FromSkin(skin);
+            var report = new List<(string name, float height, int moved)>();
+            var skipped = new List<string>();
+            int total = 0;
+            foreach (var (part, go) in parts)
+            {
+                if (part.Look == "Skin" || part.Look == "Hair") continue;
+                var filter = go.GetComponent<MeshFilter>();
+                Mesh mesh = filter.sharedMesh;
+                Vector3[] v = mesh.vertices;
+                float maxHeight = conformer.MaxHeight(v, ConformMaxHeight);
+                if (maxHeight <= -ConformDepth) continue;
+                if (maxHeight > ConformMaxProtrusion) { skipped.Add(part.Id + " " + part.Name + " (" + (maxHeight * 1000f).ToString("0.0") + " mm)"); continue; }
+                int moved = conformer.Conform(v, ConformDepth, out maxHeight, ConformMaxHeight);
+                if (moved == 0) continue;
+                Mesh copy = UnityEngine.Object.Instantiate(mesh);
+                copy.vertices = v;
+                copy.RecalculateBounds();
+                filter.sharedMesh = SurgeoEditorUtil.SaveMeshAsset(copy, AssetFolder + "/Conformed", part.Id);
+                report.Add((part.Id + " " + part.Name, maxHeight, moved));
+                total += moved;
+            }
+            var mv = new Vector3[muscleRest.VertexCount];
+            for (int i = 0; i < mv.Length; i++) mv[i] = CoreConvert.ToVector3(muscleRest.Positions[i]);
+            int mm = conformer.Conform(mv, ConformDepth, out float mh, ConformMaxHeight);
+            if (mm > 0)
+            {
+                for (int i = 0; i < mv.Length; i++) muscleRest.Positions[i] = CoreConvert.ToVec3(mv[i]);
+                report.Add(("right external oblique (outside the window)", mh, mm));
+                total += mm;
+            }
+            report.Sort((a, b) => b.height.CompareTo(a.height));
+            var sb = new System.Text.StringBuilder();
+            sb.Append("Surgeo: outer skin sheet ").Append(conformer.OuterVertexCount).Append(" vertices, ").Append((conformer.OuterVolume * 1000f).ToString("0.0")).Append(" litres; ")
+              .Append(report.Count).Append(" parts reached within ").Append((ConformDepth * 1000f).ToString("0.0")).Append(" mm of the skin or through it, ").Append(total).Append(" vertices moved under it. Highest:");
+            for (int i = 0; i < report.Count; i++) sb.Append("\n  ").Append(report[i].name).Append(": ").Append((report[i].height * 1000f).ToString("0.0")).Append(" mm, ").Append(report[i].moved).Append(" vertices");
+            if (skipped.Count > 0) sb.Append("\nLeft alone (in a body opening): ").Append(string.Join(", ", skipped));
+            Debug.Log(sb.ToString());
+        }
+
+        // ------------------------------------------------------------------ plan
+
+        /// <summary>Everything the scripted surgeon needs, in the catalog frame (the patient root's local space).</summary>
+        public struct Plan
+        {
+            public Vector3 IncisionStart, IncisionEnd, IncisionCentre, SkinNormal;
+            public float MuscleDepth;
+            public Vector3 AppendixBase, AppendixAxis, AppendixCut, AppendixGrasp;
+            public Vector3 IleumPush, IleumPushDirection;
+
+            public override string ToString() =>
+                "incision " + IncisionStart.ToString("F3") + " to " + IncisionEnd.ToString("F3") + ", normal " + SkinNormal.ToString("F2") + ", muscle depth " + (MuscleDepth * 1000f).ToString("0") +
+                " mm; appendix base " + AppendixBase.ToString("F3") + ", axis " + AppendixAxis.ToString("F2") + ", cut " + AppendixCut.ToString("F3") + ", grasp " + AppendixGrasp.ToString("F3") +
+                "; ileum push " + IleumPush.ToString("F3") + " towards " + IleumPushDirection.ToString("F2");
+        }
+
+        public static Plan MakePlan(MeshData skinPatch, MeshData muscleWindow, MeshData appendix, IList<MeshData> ileum)
+        {
+            var plan = new Plan();
+            Vector3 c = Mm(IncisionCentreMm.x, 0f, IncisionCentreMm.y);
+            float half = IncisionLengthMm * 0.0005f;
+            plan.IncisionStart = OnSurface(skinPatch, c.x - half, c.y, out _);
+            plan.IncisionEnd = OnSurface(skinPatch, c.x + half, c.y, out _);
+            plan.IncisionCentre = OnSurface(skinPatch, c.x, c.y, out Vector3 normal);
+            plan.SkinNormal = normal;
+            // Muscle depth: the deepest muscle surface under the line, below the skin, plus a margin.
+            float depth = 0.008f;
+            for (int i = 0; i <= 10; i++)
+            {
+                float x = Mathf.Lerp(c.x - half, c.x + half, i / 10f);
+                float skinZ = OnSurface(skinPatch, x, c.y, out _).z;
+                float deep = DeepestZ(muscleWindow, x, c.y);
+                if (!float.IsNaN(deep)) depth = Mathf.Max(depth, deep - skinZ);
+            }
+            plan.MuscleDepth = depth + 0.006f;
+
+            // Appendix: the end nearest the caecum (smallest x, lateral) is the base; the local axis there points to the tip.
+            Vec3 baseEnd = appendix.Positions[0];
+            foreach (Vec3 p in appendix.Positions) if (p.x < baseEnd.x) baseEnd = p;
+            LocalAxis(appendix, baseEnd, 0.026f, out Vec3 centre, out Vec3 axis);
+            if (axis.x < 0f) axis = -axis;
+            Vec3 baseCentre = SectionCentre(appendix, CoreConvert.ToVector3(centre), CoreConvert.ToVector3(axis), Vec3.Dot(baseEnd - centre, axis) + 0.003f, 0.003f);
+            plan.AppendixBase = CoreConvert.ToVector3(baseCentre) - CoreConvert.ToVector3(axis) * 0.003f;
+            plan.AppendixAxis = CoreConvert.ToVector3(axis);
+            plan.AppendixCut = CoreConvert.ToVector3(SectionCentre(appendix, CoreConvert.ToVector3(centre), plan.AppendixAxis, Vec3.Dot(baseEnd - centre, axis) + 0.010f, 0.003f));
+            plan.AppendixGrasp = CoreConvert.ToVector3(SectionCentre(appendix, CoreConvert.ToVector3(centre), plan.AppendixAxis, Vec3.Dot(baseEnd - centre, axis) + 0.019f, 0.003f));
+
+            // Ileum: its most lateral point at the height of the grasp point, pushed towards the midline (+x).
+            plan.IleumPushDirection = Vector3.right;
+            plan.IleumPush = plan.AppendixGrasp + new Vector3(0f, 0f, -0.02f);
+            float best = float.MaxValue;
+            if (ileum != null)
+                foreach (MeshData m in ileum)
+                    foreach (Vec3 p in m.Positions)
+                    {
+                        if (Mathf.Abs(p.y - plan.AppendixGrasp.y) > 0.008f) continue;
+                        if (p.x < best) { best = p.x; plan.IleumPush = CoreConvert.ToVector3(p); }
+                    }
+            return plan;
+        }
+
+        /// <summary>The frontmost (smallest z) surface point of the mesh on the line through (x, y) along z, with the outward normal there. Falls back to the nearest vertex.</summary>
+        public static Vector3 OnSurface(MeshData mesh, float x, float y, out Vector3 normal)
+        {
+            float best = float.PositiveInfinity;
+            normal = Vector3.back;
+            for (int t = 0; t < mesh.TriangleCount; t++)
+            {
+                if (!ZAt(mesh, t, x, y, out float z)) continue;
+                if (z >= best) continue;
+                best = z;
+                Vec3 n = mesh.TriangleNormal(t);
+                normal = CoreConvert.ToVector3(n.z > 0f ? -n : n);
+            }
+            if (float.IsPositiveInfinity(best))
+            {
+                Vec3 nearest = mesh.Positions[0];
+                foreach (Vec3 p in mesh.Positions) if ((p.x - x) * (p.x - x) + (p.y - y) * (p.y - y) < (nearest.x - x) * (nearest.x - x) + (nearest.y - y) * (nearest.y - y)) nearest = p;
+                return CoreConvert.ToVector3(nearest);
+            }
+            return new Vector3(x, y, best);
+        }
+
+        /// <summary>The deepest (largest z) surface of the mesh on the line through (x, y) along z; NaN when the line misses.</summary>
+        public static float DeepestZ(MeshData mesh, float x, float y)
+        {
+            float best = float.NaN;
+            for (int t = 0; t < mesh.TriangleCount; t++)
+                if (ZAt(mesh, t, x, y, out float z) && (float.IsNaN(best) || z > best)) best = z;
+            return best;
+        }
+
+        private static bool ZAt(MeshData mesh, int t, float x, float y, out float z)
+        {
+            z = 0f;
+            mesh.GetTriangle(t, out int ia, out int ib, out int ic);
+            Vec3 a = mesh.Positions[ia], b = mesh.Positions[ib], c = mesh.Positions[ic];
+            float den = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+            if (Mathf.Abs(den) < 1e-14f) return false;
+            float w1 = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y)) / den;
+            float w2 = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y)) / den;
+            float w3 = 1f - w1 - w2;
+            if (w1 < -1e-5f || w2 < -1e-5f || w3 < -1e-5f) return false;
+            z = w1 * a.z + w2 * b.z + w3 * c.z;
+            return true;
+        }
+
+        /// <summary>Centre and main direction (largest spread) of the vertices within radius of a point.</summary>
+        public static void LocalAxis(MeshData mesh, Vec3 near, float radius, out Vec3 centre, out Vec3 axis)
+        {
+            var pts = new List<Vec3>();
+            foreach (Vec3 p in mesh.Positions) if (Vec3.DistanceSq(p, near) <= radius * radius) pts.Add(p);
+            if (pts.Count < 3) pts.AddRange(mesh.Positions);
+            Vec3 sum = Vec3.Zero;
+            foreach (Vec3 p in pts) sum += p;
+            centre = sum * (1f / pts.Count);
+            double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vec3 p in pts)
+            {
+                Vec3 d = p - centre;
+                xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z;
+            }
+            // Power iteration on the covariance matrix.
+            var v = new Vec3(1f, 0.3f, 0.2f).Normalized;
+            for (int i = 0; i < 60; i++)
+            {
+                var w = new Vec3((float)(xx * v.x + xy * v.y + xz * v.z), (float)(xy * v.x + yy * v.y + yz * v.z), (float)(xz * v.x + yz * v.y + zz * v.z));
+                if (w.LengthSq < 1e-30f) break;
+                v = w.Normalized;
+            }
+            axis = v;
+        }
+
+        /// <summary>Centre of the vertices within halfWidth of the plane at distance along the axis from origin (the axis point when none).</summary>
+        public static Vec3 SectionCentre(MeshData mesh, Vector3 origin, Vector3 axis, float distance, float halfWidth)
+        {
+            Vec3 o = CoreConvert.ToVec3(origin), a = CoreConvert.ToVec3(axis).Normalized;
+            Vec3 sum = Vec3.Zero;
+            int n = 0;
+            foreach (Vec3 p in mesh.Positions)
+            {
+                if (Mathf.Abs(Vec3.Dot(p - o, a) - distance) > halfWidth) continue;
+                if (Vec3.DistanceSq(p, o + a * distance) > 0.012f * 0.012f) continue;
+                sum += p;
+                n++;
+            }
+            return n > 0 ? sum * (1f / n) : o + a * distance;
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        private static Mesh SaveMesh(MeshData data, string name) => SceneRigBuilder.SaveMesh(data, AssetFolder, name);
+
+        private static GameObject StaticMesh(MeshData data, string assetName, string objectName, Transform parent, Material material)
+        {
+            Mesh mesh = SaveMesh(data, assetName);
+            var go = new GameObject(objectName);
+            go.transform.SetParent(parent, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = material;
+            go.isStatic = true;
+            return go;
+        }
+
+        /// <summary>A soft body under the parent with an identity local transform (its mesh stays in the catalog frame), generated with custom settings.</summary>
+        private static SoftBodyObject CreateBody(Mesh mesh, string name, string preset, SimulationMode mode, BuildSettings settings, Transform parent, Material material, bool cuttable, out BuildReport report)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            var filter = go.AddComponent<MeshFilter>();
+            filter.sharedMesh = mesh;
+            var renderer = go.AddComponent<MeshRenderer>();
+            var mats = new Material[Mathf.Max(1, mesh.subMeshCount)];
+            for (int i = 0; i < mats.Length; i++) mats[i] = material;
+            renderer.sharedMaterials = mats;
+            var body = go.AddComponent<SoftBodyObject>();
+            body.SourceMesh = mesh;
+            body.Mode = mode;
+            body.Quality = QualityPreset.QuestHigh;
+            body.Resolution = ResolutionPreset.Custom;
+            body.BuildSettings = settings;
+            body.MaxParticles = settings.MaxParticles;
+            body.Cuttable = cuttable;
+            body.SimulateWhenInvisible = true;
+            body.MaterialPreset = MaterialPresetLibrary.FindOrCreate(preset);
+            if (cuttable) go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 4000;
+            report = body.Generate(mesh);
+            filter.sharedMesh = mesh;
+            if (body.Asset != null && body.Asset.HasData) SurgeoEditorUtil.SaveBodyAsset(body, AssetFolder, SurgeoEditorUtil.SafeName(name));
+            else Debug.LogWarning("Surgeo: no simulation data for '" + name + "'.\n" + report.Summary(), go);
+            return body;
+        }
+
+        private static void LogReport(string what, BuildReport report)
+        {
+            if (report == null) return;
+            if (!report.Success) Debug.LogWarning("Surgeo: " + what + " generated with errors.\n" + report.Summary());
+            else Debug.Log("Surgeo: " + what + ": " + report.TotalParticles + " particles (" + report.InteriorParticles + " interior), " + report.SimulationTriangles + " simulation triangles, spacing " + (report.ParticleSpacing * 1000f).ToString("0.0") + " mm.");
+        }
+
+        // ------------------------------------------------------------------ drape
+
+        /// <summary>
+        /// A drape over the pelvis and legs: a sheet over the table from the foot end to edgeX that lies on the body
+        /// (height field of the body meshes, lifted a few millimetres, spread like cloth), with skirts down the table
+        /// sides. The top edge crosses the lower abdomen below the operating window.
+        /// </summary>
+        private static List<Renderer> BuildLowerDrape(Vector3 tableTop, Vector3 tableSize, float edgeX, IList<MeshData> bodyMeshes, Matrix4x4 toWorld)
+        {
+            var renderers = new List<Renderer>();
+            Material drape = TissueMaterialLibrary.Room("Drape");
+            var root = new GameObject("Drape");
+            const float cell = 0.01f, clearance = 0.005f, slope = 1.0f, hang = 0.4f, t = 0.003f;
+            float x0 = tableTop.x - tableSize.x * 0.5f - 0.06f, x1 = edgeX;
+            float sizeZ = tableSize.z + 0.12f, z0 = tableTop.z - sizeZ * 0.5f;
+            int nx = Mathf.CeilToInt((x1 - x0) / cell) + 1, nz = Mathf.CeilToInt(sizeZ / cell) + 1;
+            float dx = (x1 - x0) / (nx - 1), dz = sizeZ / (nz - 1);
+            var bodyH = new float[nx * nz];
+            for (int i = 0; i < bodyH.Length; i++) bodyH[i] = float.NegativeInfinity;
+            foreach (MeshData m in bodyMeshes)
+            {
+                var v = new Vector3[m.VertexCount];
+                for (int i = 0; i < v.Length; i++) v[i] = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(m.Positions[i]));
+                for (int k = 0; k < m.Triangles.Length; k += 3)
+                    OperatingRoomBuilder.RasteriseMax(v[m.Triangles[k]], v[m.Triangles[k + 1]], v[m.Triangles[k + 2]], bodyH, nx, nz, x0, z0, dx, dz);
+                for (int i = 0; i < v.Length; i++) OperatingRoomBuilder.SplatVertex(v[i], bodyH, nx, nz, x0, z0, dx, dz);
+            }
+            float floorY = tableTop.y + 0.0015f;
+            var h = new float[bodyH.Length];
+            for (int i = 0; i < h.Length; i++) h[i] = float.IsNegativeInfinity(bodyH[i]) ? floorY : Mathf.Max(floorY, bodyH[i] + clearance);
+            var lifted = (float[])h.Clone();
+            float diag = Mathf.Sqrt(dx * dx + dz * dz);
+            for (int sweep = 0; sweep < 16; sweep++)
+            {
+                bool forward = (sweep & 1) == 0;
+                for (int jj = 0; jj < nz; jj++)
+                {
+                    int j = forward ? jj : nz - 1 - jj;
+                    for (int ii = 0; ii < nx; ii++)
+                    {
+                        int i = forward ? ii : nx - 1 - ii;
+                        float best = h[j * nx + i];
+                        for (int oj = -1; oj <= 1; oj++)
+                            for (int oi = -1; oi <= 1; oi++)
+                            {
+                                if (oi == 0 && oj == 0) continue;
+                                int ni = i + oi, nj = j + oj;
+                                if (ni < 0 || nj < 0 || ni >= nx || nj >= nz) continue;
+                                float d = oi != 0 && oj != 0 ? diag : (oi != 0 ? dx : dz);
+                                best = Mathf.Max(best, h[nj * nx + ni] - slope * d);
+                            }
+                        h[j * nx + i] = best;
+                    }
+                }
+            }
+            var tmp = new float[h.Length];
+            for (int pass = 0; pass < 3; pass++)
+            {
+                for (int j = 0; j < nz; j++)
+                    for (int i = 0; i < nx; i++)
+                    {
+                        float sum = 0f; int n = 0;
+                        for (int oj = -1; oj <= 1; oj++)
+                            for (int oi = -1; oi <= 1; oi++)
+                            {
+                                int ni = i + oi, nj = j + oj;
+                                if (ni < 0 || nj < 0 || ni >= nx || nj >= nz) continue;
+                                sum += h[nj * nx + ni]; n++;
+                            }
+                        tmp[j * nx + i] = Mathf.Max(lifted[j * nx + i], sum / n);
+                    }
+                Array.Copy(tmp, h, h.Length);
+            }
+            // The sides and the foot end meet the skirts on the table; the top edge stays on the body.
+            for (int j = 0; j < nz; j++)
+                for (int i = 0; i < nx; i++)
+                    if (i == 0 || j == 0 || j == nz - 1) h[j * nx + i] = Mathf.Min(h[j * nx + i], floorY);
+
+            var vertices = new Vector3[nx * nz];
+            var uvs = new Vector2[nx * nz];
+            for (int j = 0; j < nz; j++)
+                for (int i = 0; i < nx; i++)
+                {
+                    int idx = j * nx + i;
+                    vertices[idx] = new Vector3(x0 + i * dx, h[idx], z0 + j * dz);
+                    uvs[idx] = new Vector2(i * dx, j * dz);
+                }
+            var triangles = new List<int>((nx - 1) * (nz - 1) * 6);
+            for (int j = 0; j < nz - 1; j++)
+                for (int i = 0; i < nx - 1; i++)
+                {
+                    int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+                    triangles.Add(a); triangles.Add(c); triangles.Add(b);
+                    triangles.Add(b); triangles.Add(c); triangles.Add(d);
+                }
+            var mesh = new Mesh { name = "LowerBodyDrape" };
+            if (vertices.Length > 65000) mesh.indexFormat = IndexFormat.UInt32;
+            mesh.vertices = vertices;
+            mesh.uv = uvs;
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
+            mesh.RecalculateBounds();
+            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "LowerBodyDrape");
+            var sheet = new GameObject("Sheet");
+            sheet.transform.SetParent(root.transform, false);
+            sheet.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = sheet.AddComponent<MeshRenderer>();
+            r.sharedMaterial = drape;
+            r.shadowCastingMode = ShadowCastingMode.TwoSided;
+            sheet.isStatic = true;
+            renderers.Add(r);
+            float len = x1 - x0, cx = (x0 + x1) * 0.5f;
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt North", new Vector3(cx, tableTop.y - hang * 0.5f, z0 + sizeZ), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt South", new Vector3(cx, tableTop.y - hang * 0.5f, z0), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt Foot", new Vector3(x0, tableTop.y - hang * 0.5f, z0 + sizeZ * 0.5f), Quaternion.identity, new Vector3(t, hang, sizeZ), drape, false, true).GetComponent<Renderer>());
+            return renderers;
+        }
+
+        // ------------------------------------------------------------------ instruments
+
+        private sealed class Instruments
+        {
+            public Transform Scalpel, ScalpelTip, Forceps, ForcepsJaws, JawA, JawB, RetractorA, RetractorABlade, RetractorB, RetractorBBlade, Deaver, DeaverBlade, DishDrop;
+        }
+
+        /// <summary>A Mayo tray with the scripted instruments (visual only) and a kidney dish with colliders, centred at trayTop.</summary>
+        private static Instruments BuildInstruments(Vector3 trayTop, float standZ)
+        {
+            // Instruments in the smooth blade steel (the brushed table steel streaks at this size).
+            Material trayMat = TissueMaterialLibrary.Room("BladeSteel"), steel = trayMat, blade = steel;
+            var tools = new Instruments();
+            var tray = new GameObject("Mayo Tray");
+            tray.transform.position = trayTop;
+            var top = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            top.name = "Tray";
+            top.transform.SetParent(tray.transform, false);
+            top.transform.localPosition = new Vector3(0f, -0.006f, 0f);
+            top.transform.localScale = new Vector3(0.5f, 0.012f, 0.34f);
+            top.GetComponent<MeshRenderer>().sharedMaterial = trayMat;
+            // Stand: a pole beside the table and an arm reaching over the patient to the tray.
+            float dz = standZ - trayTop.z;
+            var pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            pole.name = "Pole";
+            UnityEngine.Object.DestroyImmediate(pole.GetComponent<Collider>());
+            pole.transform.SetParent(tray.transform, false);
+            pole.transform.localPosition = new Vector3(0f, -trayTop.y * 0.5f - 0.01f, dz);
+            pole.transform.localScale = new Vector3(0.03f, trayTop.y * 0.5f, 0.03f);
+            pole.GetComponent<MeshRenderer>().sharedMaterial = trayMat;
+            var arm = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            arm.name = "Arm";
+            UnityEngine.Object.DestroyImmediate(arm.GetComponent<Collider>());
+            arm.transform.SetParent(tray.transform, false);
+            arm.transform.localPosition = new Vector3(0f, -0.02f, dz * 0.5f);
+            arm.transform.localScale = new Vector3(0.025f, 0.02f, Mathf.Abs(dz));
+            arm.GetComponent<MeshRenderer>().sharedMaterial = trayMat;
+            var foot = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            foot.name = "Base";
+            foot.transform.SetParent(tray.transform, false);
+            foot.transform.localPosition = new Vector3(0f, -trayTop.y + 0.01f, dz);
+            foot.transform.localScale = new Vector3(0.4f, 0.02f, 0.25f);
+            foot.GetComponent<MeshRenderer>().sharedMaterial = trayMat;
+
+            // Scalpel: +z from handle to blade, cutting edge on the -y side, blade face normal +x. Tip child at the point.
+            tools.Scalpel = new GameObject("Scalpel (scripted)").transform;
+            Part(PrimitiveType.Cylinder, tools.Scalpel, "Handle", new Vector3(0f, 0f, -0.05f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.011f, 0.06f, 0.011f), steel);
+            Part(PrimitiveType.Cube, tools.Scalpel, "Blade", new Vector3(0f, -0.002f, 0.027f), Quaternion.identity, new Vector3(0.0012f, 0.011f, 0.036f), blade);
+            tools.ScalpelTip = Child(tools.Scalpel, "Tip", new Vector3(0f, -0.006f, 0.045f));
+            tools.Scalpel.SetPositionAndRotation(trayTop + new Vector3(-0.1f, 0.006f, 0.14f), Quaternion.LookRotation(Vector3.left, Vector3.back));
+
+            // Babcock forceps: shaft along +y above the jaws, jaws hinge at the bottom; Jaws child between the jaw tips.
+            tools.Forceps = new GameObject("Babcock Forceps (scripted)").transform;
+            Part(PrimitiveType.Cube, tools.Forceps, "Shaft A", new Vector3(0.0035f, 0.1f, 0f), Quaternion.Euler(0f, 0f, -1.2f), new Vector3(0.004f, 0.18f, 0.006f), steel);
+            Part(PrimitiveType.Cube, tools.Forceps, "Shaft B", new Vector3(-0.0035f, 0.1f, 0f), Quaternion.Euler(0f, 0f, 1.2f), new Vector3(0.004f, 0.18f, 0.006f), steel);
+            Part(PrimitiveType.Cube, tools.Forceps, "Ring A", new Vector3(0.012f, 0.195f, 0f), Quaternion.identity, new Vector3(0.018f, 0.02f, 0.004f), steel);
+            Part(PrimitiveType.Cube, tools.Forceps, "Ring B", new Vector3(-0.012f, 0.195f, 0f), Quaternion.identity, new Vector3(0.018f, 0.02f, 0.004f), steel);
+            tools.JawA = Child(tools.Forceps, "Jaw A", new Vector3(0.0025f, 0.012f, 0f));
+            tools.JawB = Child(tools.Forceps, "Jaw B", new Vector3(-0.0025f, 0.012f, 0f));
+            Part(PrimitiveType.Cube, tools.JawA, "Jaw", new Vector3(0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), steel);
+            Part(PrimitiveType.Cube, tools.JawB, "Jaw", new Vector3(-0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), steel);
+            tools.ForcepsJaws = Child(tools.Forceps, "Jaws", new Vector3(0f, -0.002f, 0f));
+            tools.Forceps.SetPositionAndRotation(trayTop + new Vector3(0.0f, 0.005f, 0.1f), Quaternion.Euler(90f, 90f, 0f));
+
+            // Retractors: handle along +z to the blade, blade hanging down (-y) at the far end; Blade child at its lower middle.
+            tools.RetractorA = Retractor("Langenbeck Retractor A (scripted)", 0.02f, 0.025f, steel, out tools.RetractorABlade);
+            tools.RetractorB = Retractor("Langenbeck Retractor B (scripted)", 0.02f, 0.025f, steel, out tools.RetractorBBlade);
+            tools.Deaver = Retractor("Deaver Retractor (scripted)", 0.022f, 0.065f, steel, out tools.DeaverBlade);
+            tools.RetractorA.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, 0.0f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
+            tools.RetractorB.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.05f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
+            tools.Deaver.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.1f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
+
+            // Kidney dish with colliders (the appendix lands in it).
+            var dish = new GameObject("Kidney Dish");
+            dish.transform.SetParent(tray.transform, false);
+            dish.transform.localPosition = new Vector3(0.14f, 0f, 0.02f);
+            DishWall(dish.transform, "Bottom", new Vector3(0f, 0.002f, 0f), new Vector3(0.17f, 0.004f, 0.09f), steel);
+            DishWall(dish.transform, "Wall N", new Vector3(0f, 0.017f, 0.045f), new Vector3(0.17f, 0.03f, 0.003f), steel);
+            DishWall(dish.transform, "Wall S", new Vector3(0f, 0.017f, -0.045f), new Vector3(0.17f, 0.03f, 0.003f), steel);
+            DishWall(dish.transform, "Wall E", new Vector3(0.085f, 0.017f, 0f), new Vector3(0.003f, 0.03f, 0.09f), steel);
+            DishWall(dish.transform, "Wall W", new Vector3(-0.085f, 0.017f, 0f), new Vector3(0.003f, 0.03f, 0.09f), steel);
+            tools.DishDrop = Child(dish.transform, "Drop", new Vector3(0f, 0.05f, 0f));
+            return tools;
+        }
+
+        private static Transform Retractor(string name, float bladeWidth, float bladeDepth, Material steel, out Transform bladePoint)
+        {
+            var root = new GameObject(name).transform;
+            Part(PrimitiveType.Cube, root, "Handle", new Vector3(0f, 0f, 0.055f), Quaternion.identity, new Vector3(0.007f, 0.0025f, 0.11f), steel);
+            Part(PrimitiveType.Cube, root, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0.11f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, 0.0015f), steel);
+            Part(PrimitiveType.Cube, root, "Lip", new Vector3(0f, -bladeDepth, 0.106f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, 0.008f), steel);
+            bladePoint = Child(root, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0.11f));
+            return root;
+        }
+
+        private static void DishWall(Transform parent, string name, Vector3 local, Vector3 size, Material material)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = local;
+            go.transform.localScale = size;
+            go.GetComponent<MeshRenderer>().sharedMaterial = material;
+        }
+
+        private static GameObject Part(PrimitiveType type, Transform parent, string name, Vector3 local, Quaternion rotation, Vector3 scale, Material material)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            go.name = name;
+            UnityEngine.Object.DestroyImmediate(go.GetComponent<Collider>());
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = local;
+            go.transform.localRotation = rotation;
+            go.transform.localScale = scale;
+            var r = go.GetComponent<MeshRenderer>();
+            r.sharedMaterial = material;
+            return go;
+        }
+
+        private static Transform Child(Transform parent, string name, Vector3 local)
+        {
+            var t = new GameObject(name).transform;
+            t.SetParent(parent, false);
+            t.localPosition = local;
+            return t;
+        }
+    }
+}

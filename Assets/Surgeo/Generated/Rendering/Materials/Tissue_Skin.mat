@@ -1,0 +1,59 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: Tissue_Skin
+  m_Shader: {fileID: 4800000, guid: 58050e16b8b7e7648ba0c10d9bce2558, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 1
+  m_DoubleSidedGI: 1
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 2800000, guid: 806107bda66c9af4aace71da41f66039, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _MaskMap:
+        m_Texture: {fileID: 2800000, guid: 0837a00f597bef8468d332fb0ff5f1fe, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _BumpHeight: 0.0003
+    - _CavityStrength: 0.6
+    - _CoatSmoothness: 0.65
+    - _Cull: 0
+    - _Cutoff: 0.5
+    - _DetailStrength: 1
+    - _InteriorWetness: 0.7
+    - _MacroScale: 2.3
+    - _MacroStrength: 0.4
+    - _ScatterWrap: 0.8
+    - _Smoothness: 0.38
+    - _SmoothnessVariation: 0.3
+    - _TextureScale: 14
+    - _TransmissionStrength: 0.45
+    - _VesselStrength: 0.12
+    - _Wetness: 0.12
+    m_Colors:
+    - _BaseColor: {r: 0.93, g: 0.85, b: 0.82, a: 1}
+    - _InteriorColor: {r: 0.8, g: 0.63, b: 0.3, a: 1}
+    - _ScatterColor: {r: 1, g: 0.45, b: 0.3, a: 1}
+    - _TransmissionColor: {r: 1, g: 0.22, b: 0.1, a: 1}
+    - _VesselColor: {r: 0.33, g: 0.04, b: 0.06, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1

@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: cf81b3e0dce7acf4da034657e779e39f, type: 3}
+  m_Name: Tendon
+  m_EditorClassIdentifier: 
+  Data:
+    Name: Tendon
+    YoungsModulus: 1e+9
+    PoissonRatio: 0.45
+    Density: 1100
+    Compliance: 1
+    StretchStiffness: 1
+    BendingStiffness: 0.5
+    VolumeStiffness: 0.76923066
+    Damping: 0.05
+    DeformationDamping: 3
+    Friction: 0.5
+    TearThreshold: 2
+    CutResistance: 0.6
+    Thickness: 0.004
+    RecoveryRate: 0
+    ShapeMatchingStiffness: 0.1

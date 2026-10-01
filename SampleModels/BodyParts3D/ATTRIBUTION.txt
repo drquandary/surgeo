@@ -1,0 +1,20 @@
+These OBJ files come from BodyParts3D (Database Center for Life Science, Japan).
+Download page: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html
+Archive used: partof_BP3D_4.0_obj_99.zip (polygon reduction rate 99 percent, PART-OF tree)
+
+Attribution required by the database:
+"BodyParts3D, (c) The Database Center for Life Science licensed under CC Attribution 4.0 International"
+License page: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html
+Note: the headers inside the OBJ files still state CC Attribution-Share Alike 2.1 Japan. The license page (checked 2026-09-16) states CC BY 4.0. Keep this attribution with any redistribution.
+
+File map (element file id -> organ, from partof_element_parts.txt):
+  skin_FJ2810.obj             FMA7163  skin (whole body, 102k vertices, high resolution test)
+  stomach_FJ2564.obj          FMA7148  stomach
+  right_kidney_FJ3147.obj     FMA7204  right kidney
+  gallbladder_FJ2817.obj      FMA7202  gallbladder
+  right_first_rib_FJ3334.obj  FMA7857  right first rib (rigid test object)
+  liver_segment_FJ2824.obj    part of FMA7197 liver (left lobe element)
+  liver_segment_FJ2409.obj    part of FMA7197 liver (left lobe element)
+  appendix_FJ2565.obj         FMA14542 vermiform appendix (hollow organ lab: centre line and calibre)
+
+Units: BodyParts3D coordinates are millimetres in a whole body frame. The pipeline normalizes scale automatically.

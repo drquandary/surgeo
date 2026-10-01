@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "project": "C:\\Users\\jeffr\\SurgeoTest\\Surgeo",
+  "output_root": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\outputs\\cutting-validation",
+  "baseline": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\outputs\\worker-cut-data",
+  "dotnet": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\work\\dotnet\\dotnet.exe",
+  "python": "C:\\Users\\jeffr\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\python.exe",
+  "unity": "C:\\Program Files\\Unity\\Hub\\Editor\\6000.0.80f1\\Editor\\Unity.exe",
+  "player": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\outputs\\SurgeoGpuDrawLab\\Surgeo.exe",
+  "reference_player": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\outputs\\SurgeoWorkerLab\\Surgeo.exe",
+  "reference_manifest": "C:\\Users\\jeffr\\Documents\\Codex\\2026-09-30\\yes-there-is-a-real-fix\\outputs\\worker-cut-source-sha256.json",
+  "unity_test_filter": "Surgeo.Tests.VolumetricWorkerRuntimeTests;Surgeo.Tests.CutWorkerTests;Surgeo.Tests.BatchedCutGeometryRuntimeTests",
+  "quick_core_filter": "CutWorkerTests|CutSearchTests|NativeCutGeometryTests",
+  "minimum_core_quick_tests": 13,
+  "minimum_core_full_tests": 250,
+  "minimum_unity_tests": 15,
+  "tags": [
+    "sync-before",
+    "worker-1",
+    "worker-2",
+    "worker-control",
+    "sync-after"
+  ],
+  "minimum_improvement_fraction": 0.1,
+  "maximum_regression_fraction": 0.1,
+  "maximum_environment_drift_fraction": 0.1,
+  "targets": {
+    "cut_frame_p95_ms": 11.111111,
+    "whole_frame_p95_ms": 11.111111,
+    "gpu_p95_ms": 11.111111,
+    "visible_p95_ms": 11.111111,
+    "visible_p95_frames": 1,
+    "queue_depth": 2,
+    "worker_execution_p95_ms": 8,
+    "commit_p95_ms": 1
+  },
+  "expected_cuts": 269,
+  "expected_pieces": {
+    "Kidney": 3,
+    "Liver": 2
+  },
+  "expected_opening_mm": 6.4,
+  "expected_width": 1600,
+  "expected_height": 900,
+  "expected_gpu": "NVIDIA GeForce RTX 4090",
+  "expected_api": "Direct3D11",
+  "candidate_arguments": [
+    "-surgeo-gpu-deformation"
+  ]
+}

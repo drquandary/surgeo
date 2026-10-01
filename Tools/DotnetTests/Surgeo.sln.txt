@@ -1,0 +1,5 @@
+Build and test from this folder (needs the .NET 8 SDK, no Unity needed):
+  dotnet build Core/Surgeo.Core.csproj
+  dotnet test  Tests/Surgeo.Core.Tests.csproj
+  dotnet run --project Cli/Surgeo.Cli.csproj -- path/to/model.obj [--out folder]
+  dotnet run -c Release --project Bench/Surgeo.Bench.csproj   (stability benchmark, about 40 minutes for all 360 drops)

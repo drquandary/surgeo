@@ -1,0 +1,59 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: Tissue_Tooth
+  m_Shader: {fileID: 4800000, guid: 58050e16b8b7e7648ba0c10d9bce2558, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 1
+  m_DoubleSidedGI: 1
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs:
+    - _BaseMap:
+        m_Texture: {fileID: 2800000, guid: c99a75be186dcb04797e333cda7f8905, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _MaskMap:
+        m_Texture: {fileID: 2800000, guid: 7d80a40ae1a0011478b3bf5851827eb9, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    m_Ints: []
+    m_Floats:
+    - _BumpHeight: 0.0002
+    - _CavityStrength: 0.6
+    - _CoatSmoothness: 0.95
+    - _Cull: 0
+    - _Cutoff: 0.5
+    - _DetailStrength: 1
+    - _InteriorWetness: 0.5
+    - _MacroScale: 2.3
+    - _MacroStrength: 0.15
+    - _ScatterWrap: 0.4
+    - _Smoothness: 0.75
+    - _SmoothnessVariation: 0.3
+    - _TextureScale: 14
+    - _TransmissionStrength: 0.2
+    - _VesselStrength: 0
+    - _Wetness: 0.3
+    m_Colors:
+    - _BaseColor: {r: 1, g: 0.98, b: 0.92, a: 1}
+    - _InteriorColor: {r: 0.9, g: 0.85, b: 0.7, a: 1}
+    - _ScatterColor: {r: 1, g: 0.9, b: 0.8, a: 1}
+    - _TransmissionColor: {r: 0.9, g: 0.8, b: 0.6, a: 1}
+    - _VesselColor: {r: 0.33, g: 0.04, b: 0.06, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1
