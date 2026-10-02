@@ -86,7 +86,9 @@ namespace Surgeo.Tests
             Assert.AreEqual(tissue.TissueRenderer.VertexCount, dry.Length, "the renderer writes a colour per vertex");
             foreach (Color32 c in dry) Assert.AreEqual(255, c.r, "no blood in the colours");
 
-            Assert.Greater(Incise(tissue), 20, "the steps cut");
+            // Blade steps shorter than the tissue's MinCutAdvance are gathered, so fewer cuts than steps.
+            Assert.Greater(Incise(tissue), 10, "the steps cut");
+            Assert.AreEqual(1, tissue.Model.Incisions.Count, "one incision");
             yield return Wait(2.5f);
 
             BloodFilm film = bleeding.Film;
@@ -132,7 +134,7 @@ namespace Surgeo.Tests
             if (shader == null) { Assert.Ignore("Surgeo/TissueHDRP is not available (HDRP not set up)."); yield break; }
             LayeredTissueBody tissue = Patch(new Vector3(-2f, 1f, 0f), out TissueBleeding bleeding);
             for (int i = 0; i < 5; i++) yield return null;
-            Assert.Greater(Incise(tissue), 20);
+            Assert.Greater(Incise(tissue), 10);
             yield return Wait(2f);
 
             // A thin rod standing in the middle of the wound: 20 mm long, from 5 mm above the skin to 15 mm deep.
