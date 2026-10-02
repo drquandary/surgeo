@@ -292,7 +292,7 @@ the mesentery of the small intestine 25 mm, the middle and distal parts of the i
 18.0 mm, the right inferior epigastric artery 15.8 mm, the appendicular artery 13.5 mm, the psoas 12.8 mm, the
 ascending colon 10.5 mm, the others less.
 
-Frame time without the probe (1280 x 720, ray tracing on), same build, two runs each: 35.1 and 37.9 ms mean with the
+Frame time without the probe (1280 x 720, ray tracing on), on an intermediate build, two runs each: 35.1 and 37.9 ms mean with the
 instrument colliders and the appendix surface contact, 30.4 and 33.0 ms without them. The difference came mostly from
 the removal of the appendix (step 7): with up to 2,000 contact triangles the appendix's collision step took 16 to 19
 ms, the fixed step fell behind and frames reached 300 to 480 ms for about 3 s. After two changes (the wall triangles
@@ -300,12 +300,18 @@ far from the appendix are rejected before any transform; the Burst collision ste
 the shapes in its cell of a grid when a body has 64 or more shapes) the appendix's step took 8.5 to 12 ms and the
 mean frame was 30.4 ms, with 4 frames of 270 to 390 ms left, in 61.5 s of real time for the 62 s of the operation.
 The scripted surgeon now limits the catch up (`MaxFrameTime`, `Time.maximumDeltaTime`; the cutting labs use 50 ms):
-in a heavy moment the simulation runs slower for a moment instead of the frames growing. With a 50 ms limit (and the
-contact taking in the triangles a particle can reach within the step) five timing runs of the final build gave a
-mean frame of 26.1 to 32.4 ms, worst frames of 200 to 290 ms, and 68.8 to 85.6 s of real time; without
-the instrument colliders and the appendix contact, 29.4 and 29.9 ms and 63.1 and 69.4 s. The other programs on the
-PC took CPU time during these runs, and runs of the same build differ by about 10 %. The default is now 100 ms:
-TIMING_100.
+in a heavy moment the simulation runs slower for a moment instead of the frames growing. Final build (the contact also
+takes in the triangles a particle can reach within the step), timing runs in one session: with the default 100 ms,
+three runs of 61.3 to 63.9 s of real time for the 62 s of the operation, mean frame 28.7 to 29.7 ms, worst frame 122
+to 275 ms (at most one frame over 250 ms); with 50 ms, 63.4 s, 27.0 ms, worst 150 ms; with the project's 1/3 s, 61.4
+s, 30.9 ms and 9 frames over 250 ms (worst 367 ms). In an earlier session, while other programs on the PC used CPU
+time, five runs with 50 ms took 68.8 to 85.6 s (mean frame 26.1 to 32.4 ms), and two without the instrument colliders
+and the appendix contact 63.1 and 69.4 s (29.4 and 29.9 ms).
+
+Tests on 2 October: Unity EditMode 12 of 12, PlayMode 316 of 318 (2 skipped, 0 failed; new: the surface contact on a
+static mesh, on a fine static mesh (the shape grid) and on another soft body, the operative sweep file); the Core
+tests with plain .NET 8, 272 of 272 (new: the flat retraction field, the skin grip through the split, a stroke along
+a wound with turned edges).
 
 ## DLSS 5 preview
 
@@ -349,9 +355,9 @@ is a neural image filter and adds no anatomical or physical accuracy.
 * Packing moves static parts away from where the operation went (up to 25 mm), for example the appendicular artery
   and the mesoappendix away from the appendix (13.5 and 18.0 mm), since neither is divided in this simplified
   operation.
-* With the catch up limit (`MaxFrameTime`) the operation runs slower than real time where a frame needs more physics
-  steps than the limit allows (with 50 ms, the 62 s of the operation took 69 to 86 s); `-surgeo-surgeon-set
-  MaxFrameTime=0` keeps the project's 1/3 s (real time, with frames up to about 0.4 s in step 7).
+* With the catch up limit (`MaxFrameTime`, 100 ms) the operation runs slower than real time where a frame needs more
+  physics steps than the limit allows (62 s of operation in 61 to 64 s of real time on the test PC, up to 86 s with a
+  50 ms limit while other programs used the CPU); `-surgeo-surgeon-set MaxFrameTime=0` keeps the project's 1/3 s.
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
   sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
   muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The
