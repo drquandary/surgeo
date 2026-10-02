@@ -375,6 +375,19 @@ namespace Surgeo.Editor.Rendering
 
         public static readonly string[] RoomMaterialNames = { "Steel", "BladeSteel", "Drape", "Cloth", "Floor", "Wall", "Ceiling", "LampGlass", "LampHousing", "Glove", "TablePad", "Rubber", "Foam", "Monitor" };
 
+        /// <summary>
+        /// The instrument steel that can carry blood (InstrumentBlood): with HDRP, the blade steel on Surgeo/TissueHDRP
+        /// (the same look as Room_BladeSteel, plus the blood band of SurgeoBlood.hlsl). Without HDRP, Room_BladeSteel.
+        /// </summary>
+        public static Material InstrumentSteel()
+        {
+            Shader tissue = Shader.Find(HdrpMaterials.TissueShader);
+            if (!SurgeoHdrpSetup.IsActive || tissue == null) return Room("BladeSteel");
+            Material m = LoadOrCreate(MaterialFolder + "/Instrument_BloodSteel.mat", tissue, "Instrument_BloodSteel");
+            HdrpMaterials.InstrumentSteel(m, new Color(0.92f, 0.93f, 0.95f), 1f, 0.93f);
+            return m;
+        }
+
         /// <summary>A URP Lit material of the room by name (see RoomMaterialNames), created or updated.</summary>
         public static Material Room(string name)
         {

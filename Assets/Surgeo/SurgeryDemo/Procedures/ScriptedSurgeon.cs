@@ -860,6 +860,17 @@ namespace Surgeo.Demo
             string status = Procedure != null ? Procedure.Status() : "";
             Debug.Log("[Surgeo] Scripted surgeon finished '" + Phase + "' (" + milestone + "): " + status + "; " + DropReport(Wall != null ? Wall.Body : null) + "; " + DropReport(Appendix != null ? Appendix.Body : null));
             Milestone?.Invoke(milestone);
+            string blood = BloodReport();
+            if (blood.Length > 0) Debug.Log("[Surgeo] Scripted surgeon blood after '" + Phase + "': " + blood);
+        }
+
+        /// <summary>The drawn blood on the tissue and the instruments (TissueBleeding, InstrumentBlood).</summary>
+        private static string BloodReport()
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (TissueBleeding b in TissueBleeding.All) sb.Append(b.Summary()).Append("; ");
+            foreach (InstrumentBlood ib in FindObjectsByType<InstrumentBlood>(FindObjectsSortMode.None)) sb.Append(ib.Summary()).Append(' ');
+            return sb.ToString().Trim();
         }
 
         /// <summary>

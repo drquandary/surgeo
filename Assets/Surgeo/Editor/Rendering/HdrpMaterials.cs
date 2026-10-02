@@ -96,6 +96,33 @@ namespace Surgeo.Editor.Rendering
 
         // ------------------------------------------------------------------ room and generic Lit
 
+        /// <summary>
+        /// Plain steel (no maps) on Surgeo/TissueHDRP, so an instrument part can carry blood (SurgeoBlood.hlsl band,
+        /// InstrumentBlood). Standard material, UV0 mapping, single sided; the blood band starts off.
+        /// </summary>
+        public static void InstrumentSteel(Material target, Color color, float metallic, float smoothness)
+        {
+            Shader shader = Shader.Find(TissueShader);
+            if (shader == null) { Debug.LogError("Surgeo: shader " + TissueShader + " not found (Assets/Surgeo/Rendering/HDRP)."); return; }
+            if (target.shader != shader) target.shader = shader;
+            target.shaderKeywords = new string[0];
+            target.SetColor("_BaseColor", color);
+            target.SetTexture("_BaseColorMap", null);
+            target.SetTexture("_MaskMap", null);
+            target.SetTexture("_NormalMap", null);
+            target.SetFloat("_Metallic", metallic);
+            target.SetFloat("_Smoothness", smoothness);
+            target.SetFloat("_UVBase", 0f); // UV0
+            target.SetFloat("_MaterialID", 1f); // Standard
+            target.SetFloat("_CoatMask", 0f);
+            target.SetFloat("_DoubleSidedEnable", 0f);
+            target.SetFloat("_EnableGeometricSpecularAA", 1f);
+            target.SetFloat("_SurgeoBloodAmount", 0f);
+            Validate(target);
+            target.enableInstancing = false; // every bloody part gets its own copy at run time
+            EditorUtility.SetDirty(target);
+        }
+
         /// <summary>Copies a URP Lit material's look into target as HDRP Lit (target may be the same material).</summary>
         public static void FromUrpLit(Material urp, Material target)
         {

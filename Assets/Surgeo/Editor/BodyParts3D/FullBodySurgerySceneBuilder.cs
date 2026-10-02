@@ -222,6 +222,8 @@ namespace Surgeo.Editor.BodyParts3D
             LayeredTissueBody wall = CreateLayered("Abdominal wall (layered tissue)", SaveMesh(skinPatch, "SkinWindow_Mesh"), wallSpec, Group(skinEntry.Look), wallMats, false);
             wall.ThicknessScale = wallScale;
             wall.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
+            // Every cut surface bleeds (drawn blood: it runs down the wound walls, pools and drips; TissueBleeding).
+            wall.gameObject.AddComponent<TissueBleeding>();
 
             EditorUtility.DisplayProgressBar("Surgeo", "The appendix wall", 0.5f);
             MeshData appendixWall = AppendixWallSurface(appendix, AppendixSpacing, out Vec3[] appendixLine, out float[] appendixRadii);
@@ -238,6 +240,7 @@ namespace Surgeo.Editor.BodyParts3D
             LayeredTissueBody appendixTissue = CreateLayered("Appendix (hollow organ wall)", SaveMesh(appendixWall, "AppendixWall_Mesh"), bowelSpec, Group(appendixEntry.Look), bowelMats, true);
             var appendixSupport = appendixTissue.gameObject.AddComponent<SoftBodyRestSupport>();
             appendixSupport.Compliance = 0.05f;
+            appendixTissue.gameObject.AddComponent<TissueBleeding>();
             float lineLength = 0f;
             for (int i = 1; i < appendixLine.Length; i++) lineLength += Vec3.Distance(appendixLine[i - 1], appendixLine[i]);
             Debug.Log("Surgeo: appendix wall: " + appendixWall.VertexCount + " surface vertices, centre line " + (lineLength * 1000f).ToString("0") + " mm, radius " +
@@ -1004,8 +1007,9 @@ namespace Surgeo.Editor.BodyParts3D
         /// <summary>A Mayo tray with the scripted instruments (visual only) and a kidney dish with colliders, centred at trayTop.</summary>
         private static Instruments BuildInstruments(Vector3 trayTop, float standZ)
         {
-            // Instruments in the smooth blade steel (the brushed table steel streaks at this size).
-            Material trayMat = TissueMaterialLibrary.Room("BladeSteel"), steel = trayMat, blade = steel;
+            // Instruments in the smooth blade steel (the brushed table steel streaks at this size). The parts that go into
+            // the wound (blades, jaws) use the same steel on the tissue shader, which can draw blood on them (InstrumentBlood).
+            Material trayMat = TissueMaterialLibrary.Room("BladeSteel"), steel = trayMat, blade = TissueMaterialLibrary.InstrumentSteel();
             var tools = new Instruments();
             var tray = new GameObject("Mayo Tray");
             tray.transform.position = trayTop;
@@ -1053,16 +1057,16 @@ namespace Surgeo.Editor.BodyParts3D
             Part(PrimitiveType.Cube, tools.Forceps, "Ring B", new Vector3(-0.012f, 0.195f, 0f), Quaternion.identity, new Vector3(0.018f, 0.02f, 0.004f), steel);
             tools.JawA = Child(tools.Forceps, "Jaw A", new Vector3(0.0025f, 0.012f, 0f));
             tools.JawB = Child(tools.Forceps, "Jaw B", new Vector3(-0.0025f, 0.012f, 0f));
-            Part(PrimitiveType.Cube, tools.JawA, "Jaw", new Vector3(0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), steel);
-            Part(PrimitiveType.Cube, tools.JawB, "Jaw", new Vector3(-0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), steel);
+            Part(PrimitiveType.Cube, tools.JawA, "Jaw", new Vector3(0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), blade);
+            Part(PrimitiveType.Cube, tools.JawB, "Jaw", new Vector3(-0.001f, -0.008f, 0f), Quaternion.identity, new Vector3(0.0025f, 0.016f, 0.007f), blade);
             tools.ForcepsJaws = Child(tools.Forceps, "Jaws", new Vector3(0f, -0.002f, 0f));
             tools.Forceps.SetPositionAndRotation(trayTop + new Vector3(0.0f, 0.005f, 0.1f), Quaternion.Euler(90f, 90f, 0f));
 
             // Retractors: handle along +z to the blade, blade hanging down (-y) at the far end; Blade child at its lower middle.
             // Plain blades (no lip): a lip would have to go into tissue that is not cut to hook under the edge.
-            tools.RetractorA = Retractor("Langenbeck Retractor A (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, out tools.RetractorABlade);
-            tools.RetractorB = Retractor("Langenbeck Retractor B (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, out tools.RetractorBBlade);
-            tools.Deaver = Retractor("Deaver Retractor (scripted)", 0.022f, 0.065f, 0f, DeaverHandleAngle, steel, out tools.DeaverBlade);
+            tools.RetractorA = Retractor("Langenbeck Retractor A (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, blade, out tools.RetractorABlade);
+            tools.RetractorB = Retractor("Langenbeck Retractor B (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, blade, out tools.RetractorBBlade);
+            tools.Deaver = Retractor("Deaver Retractor (scripted)", 0.022f, 0.065f, 0f, DeaverHandleAngle, steel, blade, out tools.DeaverBlade);
             tools.RetractorA.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, 0.0f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.RetractorB.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.05f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.Deaver.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.1f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
@@ -1079,6 +1083,13 @@ namespace Surgeo.Editor.BodyParts3D
             MakeSolid(tools.RetractorA, toolSurface, toolLayer, "Handle", "Blade", "Lip");
             MakeSolid(tools.RetractorB, toolSurface, toolLayer, "Handle", "Blade", "Lip");
             MakeSolid(tools.Deaver, toolSurface, toolLayer, "Handle", "Blade");
+
+            // Blood on the parts that go into the wound: from the tip back as far as they touched bloody tissue.
+            AddInstrumentBlood(tools.Scalpel, "Blade", Vector3.forward, new Vector3(0f, 0.35f, 0f));
+            AddInstrumentBlood(tools.Forceps, "Jaw", Vector3.down, new Vector3(0f, 0f, 0.35f));
+            AddInstrumentBlood(tools.RetractorA, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
+            AddInstrumentBlood(tools.RetractorB, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
+            AddInstrumentBlood(tools.Deaver, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
 
             // Kidney dish with colliders (the appendix lands in it).
             var dish = new GameObject("Kidney Dish");
@@ -1559,17 +1570,35 @@ namespace Surgeo.Editor.BodyParts3D
         /// mount's -y (tilted by handleAngle, so with the handle held at that angle the blade is perpendicular to the skin) and a lip of lipLength (0 for none) at the blade's lower end, pointing back under
         /// the wound edge. "Blade Point" is on the blade 80 % of the way down.
         /// </summary>
-        private static Transform Retractor(string name, float bladeWidth, float bladeDepth, float lipLength, float handleAngle, Material steel, out Transform bladePoint)
+        private static Transform Retractor(string name, float bladeWidth, float bladeDepth, float lipLength, float handleAngle, Material steel, Material bladeSteel, out Transform bladePoint)
         {
             var root = new GameObject(name).transform;
             Part(PrimitiveType.Cube, root, "Handle", new Vector3(0f, 0f, 0.055f), Quaternion.identity, new Vector3(0.007f, 0.0025f, 0.11f), steel);
             Transform mount = Child(root, "Blade Mount", new Vector3(0f, 0f, 0.11f));
             mount.localRotation = Quaternion.Euler(-handleAngle, 0f, 0f);
-            Part(PrimitiveType.Cube, mount, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, 0.0015f), steel);
+            Part(PrimitiveType.Cube, mount, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, 0.0015f), bladeSteel);
             if (lipLength > 0f)
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
             bladePoint = Child(mount, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0f));
             return root;
+        }
+
+        /// <summary>
+        /// InstrumentBlood on an instrument for its parts named partName (unit cubes): blood from the tip (object
+        /// direction tip) back, sampled across at plus and minus across.
+        /// </summary>
+        private static void AddInstrumentBlood(Transform instrument, string partName, Vector3 tip, Vector3 across)
+        {
+            var parts = new List<InstrumentBlood.Part>();
+            foreach (Transform t in instrument.GetComponentsInChildren<Transform>(true))
+            {
+                if (t.name != partName) continue;
+                var r = t.GetComponent<MeshRenderer>();
+                if (r == null) continue;
+                parts.Add(new InstrumentBlood.Part { Renderer = r, Axis = tip, Length = 1f, Across = across });
+            }
+            if (parts.Count == 0) { Debug.LogWarning("Surgeo: no part '" + partName + "' on " + instrument.name + " for blood."); return; }
+            instrument.gameObject.AddComponent<InstrumentBlood>().Parts = parts.ToArray();
         }
 
         private static void DishWall(Transform parent, string name, Vector3 local, Vector3 size, Material material)

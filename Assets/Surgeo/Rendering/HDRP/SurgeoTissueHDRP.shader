@@ -1,8 +1,10 @@
-// Surgeo/TissueHDRP: HDRP/Lit (HDRP 17.0.4, Lit.shader) with one change: the planar and triplanar texture mapping
+// Surgeo/TissueHDRP: HDRP/Lit (HDRP 17.0.4, Lit.shader) with two changes. The planar and triplanar texture mapping
 // reads the body's rest frame (UV2 = rest position, UV3 = rest normal, written by the Surgeo soft body renderers)
 // instead of the current position, so the tissue pattern stays attached to tissue that deforms, is cut or falls apart.
 // Meshes without a rest frame (zero UV3: static anatomy, props) use their object space. Everything else, including
 // subsurface scattering, the coat (wet film) and every ray tracing and path tracing pass, is HDRP's own Lit code.
+// Blood: SurgeoBlood.hlsl adds blood on top of the surface (amount per vertex in the vertex colour, or a band of an
+// instrument), with its properties in SurgeoTissueLitProperties.hlsl.
 // See SurgeoTissueLitData.hlsl. Copy of HDRP Lit.shader; keep in step with the HDRP version in Packages/manifest.json.
 Shader "Surgeo/TissueHDRP"
 {
@@ -225,6 +227,18 @@ Shader "Surgeo/TissueHDRP"
         [HideInInspector][NoScaleOffset]unity_Lightmaps("unity_Lightmaps", 2DArray) = "" {}
         [HideInInspector][NoScaleOffset]unity_LightmapsInd("unity_LightmapsInd", 2DArray) = "" {}
         [HideInInspector][NoScaleOffset]unity_ShadowMasks("unity_ShadowMasks", 2DArray) = "" {}
+
+        // Surgeo: blood on the surface (SurgeoBlood.hlsl). Tissue: the amount per vertex comes from the vertex colour
+        // (LayeredTissueRenderer). Instruments: _SurgeoBloodAmount over the part of the object beyond _SurgeoBloodAxis.
+        [Header(Surgeo blood)]
+        _SurgeoBloodColor("Blood colour (thick)", Color) = (0.44, 0.04, 0.05, 1)
+        _SurgeoBloodAbsorb("Blood absorption per unit (RGB)", Vector) = (1.1, 9.0, 10.0, 0)
+        _SurgeoBloodSmoothness("Blood smoothness", Range(0.0, 1.0)) = 0.92
+        _SurgeoBloodBump("Blood edge relief (m per unit)", Float) = 0.0006
+        _SurgeoBloodEdgeNoise("Blood edge noise", Range(0.0, 1.0)) = 0.6
+        _SurgeoBloodAxis("Instrument blood axis (object xyz, start w)", Vector) = (0, 0, 1, 1000)
+        _SurgeoBloodFeather("Instrument blood feather (object units)", Float) = 0.05
+        _SurgeoBloodAmount("Instrument blood amount", Float) = 0
     }
 
     HLSLINCLUDE
@@ -340,7 +354,8 @@ Shader "Surgeo/TissueHDRP"
     //-------------------------------------------------------------------------------------
 
     // #include "Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/Lit.cs.hlsl"
-    #include "Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/LitProperties.hlsl"
+    // Surgeo: Lit's properties plus the blood properties (SurgeoTissueLitProperties.hlsl).
+    #include "Assets/Surgeo/Rendering/HDRP/SurgeoTissueLitProperties.hlsl"
 
     // TODO:
     // Currently, Lit.hlsl and LitData.hlsl are included for every pass. Split Lit.hlsl in two:

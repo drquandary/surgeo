@@ -17,6 +17,8 @@ namespace Surgeo.Runtime
     ///
     /// Like SoftBodyRenderer, UV channel 2 holds each vertex's rest position and channel 3 its rest normal (mesh local
     /// space), which the Surgeo/Tissue shader maps its textures on, so the texture stays on the tissue while it moves.
+    /// Blood (<see cref="TissueBleeding"/>) goes in the vertex colours (<see cref="ApplyBlood"/>), which
+    /// Surgeo/TissueHDRP reads (SurgeoBlood.hlsl).
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
@@ -33,6 +35,14 @@ namespace Surgeo.Runtime
         public double LastUpdateMilliseconds { get; private set; }
         /// <summary>Triangles drawn per submesh (for tests and the HUD).</summary>
         public int TriangleCount(int subMesh) => subMesh >= 0 && subMesh < _indices.Length ? _indices[subMesh].Count / 3 : 0;
+        /// <summary>Goes up by one every time the drawn surface is rebuilt (a cut).</summary>
+        public int TopologyVersion { get; private set; }
+        /// <summary>The drawn triangles as particle index triplets (in submesh order of the model, skipped ones left out).</summary>
+        public List<int> DrawnTriangles => _drawnTris;
+        /// <summary>Per drawn triangle: its submesh (0 top, 1 + layer a wall, last the bottom).</summary>
+        public List<int> DrawnSubMesh => _drawnSub;
+        /// <summary>Per drawn triangle: true when it lies on a wound wall (inside an incision).</summary>
+        public List<bool> DrawnCut => _drawnCut;
 
         private LayeredTissueBody _tissue;
         private Mesh _mesh;
@@ -40,6 +50,11 @@ namespace Surgeo.Runtime
         private readonly List<int> _tris = new List<int>(4096);
         private readonly List<int> _sub = new List<int>(2048);
         private readonly List<bool> _cut = new List<bool>(2048);
+        private readonly List<int> _drawnTris = new List<int>(4096);
+        private readonly List<int> _drawnSub = new List<int>(2048);
+        private readonly List<bool> _drawnCut = new List<bool>(2048);
+        private Color32[] _colors = Array.Empty<Color32>();
+        private bool _hasBlood;
         private List<int>[] _indices = Array.Empty<List<int>>();
         private int[][] _vertexOf = Array.Empty<int[]>();
         private int[] _particleOf = Array.Empty<int>();
@@ -103,12 +118,15 @@ namespace Surgeo.Runtime
                 Array.Fill(_vertexOf[s], -1, 0, n);
             }
             _vertexCount = 0;
+            _drawnTris.Clear(); _drawnSub.Clear(); _drawnCut.Clear();
             int bottom = model.BottomSubMesh;
             for (int t = 0; t < _sub.Count; t++)
             {
                 int s = _sub[t];
                 if (s == bottom && !ShowBottom) continue;
                 if (s != 0 && s != bottom && !_cut[t] && !ShowRim) continue;
+                _drawnTris.Add(_tris[t * 3]); _drawnTris.Add(_tris[t * 3 + 1]); _drawnTris.Add(_tris[t * 3 + 2]);
+                _drawnSub.Add(s); _drawnCut.Add(_cut[t]);
                 List<int> list = _indices[s];
                 for (int k = 0; k < 3; k++)
                 {
@@ -159,6 +177,8 @@ namespace Surgeo.Runtime
             for (int s = 0; s < subCount; s++) _mesh.SetTriangles(_indices[s], s, false, 0);
             _mesh.RecalculateBounds();
             _modelVersion = model.Version;
+            TopologyVersion++;
+            _hasBlood = false; // the vertices changed; TissueBleeding sets the colours again this frame
             LastRebuildMilliseconds = _clock.Elapsed.TotalMilliseconds;
             if (!_frameChecked) { _frameChecked = true; LogRestFrame(); }
         }
@@ -247,7 +267,32 @@ namespace Surgeo.Runtime
             Array.Resize(ref _restLocal, cap);
             Array.Resize(ref _restNormals, cap);
             Array.Resize(ref _uv0, cap);
+            Array.Resize(ref _colors, cap);
         }
+
+        /// <summary>
+        /// Writes the blood per particle (amount[particle], about the film depth in millimetres, 0 to 2; particles at or
+        /// beyond count are dry) into the vertex colours: r = 1 - amount / 2 and the signature g, b, a = 128, 64, 191
+        /// that Surgeo/TissueHDRP looks for (SurgeoBlood.hlsl). Call after this renderer's LateUpdate (a cut rebuilds
+        /// the vertices and drops the colours).
+        /// </summary>
+        public void ApplyBlood(float[] amount, int count)
+        {
+            if (_mesh == null || _vertexCount == 0 || amount == null) return;
+            if (count > amount.Length) count = amount.Length;
+            for (int v = 0; v < _vertexCount; v++)
+            {
+                int p = _particleOf[v];
+                float b = p < count ? amount[p] : 0f;
+                int r = 255 - (int)(Mathf.Clamp(b, 0f, 2f) * 127.5f + 0.5f);
+                _colors[v] = new Color32((byte)r, 128, 64, 191);
+            }
+            _mesh.SetColors(_colors, 0, _vertexCount, Flags);
+            _hasBlood = true;
+        }
+
+        /// <summary>True when the vertex colours hold the blood of the current vertices (ApplyBlood since the last rebuild).</summary>
+        public bool HasBlood => _hasBlood;
 
         private void OnDestroy()
         {

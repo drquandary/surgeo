@@ -1,5 +1,6 @@
-// Surgeo: copy of HDRP 17.0.4 Runtime/Material/Lit/LitData.hlsl for Surgeo/TissueHDRP. The only change is
-// GetLayerTexCoord(FragInputs): planar and triplanar mapping read the rest frame (UV2, UV3) of soft bodies.
+// Surgeo: copy of HDRP 17.0.4 Runtime/Material/Lit/LitData.hlsl for Surgeo/TissueHDRP. Two changes:
+// GetLayerTexCoord(FragInputs): planar and triplanar mapping read the rest frame (UV2, UV3) of soft bodies;
+// GetSurfaceAndBuiltinData: blood on top of the surface (SurgeoApplyBlood, SurgeoBlood.hlsl).
 //-------------------------------------------------------------------------------------
 // Defines
 //-------------------------------------------------------------------------------------
@@ -215,6 +216,7 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
 #endif
 
 #include "Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/LitBuiltinData.hlsl"
+#include "Assets/Surgeo/Rendering/HDRP/SurgeoBlood.hlsl"
 
 void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs posInput, out SurfaceData surfaceData, out BuiltinData builtinData RAY_TRACING_OPTIONAL_PARAMETERS)
 {
@@ -305,6 +307,10 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     }
     #endif
 #endif
+
+    // Surgeo: blood on top of the surface (SurgeoBlood.hlsl): colour, smoothness, metallic, occlusion, scattering
+    // and the normal, before the bent normal and the built in data read them.
+    SurgeoApplyBlood(input, surfaceData);
 
     // Use bent normal to sample GI if available
 #ifdef _BENTNORMALMAP
