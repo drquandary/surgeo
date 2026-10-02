@@ -73,6 +73,21 @@ namespace Surgeo.Runtime
         public NativeArray<Bounds3> ShapeBounds;
         public NativeArray<float> ShapeMu;
         public int ShapeCount;
+        // Shape grid (many shapes: a particle tests only the shapes whose bounds touch its cell, plus the unbounded or
+        // very large ones in GridAlways). Built on the main thread with the shapes; both lists hold shape indices in
+        // ascending order, so a particle meets its shapes in the same order as without the grid.
+        public const int GridThreshold = 64;
+        public bool UseGrid;
+        public Vec3 GridMin;
+        public float GridInvCell;
+        public int GridNx, GridNy, GridNz;
+        public NativeArray<int> GridStart;
+        public NativeArray<int> GridItems;
+        public NativeArray<int> GridAlways;
+        public int GridAlwaysCount;
+        private int[] _gridCount = new int[1];
+        private int[] _gridAlways = new int[16];
+        private int[] _gridItems = new int[64];
         public NativeQueue<ContactRecord> Contacts;
 
         // outputs
@@ -258,6 +273,10 @@ namespace Surgeo.Runtime
             Ensure(ref Shapes, Math.Max(1, shapeCount));
             Ensure(ref ShapeBounds, Shapes.Length);
             Ensure(ref ShapeMu, Shapes.Length);
+            Ensure(ref GridStart, 2);
+            Ensure(ref GridItems, 1);
+            Ensure(ref GridAlways, 1);
+            UseGrid = false;
             if (shapeCount == 0) return;
             NativeArray<CollisionShape>.Copy(shapes, 0, Shapes, 0, shapeCount);
             // Same numbers the managed collision solver computes (MathF on the main thread, so bit identical).
@@ -269,7 +288,96 @@ namespace Surgeo.Runtime
                 ShapeBounds[s] = b;
                 ShapeMu[s] = MathF.Sqrt(MathF.Max(0f, shapes[s].Friction * materialFriction)) * settings.FrictionMultiplier;
             }
+            if (shapeCount >= GridThreshold) BuildShapeGrid(shapeCount, contactRadius);
         }
+
+        private static bool Finite(in Bounds3 b, float limit) =>
+            b.IsValid && b.Max.x - b.Min.x < limit && b.Max.y - b.Min.y < limit && b.Max.z - b.Min.z < limit &&
+            !float.IsInfinity(b.Min.x) && !float.IsInfinity(b.Min.y) && !float.IsInfinity(b.Min.z) &&
+            !float.IsInfinity(b.Max.x) && !float.IsInfinity(b.Max.y) && !float.IsInfinity(b.Max.z);
+
+        /// <summary>
+        /// A uniform grid (at most 48 cells along each axis) over the bounds of the bounded shapes. A shape that would
+        /// cover more than 512 cells, or has no finite bounds (a plane), is tested by every particle.
+        /// </summary>
+        private void BuildShapeGrid(int shapeCount, float contactRadius)
+        {
+            const int MaxDim = 48, MaxCellsPerShape = 512;
+            const float Huge = 1e4f;
+            Bounds3 all = Bounds3.Empty;
+            int finite = 0;
+            for (int s = 0; s < shapeCount; s++)
+            {
+                Bounds3 b = ShapeBounds[s];
+                if (!Finite(in b, Huge)) continue;
+                all.Encapsulate(b.Min); all.Encapsulate(b.Max);
+                finite++;
+            }
+            if (finite < GridThreshold || !all.IsValid) return;
+            Vec3 size = all.Max - all.Min;
+            float longest = MathF.Max(size.x, MathF.Max(size.y, size.z));
+            // MaxDim - 1 cells span the bounds, so every point up to their maximum has a cell (with the + 1 below).
+            float cell = MathF.Max(longest / (MaxDim - 1), MathF.Max(2f * contactRadius, 1e-6f));
+            float inv = 1f / cell;
+            int nx = Math.Max(1, Math.Min(MaxDim, (int)MathF.Ceiling(size.x * inv) + 1));
+            int ny = Math.Max(1, Math.Min(MaxDim, (int)MathF.Ceiling(size.y * inv) + 1));
+            int nz = Math.Max(1, Math.Min(MaxDim, (int)MathF.Ceiling(size.z * inv) + 1));
+            int cells = nx * ny * nz;
+            if (_gridCount.Length < cells + 1) _gridCount = new int[Math.Max(cells + 1, _gridCount.Length * 2)];
+            Array.Clear(_gridCount, 0, cells + 1);
+            int always = 0;
+            // Pass 1: counts (and the shapes every particle tests).
+            for (int s = 0; s < shapeCount; s++)
+            {
+                Bounds3 b = ShapeBounds[s];
+                if (!Finite(in b, Huge) || !CellRange(in b, all.Min, inv, nx, ny, nz, out int x0, out int y0, out int z0, out int x1, out int y1, out int z1) ||
+                    (long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > MaxCellsPerShape)
+                {
+                    if (_gridAlways.Length <= always) Array.Resize(ref _gridAlways, _gridAlways.Length * 2);
+                    _gridAlways[always++] = s;
+                    continue;
+                }
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                            _gridCount[(x * ny + y) * nz + z + 1]++;
+            }
+            for (int c = 0; c < cells; c++) _gridCount[c + 1] += _gridCount[c];
+            int total = _gridCount[cells];
+            if (_gridItems.Length < Math.Max(1, total)) _gridItems = new int[Math.Max(total, _gridItems.Length * 2)];
+            Ensure(ref GridStart, cells + 1);
+            for (int c = 0; c <= cells; c++) GridStart[c] = _gridCount[c];
+            // Pass 2: fill in shape order (each cell's list ascending).
+            for (int s = 0; s < shapeCount; s++)
+            {
+                Bounds3 b = ShapeBounds[s];
+                if (!Finite(in b, Huge) || !CellRange(in b, all.Min, inv, nx, ny, nz, out int x0, out int y0, out int z0, out int x1, out int y1, out int z1) ||
+                    (long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > MaxCellsPerShape) continue;
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                            _gridItems[_gridCount[(x * ny + y) * nz + z]++] = s;
+            }
+            Ensure(ref GridItems, Math.Max(1, total));
+            if (total > 0) NativeArray<int>.Copy(_gridItems, 0, GridItems, 0, total);
+            Ensure(ref GridAlways, Math.Max(1, always));
+            if (always > 0) NativeArray<int>.Copy(_gridAlways, 0, GridAlways, 0, always);
+            GridAlwaysCount = always;
+            GridMin = all.Min;
+            GridInvCell = inv;
+            GridNx = nx; GridNy = ny; GridNz = nz;
+            UseGrid = true;
+        }
+
+        private static bool CellRange(in Bounds3 b, Vec3 min, float inv, int nx, int ny, int nz, out int x0, out int y0, out int z0, out int x1, out int y1, out int z1)
+        {
+            x0 = Clamp((int)MathF.Floor((b.Min.x - min.x) * inv), nx); x1 = Clamp((int)MathF.Floor((b.Max.x - min.x) * inv), nx);
+            y0 = Clamp((int)MathF.Floor((b.Min.y - min.y) * inv), ny); y1 = Clamp((int)MathF.Floor((b.Max.y - min.y) * inv), ny);
+            z0 = Clamp((int)MathF.Floor((b.Min.z - min.z) * inv), nz); z1 = Clamp((int)MathF.Floor((b.Max.z - min.z) * inv), nz);
+            return x0 <= x1 && y0 <= y1 && z0 <= z1;
+        }
+
+        private static int Clamp(int v, int n) => v < 0 ? 0 : v >= n ? n - 1 : v;
 
         // ------------------------------------------------------------------ sync out
 
@@ -346,6 +454,8 @@ namespace Surgeo.Runtime
             DisposeIf(ref Attachments); DisposeIf(ref LambdaAttachment); DisposeIf(ref BrokenFlags);
             DisposeIf(ref RawTriangles);
             DisposeIf(ref Shapes); DisposeIf(ref ShapeBounds); DisposeIf(ref ShapeMu);
+            DisposeIf(ref GridStart); DisposeIf(ref GridItems); DisposeIf(ref GridAlways);
+            UseGrid = false;
             if (Contacts.IsCreated) Contacts.Dispose();
             if (TornIndices.IsCreated) TornIndices.Dispose();
             DisposeIf(ref Stats);

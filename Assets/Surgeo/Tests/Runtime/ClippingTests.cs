@@ -51,13 +51,13 @@ namespace Surgeo.Tests
             return body;
         }
 
-        private SoftBodySurfaceContact.StaticSurface StaticFloor(Vector3 position)
+        private SoftBodySurfaceContact.StaticSurface StaticFloor(Vector3 position, int segments = 6)
         {
             // A mesh with no collider: only the contact can hold the sheet.
             var go = new GameObject("static floor");
             _created.Add(go);
             go.transform.position = position;
-            return new SoftBodySurfaceContact.StaticSurface { Mesh = CoreConvert.ToUnityMesh(ProceduralMeshes.Plane(0.3f, 0.3f, 6, 6, "floor")), Transform = go.transform };
+            return new SoftBodySurfaceContact.StaticSurface { Mesh = CoreConvert.ToUnityMesh(ProceduralMeshes.Plane(0.3f, 0.3f, segments, segments, "floor")), Transform = go.transform };
         }
 
         private static float LowestY(SoftBodyObject body)
@@ -81,6 +81,26 @@ namespace Surgeo.Tests
             Assert.Greater(contact.StaticTriangleCount, 0, "the floor's triangles are read");
             Assert.Greater(LowestY(held), 0.968f, "the sheet rests on the static mesh (lowest particle " + LowestY(held).ToString("0.0000") + " m)");
             Assert.Less(LowestY(free), 0.9f, "without the contact the same sheet falls through where the mesh would be");
+        }
+
+        [UnityTest]
+        public IEnumerator SurfaceContactHoldsASheetOnAFineStaticMesh()
+        {
+            // 1,152 floor triangles, a few hundred of them under the sheet: the Burst collision step tests each particle
+            // only against the triangles in its cell of the shape grid (NativeSoftBodyBuffers.UseGrid).
+            SoftBodySurfaceContact.StaticSurface floor = StaticFloor(new Vector3(0f, 0.97f, 0f), 24);
+            SoftBodyObject held = Sheet("held fine", 0.1f, 10, new Vector3(0f, 1f, 0f));
+            var contact = held.gameObject.AddComponent<SoftBodySurfaceContact>();
+            contact.StaticSurfaces = new[] { floor };
+            held.gameObject.SetActive(true);
+            int most = 0;
+            for (int i = 0; i < 60; i++)
+            {
+                yield return new WaitForFixedUpdate();
+                most = Mathf.Max(most, contact.LastTriangleCount);
+            }
+            Assert.Greater(most, 64, "enough triangles near the sheet for the shape grid (" + most + ")");
+            Assert.Greater(LowestY(held), 0.968f, "the sheet rests on the fine static mesh (lowest particle " + LowestY(held).ToString("0.0000") + " m)");
         }
 
         [UnityTest]

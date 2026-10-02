@@ -672,6 +672,16 @@ namespace Surgeo.Runtime
         /// <summary>Written for every particle: 1 when pushed out along a normal within 60 degrees of Up.</summary>
         public NativeArray<byte> Supported;
         public Vec3 Up;
+        // Shape grid (NativeSoftBodyBuffers.UseGrid): the particle's cell list merged with the shapes every particle
+        // tests, both ascending, so the shapes come in the same order as in the full loop.
+        public bool UseGrid;
+        public Vec3 GridMin;
+        public float GridInvCell;
+        public int GridNx, GridNy, GridNz;
+        [ReadOnly] public NativeArray<int> GridStart;
+        [ReadOnly] public NativeArray<int> GridItems;
+        [ReadOnly] public NativeArray<int> GridAlways;
+        public int GridAlwaysCount;
 
         public void Execute(int i)
         {
@@ -682,46 +692,69 @@ namespace Surgeo.Runtime
                 Vec3 p = Positions[i];
                 Vec3 prev = PrevPositions[i];
                 bool moved = false;
-                for (int s = 0; s < ShapeCount; s++)
+                if (!UseGrid)
                 {
-                    Bounds3 b = ShapeBounds[s];
-                    if (!b.Contains(p)) continue;
-                    CollisionShape shape = Shapes[s];
-                    if (!BurstKernels.Penetrates(in shape, p, ContactRadius, out Vec3 normal, out float depth)) continue;
-                    if (Vec3.Dot(normal, Up) > 0.5f) supported = 1;
-                    p += normal * depth;
-                    float mu = ShapeMu[s];
-                    if (mu > 0f)
+                    for (int s = 0; s < ShapeCount; s++) Touch(i, s, ref p, prev, ref moved, ref supported, ref lastNormal);
+                }
+                else
+                {
+                    int x = (int)math.floor((p.x - GridMin.x) * GridInvCell), y = (int)math.floor((p.y - GridMin.y) * GridInvCell), z = (int)math.floor((p.z - GridMin.z) * GridInvCell);
+                    int c0 = 0, c1 = 0;
+                    if (x >= 0 && y >= 0 && z >= 0 && x < GridNx && y < GridNy && z < GridNz)
                     {
-                        Vec3 disp = (p - prev) - shape.VelocityAt(p) * H;
-                        Vec3 tangential = disp - normal * Vec3.Dot(disp, normal);
-                        float tLen = math.sqrt(tangential.LengthSq);
-                        if (tLen > 1e-12f)
-                        {
-                            float limit = mu * depth;
-                            if (tLen <= limit) p -= tangential;
-                            else p -= tangential * (limit / tLen);
-                        }
+                        int cell = (x * GridNy + y) * GridNz + z;
+                        c0 = GridStart[cell]; c1 = GridStart[cell + 1];
                     }
-                    moved = true;
-                    if (Record)
+                    int a = 0;
+                    while (a < GridAlwaysCount || c0 < c1)
                     {
-                        lastNormal = normal;
-                        Contacts.Enqueue(new ContactRecord
-                        {
-                            Particle = i,
-                            ShapeIndex = s,
-                            ShapeId = shape.Id,
-                            Normal = normal,
-                            Depth = depth,
-                            Point = p - normal * ContactRadius
-                        });
+                        int s;
+                        if (c0 >= c1 || (a < GridAlwaysCount && GridAlways[a] < GridItems[c0])) s = GridAlways[a++];
+                        else s = GridItems[c0++];
+                        Touch(i, s, ref p, prev, ref moved, ref supported, ref lastNormal);
                     }
                 }
                 if (moved) Positions[i] = p;
             }
             Supported[i] = supported;
             if (Record) ContactNormals[i] = lastNormal;
+        }
+
+        private void Touch(int i, int s, ref Vec3 p, Vec3 prev, ref bool moved, ref byte supported, ref Vec3 lastNormal)
+        {
+            Bounds3 b = ShapeBounds[s];
+            if (!b.Contains(p)) return;
+            CollisionShape shape = Shapes[s];
+            if (!BurstKernels.Penetrates(in shape, p, ContactRadius, out Vec3 normal, out float depth)) return;
+            if (Vec3.Dot(normal, Up) > 0.5f) supported = 1;
+            p += normal * depth;
+            float mu = ShapeMu[s];
+            if (mu > 0f)
+            {
+                Vec3 disp = (p - prev) - shape.VelocityAt(p) * H;
+                Vec3 tangential = disp - normal * Vec3.Dot(disp, normal);
+                float tLen = math.sqrt(tangential.LengthSq);
+                if (tLen > 1e-12f)
+                {
+                    float limit = mu * depth;
+                    if (tLen <= limit) p -= tangential;
+                    else p -= tangential * (limit / tLen);
+                }
+            }
+            moved = true;
+            if (Record)
+            {
+                lastNormal = normal;
+                Contacts.Enqueue(new ContactRecord
+                {
+                    Particle = i,
+                    ShapeIndex = s,
+                    ShapeId = shape.Id,
+                    Normal = normal,
+                    Depth = depth,
+                    Point = p - normal * ContactRadius
+                });
+            }
         }
     }
 
@@ -925,7 +958,9 @@ namespace Surgeo.Runtime
                         Shapes = b.Shapes, ShapeBounds = b.ShapeBounds, ShapeMu = b.ShapeMu, ShapeCount = shapeCount,
                         ContactRadius = contactRadius, H = h, Record = last,
                         ContactNormals = b.ContactNormals, Contacts = b.Contacts.AsParallelWriter(),
-                        Supported = b.Supported, Up = up
+                        Supported = b.Supported, Up = up,
+                        UseGrid = b.UseGrid, GridMin = b.GridMin, GridInvCell = b.GridInvCell, GridNx = b.GridNx, GridNy = b.GridNy, GridNz = b.GridNz,
+                        GridStart = b.GridStart, GridItems = b.GridItems, GridAlways = b.GridAlways, GridAlwaysCount = b.GridAlwaysCount
                     }.Schedule(n, BatchSize, handle);
                 }
 
