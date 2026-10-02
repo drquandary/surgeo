@@ -30,15 +30,30 @@ Simulated (soft bodies):
   (`VolumetricOrganBody`, the model of `Docs/OrganCutting.md`), held where they lie by a soft support on every
   particle (`VolumetricOrganSupport`). The scripted operation does not cut them; the hands (mouse) can.
 
-Scripted: the paths of the instruments, like a recording of a surgeon's hands. An instrument that goes back to the
-tray first rises 10 cm straight up (`HomeLift`), so it does not sweep through the patient or the drape. The instruments act on the tissue only
-through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The retractors grip
-the wound edges of the wall (`LayeredTissueBody.GripWoundEdge`); the Deaver retractor and the forceps hold particles
-with attachment constraints that move with the instrument. After the division, the free piece of the appendix is
-released and falls into the kidney dish under gravity.
+Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
+through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
+retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
+blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision); the blade stays 3 mm inside its edge. The
+Deaver retractor pushes the ileum aside with its blade (contact, no hold). The forceps hold appendix particles with
+attachment constraints that move with the jaws. After the division, the free piece of the appendix is released and
+the forceps carry it to the kidney dish.
 
-Static: all other parts (bones, organs, vessels, nerves, the rest of the skin and muscles). They do not move and
-nothing collides with them.
+Solid instruments: every instrument part except the scalpel blade has a collider (box or capsule, at least 2 mm
+thick) on the `SurgicalTool` layer, the forceps on the `GraspingTool` layer. The abdominal wall and the ileum collide
+with both layers, so a handle or blade that touches them pushes the tissue aside. The appendix collides with the
+`SurgicalTool` layer only (the forceps hold it). The appendix also collides with the surfaces of the wall (skin, wound
+walls, bottom) and of the static parts around it (`SoftBodySurfaceContact`), so it rests on the psoas instead of
+falling through it and slides past the wound walls when it is taken out.
+
+Instrument paths: an instrument goes from the tray up to a safe height 20 cm over the wound (`SafeHeight`), across,
+and down to a start point; the last move into the wound is along a line from the incision line to the target, so it
+passes through the middle of the opened wound. The forceps and the scalpel lean towards the lateral end of the wound,
+the Deaver retractor's handle rises over the medial skin, so the instruments do not cross. On the way back an
+instrument leaves the wound along the skin normal, rises to the safe height and flies to the tray.
+
+Static: all other parts (bones, organs, vessels, nerves, the rest of the skin and muscles). They do not move during
+the run. When the scene is built, the parts in the space the operation uses are moved out of it (see "Operative field"
+below), as bowel is packed away in a real operation.
 
 ## The operation
 
@@ -109,6 +124,16 @@ opened" (true while the retractors hold the skin edges apart) shows together wit
 * `-surgeo-layers N`: start layer (1 surgical view with drape, 2 skin, 3 muscles, 4 organs and skeleton).
 * `-surgeo-hud 0`: start with the panel hidden (for clean DLSS 5 captures).
 * `-surgeo-screenshot FILE`, `-surgeo-shot-delay S`, `-surgeo-quit`: as in the other scenes.
+* `-surgeo-clip-check DIR`: the clipping probe (`ClippingProbe`). Every 0.25 s of the run it counts instrument surface
+  points (1.5 mm apart) inside static anatomy, the wall, the appendix, the ileum and other instruments, soft body
+  particles inside instruments, soft body particles inside static anatomy that were not inside it at rest, and
+  appendix particles inside the wall. The scalpel blade in the tissue it cuts and the forceps jaws in the appendix are
+  counted apart as expected contact, appendix particles in the parts it is attached to as well. It writes
+  `clipping.csv` to DIR and logs the largest values of every step at the end.
+* `-surgeo-sweep-out FILE`: record the operative sweep of the run (see Packing).
+* `-surgeo-no-tool-colliders`, `-surgeo-no-soft-contact`: turn the instrument colliders or the appendix's surface
+  contact off, for comparisons.
+* `-surgeo-close-view`: the camera director looks down into the wound at every step (for checking).
 
 Batch mode build of the scene: `-executeMethod Surgeo.Editor.Rendering.SurgeoRenderCheck.RenderFromCommandLine
 -surgeo-build-scene fullbody -surgeo-out DIR` (builds and renders the check images), or
@@ -142,7 +167,25 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   lists every part it moved.
 * Drape: a sheet over the pelvis and legs up to 6 mm below the window, made from a height field over the skin.
 * Instruments: a Mayo tray over the legs with a scalpel, Babcock forceps, two Langenbeck retractors, a Deaver
-  retractor and a kidney dish. The instruments are visual. They act through the script, not through colliders.
+  retractor and a kidney dish. The retractor blades are built at the handle angle the script holds them at (45 degrees
+  for the Langenbecks, 60 for the Deaver), so they hang straight down into the wound; the Langenbecks have plain blades
+  (a lip would have to go into tissue that is not cut). Colliders as in "Solid instruments" above.
+* Operative field: every static part within 70 mm of the line from the incision to the appendix tip (127 parts) gets
+  a mesh collider (a readable copy of its mesh) on the `OperativeField` layer. No soft body collides with that layer;
+  the colliders are what the clipping probe measures against, and the appendix's static contact surfaces.
+* Packing (`PackOperativeField`): the space the operation uses is recorded once from the scripted run in the desktop
+  build (`-surgeo-sweep-out`, file `Assets/Surgeo/Generated/FullBodySurgery/OperativeSweep.bytes`: every 1.5 mm voxel
+  an instrument, the appendix or a moved soft body particle (more than 3 mm from rest) went through). The builder
+  grows it by 3 mm and adds the appendix at rest plus 2.5 mm (for the parts the appendix is not attached to), then
+  moves each static part that reaches into it: one direction of 26 (none towards the skin) with the least total push,
+  every point in the space pushed until it leaves the space for good, the push fading with distance (0.5 mm per mm) so
+  the part bends instead of tearing. Bones are never moved, and a part that would have to move more than 25 mm is left
+  and reported (a path to change, not anatomy to move). Static parts do not collide with anything, so this is what
+  keeps the instruments and the appendix out of them.
+* Appendix floor: the field colliders of the static parts within 40 mm of the appendix, except the ones it is attached
+  to (the part that holds its base, the caecum, and the mesoappendix and appendicular vessels), are the static
+  surfaces of the appendix's `SoftBodySurfaceContact`. Its particles are limited to 0.25 m/s, so none crosses a
+  surface within a solver substep.
 
 ## Verification
 

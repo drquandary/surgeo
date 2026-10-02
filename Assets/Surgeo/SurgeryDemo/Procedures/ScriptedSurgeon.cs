@@ -429,14 +429,20 @@ namespace Surgeo.Demo
         /// <summary>
         /// Holds the two wound edges of the incision near the centre (into: [towards side, other side]), each by its own
         /// side of the incision, with the whole edge in front of a blade (RetractorFlat either side of the centre along
-        /// the incision) moving with it. skipHeld leaves out what another grip holds.
+        /// the incision) moving with it. The particles the grips in skip hold are left out.
         /// </summary>
-        private (int, int) GripEdges(List<LayeredTissueBody.WoundRetraction> into, IncisionRecord rec, Vector3 centre, Vector3 towards, Vector3 along, int ownerA, int ownerB, bool skipHeld)
+        private (int, int) GripEdges(List<LayeredTissueBody.WoundRetraction> into, IncisionRecord rec, Vector3 centre, Vector3 towards, Vector3 along, int ownerA, int ownerB, List<LayeredTissueBody.WoundRetraction> skip)
         {
             ReleaseEdges(into);
             if (Wall == null || Wall.Model == null || rec == null) return (0, 0);
-            LayeredTissueBody.WoundRetraction a = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, ownerA, along, RetractorFlat, skipHeld);
-            LayeredTissueBody.WoundRetraction b = Wall.GripWoundEdge(rec, SideToward(rec, centre, -towards), centre, RetractRadius, ownerB, along, RetractorFlat, skipHeld);
+            HashSet<int> held = null;
+            if (skip != null && skip.Count > 0)
+            {
+                held = new HashSet<int>();
+                foreach (LayeredTissueBody.WoundRetraction g in skip) foreach (var h in g.Held) held.Add(h.particle);
+            }
+            LayeredTissueBody.WoundRetraction a = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, ownerA, along, RetractorFlat, held);
+            LayeredTissueBody.WoundRetraction b = Wall.GripWoundEdge(rec, SideToward(rec, centre, -towards), centre, RetractRadius, ownerB, along, RetractorFlat, held);
             into.Add(a); into.Add(b);
             return (a.Count, b.Count);
         }
@@ -784,7 +790,7 @@ namespace Surgeo.Demo
             IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
             yield return Approach(RetractorCranial, RetractorCranialBlade, lineA + n * 0.05f + perp * 0.025f, RetractorRot(1f), 1.4f);
             yield return Approach(RetractorCaudal, RetractorCaudalBlade, lineB + n * 0.05f - perp * 0.025f, RetractorRot(-1f), 1.4f, 0.04f);
-            (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, false);
+            (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, null);
             yield return Retract(_edgesSkin, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
             float inA = EdgeSpread - RetractorLag;
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA + n * 0.05f, RetractorRot(-1f), 0.4f);
@@ -824,7 +830,7 @@ namespace Surgeo.Demo
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, mid + perp * inA + n * hA, RetractorRot(1f),
                                  RetractorCaudal, RetractorCaudalBlade, mid - perp * inA + n * hB, RetractorRot(-1f), 0.6f);
             rec = Wall != null ? Wall.NearestIncision(mid) : null;
-            (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, true);
+            (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, _edgesSkin);
             yield return Retract(_edgesDeep, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
             Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inA, RetractorRot(-1f), 0.7f);
