@@ -35,7 +35,7 @@ namespace Surgeo.Runtime
         [Tooltip("How close (m) a point of a part must come to bloody tissue to pick up blood.")]
         public float Reach = 0.003f;
         [Tooltip("Blood amount (shader units, about mm of film) on a part that has touched blood long enough.")]
-        public float MaxAmount = 0.4f;
+        public float MaxAmount = 0.12f;
         [Tooltip("Amount per second a touching part picks up.")]
         public float PickupRate = 0.8f;
         [Tooltip("Points sampled along each part.")]

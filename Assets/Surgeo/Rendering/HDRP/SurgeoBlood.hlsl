@@ -44,11 +44,14 @@ float SurgeoBloodNoise(float3 p)
     return lerp(a, b, f.z);
 }
 
-// The rest frame position in object space (as GetLayerTexCoord), its scale to metres, and the blood amount there.
+// The position the blood is mapped on, in metres, and the blood amount there. Tissue: the rest frame position (as
+// GetLayerTexCoord), so the pattern stays on the tissue. Instruments (_SurgeoBloodAmount > 0): the object space position
+// (a Unity primitive's lightmap UV1 would read as a rest frame).
 void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
 {
+    bool instrument = _SurgeoBloodAmount > 0.0;
     float3 restNormalOS = float3(input.texCoord3.xy, input.texCoord1.y);
-    bool hasRest = dot(restNormalOS, restNormalOS) > 0.25;
+    bool hasRest = !instrument && dot(restNormalOS, restNormalOS) > 0.25;
     float4x4 o2w = GetObjectToWorldMatrix();
     float3 objectScale = float3(length(o2w._m00_m10_m20), length(o2w._m01_m11_m21), length(o2w._m02_m12_m22));
     float3 positionOS = hasRest ? float3(input.texCoord2.xy, input.texCoord1.x) : TransformWorldToObject(input.positionRWS);
@@ -60,7 +63,7 @@ void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
     if (abs(c.g - 0.502) < 0.06 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
         amount = 2.0 * saturate(1.0 - c.r);
 #endif
-    if (_SurgeoBloodAmount > 0.0)
+    if (instrument)
     {
         // Instrument band: the front is ragged by the same kind of noise (the fine features).
         float front = dot(positionOS, _SurgeoBloodAxis.xyz) - _SurgeoBloodAxis.w;
