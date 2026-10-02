@@ -448,7 +448,12 @@ namespace Surgeo.Demo
                     {
                         if (other.Root == part.Root) continue;
                         if ((p - other.Transform.position).sqrMagnitude > other.BoundingRadius * other.BoundingRadius) continue;
-                        if (InsidePart(other, p)) { _row["tool_in_tool"]++; Add(toolHits, part.Name + " in " + other.Name); Add(pairHits, part.Name + " in " + other.Name); break; }
+                        if (InsidePart(other, p))
+                        {
+                            _row["tool_in_tool"]++; Add(toolHits, part.Name + " in " + other.Name); Add(pairHits, part.Name + " in " + other.Name);
+                            if (_pairsLogged.Add(part.Name + "|" + other.Name)) LogPair(part, other, p);
+                            break;
+                        }
                     }
                 }
             }
@@ -589,6 +594,17 @@ namespace Surgeo.Demo
         }
 
         private int[] _fill = Array.Empty<int>();
+        private readonly HashSet<string> _pairsLogged = new HashSet<string>();
+
+        /// <summary>Where two instrument parts first meet (patient frame, mm), for the choreography.</summary>
+        private void LogPair(ToolPart a, ToolPart b, Vector3 point)
+        {
+            Transform root = Surgeon.Patient;
+            Vector3 C(Vector3 w) => root != null ? root.InverseTransformPoint(w) * 1000f : w * 1000f;
+            Vector3 Dir(Transform t) => root != null ? root.InverseTransformDirection(t.up) : t.up;
+            Debug.Log("Surgeo: clipping probe: " + a.Name + " meets " + b.Name + " in step " + Surgeon.PhaseIndex + " at " + C(point).ToString("F0") + " mm (patient frame); centres " +
+                      C(a.Transform.position).ToString("F0") + " and " + C(b.Transform.position).ToString("F0") + ", up axes " + Dir(a.Transform).ToString("F2") + " and " + Dir(b.Transform).ToString("F2") + ".");
+        }
         private int _diagnosed;
 
         /// <summary>Logs why an appendix particle got into static anatomy: its speed, the solver settings and the nearest contact triangle.</summary>
