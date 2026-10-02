@@ -43,10 +43,10 @@ namespace Surgeo.Demo
         {
             if (SurgeoCommandLine.Has("-surgeo-no-tool-colliders"))
             {
-                int layer = LayerMask.NameToLayer(ToolLayerName);
+                int layer = LayerMask.NameToLayer(ToolLayerName), grasp = LayerMask.NameToLayer("GraspingTool");
                 int off = 0;
                 foreach (Collider c in FindObjectsByType<Collider>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                    if (layer >= 0 && c.gameObject.layer == layer) { c.enabled = false; off++; }
+                    if ((layer >= 0 && c.gameObject.layer == layer) || (grasp >= 0 && c.gameObject.layer == grasp)) { c.enabled = false; off++; }
                 Debug.Log("Surgeo: instrument colliders off (-surgeo-no-tool-colliders): " + off + ".");
             }
             if (SurgeoCommandLine.Has("-surgeo-no-soft-contact"))
@@ -55,13 +55,107 @@ namespace Surgeo.Demo
                 foreach (SoftBodySurfaceContact c in FindObjectsByType<SoftBodySurfaceContact>(FindObjectsInactive.Include, FindObjectsSortMode.None)) { c.enabled = false; off++; }
                 Debug.Log("Surgeo: soft body surface contact off (-surgeo-no-soft-contact): " + off + ".");
             }
-            if (!SurgeoCommandLine.Has("-surgeo-clip-check")) return;
+            bool check = SurgeoCommandLine.Has("-surgeo-clip-check"), sweep = SurgeoCommandLine.Has("-surgeo-sweep-out");
+            if (!check && !sweep) return;
             ScriptedSurgeon surgeon = FindAnyObjectByType<ScriptedSurgeon>();
             if (surgeon == null) { Debug.LogWarning("Surgeo: -surgeo-clip-check: no scripted surgeon in the scene."); return; }
             var probe = surgeon.gameObject.AddComponent<ClippingProbe>();
             probe.Surgeon = surgeon;
             string folder = SurgeoCommandLine.RawValue("-surgeo-clip-check");
             probe.OutputFolder = string.IsNullOrEmpty(folder) || folder.StartsWith("-") ? Application.persistentDataPath : folder;
+            string file = SurgeoCommandLine.RawValue("-surgeo-sweep-out");
+            if (sweep) probe.SweepFile = string.IsNullOrEmpty(file) || file.StartsWith("-") ? Path.Combine(probe.OutputFolder, "OperativeSweep.bytes") : file;
+        }
+
+        // ------------------------------------------------------------------ sweep (the space the operation uses)
+
+        [Tooltip("When set, the space the operation uses is recorded and written to this file at the end of the run (-surgeo-sweep-out file).")]
+        public string SweepFile;
+        [Tooltip("Particles of the soft bodies count for the sweep once this far (m) from their rest position.")]
+        public float SweepMoveThreshold = 0.003f;
+        private OperativeSweep _sweep;
+        private Matrix4x4 _worldToCatalog;
+
+        private void StartSweep()
+        {
+            if (string.IsNullOrEmpty(SweepFile) || Surgeon.Patient == null) return;
+            Transform root = Surgeon.Patient;
+            _worldToCatalog = root.worldToLocalMatrix;
+            Vector3 centre = ((Surgeon.IncisionStart + Surgeon.IncisionEnd) * 0.5f + Surgeon.AppendixGraspPoint) * 0.5f;
+            int n = Mathf.CeilToInt(2f * GridHalfSize / VoxelSize);
+            _sweep = new OperativeSweep(centre - Vector3.one * GridHalfSize, VoxelSize, n, n, n);
+        }
+
+        private void LateUpdate()
+        {
+            if (_sweep == null || _sweepWritten || Surgeon == null || !Surgeon.ScriptedRunActive) return;
+            RecordSweep();
+        }
+
+        private bool _sweepWritten;
+
+        /// <summary>Marks the voxels the instruments fill now and the particles that left their rest position.</summary>
+        private void RecordSweep()
+        {
+            Vector3 gmin = _sweep.Origin, gmax = _sweep.Max;
+            foreach (ToolPart part in _parts)
+            {
+                Matrix4x4 m = _worldToCatalog * part.Transform.localToWorldMatrix;
+                Vector3 c = m.MultiplyPoint3x4(Vector3.zero);
+                float reach = part.BoundingRadius;
+                if (c.x + reach < gmin.x || c.y + reach < gmin.y || c.z + reach < gmin.z || c.x - reach > gmax.x || c.y - reach > gmax.y || c.z - reach > gmax.z) continue;
+                foreach (Vector3 ls in part.LocalSamples) _sweep.Mark(m.MultiplyPoint3x4(ls));
+                // The inside: every voxel centre in the part's bounds that the part holds.
+                Matrix4x4 inv = m.inverse;
+                Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
+                for (int k = 0; k < 8; k++)
+                {
+                    var corner = new Vector3((k & 1) != 0 ? 0.5f : -0.5f, (k & 2) != 0 ? (part.Cylinder ? 1f : 0.5f) : (part.Cylinder ? -1f : -0.5f), (k & 4) != 0 ? 0.5f : -0.5f);
+                    Vector3 w = m.MultiplyPoint3x4(corner);
+                    lo = Vector3.Min(lo, w); hi = Vector3.Max(hi, w);
+                }
+                float v = _sweep.Voxel;
+                int x0 = Mathf.Max(0, Mathf.FloorToInt((lo.x - gmin.x) / v)), x1 = Mathf.Min(_sweep.Nx - 1, Mathf.FloorToInt((hi.x - gmin.x) / v));
+                int y0 = Mathf.Max(0, Mathf.FloorToInt((lo.y - gmin.y) / v)), y1 = Mathf.Min(_sweep.Ny - 1, Mathf.FloorToInt((hi.y - gmin.y) / v));
+                int z0 = Mathf.Max(0, Mathf.FloorToInt((lo.z - gmin.z) / v)), z1 = Mathf.Min(_sweep.Nz - 1, Mathf.FloorToInt((hi.z - gmin.z) / v));
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                        {
+                            Vector3 l = inv.MultiplyPoint3x4(gmin + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * v);
+                            bool inside = part.Cylinder ? l.x * l.x + l.z * l.z <= 0.25f && Mathf.Abs(l.y) <= 1f : Mathf.Abs(l.x) <= 0.5f && Mathf.Abs(l.y) <= 0.5f && Mathf.Abs(l.z) <= 0.5f;
+                            if (inside) _sweep.Set(x, y, z);
+                        }
+            }
+            float t2 = SweepMoveThreshold * SweepMoveThreshold;
+            foreach (Body b in _bodies)
+            {
+                SoftBodyState st = b.Object != null ? b.Object.State : null;
+                if (st == null || st.RestPositions == null) continue;
+                Matrix4x4 simToWorld = b.Object.SimToWorld;
+                Vec3[] pos = st.Positions;
+                int n = Mathf.Min(st.ParticleCount, st.RestPositions.Length);
+                for (int i = 0; i < n; i++)
+                {
+                    Vector3 w = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+                    Vector3 r = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]));
+                    if ((w - r).sqrMagnitude > t2) _sweep.Mark(_worldToCatalog.MultiplyPoint3x4(w));
+                }
+            }
+        }
+
+        private void WriteSweep()
+        {
+            if (_sweep == null || _sweepWritten) return;
+            _sweepWritten = true;
+            try
+            {
+                string dir = Path.GetDirectoryName(SweepFile);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllBytes(SweepFile, _sweep.ToBytes());
+                Debug.Log("Surgeo: operative sweep: " + _sweep.Count() + " voxels of " + (_sweep.Voxel * 1000f).ToString("0.0") + " mm written to " + SweepFile + ".");
+            }
+            catch (Exception e) { Debug.LogWarning("Surgeo: operative sweep not written (" + e.Message + ")."); }
         }
 
         // ------------------------------------------------------------------ data
@@ -123,6 +217,7 @@ namespace Surgeo.Demo
             CollectTools();
             CollectBodies();
             BuildStaticGrid();
+            StartSweep();
             try
             {
                 Directory.CreateDirectory(OutputFolder);
@@ -328,6 +423,7 @@ namespace Surgeo.Demo
             foreach (string c in Columns) _row[c] = 0;
             var staticHits = new Dictionary<string, int>();
             var toolHits = new Dictionary<string, int>();
+            var pairHits = new Dictionary<string, int>();
 
             // Instrument surface points.
             foreach (ToolPart part in _parts)
@@ -350,7 +446,7 @@ namespace Surgeo.Demo
                     {
                         if (other.Root == part.Root) continue;
                         if ((p - other.Transform.position).sqrMagnitude > other.BoundingRadius * other.BoundingRadius) continue;
-                        if (InsidePart(other, p)) { _row["tool_in_tool"]++; Add(toolHits, part.Name + " in " + other.Name); break; }
+                        if (InsidePart(other, p)) { _row["tool_in_tool"]++; Add(toolHits, part.Name + " in " + other.Name); Add(pairHits, part.Name + " in " + other.Name); break; }
                     }
                 }
             }
@@ -384,6 +480,7 @@ namespace Surgeo.Demo
             foreach (var kv in _row) pm.Max(kv.Key, kv.Value);
             foreach (var kv in staticHits) pm.Max("static part " + kv.Key, kv.Value);
             foreach (var kv in toolHits) pm.Max("tool part " + kv.Key, kv.Value);
+            foreach (var kv in pairHits) pm.Max("pair " + kv.Key, kv.Value);
             _checks++;
             if (_csv != null)
             {
@@ -527,6 +624,10 @@ namespace Surgeo.Demo
                 foreach (var kv in pm.Values) if (kv.Key.StartsWith("static part ") || kv.Key.StartsWith("tool part ")) parts.Add(kv);
                 parts.Sort((a, b) => b.Value.CompareTo(a.Value));
                 for (int i = 0; i < Math.Min(6, parts.Count); i++) sb.Append(i == 0 ? " | " : "; ").Append(parts[i].Key).Append(' ').Append(parts[i].Value);
+                var pairs = new List<KeyValuePair<string, int>>();
+                foreach (var kv in pm.Values) if (kv.Key.StartsWith("pair ")) pairs.Add(kv);
+                pairs.Sort((a, b) => b.Value.CompareTo(a.Value));
+                for (int i = 0; i < Math.Min(4, pairs.Count); i++) sb.Append(i == 0 ? " | instruments: " : "; ").Append(pairs[i].Key.Substring(5)).Append(' ').Append(pairs[i].Value);
             }
             var totals = new Dictionary<string, int>();
             foreach (PhaseMax pm in _phases) foreach (string c in Columns) if (pm.Values.TryGetValue(c, out int v) && (!totals.TryGetValue(c, out int t) || v > t)) totals[c] = v;
@@ -534,6 +635,7 @@ namespace Surgeo.Demo
             foreach (string c in Columns) sb.Append(' ').Append(c).Append('=').Append(totals.TryGetValue(c, out int v2) ? v2 : 0);
             Debug.Log(sb.ToString());
             _csv?.Flush();
+            WriteSweep();
         }
 
         private void OnDestroy()

@@ -14,6 +14,8 @@ namespace Surgeo.Runtime
     /// meets the wound walls; for any other body it is the state's surface. Only the triangles whose bounds touch this
     /// body's bounds (plus a margin) and come within <see cref="Reach"/> of one of its particles are added, as two sided
     /// triangle shapes of a small thickness, every step.
+    /// <see cref="StaticSurfaces"/> adds the triangles of static meshes near the body the same way (the anatomy the
+    /// body lies on and is taken out past: it rests on them instead of falling through).
     /// Use: the appendix taken out through the abdominal wall (it slides past the wound walls instead of through them).
     /// </summary>
     [DisallowMultipleComponent]
@@ -23,6 +25,8 @@ namespace Surgeo.Runtime
     {
         [Tooltip("Bodies whose surfaces this body collides with.")]
         public SoftBodyObject[] Others = Array.Empty<SoftBodyObject>();
+        [Tooltip("Static meshes (they do not move) whose triangles this body collides with, two sided.")]
+        public MeshFilter[] StaticSurfaces = Array.Empty<MeshFilter>();
         [Tooltip("Thickness of the other surfaces' triangles (world metres).")]
         public float Thickness = 0.0005f;
         [Tooltip("Friction of the contact (low: the tissue slides along the other tissue).")]
@@ -37,13 +41,24 @@ namespace Surgeo.Runtime
         /// <summary>Triangles added at the last step.</summary>
         public int LastTriangleCount { get; private set; }
 
-        public bool ProvidesShapes => isActiveAndEnabled && Others != null && Others.Length > 0;
+        public bool ProvidesShapes => isActiveAndEnabled && ((Others != null && Others.Length > 0) || (StaticSurfaces != null && StaticSurfaces.Length > 0));
+
+        /// <summary>Static triangles found at the first step (world space).</summary>
+        public int StaticTriangleCount => _staticA != null ? _staticA.Length : 0;
 
         private SoftBodyObject _body;
         private readonly Dictionary<int, Topology> _topologies = new Dictionary<int, Topology>();
         private readonly List<int> _scratchSub = new List<int>(4096);
         private readonly List<(float d, Vec3 a, Vec3 b, Vec3 c)> _candidates = new List<(float, Vec3, Vec3, Vec3)>(1024);
         private readonly HashSet<long> _cells = new HashSet<long>();
+        // Static triangles in world space and a grid of them (cells of StaticCell, each triangle in every cell its
+        // bounds grown by Reach touch).
+        private const float StaticCell = 0.01f;
+        private Vector3[] _staticA, _staticB, _staticC;
+        private int[] _staticStamp;
+        private int _stamp;
+        private readonly Dictionary<long, List<int>> _staticGrid = new Dictionary<long, List<int>>();
+        private readonly HashSet<long> _staticCells = new HashSet<long>();
 
         private sealed class Topology
         {
@@ -77,17 +92,41 @@ namespace Surgeo.Runtime
             // Reach, touch one of them, so the solver sees the few triangles near the body, not all in its bounds.
             float cell = Mathf.Max(0.001f, Reach);
             float inv = 1f / cell;
+            bool statics = StaticSurfaces != null && StaticSurfaces.Length > 0;
+            if (statics && _staticA == null) BuildStatic();
             _cells.Clear();
+            _staticCells.Clear();
             {
                 Vec3[] own3 = body.State.Positions;
                 Matrix4x4 simToWorld = body.SimToWorld;
+                const float invStatic = 1f / StaticCell;
                 for (int i = 0; i < body.State.ParticleCount; i++)
                 {
                     Vector3 w = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(own3[i]));
                     _cells.Add(Key(Mathf.FloorToInt(w.x * inv), Mathf.FloorToInt(w.y * inv), Mathf.FloorToInt(w.z * inv)));
+                    if (statics) _staticCells.Add(Key(Mathf.FloorToInt(w.x * invStatic), Mathf.FloorToInt(w.y * invStatic), Mathf.FloorToInt(w.z * invStatic)));
                 }
             }
-            foreach (SoftBodyObject other in Others)
+            if (statics && _staticA.Length > 0)
+            {
+                _stamp++;
+                foreach (long key in _staticCells)
+                {
+                    if (!_staticGrid.TryGetValue(key, out List<int> list)) continue;
+                    for (int k = 0; k < list.Count; k++)
+                    {
+                        int t = list[k];
+                        if (_staticStamp[t] == _stamp) continue;
+                        _staticStamp[t] = _stamp;
+                        Vector3 a = _staticA[t], b = _staticB[t], c = _staticC[t];
+                        Vector3 min = Vector3.Min(a, Vector3.Min(b, c)), max = Vector3.Max(a, Vector3.Max(b, c));
+                        if (!NearParticles(min - Vector3.one * cell, max + Vector3.one * cell, inv)) continue;
+                        float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
+                        _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c))));
+                    }
+                }
+            }
+            foreach (SoftBodyObject other in Others ?? Array.Empty<SoftBodyObject>())
             {
                 if (other == null || other == body || other.State == null) continue;
                 List<int> tris = TrianglesOf(other);
@@ -119,6 +158,47 @@ namespace Surgeo.Runtime
                 sources.Add(null);
             }
             LastTriangleCount = count;
+        }
+
+        /// <summary>World triangles of the static surfaces and their grid (once: static meshes do not move).</summary>
+        private void BuildStatic()
+        {
+            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>();
+            foreach (MeshFilter f in StaticSurfaces)
+            {
+                Mesh m = f != null ? f.sharedMesh : null;
+                if (m == null) continue;
+                if (!m.isReadable) { Debug.LogWarning("Surgeo: " + name + ": static surface '" + f.name + "' is not readable; left out."); continue; }
+                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                Vector3[] v = m.vertices;
+                int[] t = m.triangles;
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    a.Add(toWorld.MultiplyPoint3x4(v[t[k]])); b.Add(toWorld.MultiplyPoint3x4(v[t[k + 1]])); c.Add(toWorld.MultiplyPoint3x4(v[t[k + 2]]));
+                }
+            }
+            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray();
+            _staticStamp = new int[_staticA.Length];
+            _staticGrid.Clear();
+            float grow = Mathf.Max(0.001f, Reach);
+            const float inv = 1f / StaticCell;
+            for (int t = 0; t < _staticA.Length; t++)
+            {
+                Vector3 min = Vector3.Min(_staticA[t], Vector3.Min(_staticB[t], _staticC[t])) - Vector3.one * grow;
+                Vector3 max = Vector3.Max(_staticA[t], Vector3.Max(_staticB[t], _staticC[t])) + Vector3.one * grow;
+                int x0 = Mathf.FloorToInt(min.x * inv), x1 = Mathf.FloorToInt(max.x * inv);
+                int y0 = Mathf.FloorToInt(min.y * inv), y1 = Mathf.FloorToInt(max.y * inv);
+                int z0 = Mathf.FloorToInt(min.z * inv), z1 = Mathf.FloorToInt(max.z * inv);
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                        {
+                            long key = Key(x, y, z);
+                            if (!_staticGrid.TryGetValue(key, out List<int> list)) _staticGrid[key] = list = new List<int>(8);
+                            list.Add(t);
+                        }
+            }
+            Debug.Log("Surgeo: " + name + ": " + _staticA.Length + " static triangles from " + StaticSurfaces.Length + " parts to collide with.");
         }
 
         private static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);

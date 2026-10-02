@@ -13,11 +13,13 @@ namespace Surgeo.Editor
         public const string PhysicsHandLayer = "PhysicsHand";
         public const string SurgicalToolLayer = "SurgicalTool";
         public const string SoftBodyLayer = "SoftBody";
+        /// <summary>Instruments that hold tissue (the forceps): the tissue they hold does not collide with them.</summary>
+        public const string GraspingToolLayer = "GraspingTool";
         /// <summary>Colliders of the static anatomy round the operation (full body scene): the clipping probe and soft bodies that are asked to collide with it.</summary>
         public const string OperativeFieldLayer = "OperativeField";
         /// <summary>Quest 3 runs the display at 72 Hz; one physics step per frame keeps hands and soft bodies in phase.</summary>
         public const float QuestFixedTimeStep = 1f / 72f;
-        public static readonly string[] RequiredLayers = { PhysicsHandLayer, SurgicalToolLayer, SoftBodyLayer, OperativeFieldLayer };
+        public static readonly string[] RequiredLayers = { PhysicsHandLayer, SurgicalToolLayer, SoftBodyLayer, OperativeFieldLayer, GraspingToolLayer };
 
         [MenuItem("Surgeo/Setup Project", priority = 0)]
         public static void SetupMenu()
