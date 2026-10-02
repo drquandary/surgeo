@@ -34,7 +34,9 @@ Scripted: the paths of the instruments, like a recording of a surgeon's hands. T
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
 retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
 blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision); the blade stays 3 mm inside its edge. The
-Deaver retractor pushes the ileum aside with its blade (contact, no hold). The forceps hold appendix particles with
+Deaver retractor moves the ileum aside: the ileum in front of its blade face (as wide as the blade plus 15 mm each
+side, from 8 mm behind the face to 25 mm in front of it and from 12 mm under the blade's lower end up) moves with the
+blade, the rest follows through the tissue. The forceps hold appendix particles with
 attachment constraints that move with the jaws. After the division, the free piece of the appendix is released and
 the forceps carry it to the kidney dish.
 
@@ -45,11 +47,16 @@ with both layers, so a handle or blade that touches them pushes the tissue aside
 walls, bottom) and of the static parts around it (`SoftBodySurfaceContact`), so it rests on the psoas instead of
 falling through it and slides past the wound walls when it is taken out.
 
-Instrument paths: an instrument goes from the tray up to a safe height 20 cm over the wound (`SafeHeight`), across,
-and down to a start point; the last move into the wound is along a line from the incision line to the target, so it
-passes through the middle of the opened wound. The forceps and the scalpel lean towards the lateral end of the wound,
-the Deaver retractor's handle rises over the medial skin, so the instruments do not cross. On the way back an
-instrument leaves the wound along the skin normal, rises to the safe height and flies to the tray.
+Instrument paths: an instrument goes from the tray up to a safe height 20 cm over the wound (`SafeHeight`) plus its
+own reach (the distance from the point that leads it to its farthest part, so no part of it comes under the safe
+height while it turns in the air), across, and down to a start point. An instrument going into the wound comes down
+its own line from the safe height: a line from a point of the incision to the target, so it passes through the
+opened wound and not over another instrument's line. The forceps' line passes the skin 3 mm medial of the grasp point and
+3 mm across the incision towards the appendix, the scalpel's 14 mm lateral of the start of its stroke and 8 mm
+across; the scalpel turns about that
+point while it divides the appendix (it does not move sideways in the wound), goes back through the cut to the start
+of the stroke and leaves along the line it came in on. On the way back to the tray an instrument leaves the wound
+along the skin normal, rises to the safe height (plus its reach) and flies across.
 
 Static: all other parts (bones, organs, vessels, nerves, the rest of the skin and muscles). They do not move during
 the run. When the scene is built, the parts in the space the operation uses are moved out of it (see "Operative field"
@@ -73,12 +80,21 @@ The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the f
 
 1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm. The blade tip goes to the bottom of the
    skin layer (the skin share of the median wall thickness under the line, plus 1.5 mm).
-2. Two Langenbeck retractors grip the two skin edges of the incision and pull them apart. Their handles rise out
-   of the wound at 45 degrees (`RetractorHandleAngle`).
-3. Abdominal wall split: two more strokes along 80 % of the line, the first to 55 % of the full depth and the second to
-   the full depth (the thickest column under the line plus 5 mm), so the cut goes through the wall. The retractors then grip the wound
-   edges through the whole wall.
-4. A Deaver retractor holds the ileum particles within 12 mm of the push point and moves them 20 mm aside.
+2. The two skin edges are held (a field that moves each whole edge in front of a blade) and drawn 6 mm apart, the two
+   Langenbeck retractor blades go down between them with their lowest steel 0.3 mm under the skin plane (the cut
+   skin edges slope down to the bottom of the cut at the line), and edges and blades go out together to 12 mm from
+   the line, each edge 3 mm outside its blade. The handles rise out of the wound at 45 degrees
+   (`RetractorHandleAngle`).
+3. Abdominal wall split: the blades go straight up out of the wound and the skin edges come back over the line
+   (`SplitSkinHalfOpening`; with the skin held open the edge columns' surface turns towards the other edge, which
+   made the strokes deepen only the ends of the line before the model took the depth along both edges' normals
+   together). Two strokes along 80 % of the line, the first to 55 % of the full depth and the second to the full
+   depth (the thickest column under the line plus 5 mm), cut through the wall. The deeper layers are then held the
+   same way as the skin (their own grip, in the rest shape so a held edge still moves by the whole amount), skin
+   and deep edges are drawn 12 mm from the line, the blades go straight down between them to 1.5 mm under the wall,
+   and edges and blades go out together to 21 mm.
+4. A Deaver retractor comes down lateral of the ileum (clear of every part of it its blade would meet), holds the
+   ileum in front of its blade (see above) and moves it 20 mm towards the midline.
 5. Babcock forceps grasp the appendix particles within 7 mm of the grasp point and lift them 12 mm.
 6. Division at the base: one stroke of 40 blade steps across the appendix, then up to two more passes 1 mm to each side
    when the pieces are still joined. At the end of each stroke, gaps between the cuts of the stroke are closed

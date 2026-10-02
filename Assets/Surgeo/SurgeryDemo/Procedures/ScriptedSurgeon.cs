@@ -97,9 +97,9 @@ namespace Surgeo.Demo
         [Tooltip("How far (m) the held wound edge stays outside the retractor blade, so the steel never presses into tissue the grip does not move.")]
         public float RetractorLag = 0.003f;
         [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
-        public float ForcepsSkinOffset = 0.0f;
+        public float ForcepsSkinOffset = -0.003f;
         [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
-        public float ScalpelSkinOffset = 0.011f;
+        public float ScalpelSkinOffset = 0.014f;
         [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the forceps' line into the wound.")]
         public float ForcepsSkinAcross = 0.003f;
         [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the scalpel's line into the wound (it pivots there during the stroke).")]
@@ -111,13 +111,13 @@ namespace Surgeo.Demo
         [Tooltip("When set, the ileum retractor holds the ileum particles near the push point; otherwise it holds the ileum in front of its blade face (IleumBlockDepth deep), so the blade never goes into it.")]
         public bool GripIleum = false;
         [Tooltip("How far (m) in front of the ileum retractor's blade face the ileum it holds reaches.")]
-        public float IleumBlockDepth = 0.02f;
+        public float IleumBlockDepth = 0.025f;
         [Tooltip("How far (m) the ileum block the Deaver holds reaches beyond each side edge of its blade.")]
-        public float IleumBlockSide = 0.010f;
+        public float IleumBlockSide = 0.015f;
         [Tooltip("How far (m) the ileum block the Deaver holds reaches below the lower end of its blade.")]
-        public float IleumBlockBelow = 0.008f;
+        public float IleumBlockBelow = 0.012f;
         [Tooltip("How far (m) behind the Deaver's blade face the held ileum block starts.")]
-        public float IleumBlockBehind = 0.004f;
+        public float IleumBlockBehind = 0.008f;
         [Tooltip("Height (m) of the ileum retractor's blade point above the ileum point (keeps the blade end off the appendix under it).")]
         public float IleumRetractorRise = 0.007f;
         [Tooltip("When set, the wound retractors also hold the wound edge particles (they follow the blades); otherwise the blades push the edges by contact.")]

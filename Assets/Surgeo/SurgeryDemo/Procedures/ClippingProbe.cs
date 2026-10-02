@@ -442,7 +442,7 @@ namespace Surgeo.Demo
                     // The mesoappendix and the appendicular artery are divided with the appendix in the operation (they are
                     // static here): the scalpel blade in them is expected contact too.
                     if (part.Expected && (inAppendix || (inWall && part.Blade) || (part.Blade && si != 0 && Divided(si)))) { _row["expected_tool_contact"]++; continue; }
-                    if (si != 0) { _row["tool_in_static"]++; Add(staticHits, StaticName(si)); Add(toolHits, part.Name); }
+                    if (si != 0) { _row["tool_in_static"]++; Add(staticHits, StaticName(si)); Add(toolHits, part.Name); WallHit(part, p, null, StaticName(si)); }
                     if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); WallHit(part, p, _wall); }
                     if (inAppendix) { _row["tool_in_appendix"]++; Add(toolHits, part.Name); }
                     foreach (Body b in _bodies) if (b.Name == "ileum" && InsideTets(b, p)) { _row["tool_in_ileum"]++; Add(toolHits, part.Name); WallHit(part, p, b); }
@@ -687,11 +687,11 @@ namespace Surgeo.Demo
         private readonly Dictionary<string, WallStats> _wallNow = new Dictionary<string, WallStats>();
         private readonly Dictionary<string, (int count, string line)> _wallWorst = new Dictionary<string, (int, string)>();
 
-        private void WallHit(ToolPart part, Vector3 p, Body body)
+        private void WallHit(ToolPart part, Vector3 p, Body body, string staticPart = null)
         {
-            if (body == null || Surgeon == null) return;
-            int tet = TetAt(body, p);
-            string key = part.Name + (body == _wall ? "" : " (in the " + body.Name + ")");
+            if ((body == null && staticPart == null) || Surgeon == null) return;
+            int tet = body != null ? TetAt(body, p) : -1;
+            string key = part.Name + (staticPart != null ? " (in " + staticPart + ")" : body == _wall ? "" : " (in the " + body.Name + ")");
             if (!_wallNow.TryGetValue(key, out WallStats ws)) { ws = new WallStats(); _wallNow[key] = ws; }
             ws.Count++;
             Transform root = Surgeon.Patient;
@@ -802,7 +802,7 @@ namespace Surgeo.Demo
             Debug.Log(sb.ToString());
             var wall = new List<string>();
             foreach (var kv in _wallWorst) wall.Add(kv.Value.line);
-            if (wall.Count > 0) Debug.Log("Surgeo: clipping probe: instrument points in the wall or the ileum (largest check per step and part):\n  " + string.Join("\n  ", wall));
+            if (wall.Count > 0) Debug.Log("Surgeo: clipping probe: instrument points in the wall, the ileum or static parts (largest check per step and part):\n  " + string.Join("\n  ", wall));
             _csv?.Flush();
             WriteSweep();
         }
