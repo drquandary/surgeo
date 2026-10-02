@@ -67,7 +67,7 @@ namespace Surgeo.Demo
         [Tooltip("How far (m) each skin edge is held from the line while the wall under it is split (wider stretches the tissue under the skin so far that the split does not go through).")]
         public float SkinHalfOpening = 0.012f;
         [Tooltip("How far (m) each skin edge is held from the line while the wall is split; negative keeps SkinHalfOpening. Smaller lifts the blades out of the wound first and lets the skin edges come back over the line.")]
-        public float SplitSkinHalfOpening = -1f;
+        public float SplitSkinHalfOpening = 0f;
         [Tooltip("Radius (m) of a retractor's grip on its wound edge: the particles it moves, with a share that fades out with the distance.")]
         public float RetractRadius = 0.045f;
         public Vector3 IleumPushPoint;
@@ -97,9 +97,15 @@ namespace Surgeo.Demo
         [Tooltip("How far (m) the held wound edge stays outside the retractor blade, so the steel never presses into tissue the grip does not move.")]
         public float RetractorLag = 0.003f;
         [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
-        public float ForcepsSkinOffset = 0.009f;
+        public float ForcepsSkinOffset = 0.0f;
         [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
-        public float ScalpelSkinOffset = 0.02f;
+        public float ScalpelSkinOffset = 0.0065f;
+        [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the forceps' line into the wound.")]
+        public float ForcepsSkinAcross = 0.003f;
+        [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the scalpel's line into the wound (it pivots there during the stroke).")]
+        public float ScalpelSkinAcross = 0.006f;
+        [Tooltip("How far (m) the retractor blades' lowest steel goes under the skin plane while only the skin is cut (the cut skin edges slope down to the bottom of the cut at the line).")]
+        public float SkinBladeDepth = 0.0003f;
         [Tooltip("How far (m) the wound retractor lips go under the bottom of the wall when they take the split wall.")]
         public float RetractorLipUnder = 0.0015f;
         [Tooltip("When set, the ileum retractor holds the ileum particles near the push point; otherwise it holds the ileum in front of its blade face (IleumBlockDepth deep), so the blade never goes into it.")]
@@ -411,13 +417,21 @@ namespace Surgeo.Demo
         /// (plus extra), across at that height to above the start point (turning to its rotation on the way), straight
         /// down to it. Over every instrument already in the wound, so the paths do not cross them.
         /// </summary>
-        private IEnumerator Approach(Transform instrument, Transform reference, Vector3 point, Quaternion rotation, float seconds, float extra = 0f)
+        private IEnumerator Approach(Transform instrument, Transform reference, Vector3 point, Quaternion rotation, float seconds, float extra = 0f, Vector3 inward = default)
         {
             if (instrument == null) yield break;
             float safeY = (_haveFrame ? _mid.y : point.y) + SafeHeight + extra;
             Vector3 r = reference != null ? reference.position : instrument.position;
             if (r.y < safeY) yield return Move(instrument, reference, new Vector3(r.x, safeY, r.z), instrument.rotation, seconds * 0.2f);
-            yield return Move(instrument, reference, new Vector3(point.x, Mathf.Max(safeY, point.y), point.z), rotation, seconds * 0.45f);
+            // With an inward direction (the instrument's line into the wound) the last part comes down that line from the
+            // safe height, so an instrument already in the wound (whose own line differs) is not crossed on the way.
+            Vector3 high = new Vector3(point.x, Mathf.Max(safeY, point.y), point.z);
+            if (inward.sqrMagnitude > 0.5f && inward.normalized.y < -0.3f && safeY > point.y)
+            {
+                Vector3 d = inward.normalized;
+                high = point - d * ((safeY - point.y) / -d.y);
+            }
+            yield return Move(instrument, reference, high, rotation, seconds * 0.45f);
             yield return Move(instrument, reference, point, rotation, seconds * 0.35f);
         }
 
@@ -665,9 +679,17 @@ namespace Surgeo.Demo
         /// instrument on this line passes through the middle of the opened wound (across it), whatever the slant of the
         /// skin.
         /// </summary>
-        private static Vector3 AxisInto(Vector3 target, Vector3 mid, Vector3 medial, float lateral)
+        private static string WoundMm(Vector3 p, Vector3 mid, Vector3 dir, Vector3 perp, Vector3 n) =>
+            "(" + (Vector3.Dot(p - mid, dir) * 1000f).ToString("0") + ", " + (Vector3.Dot(p - mid, perp) * 1000f).ToString("0") + ", " + (-Vector3.Dot(p - mid, n) * 1000f).ToString("0") + ")";
+
+        private static Vector3 AxisInto(Vector3 target, Vector3 mid, Vector3 medial, float lateral) => AxisInto(target, mid, medial, lateral, Vector3.zero, 0f, out _);
+
+        /// <summary>As above, the skin point also moved across the incision (along across, towards the target's side when positive) and returned.</summary>
+        private static Vector3 AxisInto(Vector3 target, Vector3 mid, Vector3 medial, float lateral, Vector3 across, float acrossOffset, out Vector3 skinPoint)
         {
             Vector3 s = mid + medial * (Vector3.Dot(target - mid, medial) + lateral);
+            if (across.sqrMagnitude > 0f) s += across * (Mathf.Sign(Vector3.Dot(target - mid, across)) * acrossOffset);
+            skinPoint = s;
             Vector3 d = target - s;
             return d.sqrMagnitude > 1e-10f ? d.normalized : -medial;
         }
@@ -813,7 +835,7 @@ namespace Surgeo.Demo
         /// (the heel) to edgeBottom (the tip) at the path point). The scalpel is drawn with its tip at the path point
         /// plus tipShown.
         /// </summary>
-        private IEnumerator Slice(CuttableObject target, Transform instrument, Transform tip, Quaternion rotation, Vector3 from, Vector3 to, Vector3 edgeTop, Vector3 edgeBottom, Vector3 bladeNormal, int steps, float seconds, Action<bool, CutResult> each, Vector3 tipShown = default)
+        private IEnumerator Slice(CuttableObject target, Transform instrument, Transform tip, Quaternion rotation, Vector3 from, Vector3 to, Vector3 edgeTop, Vector3 edgeBottom, Vector3 bladeNormal, int steps, float seconds, Action<bool, CutResult> each, Vector3 tipShown = default, bool usePivot = false, Vector3 pivot = default)
         {
             float perStep = seconds / Mathf.Max(0.05f, Speed) / steps;
             // Timing for the log: the whole TryCut call (model, simulation update, drawing data) and the model's own share.
@@ -837,7 +859,14 @@ namespace Surgeo.Demo
                 if (ms > 100.0) slow++;
                 if (r != null) modelMax = Math.Max(modelMax, r.Milliseconds);
                 each?.Invoke(did, r);
-                Pose pose = PoseFor(instrument, tip, p1 + tipShown, rotation);
+                // With a pivot the instrument turns about that point (where it passes the skin) instead of moving sideways.
+                Quaternion rot = rotation;
+                if (usePivot)
+                {
+                    Vector3 fwd = (p1 + tipShown - pivot).normalized;
+                    rot = Quaternion.LookRotation(fwd, Ortho(rotation * Vector3.up, fwd));
+                }
+                Pose pose = PoseFor(instrument, tip, p1 + tipShown, rot);
                 instrument.SetPositionAndRotation(pose.position, pose.rotation);
                 FollowHolds();
                 for (float t = 0f; t < perStep; t += Time.fixedDeltaTime) yield return _wait;
@@ -910,7 +939,7 @@ namespace Surgeo.Demo
             // steel at the bottom of the cut, then edges and blades go out together, each edge staying 3 mm outside its
             // blade, so the steel never presses into tissue that does not move with it.
             float lipA = LipDrop(RetractorCranialBlade), lipB = LipDrop(RetractorCaudalBlade);
-            Vector3 lineA = mid + n * (lipA - skinDepth), lineB = mid + n * (lipB - skinDepth);
+            Vector3 lineA = mid + n * (lipA - SkinBladeDepth), lineB = mid + n * (lipB - SkinBladeDepth);
             IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
             yield return Approach(RetractorCranial, RetractorCranialBlade, lineA + n * 0.05f + perp * 0.025f, RetractorRot(1f), 1.4f);
             yield return Approach(RetractorCaudal, RetractorCaudalBlade, lineB + n * 0.05f - perp * 0.025f, RetractorRot(-1f), 1.4f, 0.04f);
@@ -1007,7 +1036,7 @@ namespace Surgeo.Demo
             Vector3 deaverUp = -AxisInto(deaverDown, mid, medialSkin, 0f);
             Vector3 pushAcross = Ortho(push, deaverUp);
             Quaternion deaverRot = Quaternion.LookRotation((-pushAcross - deaverUp * tanDeaver).normalized, deaverUp);
-            yield return Approach(IleumRetractor, IleumRetractorBlade, deaverDown + deaverUp * 0.07f, deaverRot, 1.6f);
+            yield return Approach(IleumRetractor, IleumRetractorBlade, deaverDown + deaverUp * 0.07f, deaverRot, 1.6f, 0f, -deaverUp);
             yield return Move(IleumRetractor, IleumRetractorBlade, deaverDown, deaverRot, 1.2f);
             int ileumHeld = 0;
             // The ileum in front of the blade (as wide as the blade plus 4 mm, from its lower end up, up to IleumBlockDepth
@@ -1035,10 +1064,11 @@ namespace Surgeo.Demo
             // Along a line from the incision (a little towards its lateral end, away from the ileum retractor) to the
             // grasp point, so they pass through the middle of the opened wound.
             Vector3 medial = Ortho(D(IleumPushDirection), n);
-            Vector3 forcepsUp = -AxisInto(grasp, mid, medial, -ForcepsSkinOffset);
+            Vector3 forcepsUp = -AxisInto(grasp, mid, medial, -ForcepsSkinOffset, perp, ForcepsSkinAcross, out Vector3 forcepsSkin);
+            Debug.Log("[Surgeo] Scripted surgeon: forceps line through the skin at " + WoundMm(forcepsSkin, mid, dir, perp, n) + " to the grasp point at " + WoundMm(grasp, mid, dir, perp, n) + " (along, across, depth mm).");
             Quaternion forcepsRot = Quaternion.LookRotation(Ortho(dir, forcepsUp), forcepsUp);
             SoftBodyObject appendixBody = Appendix != null ? Appendix.Body : null;
-            yield return Approach(Forceps, ForcepsJaws, grasp + forcepsUp * ApproachDistance, forcepsRot, 1.8f);
+            yield return Approach(Forceps, ForcepsJaws, grasp + forcepsUp * ApproachDistance, forcepsRot, 1.8f, 0f, -forcepsUp);
             yield return Jaws(0f, 1f, 0.3f);
             yield return Move(Forceps, ForcepsJaws, grasp, forcepsRot, 1.6f);
             yield return Jaws(1f, 0.15f, 0.4f);
@@ -1059,10 +1089,11 @@ namespace Surgeo.Demo
             Vector3 travel = Vector3.Cross(edgeDir, axis).normalized;
             // Along a line from the incision (towards its lateral end, away from the forceps) to the start of the stroke,
             // the handle not leaning along the stroke; the blade's flat side across the stroke, its edge leading.
-            Vector3 cutForward = AxisInto(cutCenter - travel * AppendixCutHalfSize, mid, medial, -ScalpelSkinOffset);
+            Vector3 cutForward = AxisInto(cutCenter - travel * AppendixCutHalfSize, mid, medial, -ScalpelSkinOffset, perp, ScalpelSkinAcross, out Vector3 scalpelSkin);
             Quaternion cutRot = Quaternion.LookRotation(cutForward, Ortho(travel, cutForward));
             Vector3 cutFrom = cutCenter - travel * AppendixCutHalfSize, cutTo = cutCenter + travel * AppendixCutHalfSize;
-            yield return Approach(Scalpel, ScalpelTip, cutFrom - cutForward * ApproachDistance, cutRot, 1.8f);
+            Debug.Log("[Surgeo] Scripted surgeon: scalpel pivots at the skin at " + WoundMm(scalpelSkin, mid, dir, perp, n) + ", stroke from " + WoundMm(cutFrom, mid, dir, perp, n) + " to " + WoundMm(cutTo, mid, dir, perp, n) + " (along, across, depth mm).");
+            yield return Approach(Scalpel, ScalpelTip, cutFrom - cutForward * ApproachDistance, cutRot, 1.8f, 0f, cutForward);
             yield return Move(Scalpel, ScalpelTip, cutFrom, cutRot, 1.4f);
             int divideCuts = 0, passes = 0;
             // A second stroke 1 mm to either side when a strand still joins the pieces (a surgeon's second stroke).
@@ -1078,7 +1109,7 @@ namespace Surgeo.Demo
                 if (k > 0) yield return Move(Scalpel, ScalpelTip, cutFrom + o, cutRot, 0.4f);
                 Appendix.ResetBlade();
                 yield return Slice(appendixCut, Scalpel, ScalpelTip, cutRot, cutFrom + o, cutTo + o, edgeDir * AppendixCutHalfSize, -edgeDir * AppendixCutHalfSize, axis,
-                                   Mathf.Max(4, AppendixCutSteps), 1.6f, (did, r) => { if (did) divideCuts++; });
+                                   Mathf.Max(4, AppendixCutSteps), 1.6f, (did, r) => { if (did) divideCuts++; }, default, true, scalpelSkin);
                 Appendix.ResetBlade();
                 passes++;
             }
@@ -1095,7 +1126,10 @@ namespace Surgeo.Demo
                 }
                 Debug.Log("[Surgeo] Scripted surgeon: appendix stroke " + divideCuts + " cuts in " + passes + " pass(es); " + Procedure.AppendixPieces + " pieces, free piece " + released + " particles (" + (Procedure.FreePieceFraction * 100f).ToString("0") + " %); " + PieceReport(appendixBody));
             }
-            yield return Move(Scalpel, ScalpelTip, ScalpelTip.position - cutForward * ApproachDistance, cutRot, 0.8f);
+            // Out along the line it is on now (through its pivot at the skin).
+            Vector3 outDir = scalpelSkin - ScalpelTip.position;
+            outDir = outDir.sqrMagnitude > 1e-8f ? outDir.normalized : -cutForward;
+            yield return Move(Scalpel, ScalpelTip, ScalpelTip.position + outDir * ApproachDistance, Scalpel.rotation, 0.8f);
             yield return Home(Scalpel, 1.2f);
             Done("06_appendix_divided");
 

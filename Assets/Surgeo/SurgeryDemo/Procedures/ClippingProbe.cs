@@ -441,9 +441,9 @@ namespace Surgeo.Demo
                     bool inWall = InsideTets(_wall, p), inAppendix = InsideTets(_appendix, p);
                     if (part.Expected && (inAppendix || (inWall && part.Blade))) { _row["expected_tool_contact"]++; continue; }
                     if (si != 0) { _row["tool_in_static"]++; Add(staticHits, StaticName(si)); Add(toolHits, part.Name); }
-                    if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); WallHit(part, p); }
+                    if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); WallHit(part, p, _wall); }
                     if (inAppendix) { _row["tool_in_appendix"]++; Add(toolHits, part.Name); }
-                    foreach (Body b in _bodies) if (b.Name == "ileum" && InsideTets(b, p)) { _row["tool_in_ileum"]++; Add(toolHits, part.Name); }
+                    foreach (Body b in _bodies) if (b.Name == "ileum" && InsideTets(b, p)) { _row["tool_in_ileum"]++; Add(toolHits, part.Name); WallHit(part, p, b); }
                     // Inside a part of another instrument (instruments passing through each other).
                     foreach (ToolPart other in _parts)
                     {
@@ -668,24 +668,35 @@ namespace Surgeo.Demo
             public Vector3 Min = Vector3.one * 1e9f, Max = Vector3.one * -1e9f;
             public readonly Dictionary<string, int> Layers = new Dictionary<string, int>();
             public float MaxStretch;
+            public Vector3 Root, Forward, Up; // the instrument's origin (wound frame, mm) and its z and y axes (wound frame)
         }
         private readonly Dictionary<string, WallStats> _wallNow = new Dictionary<string, WallStats>();
         private readonly Dictionary<string, (int count, string line)> _wallWorst = new Dictionary<string, (int, string)>();
 
-        private void WallHit(ToolPart part, Vector3 p)
+        private void WallHit(ToolPart part, Vector3 p, Body body)
         {
-            if (_wall == null || Surgeon == null) return;
-            int tet = TetAt(_wall, p);
-            if (!_wallNow.TryGetValue(part.Name, out WallStats ws)) { ws = new WallStats(); _wallNow[part.Name] = ws; }
+            if (body == null || Surgeon == null) return;
+            int tet = TetAt(body, p);
+            string key = part.Name + (body == _wall ? "" : " (in the " + body.Name + ")");
+            if (!_wallNow.TryGetValue(key, out WallStats ws)) { ws = new WallStats(); _wallNow[key] = ws; }
             ws.Count++;
             Transform root = Surgeon.Patient;
             Vector3 l = root != null ? root.InverseTransformPoint(p) : p;
             Vector3 a = Surgeon.IncisionStart, b = Surgeon.IncisionEnd, n = Surgeon.SkinNormal.normalized;
             Vector3 dir = (b - a).normalized, perp = Vector3.Cross(n, dir).normalized, mid = (a + b) * 0.5f;
             Vector3 f = new Vector3(Vector3.Dot(l - mid, dir), Vector3.Dot(l - mid, perp), -Vector3.Dot(l - mid, n)) * 1000f;
+            if (ws.Count == 1)
+            {
+                Vector3 r = root != null ? root.InverseTransformPoint(part.Root.position) : part.Root.position;
+                Vector3 fw = root != null ? root.InverseTransformDirection(part.Root.forward) : part.Root.forward;
+                Vector3 up = root != null ? root.InverseTransformDirection(part.Root.up) : part.Root.up;
+                ws.Root = new Vector3(Vector3.Dot(r - mid, dir), Vector3.Dot(r - mid, perp), -Vector3.Dot(r - mid, n)) * 1000f;
+                ws.Forward = new Vector3(Vector3.Dot(fw, dir), Vector3.Dot(fw, perp), -Vector3.Dot(fw, n));
+                ws.Up = new Vector3(Vector3.Dot(up, dir), Vector3.Dot(up, perp), -Vector3.Dot(up, n));
+            }
             ws.Min = Vector3.Min(ws.Min, f); ws.Max = Vector3.Max(ws.Max, f);
             if (tet < 0) return;
-            SoftBodyState st = _wall.Object.State;
+            SoftBodyState st = body.Object.State;
             VolumeConstraintData t = st.Volume.Items[tet];
             string layer = st.LayerMaterials != null && t.Layer >= 0 && t.Layer < st.LayerMaterials.Length && st.LayerMaterials[t.Layer] != null ? st.LayerMaterials[t.Layer].Name : "layer " + t.Layer;
             Add(ws.Layers, layer);
@@ -710,9 +721,10 @@ namespace Surgeo.Demo
                 if (_wallWorst.TryGetValue(key, out var old) && old.count >= ws.Count) continue;
                 var layers = new List<string>();
                 foreach (var lk in ws.Layers) layers.Add(lk.Key + " " + lk.Value);
-                _wallWorst[key] = (ws.Count, "step " + phase + ", " + kv.Key + ": " + ws.Count + " points in the wall; along " + ws.Min.x.ToString("0") + ".." + ws.Max.x.ToString("0") +
+                _wallWorst[key] = (ws.Count, "step " + phase + ", " + kv.Key + ": " + ws.Count + " points inside; along " + ws.Min.x.ToString("0") + ".." + ws.Max.x.ToString("0") +
                     " mm, across " + ws.Min.y.ToString("0") + ".." + ws.Max.y.ToString("0") + " mm, depth " + ws.Min.z.ToString("0") + ".." + ws.Max.z.ToString("0") + " mm; layers " + string.Join(", ", layers) +
-                    "; stretched over 1.5 x: " + ws.Stretched + " (largest " + ws.MaxStretch.ToString("0.0") + " x)");
+                    "; stretched over 1.5 x: " + ws.Stretched + " (largest " + ws.MaxStretch.ToString("0.0") + " x); instrument origin " + ws.Root.ToString("F0") +
+                    " mm, its z " + ws.Forward.ToString("F2") + ", y " + ws.Up.ToString("F2") + " (along, across, depth); surgeon at " + Surgeon.Phase + " t " + Time.time.ToString("0.0") + " s");
             }
             _wallNow.Clear();
         }
@@ -776,7 +788,7 @@ namespace Surgeo.Demo
             Debug.Log(sb.ToString());
             var wall = new List<string>();
             foreach (var kv in _wallWorst) wall.Add(kv.Value.line);
-            if (wall.Count > 0) Debug.Log("Surgeo: clipping probe: instrument points in the wall (largest check per step and part):\n  " + string.Join("\n  ", wall));
+            if (wall.Count > 0) Debug.Log("Surgeo: clipping probe: instrument points in the wall or the ileum (largest check per step and part):\n  " + string.Join("\n  ", wall));
             _csv?.Flush();
             WriteSweep();
         }

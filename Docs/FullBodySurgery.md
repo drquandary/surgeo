@@ -129,7 +129,12 @@ opened" (true while the retractors hold the skin edges apart) shows together wit
   particles inside instruments, soft body particles inside static anatomy that were not inside it at rest, and
   appendix particles inside the wall. The scalpel blade in the tissue it cuts and the forceps jaws in the appendix are
   counted apart as expected contact, appendix particles in the parts it is attached to as well. It writes
-  `clipping.csv` to DIR and logs the largest values of every step at the end.
+  `clipping.csv` to DIR and logs the largest values of every step at the end, and for every instrument part with
+  points in the wall where they are (along the incision from its middle, across from the line, depth below the skin
+  plane, in mm), the layers of the tetrahedra that hold them and how many of those are stretched (a tetrahedron the
+  cut did not separate stretches across the opening).
+* `-surgeo-surgeon-set Name=value,Name=value`: set public fields of the scripted surgeon (float, int, bool) for a
+  check of the choreography, for example `SplitSkinHalfOpening=0`. Each setting is logged.
 * `-surgeo-sweep-out FILE`: record the operative sweep of the run (see Packing).
 * `-surgeo-no-tool-colliders`, `-surgeo-no-soft-contact`: turn the instrument colliders or the appendix's surface
   contact off, for comparisons.
