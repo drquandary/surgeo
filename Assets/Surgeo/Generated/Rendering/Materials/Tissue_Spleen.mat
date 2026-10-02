@@ -258,6 +258,11 @@ Material:
     - _SubsurfaceMask: 1
     - _SupportDecals: 1
     - _SurfaceType: 0
+    - _SurgeoBloodAmount: 0
+    - _SurgeoBloodBump: 0.0005
+    - _SurgeoBloodEdgeNoise: 0.45
+    - _SurgeoBloodFeather: 0.05
+    - _SurgeoBloodSmoothness: 0.92
     - _TexWorldScale: 1
     - _TexWorldScaleEmissive: 1
     - _TextureScale: 14
@@ -296,6 +301,11 @@ Material:
     - _IridescenceThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _ScatterColor: {r: 1, g: 0.3, b: 0.3, a: 1}
     - _SpecularColor: {r: 1, g: 1, b: 1, a: 1}
+    - _SurgeoBloodAbsorb: {r: 0.8, g: 16, b: 18, a: 6}
+    - _SurgeoBloodAxis: {r: 0, g: 0, b: 1, a: 1000}
+    - _SurgeoBloodColor: {r: 0.44, g: 0.04, b: 0.05, a: 1}
+    - _SurgeoBloodCover: {r: 0.03, g: 0.09, b: 0, a: 0}
+    - _SurgeoBloodNoise: {r: 220, g: 650, b: 0.3, a: 0}
     - _ThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _TransmissionColor: {r: 0.6, g: 0.08, b: 0.12, a: 1}
     - _TransmittanceColor: {r: 1, g: 1, b: 1, a: 1}
