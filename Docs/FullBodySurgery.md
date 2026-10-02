@@ -272,8 +272,8 @@ first run of the same build, the static anatomy packed out of it, then measured 
 | Wall, appendix and ileum particles inside instruments | 503, 178, 37 | 0, 0, 0 |
 | Appendix particles newly inside static anatomy | 2,100 | 0 (0 in the parts it is attached to as well) |
 | Appendix particles inside the wall | 503 | 0 |
-| Ileum particles newly inside static anatomy | 8 | 0, and 37 in its own mesentery (static here) |
-| Wall particles newly inside static anatomy | 2 | 1 (in the right superficial epigastric vein, which runs in the wall) |
+| Ileum particles newly inside static anatomy | 8 | 0 (0 in its own mesentery as well) |
+| Wall particles newly inside static anatomy | 2 | 1 (in the right superficial epigastric vein, a static vessel that runs in the wall) |
 | Expected contact (scalpel blade in the tissue it cuts, jaws in the appendix) | 202 | 200 |
 
 What changed, found with the probe's own diagnostics (where the points lie in the wound frame, which layer, how
@@ -286,8 +286,11 @@ skin edges slope down to the line); the scalpel's handle, offset from its blade,
 forceps (the edge now leads, the scalpel turns about its point at the skin, goes back through the cut and leaves on
 its way in); instruments turning in the air swept through the forceps' rings (they now fly at the safe height plus
 their own reach and come down their own lines); the Deaver's blade lay inside the ileum where the ileum wrapped round
-its edges (the block it holds is larger). Packing moved 29 static parts (largest push 21.8 mm, the middle part of
-the ileum); the mesentery of the small intestine would have had to move 70 mm and was left in place.
+its edges (the block it holds is larger); the ileum went 37 particles deep into its own mesentery, a static sheet
+that would have to move 43 mm (it is now pushed 25 mm, and the ileum stays out of it). Packing moved 31 static parts:
+the mesentery of the small intestine 25 mm, the middle and distal parts of the ileum up to 21.8 mm, the mesoappendix
+18.0 mm, the right inferior epigastric artery 15.8 mm, the appendicular artery 13.5 mm, the psoas 12.8 mm, the
+ascending colon 10.5 mm, the others less.
 
 Frame time without the probe (1280 x 720, ray tracing on), same build, two runs each: 35.1 and 37.9 ms mean with the
 instrument colliders and the appendix surface contact, 30.4 and 33.0 ms without them. The difference came mostly from
@@ -295,9 +298,14 @@ the removal of the appendix (step 7): with up to 2,000 contact triangles the app
 ms, the fixed step fell behind and frames reached 300 to 480 ms for about 3 s. After two changes (the wall triangles
 far from the appendix are rejected before any transform; the Burst collision step tests each particle only against
 the shapes in its cell of a grid when a body has 64 or more shapes) the appendix's step took 8.5 to 12 ms and the
-mean frame was 30.4 ms, with 4 frames of 270 to 390 ms left. The scripted surgeon now limits the catch up to 50 ms
-(`MaxFrameTime`, `Time.maximumDeltaTime`, as the cutting labs do): in a heavy moment the simulation runs slower
-for a moment instead of the frames growing. With that: ROUND10_TIMING.
+mean frame was 30.4 ms, with 4 frames of 270 to 390 ms left, in 61.5 s of real time for the 62 s of the operation.
+The scripted surgeon now limits the catch up (`MaxFrameTime`, `Time.maximumDeltaTime`; the cutting labs use 50 ms):
+in a heavy moment the simulation runs slower for a moment instead of the frames growing. With a 50 ms limit (and the
+contact taking in the triangles a particle can reach within the step) five timing runs of the final build gave a
+mean frame of 26.1 to 32.4 ms, worst frames of 200 to 290 ms, and 68.8 to 85.6 s of real time; without
+the instrument colliders and the appendix contact, 29.4 and 29.9 ms and 63.1 and 69.4 s. The other programs on the
+PC took CPU time during these runs, and runs of the same build differ by about 10 %. The default is now 100 ms:
+TIMING_100.
 
 ## DLSS 5 preview
 
@@ -335,11 +343,15 @@ is a neural image filter and adds no anatomical or physical accuracy.
   scene is built (packing), so the result holds for the scripted run that was recorded; an instrument the hands
   (mouse) move somewhere else can still pass through static anatomy. The appendix does collide with the static
   parts around it (except the ones it is attached to), the ileum does not: when the Deaver moves it, up to 37
-  ileum particles go into its own mesentery, a large static sheet that packing cannot move far enough (it would have
-  to move 70 mm). Static vessels inside the wall (the superficial epigastric vessels) do not move with it.
+  ileum particles went into its own mesentery, a large static sheet, until packing pushed the sheet 25 mm (107 of
+  its vertices are still in the recorded space, where the ileum did not go in the final run). Static vessels inside
+  the wall (the superficial epigastric vessels) do not move with it: one wall particle ends inside a vein.
 * Packing moves static parts away from where the operation went (up to 25 mm), for example the appendicular artery
-  and the mesoappendix away from the appendix (13.5 and 17.3 mm), since neither is divided in this simplified
+  and the mesoappendix away from the appendix (13.5 and 18.0 mm), since neither is divided in this simplified
   operation.
+* With the catch up limit (`MaxFrameTime`) the operation runs slower than real time where a frame needs more physics
+  steps than the limit allows (with 50 ms, the 62 s of the operation took 69 to 86 s); `-surgeo-surgeon-set
+  MaxFrameTime=0` keeps the project's 1/3 s (real time, with frames up to about 0.4 s in step 7).
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
   sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
   muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The

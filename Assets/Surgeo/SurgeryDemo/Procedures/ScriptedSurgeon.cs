@@ -214,16 +214,16 @@ namespace Surgeo.Demo
         }
 
         [Tooltip("Longest frame (s) the physics catches up on (Time.maximumDeltaTime); 0 keeps the project setting. When a fixed step costs more than its own length, the default 1/3 s lets the steps per frame grow until frames take 1/3 s; with a short limit the simulation runs slower for a moment instead.")]
-        public float MaxFrameTime = 0.05f;
+        public float MaxFrameTime = 0.1f;
 
         private void Start()
         {
-            if (MaxFrameTime > 0f) Time.maximumDeltaTime = MaxFrameTime;
             // -surgeo-no-director keeps the desktop camera where the person (or -surgeo-view) put it.
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
             // -surgeo-surgeon-set Name=value,Name=value sets public fields of this component (checks of the choreography).
             string set = SurgeoCommandLine.RawValue("-surgeo-surgeon-set");
             if (!string.IsNullOrEmpty(set)) ApplySettings(set);
+            if (MaxFrameTime > 0f) Time.maximumDeltaTime = MaxFrameTime;
             if (AutoStart) BeginScriptedRun();
         }
 
