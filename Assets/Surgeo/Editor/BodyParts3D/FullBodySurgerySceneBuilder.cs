@@ -292,7 +292,7 @@ namespace Surgeo.Editor.BodyParts3D
             // Slow enough that no particle crosses a surface within one substep (6 substeps of the 50 Hz physics step:
             // 0.8 mm at 0.25 m/s, under its contact distance), and the surfaces within a step's travel are in the list.
             appendixTissue.GetComponent<SoftBodyObject>().MaxVelocity = AppendixMaxSpeed;
-            appendixContact.Reach = 0.008f;
+            appendixContact.Reach = 0.006f;
 
             EditorUtility.DisplayProgressBar("Surgeo", "Operative field colliders", 0.66f);
             int fieldParts = BuildFieldColliders(root.transform, staticParts, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), CoreConvert.ToVector3(appendixLine[appendixLine.Length - 1]), fieldLayer);
@@ -1406,11 +1406,15 @@ namespace Surgeo.Editor.BodyParts3D
         /// that holds its base (the base point lies inside it: the caecum) and its own mesentery and vessels
         /// (mesoappendix, appendicular artery and vein), which it leaves when it is divided. Skin and hair are left out.
         /// </summary>
-        private static MeshCollider[] AppendixFloor(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData appendixWall, Vec3[] line, out string note)
+        /// <summary>Edge length (m) the appendix floor surfaces are simplified to (contact surfaces, not drawn).</summary>
+        public const float FloorEdge = 0.003f;
+
+        private static SoftBodySurfaceContact.StaticSurface[] AppendixFloor(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData appendixWall, Vec3[] line, out string note)
         {
-            // The field colliders (BuildFieldColliders), not the drawn meshes: static batching replaces a static part's
-            // drawn mesh with a combined one in a build.
-            var result = new List<MeshCollider>();
+            // Own simplified copies (edges about FloorEdge) of the drawn meshes: far fewer triangles for the solver, and
+            // not the drawn meshes, which static batching replaces with combined ones in a build.
+            var result = new List<SoftBodySurfaceContact.StaticSurface>();
+            int trianglesIn = 0, trianglesOut = 0;
             var left = new List<string>();
             int noCollider = 0;
             Bounds3 ab = appendixWall.ComputeBounds();
@@ -1436,12 +1440,19 @@ namespace Surgeo.Editor.BodyParts3D
                     left.Add(part.Id + " " + part.Name);
                     continue;
                 }
-                Transform fc = go.transform.Find("Field collider");
-                MeshCollider mc = fc != null ? fc.GetComponent<MeshCollider>() : null;
-                if (mc == null || mc.sharedMesh == null) { noCollider++; continue; }
-                result.Add(mc);
+                MeshData data = CoreConvert.ToMeshData(mesh, part.Id);
+                double area = 0;
+                for (int t = 0; t + 2 < data.Triangles.Length; t += 3)
+                    area += 0.5 * Vec3.Cross(data.Positions[data.Triangles[t + 1]] - data.Positions[data.Triangles[t]], data.Positions[data.Triangles[t + 2]] - data.Positions[data.Triangles[t]]).Length;
+                int target = Mathf.Clamp((int)(area / (0.433 * FloorEdge * FloorEdge)), 40, data.TriangleCount);
+                MeshData simple = target < data.TriangleCount ? Surgeo.Core.Processing.MeshSimplifier.Simplify(data, target) : data;
+                if (simple == null || simple.TriangleCount == 0) { noCollider++; continue; }
+                trianglesIn += data.TriangleCount; trianglesOut += simple.TriangleCount;
+                Mesh saved = SurgeoEditorUtil.SaveMeshAsset(CoreConvert.ToUnityMesh(simple), AssetFolder + "/Floor", part.Id);
+                result.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = saved, Transform = go.transform });
             }
-            note = result.Count + " static parts within " + (AppendixFloorReach * 1000f).ToString("0") + " mm (" + noCollider + " more without a field collider); attached ones left out: " + (left.Count > 0 ? string.Join(", ", left) : "none") + ".";
+            note = result.Count + " static parts within " + (AppendixFloorReach * 1000f).ToString("0") + " mm (" + noCollider + " left out: no surface), " + trianglesIn + " triangles simplified to " + trianglesOut +
+                   " (edges about " + (FloorEdge * 1000f).ToString("0") + " mm); attached ones left out: " + (left.Count > 0 ? string.Join(", ", left) : "none") + ".";
             return result.ToArray();
         }
 

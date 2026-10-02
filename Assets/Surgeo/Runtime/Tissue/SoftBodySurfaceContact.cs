@@ -14,7 +14,7 @@ namespace Surgeo.Runtime
     /// meets the wound walls; for any other body it is the state's surface. Only the triangles whose bounds touch this
     /// body's bounds (plus a margin) and come within <see cref="Reach"/> of one of its particles are added, as two sided
     /// triangle shapes of a small thickness, every step.
-    /// <see cref="StaticSurfaces"/> adds the triangles of static mesh colliders near the body the same way (the anatomy the
+    /// <see cref="StaticSurfaces"/> adds the triangles of static meshes near the body the same way (the anatomy the
     /// body lies on and is taken out past: it rests on them instead of falling through).
     /// Use: the appendix taken out through the abdominal wall (it slides past the wound walls instead of through them).
     /// </summary>
@@ -25,8 +25,16 @@ namespace Surgeo.Runtime
     {
         [Tooltip("Bodies whose surfaces this body collides with.")]
         public SoftBodyObject[] Others = Array.Empty<SoftBodyObject>();
-        [Tooltip("Static mesh colliders (they do not move) whose triangles this body collides with, two sided. Mesh colliders, not mesh filters: static batching replaces a static part's drawn mesh with a combined one in a build.")]
-        public MeshCollider[] StaticSurfaces = Array.Empty<MeshCollider>();
+        /// <summary>A static surface: a readable mesh asset and the transform it sits at (it does not move).</summary>
+        [Serializable]
+        public struct StaticSurface
+        {
+            public Mesh Mesh;
+            public Transform Transform;
+        }
+
+        [Tooltip("Static surfaces (they do not move) whose triangles this body collides with, two sided: own mesh assets, not the drawn meshes (static batching replaces a static part's drawn mesh with a combined one in a build).")]
+        public StaticSurface[] StaticSurfaces = Array.Empty<StaticSurface>();
         [Tooltip("Thickness of the other bodies' surface triangles (world metres).")]
         public float Thickness = 0.001f;
         [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
@@ -199,12 +207,12 @@ namespace Surgeo.Runtime
         private void BuildStatic()
         {
             var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>();
-            foreach (MeshCollider f in StaticSurfaces)
+            foreach (StaticSurface f in StaticSurfaces)
             {
-                Mesh m = f != null ? f.sharedMesh : null;
-                if (m == null) continue;
-                if (!m.isReadable) { Debug.LogWarning("Surgeo: " + name + ": static surface '" + f.name + "' is not readable; left out."); continue; }
-                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                Mesh m = f.Mesh;
+                if (m == null || f.Transform == null) continue;
+                if (!m.isReadable) { Debug.LogWarning("Surgeo: " + name + ": static surface '" + m.name + "' is not readable; left out."); continue; }
+                Matrix4x4 toWorld = f.Transform.localToWorldMatrix;
                 Vector3[] v = m.vertices;
                 int[] t = m.triangles;
                 for (int k = 0; k + 2 < t.Length; k += 3)
