@@ -41,6 +41,28 @@ namespace Surgeo.Runtime
         /// <summary>Triangles added at the last step.</summary>
         public int LastTriangleCount { get; private set; }
 
+        private Matrix4x4 _lastWorldToSim = Matrix4x4.identity;
+        private float _lastSimToWorldScale = 1f;
+
+        /// <summary>
+        /// Distance (world metres) from a world point to the nearest triangle added at the last step (diagnostics);
+        /// float.MaxValue when none was added.
+        /// </summary>
+        public float NearestTriangleDistance(Vector3 worldPoint)
+        {
+            int count = Math.Min(LastTriangleCount, _candidates.Count);
+            if (count == 0) return float.MaxValue;
+            Vec3 p = CoreConvert.ToVec3(_lastWorldToSim.MultiplyPoint3x4(worldPoint));
+            float best = float.MaxValue;
+            for (int i = 0; i < count; i++)
+            {
+                var t = _candidates[i];
+                Vec3 q = MathUtil.ClosestPointOnTriangle(p, t.a, t.b, t.c, out _);
+                best = Math.Min(best, Vec3.Distance(p, q));
+            }
+            return best * _lastSimToWorldScale;
+        }
+
         public bool ProvidesShapes => isActiveAndEnabled && ((Others != null && Others.Length > 0) || (StaticSurfaces != null && StaticSurfaces.Length > 0));
 
         /// <summary>Static triangles found at the first step (world space).</summary>
@@ -85,6 +107,8 @@ namespace Surgeo.Runtime
             Bounds own = body.WorldBounds;
             own.Expand(2f * Margin);
             Matrix4x4 worldToSim = body.WorldToSim;
+            _lastWorldToSim = worldToSim;
+            _lastSimToWorldScale = body.SimToWorldScale;
             float thickness = Thickness * body.WorldToSimScale;
             Vector3 centre = own.center;
             _candidates.Clear();

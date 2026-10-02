@@ -465,7 +465,10 @@ namespace Surgeo.Demo
                     int si = StaticAt(p);
                     if (si != 0 && st != null && st.RestPositions != null && i < st.RestPositions.Length &&
                         StaticAt(simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]))) == 0)
-                    { _row[b.Name + "_in_static_new"]++; Add(staticHits, StaticName(si)); }
+                    {
+                        _row[b.Name + "_in_static_new"]++; Add(staticHits, StaticName(si));
+                        if (b == _appendix && _diagnosed < 3) Diagnose(b, i, si);
+                    }
                     foreach (ToolPart part in _parts)
                     {
                         if (part.Expected) continue;
@@ -586,6 +589,26 @@ namespace Surgeo.Demo
         }
 
         private int[] _fill = Array.Empty<int>();
+        private int _diagnosed;
+
+        /// <summary>Logs why an appendix particle got into static anatomy: its speed, the solver settings and the nearest contact triangle.</summary>
+        private void Diagnose(Body b, int i, int si)
+        {
+            _diagnosed++;
+            SoftBodyState st = b.Object.State;
+            Matrix4x4 m = b.Object.SimToWorld;
+            Vector3 now = m.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[i]));
+            Vector3 prev = m.MultiplyPoint3x4(CoreConvert.ToVector3(st.PrevPositions[i]));
+            var contact = b.Object.GetComponent<SoftBodySurfaceContact>();
+            float nearest = contact != null ? contact.NearestTriangleDistance(now) : -1f;
+            int contacts = 0;
+            if (contact != null) foreach (ContactRecord c in st.Contacts) if (c.ShapeId == contact.GetInstanceID()) contacts++;
+            Debug.Log("Surgeo: clipping probe: appendix particle " + i + " inside " + StaticName(si) + " at " + now.ToString("F4") + ", last substep moved " + ((now - prev).magnitude * 1000f).ToString("0.00") +
+                      " mm, inverse mass " + st.InvMass[i].ToString("0.###") + ", particle radius " + (st.ParticleRadius * b.Object.SimToWorldScale * 1000f).ToString("0.00") + " mm, margin " + (b.Object.CollisionMargin * 1000f).ToString("0.0") +
+                      " mm, substeps " + b.Object.Substeps + ", fixed step " + (Time.fixedDeltaTime * 1000f).ToString("0.0") + " ms, max speed " + b.Object.MaxVelocity.ToString("0.00") +
+                      " m/s; contact triangles " + (contact != null ? contact.LastTriangleCount + " (" + contact.StaticTriangleCount + " static in all)" : "none") +
+                      ", nearest " + (nearest == float.MaxValue ? "none" : (nearest * 1000f).ToString("0.00") + " mm") + ", contacts with them " + contacts + " of " + st.Contacts.Count + ".");
+        }
         private static int Cl(float v, int n) => Mathf.Clamp((int)Mathf.Floor(v), 0, n - 1);
 
         private bool InsideTets(Body b, Vector3 p)
