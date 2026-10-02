@@ -195,12 +195,29 @@ namespace Surgeo.Runtime
         /// each taking (1 - r / radius)^2 of the displacement). Move it with <see cref="SetRetraction"/>, let go with
         /// <see cref="ReleaseRetraction"/>. side 0 is the incision's SideA (right of its direction), 1 its SideB.
         /// </summary>
-        public WoundRetraction GripWoundEdge(IncisionRecord incision, int side, Vector3 worldCenter, float worldRadius, int owner)
+        public WoundRetraction GripWoundEdge(IncisionRecord incision, int side, Vector3 worldCenter, float worldRadius, int owner) =>
+            GripWoundEdge(incision, side, worldCenter, worldRadius, owner, Vector3.zero, 0f, false);
+
+        /// <summary>
+        /// As above, for a retractor blade of half width worldFlat along the incision direction worldAlong: the wound edge
+        /// in front of the whole blade moves with it (LayeredTissueModel.RetractionField). skipHeld leaves out particles
+        /// another attachment already holds (a second grip deeper in the same wound).
+        /// </summary>
+        public WoundRetraction GripWoundEdge(IncisionRecord incision, int side, Vector3 worldCenter, float worldRadius, int owner, Vector3 worldAlong, float worldFlat, bool skipHeld)
         {
             var grip = new WoundRetraction { Owner = owner, Side = side };
             if (Model == null || Body == null || incision == null) return grip;
             Vec3 c = CoreConvert.ToVec3(Body.WorldToSim.MultiplyPoint3x4(worldCenter));
-            Model.RetractionField(incision, side, c, worldRadius * Body.WorldToSimScale, _field);
+            Vec3 along = worldAlong.sqrMagnitude > 1e-12f ? CoreConvert.ToVec3(Body.WorldToSim.MultiplyVector(worldAlong).normalized) : Vec3.Zero;
+            Func<int, bool> skip = null;
+            if (skipHeld)
+            {
+                _heldScratch.Clear();
+                var att = Body.State.Attachments;
+                for (int i = 0; i < att.Count; i++) _heldScratch.Add(att.Items[i].Particle);
+                skip = p => _heldScratch.Contains(p);
+            }
+            Model.RetractionField(incision, side, c, worldRadius * Body.WorldToSimScale, _field, along, worldFlat * Body.WorldToSimScale, skip);
             SoftBodyState s = Body.State;
             foreach (var (p, scale) in _field)
             {
@@ -235,6 +252,7 @@ namespace Surgeo.Runtime
         }
 
         private readonly Dictionary<int, Vec3> _targets = new Dictionary<int, Vec3>();
+        private readonly HashSet<int> _heldScratch = new HashSet<int>();
 
         /// <summary>The incision nearest to a world point (by its path on the top surface), or null.</summary>
         public IncisionRecord NearestIncision(Vector3 worldPoint)

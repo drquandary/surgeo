@@ -206,7 +206,7 @@ namespace Surgeo.Demo
         {
             "tool_in_static", "tool_in_wall", "tool_in_appendix", "tool_in_ileum", "tool_in_tool", "expected_tool_contact",
             "wall_in_tool", "appendix_in_tool", "ileum_in_tool",
-            "appendix_in_static_new", "ileum_in_static_new", "wall_in_static_new", "appendix_in_wall"
+            "appendix_in_static_new", "ileum_in_static_new", "wall_in_static_new", "appendix_in_wall", "appendix_in_attached_new"
         };
 
         // ------------------------------------------------------------------ setup
@@ -218,6 +218,7 @@ namespace Surgeo.Demo
             CollectBodies();
             BuildStaticGrid();
             StartSweep();
+            FindAttached();
             try
             {
                 Directory.CreateDirectory(OutputFolder);
@@ -471,8 +472,12 @@ namespace Surgeo.Demo
                     if (si != 0 && st != null && st.RestPositions != null && i < st.RestPositions.Length &&
                         StaticAt(simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]))) == 0)
                     {
-                        _row[b.Name + "_in_static_new"]++; Add(staticHits, StaticName(si));
-                        if (b == _appendix && _diagnosed < 3) Diagnose(b, i, si);
+                        if (b == _appendix && _attached.Contains(si)) _row["appendix_in_attached_new"]++;
+                        else
+                        {
+                            _row[b.Name + "_in_static_new"]++; Add(staticHits, StaticName(si));
+                            if (b == _appendix && _diagnosedParts.Add(si) && _diagnosedParts.Count <= 8) Diagnose(b, i, si);
+                        }
                     }
                     foreach (ToolPart part in _parts)
                     {
@@ -605,12 +610,37 @@ namespace Surgeo.Demo
             Debug.Log("Surgeo: clipping probe: " + a.Name + " meets " + b.Name + " in step " + Surgeon.PhaseIndex + " at " + C(point).ToString("F0") + " mm (patient frame); centres " +
                       C(a.Transform.position).ToString("F0") + " and " + C(b.Transform.position).ToString("F0") + ", up axes " + Dir(a.Transform).ToString("F2") + " and " + Dir(b.Transform).ToString("F2") + ".");
         }
-        private int _diagnosed;
+        private readonly HashSet<int> _diagnosedParts = new HashSet<int>();
+        // Static parts the appendix is attached to (near it and not in its contact's static surfaces): counted apart.
+        private readonly HashSet<int> _attached = new HashSet<int>();
+
+        /// <summary>
+        /// The field parts the appendix is attached to: those within 5 mm of it at the start whose mesh is not one of its
+        /// contact's static surfaces (the builder leaves the attached ones out of those).
+        /// </summary>
+        private void FindAttached()
+        {
+            if (_appendix == null || _appendix.Object == null || _fieldColliders.Count == 0) return;
+            var contact = _appendix.Object.GetComponent<SoftBodySurfaceContact>();
+            var floor = new HashSet<GameObject>();
+            if (contact != null && contact.StaticSurfaces != null) foreach (MeshFilter f in contact.StaticSurfaces) if (f != null) floor.Add(f.gameObject);
+            Bounds b = _appendix.Object.WorldBounds;
+            b.Expand(0.01f);
+            for (int i = 0; i < _fieldColliders.Count; i++)
+            {
+                Collider c = _fieldColliders[i];
+                GameObject part = c.transform.parent != null ? c.transform.parent.gameObject : c.gameObject;
+                if (!floor.Contains(part) && c.bounds.Intersects(b)) _attached.Add(i + 1);
+            }
+            var names = new List<string>();
+            foreach (int si in _attached) names.Add(StaticName(si));
+            Debug.Log("Surgeo: clipping probe: appendix in attached parts counted apart: " + string.Join(", ", names) + ".");
+        }
 
         /// <summary>Logs why an appendix particle got into static anatomy: its speed, the solver settings and the nearest contact triangle.</summary>
         private void Diagnose(Body b, int i, int si)
         {
-            _diagnosed++;
+
             SoftBodyState st = b.Object.State;
             Matrix4x4 m = b.Object.SimToWorld;
             Vector3 now = m.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[i]));

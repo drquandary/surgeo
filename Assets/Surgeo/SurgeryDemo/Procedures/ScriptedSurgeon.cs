@@ -88,18 +88,20 @@ namespace Surgeo.Demo
         public float IleumRetractorHandleAngle = 45f;
         [Tooltip("How far (m) each wound edge is drawn aside (held for a moment, like the surgeon's fingers) before the retractor blades go in between them.")]
         public float EdgeSpread = 0.006f;
-        [Tooltip("Distance (m) of each retractor blade from the incision line when it goes in between the spread edges.")]
-        public float RetractorInsert = 0.002f;
+        [Tooltip("Half width (m) of the wound edge in front of each retractor blade that moves with the blade (the field fades beyond it).")]
+        public float RetractorFlat = 0.012f;
+        [Tooltip("How far (m) the held wound edge stays outside the retractor blade, so the steel never presses into tissue the grip does not move.")]
+        public float RetractorLag = 0.003f;
+        [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
+        public float ForcepsSkinOffset = 0.009f;
+        [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
+        public float ScalpelSkinOffset = 0.02f;
         [Tooltip("How far (m) the wound retractor lips go under the bottom of the wall when they take the split wall.")]
         public float RetractorLipUnder = 0.0015f;
         [Tooltip("When set, the ileum retractor also holds the ileum particles near its blade (they follow it); otherwise its blade pushes the ileum by contact.")]
         public bool GripIleum = false;
         [Tooltip("Height (m) of the ileum retractor's blade point above the ileum point (keeps the blade end off the appendix under it).")]
         public float IleumRetractorRise = 0.007f;
-        [Tooltip("Lean of the scalpel handle away from the forceps (towards the lateral end of the wound) when it divides the appendix.")]
-        public float ScalpelLean = 0.36f;
-        [Tooltip("Lean of the forceps towards the lateral end of the wound (away from the ileum retractor).")]
-        public float ForcepsLean = 0.14f;
         [Tooltip("When set, the wound retractors also hold the wound edge particles (they follow the blades); otherwise the blades push the edges by contact.")]
         public bool GripWoundEdges = false;
         [Tooltip("Height (m, world up) above the incision at which instruments fly between the tray and the wound, over the instruments already in it.")]
@@ -158,7 +160,7 @@ namespace Surgeo.Demo
         private readonly WaitForFixedUpdate _wait = new WaitForFixedUpdate();
         private Coroutine _run;
         private bool _running;
-        private int _ownerCranial, _ownerCaudal, _ownerIleum, _ownerForceps;
+        private int _ownerCranial, _ownerCaudal, _ownerIleum, _ownerForceps, _ownerCranialDeep, _ownerCaudalDeep;
         private Quaternion _jawARest, _jawBRest;
 
         private void Awake()
@@ -170,6 +172,8 @@ namespace Surgeo.Demo
             _ownerCaudal = GrabOwnerIds.Next();
             _ownerIleum = GrabOwnerIds.Next();
             _ownerForceps = GrabOwnerIds.Next();
+            _ownerCranialDeep = GrabOwnerIds.Next();
+            _ownerCaudalDeep = GrabOwnerIds.Next();
         }
 
         private void Start()
@@ -419,38 +423,66 @@ namespace Surgeo.Demo
             return grip.Count;
         }
 
-        private readonly List<LayeredTissueBody.WoundRetraction> _spread = new List<LayeredTissueBody.WoundRetraction>();
+        private readonly List<LayeredTissueBody.WoundRetraction> _edgesSkin = new List<LayeredTissueBody.WoundRetraction>();
+        private readonly List<LayeredTissueBody.WoundRetraction> _edgesDeep = new List<LayeredTissueBody.WoundRetraction>();
 
         /// <summary>
-        /// Draws the two wound edges of the incision near the centre apart by half on either side (the surgeon's fingers
-        /// before the retractors go in), each by its own side of the incision, over seconds. They stay held until
-        /// <see cref="LetGoEdges"/>.
+        /// Holds the two wound edges of the incision near the centre (into: [towards side, other side]), each by its own
+        /// side of the incision, with the whole edge in front of a blade (RetractorFlat either side of the centre along
+        /// the incision) moving with it. skipHeld leaves out what another grip holds.
         /// </summary>
-        private IEnumerator OpenEdges(IncisionRecord rec, Vector3 centre, Vector3 towards, float half, float seconds)
+        private (int, int) GripEdges(List<LayeredTissueBody.WoundRetraction> into, IncisionRecord rec, Vector3 centre, Vector3 towards, Vector3 along, int ownerA, int ownerB, bool skipHeld)
         {
-            LetGoEdges();
-            if (Wall == null || Wall.Model == null || rec == null) yield break;
-            LayeredTissueBody.WoundRetraction a = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, _ownerCranial);
-            LayeredTissueBody.WoundRetraction b = Wall.GripWoundEdge(rec, SideToward(rec, centre, -towards), centre, RetractRadius, _ownerCaudal);
-            _spread.Add(a); _spread.Add(b);
+            ReleaseEdges(into);
+            if (Wall == null || Wall.Model == null || rec == null) return (0, 0);
+            LayeredTissueBody.WoundRetraction a = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, ownerA, along, RetractorFlat, skipHeld);
+            LayeredTissueBody.WoundRetraction b = Wall.GripWoundEdge(rec, SideToward(rec, centre, -towards), centre, RetractRadius, ownerB, along, RetractorFlat, skipHeld);
+            into.Add(a); into.Add(b);
+            return (a.Count, b.Count);
+        }
+
+        /// <summary>
+        /// Moves held wound edges from one half opening to another over seconds (each edge towards its side); with
+        /// blades set, the two retractor blade points go along, RetractorLag inside their edges, from their lines (the
+        /// blade point on the incision line at its depth).
+        /// </summary>
+        private IEnumerator Retract(List<LayeredTissueBody.WoundRetraction> grips, Vector3 towards, float fromHalf, float toHalf, bool blades, Vector3 lineA, Vector3 lineB, Quaternion rotA, Quaternion rotB, float seconds)
+        {
             float duration = Mathf.Max(0.02f, seconds / Mathf.Max(0.05f, Speed));
             float t = 0f;
             while (t < duration)
             {
                 while (Paused) yield return _wait;
                 t += Time.fixedDeltaTime;
-                float s = Smooth(Mathf.Clamp01(t / duration));
-                Wall.SetRetraction(a, towards * (half * s));
-                Wall.SetRetraction(b, -towards * (half * s));
+                float half = Mathf.Lerp(fromHalf, toHalf, Smooth(Mathf.Clamp01(t / duration)));
+                if (Wall != null && grips.Count == 2)
+                {
+                    Wall.SetRetraction(grips[0], towards * half);
+                    Wall.SetRetraction(grips[1], -towards * half);
+                }
+                if (blades)
+                {
+                    float b = Mathf.Max(0f, half - RetractorLag);
+                    Pose pa = PoseFor(RetractorCranial, RetractorCranialBlade, lineA + towards * b, rotA);
+                    Pose pb = PoseFor(RetractorCaudal, RetractorCaudalBlade, lineB - towards * b, rotB);
+                    RetractorCranial.SetPositionAndRotation(pa.position, pa.rotation);
+                    RetractorCaudal.SetPositionAndRotation(pb.position, pb.rotation);
+                }
+                FollowHolds();
                 yield return _wait;
             }
         }
 
-        /// <summary>Lets go of the edges drawn apart by <see cref="OpenEdges"/>.</summary>
+        private void ReleaseEdges(List<LayeredTissueBody.WoundRetraction> grips)
+        {
+            if (Wall != null) foreach (LayeredTissueBody.WoundRetraction g in grips) Wall.ReleaseRetraction(g);
+            grips.Clear();
+        }
+
         private void LetGoEdges()
         {
-            if (Wall != null) foreach (LayeredTissueBody.WoundRetraction g in _spread) Wall.ReleaseRetraction(g);
-            _spread.Clear();
+            ReleaseEdges(_edgesDeep);
+            ReleaseEdges(_edgesSkin);
         }
 
         /// <summary>
@@ -495,6 +527,19 @@ namespace Surgeo.Demo
             median = list[list.Count / 2];
             max = list[list.Count - 1];
             return true;
+        }
+
+        /// <summary>
+        /// Unit direction into the body from a point on the incision line to a deep target: the point is the incision
+        /// centre moved along medial (in the skin plane) to the target's own medial offset plus lateral, so an
+        /// instrument on this line passes through the middle of the opened wound (across it), whatever the slant of the
+        /// skin.
+        /// </summary>
+        private static Vector3 AxisInto(Vector3 target, Vector3 mid, Vector3 medial, float lateral)
+        {
+            Vector3 s = mid + medial * (Vector3.Dot(target - mid, medial) + lateral);
+            Vector3 d = target - s;
+            return d.sqrMagnitude > 1e-10f ? d.normalized : -medial;
         }
 
         /// <summary>
@@ -622,6 +667,7 @@ namespace Surgeo.Demo
         private void Look(Vector3 pivot, float yaw, float pitch, float distance, float seconds = 1.2f)
         {
             if (!DirectCamera || Director == null) return;
+            if (_haveFrame && SurgeoCommandLine.Has("-surgeo-close-view")) { pivot = _mid - _n * 0.01f; pitch = 72f; distance = 0.17f; }
             Director.FlyTo(new DesktopViewController.View { Name = Phase, Pivot = pivot, Yaw = yaw, Pitch = pitch, Distance = distance }, seconds / Mathf.Max(0.05f, Speed));
         }
 
@@ -728,32 +774,29 @@ namespace Surgeo.Demo
             // out of the wound clear of the skin.
             float tanHandle = Mathf.Tan(Mathf.Clamp(RetractorHandleAngle, 10f, 80f) * Mathf.Deg2Rad);
             Quaternion RetractorRot(float side) => Quaternion.LookRotation((-perp * side - n * tanHandle).normalized, n);
-            // The blades go into the skin incision back to back (they part its edges a little), the lip bottoms at the
-            // bottom of the cut, so no steel goes into tissue that is not cut; then each pulls its edge out.
-            // The two wound edges are drawn a few millimetres apart first (each by its own side of the incision, so the two
-            // faces of the cut, which lie on top of each other, go to their own sides); the blades go down between them,
-            // the lowest steel at the bottom of the cut and no deeper; the edges are let go onto the blades, and the
-            // blades push them apart.
+            // The wound edges are held by a field that moves the whole edge in front of each blade (and fades behind and
+            // beyond it), each edge by its own side of the incision (the two faces of a fresh cut lie on top of each
+            // other). They are drawn a few millimetres apart first, the blades go down between them with the lowest
+            // steel at the bottom of the cut, then edges and blades go out together, each edge staying 3 mm outside its
+            // blade, so the steel never presses into tissue that does not move with it.
             float lipA = LipDrop(RetractorCranialBlade), lipB = LipDrop(RetractorCaudalBlade);
-            Vector3 edgeA = mid + perp * RetractorInsert + n * (lipA - skinDepth), edgeB = mid - perp * RetractorInsert + n * (lipB - skinDepth);
+            Vector3 lineA = mid + n * (lipA - skinDepth), lineB = mid + n * (lipB - skinDepth);
             IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
-            yield return Approach(RetractorCranial, RetractorCranialBlade, edgeA + n * 0.05f + perp * 0.025f, RetractorRot(1f), 1.4f);
-            yield return Approach(RetractorCaudal, RetractorCaudalBlade, edgeB + n * 0.05f - perp * 0.025f, RetractorRot(-1f), 1.4f, 0.04f);
-            yield return OpenEdges(rec, mid, perp, EdgeSpread, 0.5f);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, edgeB + n * 0.05f, RetractorRot(-1f), 0.4f);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, edgeB, RetractorRot(-1f), 0.5f);
-            LetGoEdges();
-            int heldA = GripWall(rec, mid, perp, _ownerCranial, RetractorCranialBlade);
-            int heldB = GripWall(rec, mid, -perp, _ownerCaudal, RetractorCaudalBlade);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, edgeA + perp * WoundHalfOpening, RetractorRot(1f),
-                                 RetractorCaudal, RetractorCaudalBlade, edgeB - perp * WoundHalfOpening, RetractorRot(-1f), 1.2f);
+            yield return Approach(RetractorCranial, RetractorCranialBlade, lineA + n * 0.05f + perp * 0.025f, RetractorRot(1f), 1.4f);
+            yield return Approach(RetractorCaudal, RetractorCaudalBlade, lineB + n * 0.05f - perp * 0.025f, RetractorRot(-1f), 1.4f, 0.04f);
+            (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, false);
+            yield return Retract(_edgesSkin, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
+            float inA = EdgeSpread - RetractorLag;
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA + n * 0.05f, RetractorRot(-1f), 0.4f);
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA, RetractorRot(-1f), 0.5f);
+            yield return Retract(_edgesSkin, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("02_skin_open");
 
             // 3. Split the wall along the same line (starting and ending inside the skin incision, so the strokes only
             // deepen it): a first stroke to about the middle of the wall, a second through it. Then the retractors let
-            // go, move down into the wound and take both edges again, now every layer down to the cut.
+            // come over the line, the deeper layers are held as the skin edges are and the blades go down between them.
             Enter(3);
             Look(mid - n * 0.01f, yaw + 12f, 66f, 0.28f);
             float shrink = (1f - MuscleSplitShare) * 0.5f;
@@ -772,23 +815,20 @@ namespace Surgeo.Demo
             }
             Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
+            // The skin edges stay held. The blades come back over the line at their height (1 mm higher), the layers under
+            // the skin cut are held the same way (their own grip) and drawn a few millimetres apart, the blades go down
+            // between them until they are just under the wall, then the deep edges and the blades go out to the skin edges.
             ReleaseWall();
             float bottom = WallBottomBelow(mid, n, 0.012f, wallDepth);
-            float hA = Vector3.Dot(RetractorCranialBlade.position - mid, n), hB = Vector3.Dot(RetractorCaudalBlade.position - mid, n);
-            Vector3 deepA = mid + perp * RetractorInsert + n * (lipA - bottom - RetractorLipUnder), deepB = mid - perp * RetractorInsert + n * (lipB - bottom - RetractorLipUnder);
-            // As in step 2: the edges (now every layer of the split) are drawn apart, the blades come back over the line at
-            // their height, go down between the faces until they are just under the wall, the edges are let go onto them
-            // and the blades push them apart.
+            float hA = Vector3.Dot(RetractorCranialBlade.position - mid, n) + 0.001f, hB = Vector3.Dot(RetractorCaudalBlade.position - mid, n) + 0.001f;
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, mid + perp * inA + n * hA, RetractorRot(1f),
+                                 RetractorCaudal, RetractorCaudalBlade, mid - perp * inA + n * hB, RetractorRot(-1f), 0.6f);
             rec = Wall != null ? Wall.NearestIncision(mid) : null;
-            yield return OpenEdges(rec, mid, perp, EdgeSpread, 0.5f);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, mid + perp * RetractorInsert + n * hA, RetractorRot(1f),
-                                 RetractorCaudal, RetractorCaudalBlade, mid - perp * RetractorInsert + n * hB, RetractorRot(-1f), 0.6f);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepB, RetractorRot(-1f), 0.7f);
-            LetGoEdges();
-            int mA = GripWall(rec, mid, perp, _ownerCranial, RetractorCranialBlade);
-            int mB = GripWall(rec, mid, -perp, _ownerCaudal, RetractorCaudalBlade);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepA + perp * WoundHalfOpening, RetractorRot(1f),
-                                 RetractorCaudal, RetractorCaudalBlade, deepB - perp * WoundHalfOpening, RetractorRot(-1f), 1.2f);
+            (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, true);
+            yield return Retract(_edgesDeep, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
+            Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inA, RetractorRot(-1f), 0.7f);
+            yield return Retract(_edgesDeep, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
             Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
@@ -802,13 +842,16 @@ namespace Surgeo.Demo
             // Held from the far side: the handle rises towards the push direction, the blade hangs straight down with its
             // face across the push; it goes down beside the ileum and pushes it over by contact.
             float tanDeaver = Mathf.Tan(Mathf.Clamp(IleumRetractorHandleAngle, 10f, 80f) * Mathf.Deg2Rad);
-            Quaternion deaverRot = Quaternion.LookRotation((-push - n * tanDeaver).normalized, n);
             Vector3 deaverAt = ileumPoint - push * 0.0035f + n * IleumRetractorRise;
-            // It goes down clear of every part of the ileum its blade would meet (not only the push point's height), then
-            // pushes to the same end point.
+            // It goes down clear of every part of the ileum its blade would meet (not only the push point's height), along
+            // a line from the incision line to its point (through the middle of the opened wound), then pushes.
             float lateral = IleumLateralEdge(ileumPoint, push, perp, n, deaverAt, IleumRetractorBlade);
             Vector3 deaverDown = deaverAt + push * Mathf.Min(0f, lateral + 0.0035f - 0.0050f);
-            yield return Approach(IleumRetractor, IleumRetractorBlade, deaverDown + n * 0.07f, deaverRot, 1.6f);
+            Vector3 medialSkin = Ortho(push, n);
+            Vector3 deaverUp = -AxisInto(deaverDown, mid, medialSkin, 0f);
+            Vector3 pushAcross = Ortho(push, deaverUp);
+            Quaternion deaverRot = Quaternion.LookRotation((-pushAcross - deaverUp * tanDeaver).normalized, deaverUp);
+            yield return Approach(IleumRetractor, IleumRetractorBlade, deaverDown + deaverUp * 0.07f, deaverRot, 1.6f);
             yield return Move(IleumRetractor, IleumRetractorBlade, deaverDown, deaverRot, 1.2f);
             int ileumHeld = 0;
             if (GripIleum && Ileum != null)
@@ -819,7 +862,7 @@ namespace Surgeo.Demo
                     b.FindParticlesNear(ileumPoint, IleumGrabRadius, _scratch);
                     ileumHeld += Grab(b, new List<int>(_scratch), _ownerIleum, IleumRetractorBlade);
                 }
-            yield return Move(IleumRetractor, IleumRetractorBlade, deaverAt + push * IleumPushDistance, deaverRot, 1.6f);
+            yield return Move(IleumRetractor, IleumRetractorBlade, deaverDown + pushAcross * (IleumPushDistance + Vector3.Dot(deaverAt - deaverDown, pushAcross)), deaverRot, 1.6f);
             Debug.Log("[Surgeo] Scripted surgeon: terminal ileum " + (GripIleum ? "held at " + ileumHeld + " particles and " : "pushed by the blade, ") + "moved " + (IleumPushDistance * 1000f).ToString("0") + " mm.");
             yield return Wait(0.4f);
             Done("04_ileum_aside");
@@ -829,10 +872,10 @@ namespace Surgeo.Demo
             Vector3 grasp = W(AppendixGraspPoint);
             // Forceps: jaws close across the incision (perp), so they pinch the appendix across its axis and stay thin
             // along the incision, where the scalpel and the ileum retractor work.
-            // They lean towards the lateral end of the wound (away from the ileum retractor) and come in along their own
-            // axis.
+            // Along a line from the incision (a little towards its lateral end, away from the ileum retractor) to the
+            // grasp point, so they pass through the middle of the opened wound.
             Vector3 medial = Ortho(D(IleumPushDirection), n);
-            Vector3 forcepsUp = (n - medial * ForcepsLean).normalized;
+            Vector3 forcepsUp = -AxisInto(grasp, mid, medial, -ForcepsSkinOffset);
             Quaternion forcepsRot = Quaternion.LookRotation(Ortho(dir, forcepsUp), forcepsUp);
             SoftBodyObject appendixBody = Appendix != null ? Appendix.Body : null;
             yield return Approach(Forceps, ForcepsJaws, grasp + forcepsUp * ApproachDistance, forcepsRot, 1.8f);
@@ -842,7 +885,7 @@ namespace Surgeo.Demo
             _scratch.Clear();
             if (appendixBody != null && appendixBody.State != null) appendixBody.FindParticlesNear(grasp, AppendixGrabRadius, _scratch);
             int appendixHeld = Grab(appendixBody, new List<int>(_scratch), _ownerForceps, ForcepsJaws);
-            yield return Move(Forceps, ForcepsJaws, grasp + n * AppendixLiftHeight, forcepsRot, 1.2f);
+            yield return Move(Forceps, ForcepsJaws, grasp + forcepsUp * AppendixLiftHeight, forcepsRot, 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: appendix held at " + appendixHeld + " particles, lifted " + (AppendixLiftHeight * 1000f).ToString("0") + " mm.");
             yield return Wait(0.4f);
             Done("05_appendix_grasped");
@@ -854,9 +897,9 @@ namespace Surgeo.Demo
             Vector3 cutCenter = CurrentCentreNearPlane(appendixBody, W(AppendixCutPoint), axis, 0.003f);
             Vector3 edgeDir = Ortho(n, axis);
             Vector3 travel = Vector3.Cross(edgeDir, axis).normalized;
-            // Down along the skin normal, the handle leaning away from the forceps (towards the lateral end of the wound)
-            // and not along the stroke; the blade's flat side across the stroke, its edge leading.
-            Vector3 cutForward = (-n + medial * ScalpelLean).normalized;
+            // Along a line from the incision (towards its lateral end, away from the forceps) to the start of the stroke,
+            // the handle not leaning along the stroke; the blade's flat side across the stroke, its edge leading.
+            Vector3 cutForward = AxisInto(cutCenter - travel * AppendixCutHalfSize, mid, medial, -ScalpelSkinOffset);
             Quaternion cutRot = Quaternion.LookRotation(cutForward, Ortho(travel, cutForward));
             Vector3 cutFrom = cutCenter - travel * AppendixCutHalfSize, cutTo = cutCenter + travel * AppendixCutHalfSize;
             yield return Approach(Scalpel, ScalpelTip, cutFrom - cutForward * ApproachDistance, cutRot, 1.8f);

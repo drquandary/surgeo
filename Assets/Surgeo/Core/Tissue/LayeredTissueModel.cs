@@ -3104,7 +3104,18 @@ namespace Surgeo.Core.Tissue
         /// only the wall crushed and inverted the first row of elements behind it (hundreds of tetrahedra at 3 mm, see
         /// Docs/LayeredTissueCutting.md), while this field kept it to a few at 8 mm. Pinned particles are left out.
         /// </summary>
-        public void RetractionField(IncisionRecord rec, int side, Vec3 center, float radius, List<(int particle, float scale)> result)
+        public void RetractionField(IncisionRecord rec, int side, Vec3 center, float radius, List<(int particle, float scale)> result) =>
+            RetractionField(rec, side, center, radius, result, Vec3.Zero, 0f, null);
+
+        /// <summary>
+        /// As above, with a flat part along the incision for a retractor blade of a given width: with along (the
+        /// incision's direction, unit) and flat (half the blade width) set, a column takes
+        /// (1 - min(1, max(0, |a| - flat) / (radius - flat)))^2 * (1 - min(1, |p| / radius))^2 of the displacement, a and
+        /// p its offsets from the centre along the incision and across it: every column of the wound edge in front of the
+        /// blade moves with the blade, and the tissue behind and beyond fades as before. skip leaves out particles
+        /// (those another grip holds).
+        /// </summary>
+        public void RetractionField(IncisionRecord rec, int side, Vec3 center, float radius, List<(int particle, float scale)> result, Vec3 along, float flat, Func<int, bool> skip)
         {
             result.Clear();
             if (rec == null || !(radius > 0f)) return;
@@ -3114,10 +3125,24 @@ namespace Surgeo.Core.Tissue
             int depth = 1;
             for (int i = 0; i < rec.Count; i++)
                 if (rec.IsOpen(i) && Vec3.Distance(_topPos[rec.SideA[i]], center) <= radius) depth = Math.Max(depth, rec.Levels[i]);
+            bool flatAlong = flat > 0f && along.LengthSq > 1e-12f && flat < radius;
             foreach (int col in cols)
             {
-                float r = Math.Min(1f, Vec3.Distance(_topPos[col], center) / radius);
-                float scale = (1f - r) * (1f - r);
+                float scale;
+                if (flatAlong)
+                {
+                    Vec3 d = _topPos[col] - center;
+                    float a = Vec3.Dot(d, along);
+                    float across = (d - along * a).Length;
+                    float ra = Math.Min(1f, Math.Max(0f, Math.Abs(a) - flat) / (radius - flat));
+                    float rp = Math.Min(1f, across / radius);
+                    scale = (1f - ra) * (1f - ra) * (1f - rp) * (1f - rp);
+                }
+                else
+                {
+                    float r = Math.Min(1f, Vec3.Distance(_topPos[col], center) / radius);
+                    scale = (1f - r) * (1f - r);
+                }
                 if (!(scale > 1e-4f)) continue;
                 int levels = _colCut[col] > 0 ? _colCut[col] : depth;
                 int[] nodes = _colNodes[col];
@@ -3125,6 +3150,7 @@ namespace Surgeo.Core.Tissue
                 {
                     int p = nodes[l];
                     if (_nodePinned[p]) continue;
+                    if (skip != null && skip(p)) continue;
                     result.Add((p, scale));
                 }
             }
