@@ -1100,6 +1100,9 @@ namespace Surgeo.Editor.BodyParts3D
         public const float PackSlope = 0.5f;
         /// <summary>Largest push (m) looked for along one direction.</summary>
         public const float PackMaxShift = 0.1f;
+        /// <summary>A part that would have to move further than this (m) is left where it is and reported: the sweep then
+        /// goes deep into it, which is a path to change, not anatomy to move.</summary>
+        public const float PackMaxPush = 0.025f;
 
         /// <summary>
         /// Moves the static anatomy out of the space the operation uses (the operative sweep: every voxel an instrument,
@@ -1277,6 +1280,13 @@ namespace Surgeo.Editor.BodyParts3D
                     maxShift = Mathf.Max(maxShift, d[i]);
                 }
                 if (count == 0) continue;
+                if (maxShift > PackMaxPush)
+                {
+                    sb.Append("\n  ").Append(part.Id).Append(' ').Append(part.Name).Append(": would move ").Append((maxShift * 1000f).ToString("0.0")).Append(" mm (over ")
+                      .Append((PackMaxPush * 1000f).ToString("0")).Append(" mm): left where it is, ").Append(insideV.Count).Append(" vertices in the space");
+                    unresolvedTotal += insideV.Count;
+                    continue;
+                }
                 Mesh copy = UnityEngine.Object.Instantiate(mesh);
                 copy.vertices = moved;
                 Vector3[] oldNormals = mesh.normals;
