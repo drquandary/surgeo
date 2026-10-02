@@ -129,38 +129,42 @@ The cut tissue bleeds, for the picture only (it does not change the simulation).
 * **Where blood is and how it moves** (`BloodFilm`, Core, and `TissueBleeding` on the abdominal wall and the appendix).
   Every particle has an amount of blood (about the film depth in millimetres: 0.1 a red film, 1 a pool, at most 2).
   Every particle on a wound wall bleeds from the moment it is cut: `BleedRate` (0.15 per second) times its layer's
-  share (muscle 1, skin 0.8, mucosa 0.6, bowel serosa 0.4, fat 0.25, fascia 0.1), times a variation over the tissue
+  share (muscle 1, skin 0.8, mucosa 0.6, fat 0.4, bowel serosa 0.4, fascia 0.1), times a variation over the tissue
   (patches of 4 mm from 0.35 to 1, and 4 % of the points small vessels that bleed 5 times more), falling over 12 s to
-  0.2 of it (a fresh cut bleeds, then oozes). The blood moves on the drawn surface (the skin or serosa and the
-  wound walls; not under the wall and not in the lumen of the appendix), with the particles' current positions and
-  gravity: what is more than a particle holds runs to its lower neighbours, most of it down the steepest way (shares
-  in proportion to slope cubed), so it runs in streaks; a pool widens slowly on the flat; at the lowest point of an
-  open edge (the bottom of the wall, cut through) more than 0.6 drips off. A wound wall holds a coat of 0.15 (from 0.3
-  to 1.7 times that in 3 mm patches, so the tissue shows through in places), the skin 0.3 (blood beads at the wound
-  edge before it runs on), and blood that reaches the edge of the simulated patch goes on beyond it (it is not drawn
-  there). Flow and spreading only move blood: blood comes only from the cut surfaces and leaves only by drips.
+  0.2 of it (a fresh cut bleeds, then oozes). The blood moves on the wound walls and on the skin (or serosa) within
+  3 mm of them, with the particles' current positions and gravity: what is more than a particle holds runs to its
+  lower neighbours, most of it down the steepest way (shares in proportion to slope cubed), so it runs in streaks; a
+  pool widens slowly on the flat; at the lowest point of an open edge (the bottom of the wall, cut through) more than
+  0.6 drips off. A wound wall holds a coat of 0.18 and the skin 0.15 (each 0.3 to 1.7 times that in 3 mm patches, so
+  the cut tissue and the skin edge show through in places); blood that runs past the 3 mm band leaves. Blood is not drawn on the skin
+  farther away (its triangles are large there, and a run across them showed their straight edges; in an operation
+  that skin is swabbed or under drapes), under the wall or in the lumen of the appendix. Flow and spreading only move
+  blood: blood comes only from the cut surfaces and leaves only by drips.
 * **How it looks** (`Surgeo/TissueHDRP`, `SurgeoBlood.hlsl`). The amount per particle goes to the vertex colours
   (`LayeredTissueRenderer.ApplyBlood`; red = 1 - amount / 2, the other channels a fixed signature, so a mesh without
-  vertex colours shows no blood). The shader treats blood as a film on the tissue: it absorbs per colour channel
-  (Beer-Lambert: a thin film tints the tissue red, thick blood hides it) and scatters its own dark red, which is
-  darker in deep pools; under it the surface is smooth and wet (smoothness 0.86 to 0.92), a pool fills the texture
-  relief, metal turns dielectric and subsurface scattering is reduced. The thickness varies with a value noise in
-  the rest shape (it stays on the tissue as it moves), which also makes the film edge ragged, and in the raster
-  passes the film edge has a small relief, so a pool shows its rim in the highlights. Every pass, the ray traced ones
-  included, draws it.
+  vertex colours shows no blood). The shader treats blood as a film on the tissue: it scatters back its own dark red
+  (darker in deep pools) in the share 1 - exp(-6 x amount), which hides what is under it, and what still comes from
+  under it is absorbed per colour channel (Beer-Lambert, much more in green and blue than in red: a thin film tints
+  the tissue red). Under blood the surface is smooth and wet (smoothness 0.86 to 0.92), a pool fills the texture
+  relief, metal turns dielectric and subsurface scattering is reduced. The thickness varies with a value noise in the
+  rest shape (4.5 and 1.5 mm features; it stays on the tissue as it moves), which also makes the film edge ragged,
+  and in the raster passes the film edge has a small relief, so a pool shows its rim in the highlights. Every pass,
+  the ray traced ones included, draws it.
 * **Blood on the instruments** (`InstrumentBlood`). The scalpel blade, the forceps jaws and the retractor blades
-  use the same steel on `Surgeo/TissueHDRP`. Each gets blood from its tip back to the farthest point of it that came
-  within 3 mm of bloody tissue (amount over 0.05), thickening while it touches blood and staying (nothing wipes it).
+  use the same steel on `Surgeo/TissueHDRP`. Each gets a thin film (0.12) from its tip back to the farthest point of
+  it that came within 3 mm (the wound retractors 5.5 mm: they hold their edge 3 mm in front of the blade) of bloody
+  tissue (amount over 0.05); it stays (nothing wipes it).
 
 `-surgeo-blood-set Name=value,...` sets fields of every `TissueBleeding` (for example `BleedRate=0.3,WallHold=0.2`),
 `-surgeo-instrument-blood-set` those of every `InstrumentBlood`, and `-surgeo-blood-look Name=value,...` the blood
-look of every tissue material (`Color=r:g:b` in sRGB, `Absorb=r:g:b`, `Smoothness`, `Bump`, `EdgeNoise`,
-`Noise=coarse:fine:weight`, `Cover=start:full:opaque start:opaque full`). The surgeon logs the blood after every step
-(`Scripted surgeon blood after ...`).
+look of every tissue material (`Color=r:g:b` in sRGB, `Absorb=r:g:b:scatter`, `Smoothness`, `Bump`, `EdgeNoise`,
+`Noise=coarse:fine:weight`, `Cover=start:full`). The surgeon logs the blood after every step
+(`Scripted surgeon blood after ...`). The values were chosen by comparing step pictures of runs with different
+settings (for example `WallHold` 0.12 and 0.18, blood colour 0.44 and 0.36).
 
 This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction or
 swabs. Blood that drips off the bottom of the wall is gone (it is not drawn on the bowel), and the static anatomy and
-the ileum do not bleed or carry blood.
+the ileum do not bleed or carry blood. The colours and rates are chosen by eye, not measured.
 
 ## Controls
 

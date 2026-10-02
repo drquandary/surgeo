@@ -24,13 +24,13 @@ the Skin preset in surface mode, a rib is a mesh in rigid mode.
 
 What is verified, and how:
 
-* Core (`Assets/Surgeo/Core`, pure C#): 272 NUnit tests pass with plain .NET 8
+* Core (`Assets/Surgeo/Core`, pure C#): 281 NUnit tests pass with plain .NET 8
   (`Tools/DotnetTests/Tests`). They cover analysis, repair, simplification, mesh subdivision, surface and volume generation,
   render binding, the XPBD solver (hanging cloth, ground contact, friction, volume retention, tearing,
   attachments, shape matching, self collision, determinism, momentum and energy, presets that differ) and cutting
   (plane, sphere, torus, blob, organ like shape, a BodyParts3D gallbladder, render mesh cutting, tearing) and the
   layered tissue (build, exact incision paths, depth, continued strokes, deepening, gaping, retraction), the hollow
-  organ wall (25 tests), the solid organs (14 tests) and the wound grips (3 tests).
+  organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests) and the blood film (9 tests).
 * Unity: the project was opened in Unity 6000.0.80f1 (batch mode, Windows) and compiles with 0 errors. The Unity
   Test Runner (2 October 2026) passes 12 of 12 EditMode tests (editor tools) and 316 of 318 PlayMode tests (2 skipped,
   0 failed: the Core tests plus the Runtime tests: drop, cut, grabbing, rigid mode, runtime loader, the parts of the
@@ -129,7 +129,9 @@ in a kidney dish. The abdominal wall under the incision is layered tissue (skin,
 the body there), the appendix is a hollow organ wall, the terminal ileum is a pair of volume soft bodies, and the
 right kidney and a liver segment are cuttable volumetric organs; the cuts, grasps and the fall into the dish are
 simulated; the instrument paths are scripted (the instruments are solid: the tissue is pushed by them); the other
-parts are static and are moved out of the space the operation uses when the scene is built. A step panel shows what the simulation
+parts are static and are moved out of the space the operation uses when the scene is built. The cut tissue bleeds
+for the picture (blood runs down the wound walls, pools and drips; the instruments that touched it are bloody; a film
+model, not fluid dynamics). A step panel shows what the simulation
 recognised. Desktop only (HDRP ray tracing by default). Details, keys, command line options and limits:
 `Docs/FullBodySurgery.md`.
 

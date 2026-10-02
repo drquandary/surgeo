@@ -48,11 +48,11 @@ namespace Surgeo.Runtime
         [Tooltip("Film that stays on a slope (units) where nothing else is set.")]
         public float Hold = 0.05f;
         [Tooltip("Film a wound wall keeps (units): the cut surface stays coated.")]
-        public float WallHold = 0.12f;
-        [Tooltip("Size (m) of the patches over which the wall coat varies.")]
-        public float WallHoldPatch = 0.003f;
-        [Tooltip("How much the wall coat varies (0: WallHold everywhere, 0.7: from 0.3 to 1.7 times WallHold).")]
-        [Range(0f, 1f)] public float WallHoldVariation = 0.7f;
+        public float WallHold = 0.18f;
+        [Tooltip("Size (m) of the patches over which the coat of the walls and the skin varies.")]
+        public float HoldPatch = 0.003f;
+        [Tooltip("How much the coat varies (0: WallHold and SkinHold everywhere, 0.7: from 0.3 to 1.7 times them).")]
+        [Range(0f, 1f)] public float HoldVariation = 0.7f;
         [Tooltip("Film the top surface (skin, serosa) keeps before blood runs on (units).")]
         public float SkinHold = 0.15f;
         [Tooltip("Blood is drawn on the top surface (skin, serosa) only this close (m, rest shape) to a wound wall.")]
@@ -216,7 +216,7 @@ namespace Surgeo.Runtime
         /// bottom (the underside of a slab, the lumen of a hollow organ) and not the top surface farther away (its
         /// triangles are large away from the cuts, and a run of blood across them shows their straight edges; in an
         /// operation the skin around the wound is swabbed or under drapes). Wound wall particles keep WallHold (in
-        /// patches), the top surface SkinHold, and the open edge of that band of top surface keeps no more than SkinHold:
+        /// patches), the top surface SkinHold (in patches), and the open edge of that band keeps no more than that:
         /// what runs there leaves.
         /// </summary>
         private void RebuildSurface(SoftBodyState state)
@@ -251,17 +251,16 @@ namespace Surgeo.Runtime
             Film.ClearSurfaceSettings();
             for (int i = 0; i < n; i++)
             {
-                if (_kind[i] == 2)
+                if (_kind[i] == 0) continue;
+                // Patches of a thinner and a thicker coat, so the cut tissue and the skin edge show through in places.
+                Vec3 r = state.RestPositions[i];
+                float f = 1f / Math.Max(1e-4f, HoldPatch);
+                float v = 1f - HoldVariation + 2f * HoldVariation * ValueNoise(r.x * f + 31.7f, r.y * f + 5.3f, r.z * f + 17.1f);
+                if (_kind[i] == 2) Film.SetHold(i, WallHold * v);
+                else
                 {
-                    // Patches of a thinner and a thicker coat, so the cut tissue shows through in places.
-                    Vec3 r = state.RestPositions[i];
-                    float f = 1f / Math.Max(1e-4f, WallHoldPatch);
-                    Film.SetHold(i, WallHold * (1f - WallHoldVariation + 2f * WallHoldVariation * ValueNoise(r.x * f + 31.7f, r.y * f + 5.3f, r.z * f + 17.1f)));
-                }
-                else if (_kind[i] == 1)
-                {
-                    Film.SetHold(i, SkinHold);
-                    if (Film.IsBoundary(i)) Film.SetDripLimit(i, SkinHold);
+                    Film.SetHold(i, SkinHold * v);
+                    if (Film.IsBoundary(i)) Film.SetDripLimit(i, SkinHold * v);
                 }
             }
         }
