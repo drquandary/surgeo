@@ -416,6 +416,39 @@ file appeared, so the two runs can be a fraction of a second apart in the camera
 (clearest at the kidney dish) are not from DLSS 5. This is a visual preview only; DLSS 5
 is a neural image filter and adds no anatomical or physical accuracy.
 
+### DLSS 5 on the HDRP build (2 October 2026)
+
+The HDRP build (Direct3D 12, ray tracing, its own DLSS 3.7.20) was copied twice and DLSS 5 Autopilot installed into
+each copy; the build itself stays unchanged. `dlss5-autopilot.exe <build> --check` reported DX12, ships its own DLSS,
+status ready, recommended route OptiScaler (RTX 4090, driver 616.56).
+
+* **Route A, the feeder overlay used in September** (ReShade 6.8.0, DLSS5-Feeder v1.18.0-beta.1, LumeniteFX Kernel
+  for the motion vectors, renodx-dlss5 8.5.0-rc10, `nvngx_dlssnr.dll` 310.8.0-RTX40; the build's DLSS off): it did
+  not work. With the build's `nvngx_dlss.dll` 3.7.20 the DLSS feature create crashed inside the DLSS module under the
+  add-on's hooks (access violation, caught by the feeder). With the 310.9.1 DLSS module of the September install in
+  its place, the feeder found the depth buffer (reversed) and the motion vectors and created the 2560 x 1440 DLAA
+  feature, but every frame's command list with the evaluate failed to close (`Close()` returned E_INVALIDARG), so
+  nothing was submitted and the feeder stopped after a few frames; the game drew its own frames, with the add-on's
+  note "NR can't reach this game's DLSS". The first of these runs then hung on exit. The September run was Direct3D
+  11; here, on Direct3D 12, the feeder works on the game's own device (its log: "same-device D3D12 session"), and
+  that path failed.
+* **Route B, OptiScaler** (OptiScaler DLSS-NR build 0.2.0 as `dxgi.dll`, the same `nvngx_dlssnr.dll`; the build's
+  DLSS on, Quality): it works. OptiScaler takes the build's DLSS calls, runs DLSS (3.7.20) and then the DLSS 5 model
+  over its output (log: "DLSS-NR reached through the game's DLSS input"). Because the pass runs inside the game's
+  DLSS call, its result is in the frame the game shows, and the build's recorder can record it from the back buffer
+  (`-surgeo-record-screen`, added for this; the screen itself could not be captured at that time: desktop
+  duplication was refused). The copy's executable is renamed (`SurgeoB.exe`), because the installer will not write
+  while any `Surgeo.exe` runs.
+
+Result (1920 x 1080, close view, the same scripted run with and without DLSS 5, frames compared by number): DLSS 5
+makes the picture warmer (red up 3 to 6 levels of 255, blue down 3 to 6) with a mean pixel difference of 4.6 to 5.4
+levels and fuller colour in the wound and on the bowel, about what the September URP test showed. The two runs are
+not exactly in step (an instrument can be a few millimetres apart in the same frame). Frame time with the window
+hidden (1920 x 1080, DLSS Quality): 30.0 ms mean without DLSS 5, 31.4 ms with it; both runs had a median of 33.4 ms
+(the frames were paced at 30 per second), so this does not give the full GPU cost of the model. Videos:
+`Surgeo_DLSS5_routeB.mp4` (with DLSS 5) and `Surgeo_DLSS5_compare.mp4` (centre of the frame, without on the left,
+with on the right).
+
 ## Limits
 
 * Only the abdominal wall under the incision, the appendix, the terminal ileum, the right kidney and the liver segment

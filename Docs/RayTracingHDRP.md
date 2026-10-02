@@ -75,7 +75,7 @@ The scenes were tuned with URP light intensities. On HDRP, point and spot lights
 
 On the first frame the player log says what the GPU supports and what is in use: graphics API, ray tracing, DLSS detected, and the number of dynamic ray tracing renderers.
 
-DLSS here is the DLSS that Unity integrates through HDRP's dynamic resolution (`com.unity.modules.nvidia`), not the DLSS 5 Autopilot feeder route.
+DLSS here is the DLSS that Unity integrates through HDRP's dynamic resolution (`com.unity.modules.nvidia`). DLSS 5 can be added to a copy of the build with DLSS 5 Autopilot's OptiScaler route (the feeder route did not work on Direct3D 12); see `Docs/FullBodySurgery.md`, DLSS 5 on the HDRP build.
 
 ## Limits
 
