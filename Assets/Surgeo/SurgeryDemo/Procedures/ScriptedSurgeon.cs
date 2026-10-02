@@ -99,11 +99,11 @@ namespace Surgeo.Demo
         [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
         public float ForcepsSkinOffset = 0.0f;
         [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
-        public float ScalpelSkinOffset = 0.0065f;
+        public float ScalpelSkinOffset = 0.011f;
         [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the forceps' line into the wound.")]
         public float ForcepsSkinAcross = 0.003f;
         [Tooltip("Offset (m) across the incision, towards the side the appendix lies on, at the skin of the scalpel's line into the wound (it pivots there during the stroke).")]
-        public float ScalpelSkinAcross = 0.006f;
+        public float ScalpelSkinAcross = 0.008f;
         [Tooltip("How far (m) the retractor blades' lowest steel goes under the skin plane while only the skin is cut (the cut skin edges slope down to the bottom of the cut at the line).")]
         public float SkinBladeDepth = 0.0003f;
         [Tooltip("How far (m) the wound retractor lips go under the bottom of the wall when they take the split wall.")]
@@ -113,11 +113,11 @@ namespace Surgeo.Demo
         [Tooltip("How far (m) in front of the ileum retractor's blade face the ileum it holds reaches.")]
         public float IleumBlockDepth = 0.02f;
         [Tooltip("How far (m) the ileum block the Deaver holds reaches beyond each side edge of its blade.")]
-        public float IleumBlockSide = 0.004f;
+        public float IleumBlockSide = 0.010f;
         [Tooltip("How far (m) the ileum block the Deaver holds reaches below the lower end of its blade.")]
-        public float IleumBlockBelow = 0.002f;
+        public float IleumBlockBelow = 0.008f;
         [Tooltip("How far (m) behind the Deaver's blade face the held ileum block starts.")]
-        public float IleumBlockBehind = 0.001f;
+        public float IleumBlockBehind = 0.004f;
         [Tooltip("Height (m) of the ileum retractor's blade point above the ileum point (keeps the blade end off the appendix under it).")]
         public float IleumRetractorRise = 0.007f;
         [Tooltip("When set, the wound retractors also hold the wound edge particles (they follow the blades); otherwise the blades push the edges by contact.")]
@@ -175,6 +175,25 @@ namespace Surgeo.Demo
         private readonly List<WallGrip> _wallGrips = new List<WallGrip>();
         private readonly List<int> _scratch = new List<int>(256);
         private readonly Dictionary<Transform, Pose> _restPoses = new Dictionary<Transform, Pose>();
+
+        /// <summary>
+        /// How far (m) the farthest point of an instrument's parts lies from a point of it (its origin or a reference
+        /// such as the tip): an instrument turning in the air reaches at most this far below that point.
+        /// </summary>
+        private static float Reach(Transform instrument, Vector3 from)
+        {
+            float r = 0f;
+            foreach (Renderer rd in instrument.GetComponentsInChildren<Renderer>())
+            {
+                Bounds b = rd.bounds;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 c = new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
+                    r = Mathf.Max(r, Vector3.Distance(c, from));
+                }
+            }
+            return r;
+        }
         private readonly WaitForFixedUpdate _wait = new WaitForFixedUpdate();
         private Coroutine _run;
         private bool _running;
@@ -403,7 +422,7 @@ namespace Surgeo.Demo
             {
                 float above = Vector3.Dot(instrument.position - _mid, _n);
                 if (above < 0.06f) yield return Move(instrument, instrument, instrument.position + _n * (0.06f - above), instrument.rotation, seconds * 0.2f);
-                float safeY = Mathf.Max(_mid.y + SafeHeight, rest.position.y + 0.05f);
+                float safeY = Mathf.Max(_mid.y + SafeHeight + Reach(instrument, instrument.position), rest.position.y + 0.05f);
                 if (instrument.position.y < safeY) yield return Move(instrument, instrument, new Vector3(instrument.position.x, safeY, instrument.position.z), instrument.rotation, seconds * 0.2f);
                 yield return Move(instrument, instrument, new Vector3(rest.position.x, safeY, rest.position.z), rest.rotation, seconds * 0.35f);
                 yield return Move(instrument, instrument, rest.position, rest.rotation, seconds * 0.25f);
@@ -426,8 +445,10 @@ namespace Surgeo.Demo
         private IEnumerator Approach(Transform instrument, Transform reference, Vector3 point, Quaternion rotation, float seconds, float extra = 0f, Vector3 inward = default)
         {
             if (instrument == null) yield break;
-            float safeY = (_haveFrame ? _mid.y : point.y) + SafeHeight + extra;
             Vector3 r = reference != null ? reference.position : instrument.position;
+            // The instrument turns on the way across: its reference point flies high enough that no part of it comes
+            // under the safe height.
+            float safeY = (_haveFrame ? _mid.y : point.y) + SafeHeight + extra + Reach(instrument, r);
             if (r.y < safeY) yield return Move(instrument, reference, new Vector3(r.x, safeY, r.z), instrument.rotation, seconds * 0.2f);
             // With an inward direction (the instrument's line into the wound) the last part comes down that line from the
             // safe height, so an instrument already in the wound (whose own line differs) is not crossed on the way.
