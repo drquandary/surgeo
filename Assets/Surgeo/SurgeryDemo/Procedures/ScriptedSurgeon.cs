@@ -505,6 +505,21 @@ namespace Surgeo.Demo
                 }
                 sb.Append(sb.Length > 0 ? " | " : "").Append("owner ").Append(g.Owner).Append(": ").Append(full).Append(" fully moved, ").Append(attached).Append(" attached, across now ")
                   .Append(full > 0 ? (now / full * 1000.0).ToString("0.0") : "-").Append(" mm, target ").Append(attached > 0 ? (want / attached * 1000.0).ToString("0.0") : "-").Append(" mm");
+                // One of them in detail: its inverse mass and every attachment on it.
+                foreach (var h in g.Held)
+                {
+                    if (h.scale < 0.95f || h.particle >= st.ParticleCount) continue;
+                    sb.Append(" [particle ").Append(h.particle).Append(" of ").Append(st.ParticleCount).Append(", inverse mass ").Append(st.InvMass[h.particle].ToString("0.###")).Append(", flags ").Append(st.Flags != null && h.particle < st.Flags.Length ? st.Flags[h.particle].ToString() : "?");
+                    for (int i = 0; i < st.Attachments.Count; i++)
+                    {
+                        var a = st.Attachments.Items[i];
+                        if (a.Particle != h.particle) continue;
+                        sb.Append("; attachment ").Append(i).Append(" owner ").Append(a.Owner).Append(" compliance ").Append(a.Compliance.ToString("0.####")).Append(" weight ").Append(a.Weight.ToString("0.##"))
+                          .Append(" off target ").Append((Vec3.Distance(a.Target, st.Positions[h.particle]) * Wall.Body.SimToWorldScale * 1000f).ToString("0.0")).Append(" mm");
+                    }
+                    sb.Append(", attachments in all ").Append(st.Attachments.Count).Append(']');
+                    break;
+                }
             }
             return sb.ToString();
         }
