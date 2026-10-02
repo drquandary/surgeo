@@ -13,9 +13,10 @@ namespace Surgeo.Runtime
     /// <see cref="BleedRate"/> times its layer's share (<see cref="LayerShare"/>: muscle bleeds most, fascia hardly), times
     /// a variation over the tissue (patches of <see cref="PatchSize"/>, and a few points, <see cref="VesselShare"/>,
     /// that are small vessels bleeding <see cref="VesselFactor"/> times more), falling to <see cref="Ooze"/> of it over
-    /// <see cref="FadeTime"/>. The blood runs, pools and drips on the drawn surface (<see cref="BloodFilm"/>, stepped
-    /// every frame with the particles' positions and gravity), and goes to the renderer's vertex colours, which the
-    /// Surgeo/TissueHDRP shader draws as blood (SurgeoBlood.hlsl).
+    /// <see cref="FadeTime"/>. The blood runs, pools and drips (<see cref="BloodFilm"/>, stepped every frame with the
+    /// particles' positions and gravity) on the wound walls (each keeps a coat of about <see cref="WallHold"/>) and on
+    /// the top surface within <see cref="SkinReach"/> of them (<see cref="SkinHold"/>), and goes to the renderer's
+    /// vertex colours, which the Surgeo/TissueHDRP shader draws as blood (SurgeoBlood.hlsl).
     ///
     /// A drawing model: it does not change the simulation, and nothing removes the blood (no suction or swabs).
     /// Instruments (<see cref="InstrumentBlood"/>) ask <see cref="AmountNear"/> where they touch blood.

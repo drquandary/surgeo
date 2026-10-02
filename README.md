@@ -32,9 +32,10 @@ What is verified, and how:
   layered tissue (build, exact incision paths, depth, continued strokes, deepening, gaping, retraction), the hollow
   organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests) and the blood film (9 tests).
 * Unity: the project was opened in Unity 6000.0.80f1 (batch mode, Windows) and compiles with 0 errors. The Unity
-  Test Runner (2 October 2026) passes 12 of 12 EditMode tests (editor tools) and 316 of 318 PlayMode tests (2 skipped,
+  Test Runner (2 October 2026) passes 12 of 12 EditMode tests (editor tools) and 327 of 329 PlayMode tests (2 skipped,
   0 failed: the Core tests plus the Runtime tests: drop, cut, grabbing, rigid mode, runtime loader, the parts of the
-  full body appendectomy, the layered tissue body, the surface contact and operative sweep of the clipping work, and
+  full body appendectomy, the layered tissue body, the surface contact and operative sweep of the clipping work, the
+  drawn bleeding, and
   the Burst job backend, which matched the managed solver to 0.16 micrometres after 40 steps). It
   has NOT yet been run with a headset in Play mode or built for a Quest.
 * Layered tissue cutting (`Docs/LayeredTissueCutting.md`): a patch of skin, fat, fascia and muscle that a scalpel
@@ -56,6 +57,10 @@ What is verified, and how:
   appendix, the ileum or each other; tissue in instruments; the appendix or the ileum in the wall or in static
   anatomy), except 1 wall particle in a static vein that runs in the wall; before the round the largest counts were
   1,087 to 2,100 points.
+  Blood (round 11): the cut wall and appendix bleed for the picture (a film model on the surface, drawn by the HDRP
+  tissue shader); the blood runs down the wound walls, pools at the lower lip and drips off the bottom of the wall,
+  and the instruments that touched it are bloody. Same clipping counts; mean frame 29.0 to 31.9 ms in three runs
+  (28.7 to 29.7 ms before); the blood step takes 0.3 to 0.55 ms per body per frame.
 * Burst and managed backends: besides the Unity test, a stand in harness runs the Burst job code outside Unity in
   three job orders over 12 scenarios (drops, grabs off a floor, a rolling stiff ball, squeezing, tearing,
   attachments, cutting cloth and solids while simulating); both backends give bitwise identical particles.

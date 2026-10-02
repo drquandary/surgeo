@@ -357,6 +357,36 @@ static mesh, on a fine static mesh (the shape grid) and on another soft body, th
 tests with plain .NET 8, 272 of 272 (new: the flat retraction field, the skin grip through the split, a stroke along
 a wound with turned edges).
 
+### Blood (2 October 2026)
+
+Five builds were tuned by step pictures (close view, 1280 x 720), looked at one by one. What was seen and what changed:
+
+| Build | Seen in the pictures | Change for the next build |
+| --- | --- | --- |
+| 1 | the blood ran off the wound walls and the bottom edge (Hold 0.05: 763 of 908 units dripped) and spread over the skin as a pale, speckled sheet; the incision line orange | per surface hold (walls 0.15, skin 0.3), runs down the steepest way (slope cubed), no blood in the lumen, larger noise features |
+| 2 | red at the lips and a pool at the lower lip, but an orange red flag with straight edges on the lateral skin (the large skin triangles away from the cut); no blood on the retractor blades | blood on the skin only within 3 mm of the wound; colour as absorption plus scattering (darker, less orange); wall coat 0.12, fat share 0.4; retractors reach 5.5 mm (their edge is held 3 mm in front of the blade) |
+| 3 | blood confined to the wound and its edges, deep red; the scalpel blade a flat red block (film 0.4); the retractor blades a pink mirror (a Unity cube's lightmap UV1 was read as a rest frame, so the band was mapped wrong) | instrument film 0.12; instrument band in object space |
+| 4 | the retractor blades with a red face; three settings compared (wall coat 0.12 and 0.18, blood colour 0.44 and 0.36) | wall coat 0.18, skin coat in patches |
+| 5 | final (the video) | |
+
+Final build, end of the scripted run: the abdominal wall had 681 bleeding points and 858 wet points, 241 units of
+blood on it, 974 bled and 732 dripped off the bottom of the wall (blood made minus blood dripped equals blood on the
+surface, as the Core tests check); the appendix 320 bleeding points, 126 units, 247 bled, 121 dripped. Blood on the
+instruments: scalpel blade 18 mm from the tip, one forceps jaw 9 mm, the Langenbeck blades 17 and 19 to 25 mm, the
+Deaver blade 0 to 11 mm (it differs between runs). The blood step took 0.3 to 0.55 ms per body
+per frame (film, wet grid and vertex colours). Clipping probe in all five builds: every count 0, except the 1 wall
+particle in the static vein, as before. Frame time without the probe (1280 x 720, ray tracing on): 29.0, 31.9 and
+30.3 ms mean (63.2, 63.4 and 63.7 s of real time for the 62 s of the operation; before the blood, 28.7 to 29.7 ms);
+one more run of the same build gave 33.3 ms with the median frame at 33.3 ms (8.3 ms in the other runs), which
+looks like a frame pacing change on the PC, not the blood.
+
+Tests on 2 October (after the blood): Unity EditMode 12 of 12, PlayMode 327 of 329 (2 skipped, 0 failed; new: an
+uncut patch stays dry, a cut wound bleeds, the blood runs down and reaches the vertex colours with the signature, an
+instrument dipped into the wound picks up blood from its tip); the Core tests with plain .NET 8, 281 of 281 (new: 9
+blood film tests: runs downhill and pools, a flat pool spreads but does not run, a low point on the open edge
+drips, a source bleeds then oozes, topology changes keep the blood, the open edge is found in linear time, the
+steepest way takes most, a particle keeps its own hold, clear starts dry).
+
 ## DLSS 5 preview
 
 This section is about the earlier URP desktop build of this scene (before the layered wall, the hollow appendix and
