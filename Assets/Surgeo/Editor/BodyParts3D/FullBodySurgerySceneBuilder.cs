@@ -277,6 +277,21 @@ namespace Surgeo.Editor.BodyParts3D
             assembly.Organ = appendixTissue.GetComponent<SoftBodyObject>();
             assembly.OtherSoftBodies = new List<SoftBodyObject>(ileumBodies);
             foreach (VolumetricOrganBody organ in organs) assembly.OtherSoftBodies.Add(organ.GetComponent<SoftBodyObject>());
+
+            // ---- collision: the wall is pushed by the instruments; the appendix and the ileum are held by them
+            // (attachments), so they do not collide with them; nothing collides with the operative field colliders, which
+            // are there for the clipping probe. The appendix slides along the wall's surfaces (wound walls included).
+            int toolLayer = LayerMask.NameToLayer(SurgeoLayerSetup.SurgicalToolLayer), fieldLayer = LayerMask.NameToLayer(SurgeoLayerSetup.OperativeFieldLayer);
+            int toolMask = toolLayer >= 0 ? 1 << toolLayer : 0, fieldMask = fieldLayer >= 0 ? 1 << fieldLayer : 0;
+            foreach (SoftBodyObject b in root.GetComponentsInChildren<SoftBodyObject>(true)) b.CollisionLayers = ~fieldMask;
+            appendixTissue.GetComponent<SoftBodyObject>().CollisionLayers = ~(fieldMask | toolMask);
+            foreach (SoftBodyObject b in ileumBodies) b.CollisionLayers = ~(fieldMask | toolMask);
+            var appendixContact = appendixTissue.gameObject.AddComponent<SoftBodySurfaceContact>();
+            appendixContact.Others = new[] { wall.GetComponent<SoftBodyObject>() };
+
+            EditorUtility.DisplayProgressBar("Surgeo", "Operative field colliders", 0.66f);
+            int fieldParts = BuildFieldColliders(root.transform, staticParts, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), CoreConvert.ToVector3(appendixLine[appendixLine.Length - 1]), fieldLayer);
+            Debug.Log("Surgeo: operative field: " + fieldParts + " static parts within " + (FieldRadius * 1000f).ToString("0") + " mm of the way from the incision to the appendix tip have a collider on the " + SurgeoLayerSetup.OperativeFieldLayer + " layer.");
             var procedure = root.AddComponent<AppendectomyProcedure>();
             procedure.Patient = assembly;
             procedure.Wall = wall;
@@ -1039,6 +1054,16 @@ namespace Surgeo.Editor.BodyParts3D
             tools.RetractorB.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.05f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.Deaver.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.1f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
 
+            // Solid instruments: colliders on the SurgicalTool layer, so the soft tissue that collides with that layer (the
+            // abdominal wall) is pushed aside instead of passed through. The scalpel blade stays without a collider (it
+            // cuts the wall); the appendix and the ileum do not collide with this layer (the instruments hold them).
+            PhysicsMaterial toolSurface = InstrumentSurface();
+            MakeSolid(tools.Scalpel, toolSurface, "Handle");
+            MakeSolid(tools.Forceps, toolSurface, "Shaft A", "Shaft B", "Ring A", "Ring B", "Jaw");
+            MakeSolid(tools.RetractorA, toolSurface, "Handle", "Blade", "Lip");
+            MakeSolid(tools.RetractorB, toolSurface, "Handle", "Blade", "Lip");
+            MakeSolid(tools.Deaver, toolSurface, "Handle", "Blade", "Lip");
+
             // Kidney dish with colliders (the appendix lands in it).
             var dish = new GameObject("Kidney Dish");
             dish.transform.SetParent(tray.transform, false);
@@ -1050,6 +1075,106 @@ namespace Surgeo.Editor.BodyParts3D
             DishWall(dish.transform, "Wall W", new Vector3(-0.085f, 0.017f, 0f), new Vector3(0.003f, 0.03f, 0.09f), steel);
             tools.DishDrop = Child(dish.transform, "Drop", new Vector3(0f, 0.05f, 0f));
             return tools;
+        }
+
+        /// <summary>Static parts with a vertex this close (m) to the way from the incision to the appendix tip get a field collider.</summary>
+        public const float FieldRadius = 0.07f;
+
+        /// <summary>
+        /// A mesh collider (a readable copy of the drawn mesh) on the OperativeField layer for every static part that comes
+        /// within <see cref="FieldRadius"/> of the segments incision centre to appendix base and base to tip (catalog frame).
+        /// The skin and hair are left out (the skin has the window cut out of it: not closed). Returns the count.
+        /// </summary>
+        private static int BuildFieldColliders(Transform root, List<(BodyPartEntry part, GameObject go)> parts, Vector3 incision, Vector3 appendixBase, Vector3 appendixTip, int layer)
+        {
+            int count = 0;
+            if (layer < 0)
+            {
+                Debug.LogError("Surgeo: no " + SurgeoLayerSetup.OperativeFieldLayer + " layer (Surgeo/Setup Project); no operative field colliders.");
+                return 0;
+            }
+            Vector3 lo = Vector3.Min(incision, Vector3.Min(appendixBase, appendixTip)) - Vector3.one * FieldRadius;
+            Vector3 hi = Vector3.Max(incision, Vector3.Max(appendixBase, appendixTip)) + Vector3.one * FieldRadius;
+            foreach (var (part, go) in parts)
+            {
+                if (part.Look == "Skin" || part.Look == "Hair") continue;
+                var filter = go.GetComponent<MeshFilter>();
+                Mesh mesh = filter != null ? filter.sharedMesh : null;
+                if (mesh == null) continue;
+                Matrix4x4 toCatalog = root.worldToLocalMatrix * go.transform.localToWorldMatrix;
+                Vector3[] v = mesh.vertices;
+                bool near = false;
+                for (int i = 0; i < v.Length && !near; i++)
+                {
+                    Vector3 p = toCatalog.MultiplyPoint3x4(v[i]);
+                    if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z) continue;
+                    if (DistanceToSegment(p, incision, appendixBase) <= FieldRadius || DistanceToSegment(p, appendixBase, appendixTip) <= FieldRadius) near = true;
+                }
+                if (!near) continue;
+                Mesh copy = UnityEngine.Object.Instantiate(mesh);
+                copy.name = part.Id + "_field";
+                Mesh saved = SurgeoEditorUtil.SaveMeshAsset(copy, AssetFolder + "/Field", part.Id);
+                var cgo = new GameObject("Field collider");
+                cgo.transform.SetParent(go.transform, false);
+                cgo.isStatic = true;
+                cgo.layer = layer;
+                var mc = cgo.AddComponent<MeshCollider>();
+                mc.sharedMesh = saved;
+                count++;
+            }
+            return count;
+        }
+
+        private static float DistanceToSegment(Vector3 p, Vector3 a, Vector3 b)
+        {
+            Vector3 ab = b - a;
+            float t = ab.sqrMagnitude > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude) : 0f;
+            return Vector3.Distance(p, a + ab * t);
+        }
+
+        /// <summary>Low friction steel for the instrument colliders (the tissue slides along the instruments).</summary>
+        private static PhysicsMaterial InstrumentSurface()
+        {
+            string path = AssetFolder + "/InstrumentSteel.asset";
+            var m = AssetDatabase.LoadAssetAtPath<PhysicsMaterial>(path);
+            if (m != null) return m;
+            m = new PhysicsMaterial("InstrumentSteel") { dynamicFriction = 0.15f, staticFriction = 0.15f, bounciness = 0f };
+            AssetDatabase.CreateAsset(m, path);
+            return m;
+        }
+
+        /// <summary>
+        /// Colliders that match the primitive shape of the named parts (box for a cube, capsule for a cylinder), on the
+        /// SurgicalTool layer, and a kinematic rigidbody on the instrument (it is moved by its transform).
+        /// </summary>
+        private static void MakeSolid(Transform instrument, PhysicsMaterial surface, params string[] partNames)
+        {
+            int layer = LayerMask.NameToLayer(SurgeoLayerSetup.SurgicalToolLayer);
+            foreach (Transform t in instrument.GetComponentsInChildren<Transform>(true))
+            {
+                if (Array.IndexOf(partNames, t.name) < 0) continue;
+                var mf = t.GetComponent<MeshFilter>();
+                if (mf == null || mf.sharedMesh == null) continue;
+                Collider c;
+                if (mf.sharedMesh.name.IndexOf("Cylinder", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var capsule = t.gameObject.AddComponent<CapsuleCollider>();
+                    capsule.center = Vector3.zero; capsule.radius = 0.5f; capsule.height = 2f; capsule.direction = 1;
+                    c = capsule;
+                }
+                else
+                {
+                    var box = t.gameObject.AddComponent<BoxCollider>();
+                    box.center = Vector3.zero; box.size = Vector3.one;
+                    c = box;
+                }
+                c.sharedMaterial = surface;
+                if (layer >= 0) t.gameObject.layer = layer;
+            }
+            var rb = instrument.GetComponent<Rigidbody>();
+            if (rb == null) rb = instrument.gameObject.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            rb.useGravity = false;
         }
 
         private static Transform Retractor(string name, float bladeWidth, float bladeDepth, Material steel, out Transform bladePoint)

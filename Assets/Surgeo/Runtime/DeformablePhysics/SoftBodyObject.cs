@@ -131,6 +131,11 @@ namespace Surgeo.Runtime
         public string BackendName => _solver != null ? _solver.Name : "none";
         public SoftBodyRenderer Renderer => _renderer;
         public SoftBodyCollisionSystem Collision => _collision;
+        /// <summary>
+        /// Extra collision shapes gathered every step after the Unity colliders (simulation space; the source list gets a
+        /// null entry per shape). Components add themselves in OnEnable and remove themselves in OnDisable.
+        /// </summary>
+        public readonly List<ISoftBodyShapeProvider> ShapeProviders = new List<ISoftBodyShapeProvider>();
         public ISoftBodySolverBackend Solver => _solver;
         public RenderMeshState RenderState => _renderState;
         public CutResult LastCutResult => _cutResult;
@@ -374,7 +379,17 @@ namespace Surgeo.Runtime
             _stopwatch.Restart();
             int shapeCount;
             using (CutProfiling.Measure(CutPhase.CollisionGather))
+            {
                 shapeCount = _collision.Gather(CollisionLayers, colliderScratch, _shapes, _shapeSources);
+                // Shapes that are not Unity colliders (another soft body's surface, see SoftBodySurfaceContact).
+                for (int i = 0; i < ShapeProviders.Count; i++)
+                {
+                    ISoftBodyShapeProvider provider = ShapeProviders[i];
+                    if (provider == null || !provider.ProvidesShapes) continue;
+                    provider.AppendShapes(this, _shapes, _shapeSources);
+                }
+                shapeCount = _shapes.Count;
+            }
             if (_shapeArray.Length < shapeCount) _shapeArray = new CollisionShape[Mathf.Max(shapeCount, _shapeArray.Length * 2)];
             _shapes.CopyTo(_shapeArray);
             FillSolverSettings();
