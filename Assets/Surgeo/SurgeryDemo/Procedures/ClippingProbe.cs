@@ -206,7 +206,7 @@ namespace Surgeo.Demo
         {
             "tool_in_static", "tool_in_wall", "tool_in_appendix", "tool_in_ileum", "tool_in_tool", "expected_tool_contact",
             "wall_in_tool", "appendix_in_tool", "ileum_in_tool",
-            "appendix_in_static_new", "ileum_in_static_new", "wall_in_static_new", "appendix_in_wall", "appendix_in_attached_new"
+            "appendix_in_static_new", "ileum_in_static_new", "wall_in_static_new", "appendix_in_wall", "appendix_in_attached_new", "ileum_in_mesentery_new"
         };
 
         // ------------------------------------------------------------------ setup
@@ -475,6 +475,8 @@ namespace Surgeo.Demo
                         StaticAt(simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]))) == 0)
                     {
                         if (b == _appendix && _attached.Contains(si)) _row["appendix_in_attached_new"]++;
+                        // The ileum's own mesentery (static here; in a patient it moves with the bowel it holds).
+                        else if (b.Name == "ileum" && StaticName(si).Contains("Mesentery of small intestine")) _row["ileum_in_mesentery_new"]++;
                         else
                         {
                             _row[b.Name + "_in_static_new"]++; Add(staticHits, StaticName(si));

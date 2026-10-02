@@ -145,7 +145,8 @@ opened" (true while the retractors hold the skin edges apart) shows together wit
   particles inside instruments, soft body particles inside static anatomy that were not inside it at rest, and
   appendix particles inside the wall. The scalpel blade in the tissue it cuts and the forceps jaws in the appendix are
   counted apart as expected contact (the blade in the mesoappendix and the appendicular vessels too: they are divided with
-  the appendix in the operation, static here), appendix particles in the parts it is attached to as well. It writes
+  the appendix in the operation, static here), appendix particles in the parts it is attached to as well, and ileum particles in the mesentery of the small
+  intestine (the ileum's own mesentery, static here, while in a patient it moves with the bowel it holds). It writes
   `clipping.csv` to DIR and logs the largest values of every step at the end, and for every instrument part with
   points in the wall where they are (along the incision from its middle, across from the line, depth below the skin
   plane, in mm), the layers of the tetrahedra that hold them and how many of those are stretched (a tetrahedron the
