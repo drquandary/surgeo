@@ -98,8 +98,10 @@ namespace Surgeo.Demo
         public float ScalpelSkinOffset = 0.02f;
         [Tooltip("How far (m) the wound retractor lips go under the bottom of the wall when they take the split wall.")]
         public float RetractorLipUnder = 0.0015f;
-        [Tooltip("When set, the ileum retractor also holds the ileum particles near its blade (they follow it); otherwise its blade pushes the ileum by contact.")]
+        [Tooltip("When set, the ileum retractor holds the ileum particles near the push point; otherwise it holds the ileum in front of its blade face (IleumBlockDepth deep), so the blade never goes into it.")]
         public bool GripIleum = false;
+        [Tooltip("How far (m) in front of the ileum retractor's blade face the ileum it holds reaches.")]
+        public float IleumBlockDepth = 0.02f;
         [Tooltip("Height (m) of the ileum retractor's blade point above the ileum point (keeps the blade end off the appendix under it).")]
         public float IleumRetractorRise = 0.007f;
         [Tooltip("When set, the wound retractors also hold the wound edge particles (they follow the blades); otherwise the blades push the edges by contact.")]
@@ -564,6 +566,36 @@ namespace Surgeo.Demo
         }
 
         /// <summary>
+        /// The ileum particles in front of the ileum retractor's blade face: across within the blade's half width plus
+        /// 4 mm, along the push from 1 mm behind the face to IleumBlockDepth in front, and above the blade's lower end
+        /// less 2 mm.
+        /// </summary>
+        private void IleumInFront(SoftBodyObject b, Transform bladePoint, Vector3 up, Vector3 push, List<int> result)
+        {
+            float halfWidth = 0.011f, below = 0.013f;
+            if (bladePoint != null && bladePoint.parent != null)
+            {
+                Transform blade = bladePoint.parent.Find("Blade");
+                if (blade != null)
+                {
+                    halfWidth = 0.5f * Mathf.Abs(blade.lossyScale.x);
+                    below = bladePoint.localPosition.y - (blade.localPosition.y - 0.5f * Mathf.Abs(blade.localScale.y));
+                }
+            }
+            Vector3 origin = bladePoint != null ? bladePoint.position : Vector3.zero;
+            Vector3 across = Vector3.Cross(up, push).normalized;
+            for (int i = 0; i < b.State.ParticleCount; i++)
+            {
+                Vector3 r = b.GetParticleWorldPosition(i) - origin;
+                if (Mathf.Abs(Vector3.Dot(r, across)) > halfWidth + 0.004f) continue;
+                float a = Vector3.Dot(r, push);
+                if (a < -0.001f || a > IleumBlockDepth) continue;
+                if (Vector3.Dot(r, up) < -below - 0.002f) continue;
+                result.Add(i);
+            }
+        }
+
+        /// <summary>
         /// Unit direction into the body from a point on the incision line to a deep target: the point is the incision
         /// centre moved along medial (in the skin plane) to the target's own medial offset plus lateral, so an
         /// instrument on this line passes through the middle of the opened wound (across it), whatever the slant of the
@@ -891,16 +923,20 @@ namespace Surgeo.Demo
             yield return Approach(IleumRetractor, IleumRetractorBlade, deaverDown + deaverUp * 0.07f, deaverRot, 1.6f);
             yield return Move(IleumRetractor, IleumRetractorBlade, deaverDown, deaverRot, 1.2f);
             int ileumHeld = 0;
-            if (GripIleum && Ileum != null)
+            // The ileum in front of the blade (as wide as the blade plus 4 mm, from its lower end up, up to IleumBlockDepth
+            // in front of its face) moves with the blade, so the steel never goes into it; the rest follows through the
+            // tissue. With GripIleum the particles near the push point are held instead (the earlier behaviour).
+            if (Ileum != null)
                 foreach (SoftBodyObject b in Ileum)
                 {
                     if (b == null || b.State == null) continue;
                     _scratch.Clear();
-                    b.FindParticlesNear(ileumPoint, IleumGrabRadius, _scratch);
+                    if (GripIleum) b.FindParticlesNear(ileumPoint, IleumGrabRadius, _scratch);
+                    else IleumInFront(b, IleumRetractorBlade, deaverUp, pushAcross, _scratch);
                     ileumHeld += Grab(b, new List<int>(_scratch), _ownerIleum, IleumRetractorBlade);
                 }
             yield return Move(IleumRetractor, IleumRetractorBlade, deaverDown + pushAcross * (IleumPushDistance + Vector3.Dot(deaverAt - deaverDown, pushAcross)), deaverRot, 1.6f);
-            Debug.Log("[Surgeo] Scripted surgeon: terminal ileum " + (GripIleum ? "held at " + ileumHeld + " particles and " : "pushed by the blade, ") + "moved " + (IleumPushDistance * 1000f).ToString("0") + " mm.");
+            Debug.Log("[Surgeo] Scripted surgeon: terminal ileum held at " + ileumHeld + " particles " + (GripIleum ? "near the push point" : "in front of the blade") + " and moved " + (IleumPushDistance * 1000f).ToString("0") + " mm.");
             yield return Wait(0.4f);
             Done("04_ileum_aside");
 
