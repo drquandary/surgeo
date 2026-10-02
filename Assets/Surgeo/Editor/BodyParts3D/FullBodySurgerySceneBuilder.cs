@@ -1189,8 +1189,7 @@ namespace Surgeo.Editor.BodyParts3D
                     if (ok) foreach (int t in insideT) { float e = FarExit(centre[t], u); if (e < 0f) { ok = false; break; } cost += e; }
                     if (ok && cost < bestCost) { bestCost = cost; best = u; }
                 }
-                if (bestCost == double.MaxValue) { sb.Append("
-  ").Append(part.Id).Append(' ').Append(part.Name).Append(": no direction clears it (left as it is)"); unresolvedTotal += insideV.Count; continue; }
+                if (bestCost == double.MaxValue) { sb.Append("\n  ").Append(part.Id).Append(' ').Append(part.Name).Append(": no direction clears it (left as it is)"); unresolvedTotal += insideV.Count; continue; }
 
                 // Required pushes (vertex, at least this far along best), then the fading push field, round after round.
                 var need = new float[nv];
@@ -1275,8 +1274,7 @@ namespace Surgeo.Editor.BodyParts3D
                 movedParts++;
                 movedVertices += count;
                 unresolvedTotal += unresolved;
-                sb.Append("
-  ").Append(part.Id).Append(' ').Append(part.Name).Append(": ").Append(insideV.Count).Append(" vertices and ").Append(insideT.Count)
+                sb.Append("\n  ").Append(part.Id).Append(' ').Append(part.Name).Append(": ").Append(insideV.Count).Append(" vertices and ").Append(insideT.Count)
                   .Append(" triangle centres in the space; pushed along ").Append(best.ToString("F2")).Append(" up to ").Append((maxShift * 1000f).ToString("0.0")).Append(" mm, ")
                   .Append(count).Append(" vertices moved").Append(unresolved > 0 ? ", " + unresolved + " points left in the space" : "");
             }
