@@ -164,7 +164,8 @@ build in batch mode:
 * The shading is a real time approximation tuned by eye. It has not been compared with photographs or measured
   tissue reflectance.
 * The textures are procedural patterns, not scans. Up close they read as tissue like, not as a specific patient.
-* No blood or fluid simulation; a cut shows the interior colour, it does not bleed.
+* No fluid simulation. On the URP tiers a cut shows the interior colour and does not bleed. On the HDRP path the
+  layered tissue bleeds for the picture (a film model on the surface, `Docs/FullBodySurgery.md`, Blood).
 * The skin patch is a surface (zero thickness) soft body, so an incision has no wall of tissue: an opened wound shows
   the back of the skin sheet in the interior colour, and the scripted demo incision opens with folded, torn looking
   bits (4 to 6 surface pieces after the retraction in the runs so far). A thick skin layer would need a volume skin.

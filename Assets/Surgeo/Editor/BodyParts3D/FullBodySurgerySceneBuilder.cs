@@ -1087,11 +1087,12 @@ namespace Surgeo.Editor.BodyParts3D
             MakeSolid(tools.Deaver, toolSurface, toolLayer, "Handle", "Blade");
 
             // Blood on the parts that go into the wound: from the tip back as far as they touched bloody tissue.
-            AddInstrumentBlood(tools.Scalpel, "Blade", Vector3.forward, new Vector3(0f, 0.35f, 0f));
-            AddInstrumentBlood(tools.Forceps, "Jaw", Vector3.down, new Vector3(0f, 0f, 0.35f));
-            AddInstrumentBlood(tools.RetractorA, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
-            AddInstrumentBlood(tools.RetractorB, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
-            AddInstrumentBlood(tools.Deaver, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f));
+            // The wound retractors hold their edge 3 mm in front of the blade (the grip field), so they reach further.
+            AddInstrumentBlood(tools.Scalpel, "Blade", Vector3.forward, new Vector3(0f, 0.35f, 0f), 0.003f);
+            AddInstrumentBlood(tools.Forceps, "Jaw", Vector3.down, new Vector3(0f, 0f, 0.35f), 0.003f);
+            AddInstrumentBlood(tools.RetractorA, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f), 0.0055f);
+            AddInstrumentBlood(tools.RetractorB, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f), 0.0055f);
+            AddInstrumentBlood(tools.Deaver, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f), 0.003f);
 
             // Kidney dish with colliders (the appendix lands in it).
             var dish = new GameObject("Kidney Dish");
@@ -1598,9 +1599,9 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>
         /// InstrumentBlood on an instrument for its parts named partName (unit cubes): blood from the tip (object
-        /// direction tip) back, sampled across at plus and minus across.
+        /// direction tip) back, sampled across at plus and minus across, picked up within reach (m) of bloody tissue.
         /// </summary>
-        private static void AddInstrumentBlood(Transform instrument, string partName, Vector3 tip, Vector3 across)
+        private static void AddInstrumentBlood(Transform instrument, string partName, Vector3 tip, Vector3 across, float reach)
         {
             var parts = new List<InstrumentBlood.Part>();
             foreach (Transform t in instrument.GetComponentsInChildren<Transform>(true))
@@ -1611,7 +1612,9 @@ namespace Surgeo.Editor.BodyParts3D
                 parts.Add(new InstrumentBlood.Part { Renderer = r, Axis = tip, Length = 1f, Across = across });
             }
             if (parts.Count == 0) { Debug.LogWarning("Surgeo: no part '" + partName + "' on " + instrument.name + " for blood."); return; }
-            instrument.gameObject.AddComponent<InstrumentBlood>().Parts = parts.ToArray();
+            var blood = instrument.gameObject.AddComponent<InstrumentBlood>();
+            blood.Parts = parts.ToArray();
+            blood.Reach = reach;
         }
 
         private static void DishWall(Transform parent, string name, Vector3 local, Vector3 size, Material material)

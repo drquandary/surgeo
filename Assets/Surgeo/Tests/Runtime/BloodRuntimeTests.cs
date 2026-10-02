@@ -44,6 +44,9 @@ namespace Surgeo.Tests
             tissue.Spacing = 0.004f;
             tissue.BuildOnStart = false;
             bleeding = go.AddComponent<TissueBleeding>();
+            // Fast bleeding and a thin wall coat, so the blood runs within the few seconds of a test.
+            bleeding.BleedRate = 0.6f;
+            bleeding.WallHold = 0.02f;
             go.SetActive(true);
             tissue.Build();
             return tissue;

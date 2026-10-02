@@ -34,13 +34,19 @@ Soft bodies are marked as dynamic geometry for the ray tracing acceleration stru
 
 ## Tissue materials on HDRP
 
-`Surgeo/TissueHDRP` (`Assets/Surgeo/Rendering/HDRP`) is a copy of HDRP 17.0.4's `Lit.shader` with one change, in `SurgeoTissueLitData.hlsl`:
+`Surgeo/TissueHDRP` (`Assets/Surgeo/Rendering/HDRP`) is a copy of HDRP 17.0.4's `Lit.shader` with two changes, in `SurgeoTissueLitData.hlsl`:
 
 * The triplanar texture mapping reads the body's rest frame: UV2 is the rest position and UV3 the rest normal. The Surgeo soft body renderers write these. HDRP passes UV2 and UV3 on to its shaders with two components only, so the renderers also write UV1 = (rest position z, rest normal z) and the shader takes the z from there. (Elsewhere the shader then fell back to the current position, so the texture slid over deforming tissue.)
 * HDRP's Lit sets UV1 to zero when no texture map uses it; the Surgeo copy keeps it. The first HDRP builds lost the z of the rest frame twice (2D UV2/UV3, then UV1 set to zero): where the tissue faces sideways (the side of the abdomen), the texture was mapped with z = 0 and showed as stripes.
 * Static anatomy has no rest frame and uses its object space.
+* Blood (`SurgeoBlood.hlsl`, called in `GetSurfaceAndBuiltinData` after the normal is set): an amount of blood per
+  vertex in the vertex colour (layered tissue), or a band of an instrument part (material properties), changes the
+  colour, smoothness, metallic, occlusion, scattering and normal. Its properties are added at the end of Lit's
+  `UnityPerMaterial` buffer in `SurgeoTissueLitProperties.hlsl` (a copy of `LitProperties.hlsl`), so every material
+  of the shader keeps one layout (SRP Batcher). The look is in the shader's property defaults;
+  `HdrpMaterials.ResetBloodLook` writes them into a material. See `Docs/FullBodySurgery.md`, Blood.
 
-Everything else is HDRP's own Lit code, including every ray tracing and path tracing pass. When the HDRP version in `Packages/manifest.json` changes, copy the shader again.
+Everything else is HDRP's own Lit code, including every ray tracing and path tracing pass. When the HDRP version in `Packages/manifest.json` changes, copy the shader, `LitData.hlsl` and `LitProperties.hlsl` again and apply the changes.
 
 `HdrpMaterials` turns each Surgeo tissue look into this material:
 

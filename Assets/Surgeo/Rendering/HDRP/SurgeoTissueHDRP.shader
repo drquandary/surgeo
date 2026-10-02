@@ -232,12 +232,12 @@ Shader "Surgeo/TissueHDRP"
         // (LayeredTissueRenderer). Instruments: _SurgeoBloodAmount over the part of the object beyond _SurgeoBloodAxis.
         [Header(Surgeo blood)]
         _SurgeoBloodColor("Blood colour (thick)", Color) = (0.44, 0.04, 0.05, 1)
-        _SurgeoBloodAbsorb("Blood absorption per unit (RGB)", Vector) = (0.8, 16.0, 18.0, 0)
+        _SurgeoBloodAbsorb("Blood absorption per unit (RGB), scattering per unit (A)", Vector) = (0.8, 16.0, 18.0, 6.0)
         _SurgeoBloodSmoothness("Blood smoothness", Range(0.0, 1.0)) = 0.92
         _SurgeoBloodBump("Blood edge relief (m per unit)", Float) = 0.0005
         _SurgeoBloodEdgeNoise("Blood thickness noise", Range(0.0, 1.0)) = 0.45
         _SurgeoBloodNoise("Blood noise (coarse and fine features per m, fine weight)", Vector) = (220, 650, 0.3, 0)
-        _SurgeoBloodCover("Blood film start, full, opaque start, opaque full (units)", Vector) = (0.03, 0.09, 0.08, 0.5)
+        _SurgeoBloodCover("Blood film start, full (units)", Vector) = (0.03, 0.09, 0, 0)
         _SurgeoBloodAxis("Instrument blood axis (object xyz, start w)", Vector) = (0, 0, 1, 1000)
         _SurgeoBloodFeather("Instrument blood feather (object units)", Float) = 0.05
         _SurgeoBloodAmount("Instrument blood amount", Float) = 0

@@ -7,8 +7,9 @@
 //   Instruments: _SurgeoBloodAmount over the part of the object (object space) where
 //           dot(position, _SurgeoBloodAxis.xyz) > _SurgeoBloodAxis.w, faded in over _SurgeoBloodFeather (InstrumentBlood).
 //
-// How it looks: the film absorbs (per channel, Beer-Lambert: thin films tint the tissue red, thick blood hides it) and
-// scatters its own colour (_SurgeoBloodColor, darker in deep pools). Under blood the surface is smooth and wet, a pool
+// How it looks: the film absorbs (per channel, Beer-Lambert, _SurgeoBloodAbsorb.rgb: thin films tint the tissue red)
+// and scatters back its own colour (_SurgeoBloodColor, darker in deep pools) in the share 1 - exp(-_SurgeoBloodAbsorb.w
+// times the amount), which hides what is under it. Under blood the surface is smooth and wet, a pool
 // fills the texture relief (the normal turns to the geometric one), metal turns dielectric, and subsurface
 // scattering is reduced (crisp pool edges). The film thickness varies with a value noise in the rest frame (it stays
 // on the tissue), which also makes the film edge ragged. In the raster passes the edge of the film has a small relief
@@ -82,13 +83,16 @@ void SurgeoApplyBlood(FragInputs input, inout SurfaceData surfaceData)
     float n = lerp(SurgeoBloodNoise(positionM * _SurgeoBloodNoise.x), SurgeoBloodNoise(positionM * _SurgeoBloodNoise.y + 7.3), _SurgeoBloodNoise.z);
     float bn = b * (1.0 + _SurgeoBloodEdgeNoise * (2.0 * n - 1.0));
     float cover = smoothstep(_SurgeoBloodCover.x, _SurgeoBloodCover.y, bn);
-    float opaque = smoothstep(_SurgeoBloodCover.z, _SurgeoBloodCover.w, bn) * cover;   // blood thick enough to hide what is under it
+    // Blood scatters strongly: O is the share of the light that comes back from the film itself (not from under it).
+    float O = 1.0 - exp(-_SurgeoBloodAbsorb.w * bn);
+    float opaque = O * cover;
     float pool = saturate(bn * 1.5) * cover;            // how much the blood fills the texture relief
 
-    // Colour: what is under the film, absorbed per channel, plus the blood's own scattered colour.
+    // Colour: what is under the film, absorbed per channel on the way in and out (T), seen through what the film does
+    // not scatter back, plus the blood's own colour (darker in deep pools) where it does.
     float3 T = exp(-_SurgeoBloodAbsorb.rgb * bn);
     float3 bloodColor = _SurgeoBloodColor.rgb * lerp(1.0, 0.55, saturate(bn - 0.6));
-    float3 filmed = surfaceData.baseColor * T + bloodColor * (1.0 - T);
+    float3 filmed = surfaceData.baseColor * T * (1.0 - O) + bloodColor * O;
     surfaceData.baseColor = lerp(surfaceData.baseColor, filmed, cover);
     surfaceData.metallic *= 1.0 - opaque;
     float wet = lerp(_SurgeoBloodSmoothness - 0.06, _SurgeoBloodSmoothness, saturate(bn));

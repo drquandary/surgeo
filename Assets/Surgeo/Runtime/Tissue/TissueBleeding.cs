@@ -48,13 +48,15 @@ namespace Surgeo.Runtime
         [Tooltip("Film that stays on a slope (units) where nothing else is set.")]
         public float Hold = 0.05f;
         [Tooltip("Film a wound wall keeps (units): the cut surface stays coated.")]
-        public float WallHold = 0.15f;
+        public float WallHold = 0.12f;
         [Tooltip("Size (m) of the patches over which the wall coat varies.")]
         public float WallHoldPatch = 0.003f;
         [Tooltip("How much the wall coat varies (0: WallHold everywhere, 0.7: from 0.3 to 1.7 times WallHold).")]
         [Range(0f, 1f)] public float WallHoldVariation = 0.7f;
-        [Tooltip("Film the top surface (skin, serosa) keeps before blood runs on (units): blood beads at the wound edge and runs in a few streaks.")]
-        public float SkinHold = 0.3f;
+        [Tooltip("Film the top surface (skin, serosa) keeps before blood runs on (units).")]
+        public float SkinHold = 0.15f;
+        [Tooltip("Blood is drawn on the top surface (skin, serosa) only this close (m, rest shape) to a wound wall.")]
+        public float SkinReach = 0.003f;
         [Tooltip("Runs follow the steepest way (BloodFilm.FlowPower).")]
         public float FlowPower = 3f;
         [Tooltip("Most a low point on the open edge keeps (the rest drips off).")]
@@ -153,7 +155,7 @@ namespace Surgeo.Runtime
                 case "Dermis": return 0.8f;   // the dermal plexus: a skin edge oozes all along
                 case "Mucosa": return 0.6f;
                 case "Bowel": return 0.4f;
-                case "Fat": return 0.25f;     // few, scattered vessels (VesselShare gives the bleeders)
+                case "Fat": return 0.4f;      // small vessels between the lobules (VesselShare gives the bleeders)
                 case "Fascia":
                 case "Tendon": return 0.1f;
                 default: return 0.5f;
@@ -210,10 +212,12 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>
-        /// The film's surface: the drawn triangles except the bottom (the underside of a slab, the lumen of a hollow
-        /// organ: blood is not drawn there). Wound wall particles keep WallHold, the rest of the top surface SkinHold, and
-        /// the open edge of the top surface away from the wound (the edge of the simulated patch, where the static skin
-        /// goes on) keeps no more than that: what runs there goes on beyond the patch.
+        /// The film's surface: the wound walls and the top surface (skin, serosa) within SkinReach of them, not the
+        /// bottom (the underside of a slab, the lumen of a hollow organ) and not the top surface farther away (its
+        /// triangles are large away from the cuts, and a run of blood across them shows their straight edges; in an
+        /// operation the skin around the wound is swabbed or under drapes). Wound wall particles keep WallHold (in
+        /// patches), the top surface SkinHold, and the open edge of that band of top surface keeps no more than SkinHold:
+        /// what runs there leaves.
         /// </summary>
         private void RebuildSurface(SoftBodyState state)
         {
@@ -221,14 +225,7 @@ namespace Surgeo.Runtime
             List<int> sub = _renderer.DrawnSubMesh;
             List<bool> cut = _renderer.DrawnCut;
             int bottom = Tissue.Model.BottomSubMesh;
-            _filmTris.Clear();
-            for (int t = 0; t < sub.Count; t++)
-            {
-                if (sub[t] == bottom) continue;
-                _filmTris.Add(tris[t * 3]); _filmTris.Add(tris[t * 3 + 1]); _filmTris.Add(tris[t * 3 + 2]);
-            }
-            Film.SetTopology(state.ParticleCount, _filmTris);
-            int n = Film.Count;
+            int n = state.ParticleCount;
             if (_kind.Length < n) _kind = new byte[Math.Max(n, _kind.Length * 2)];
             Array.Clear(_kind, 0, n);
             for (int t = 0; t < sub.Count; t++)
@@ -241,6 +238,16 @@ namespace Surgeo.Runtime
                     if (p < n && _kind[p] < k) _kind[p] = k;
                 }
             }
+            MarkNearWound(state, n);
+            _filmTris.Clear();
+            for (int t = 0; t < sub.Count; t++)
+            {
+                if (sub[t] == bottom) continue;
+                int a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+                if (sub[t] == 0 && !(Near(a, n) && Near(b, n) && Near(c, n))) continue;
+                _filmTris.Add(a); _filmTris.Add(b); _filmTris.Add(c);
+            }
+            Film.SetTopology(n, _filmTris);
             Film.ClearSurfaceSettings();
             for (int i = 0; i < n; i++)
             {
@@ -258,6 +265,55 @@ namespace Surgeo.Runtime
                 }
             }
         }
+
+        private bool Near(int p, int n) => p < n && (_kind[p] != 1 || _near[p]);
+
+        /// <summary>_near: top surface particles within SkinReach (rest shape) of a wound wall particle.</summary>
+        private void MarkNearWound(SoftBodyState state, int n)
+        {
+            if (_near.Length < n) _near = new bool[Math.Max(n, _near.Length * 2)];
+            Array.Clear(_near, 0, n);
+            float reach = SkinReach * Tissue.Body.WorldToSimScale;
+            if (reach <= 0f) return;
+            // The wound particles in cells of reach, sorted by cell key.
+            int m = 0;
+            for (int i = 0; i < n; i++) if (_kind[i] == 2) m++;
+            if (m == 0) return;
+            if (_woundKeys.Length < m) { _woundKeys = new long[m * 2]; _woundIdx = new int[m * 2]; }
+            float inv = 1f / reach;
+            m = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (_kind[i] != 2) continue;
+                Vec3 r = state.RestPositions[i];
+                _woundKeys[m] = CellKey((int)Math.Floor(r.x * inv), (int)Math.Floor(r.y * inv), (int)Math.Floor(r.z * inv));
+                _woundIdx[m++] = i;
+            }
+            Array.Sort(_woundKeys, _woundIdx, 0, m);
+            float r2 = reach * reach;
+            for (int i = 0; i < n; i++)
+            {
+                if (_kind[i] != 1) continue;
+                Vec3 r = state.RestPositions[i];
+                int cx = (int)Math.Floor(r.x * inv), cy = (int)Math.Floor(r.y * inv), cz = (int)Math.Floor(r.z * inv);
+                bool near = false;
+                for (int x = cx - 1; x <= cx + 1 && !near; x++)
+                    for (int y = cy - 1; y <= cy + 1 && !near; y++)
+                        for (int z = cz - 1; z <= cz + 1 && !near; z++)
+                        {
+                            long key = CellKey(x, y, z);
+                            int lo = 0, hi = m;
+                            while (lo < hi) { int mid = (lo + hi) >> 1; if (_woundKeys[mid] < key) lo = mid + 1; else hi = mid; }
+                            for (int k = lo; k < m && _woundKeys[k] == key; k++)
+                                if (Vec3.DistanceSq(state.RestPositions[_woundIdx[k]], r) <= r2) { near = true; break; }
+                        }
+                _near[i] = near;
+            }
+        }
+
+        private bool[] _near = Array.Empty<bool>();
+        private long[] _woundKeys = Array.Empty<long>();
+        private int[] _woundIdx = Array.Empty<int>();
 
         private readonly List<int> _filmTris = new List<int>(4096);
         private byte[] _kind = Array.Empty<byte>(); // 0 other, 1 top surface, 2 wound wall

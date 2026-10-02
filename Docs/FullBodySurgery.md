@@ -122,6 +122,46 @@ labels). It does not listen to the script. The steps must complete in order:
 Each condition is checked on its own. A step shows as done when it and all steps before it are done, so "wound
 opened" (true while the retractors hold the skin edges apart) shows together with "muscle split".
 
+## Blood
+
+The cut tissue bleeds, for the picture only (it does not change the simulation). Three parts:
+
+* **Where blood is and how it moves** (`BloodFilm`, Core, and `TissueBleeding` on the abdominal wall and the appendix).
+  Every particle has an amount of blood (about the film depth in millimetres: 0.1 a red film, 1 a pool, at most 2).
+  Every particle on a wound wall bleeds from the moment it is cut: `BleedRate` (0.15 per second) times its layer's
+  share (muscle 1, skin 0.8, mucosa 0.6, bowel serosa 0.4, fat 0.25, fascia 0.1), times a variation over the tissue
+  (patches of 4 mm from 0.35 to 1, and 4 % of the points small vessels that bleed 5 times more), falling over 12 s to
+  0.2 of it (a fresh cut bleeds, then oozes). The blood moves on the drawn surface (the skin or serosa and the
+  wound walls; not under the wall and not in the lumen of the appendix), with the particles' current positions and
+  gravity: what is more than a particle holds runs to its lower neighbours, most of it down the steepest way (shares
+  in proportion to slope cubed), so it runs in streaks; a pool widens slowly on the flat; at the lowest point of an
+  open edge (the bottom of the wall, cut through) more than 0.6 drips off. A wound wall holds a coat of 0.15 (from 0.3
+  to 1.7 times that in 3 mm patches, so the tissue shows through in places), the skin 0.3 (blood beads at the wound
+  edge before it runs on), and blood that reaches the edge of the simulated patch goes on beyond it (it is not drawn
+  there). Flow and spreading only move blood: blood comes only from the cut surfaces and leaves only by drips.
+* **How it looks** (`Surgeo/TissueHDRP`, `SurgeoBlood.hlsl`). The amount per particle goes to the vertex colours
+  (`LayeredTissueRenderer.ApplyBlood`; red = 1 - amount / 2, the other channels a fixed signature, so a mesh without
+  vertex colours shows no blood). The shader treats blood as a film on the tissue: it absorbs per colour channel
+  (Beer-Lambert: a thin film tints the tissue red, thick blood hides it) and scatters its own dark red, which is
+  darker in deep pools; under it the surface is smooth and wet (smoothness 0.86 to 0.92), a pool fills the texture
+  relief, metal turns dielectric and subsurface scattering is reduced. The thickness varies with a value noise in
+  the rest shape (it stays on the tissue as it moves), which also makes the film edge ragged, and in the raster
+  passes the film edge has a small relief, so a pool shows its rim in the highlights. Every pass, the ray traced ones
+  included, draws it.
+* **Blood on the instruments** (`InstrumentBlood`). The scalpel blade, the forceps jaws and the retractor blades
+  use the same steel on `Surgeo/TissueHDRP`. Each gets blood from its tip back to the farthest point of it that came
+  within 3 mm of bloody tissue (amount over 0.05), thickening while it touches blood and staying (nothing wipes it).
+
+`-surgeo-blood-set Name=value,...` sets fields of every `TissueBleeding` (for example `BleedRate=0.3,WallHold=0.2`),
+`-surgeo-instrument-blood-set` those of every `InstrumentBlood`, and `-surgeo-blood-look Name=value,...` the blood
+look of every tissue material (`Color=r:g:b` in sRGB, `Absorb=r:g:b`, `Smoothness`, `Bump`, `EdgeNoise`,
+`Noise=coarse:fine:weight`, `Cover=start:full:opaque start:opaque full`). The surgeon logs the blood after every step
+(`Scripted surgeon blood after ...`).
+
+This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction or
+swabs. Blood that drips off the bottom of the wall is gone (it is not drawn on the bowel), and the static anatomy and
+the ileum do not bleed or carry blood.
+
 ## Controls
 
 * P: start the scripted surgeon, pause, resume. Backspace: reset the patient and the instruments.
@@ -361,8 +401,8 @@ is a neural image filter and adds no anatomical or physical accuracy.
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
   sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
   muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The
-  mesoappendix (FJ3397) is a static part: it is not divided, and the appendix is not tied off. There is no bleeding
-  and no suturing.
+  mesoappendix (FJ3397) is a static part: it is not divided, and the appendix is not tied off. The bleeding is
+  drawn only (see "Blood"); there is no suturing.
 * The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
   the static bowel.
 * Instrument contact is one way: the soft tissue is pushed by the instruments, the instruments (kinematic, scripted)
