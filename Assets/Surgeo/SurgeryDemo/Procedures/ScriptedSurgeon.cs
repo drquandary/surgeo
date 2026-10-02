@@ -409,8 +409,12 @@ namespace Surgeo.Demo
                 _holds[i] = h;
             }
             if (Wall != null)
+            {
                 foreach (WallGrip g in _wallGrips)
                     if (g.Point != null) Wall.SetRetraction(g.Grip, g.Point.position - g.Start);
+                // The wound edge grips keep their offsets every step (a cut may rebuild the attachment targets).
+                foreach (var kv in _edgeOffsets) Wall.SetRetraction(kv.Key, kv.Value);
+            }
         }
 
         /// <summary>
@@ -426,6 +430,12 @@ namespace Surgeo.Demo
         }
 
         private readonly List<LayeredTissueBody.WoundRetraction> _edgesSkin = new List<LayeredTissueBody.WoundRetraction>();
+        private readonly Dictionary<LayeredTissueBody.WoundRetraction, Vector3> _edgeOffsets = new Dictionary<LayeredTissueBody.WoundRetraction, Vector3>();
+
+        private void FixedUpdate()
+        {
+            if (Wall != null) foreach (var kv in _edgeOffsets) Wall.SetRetraction(kv.Key, kv.Value);
+        }
         private readonly List<LayeredTissueBody.WoundRetraction> _edgesDeep = new List<LayeredTissueBody.WoundRetraction>();
 
         /// <summary>
@@ -465,8 +475,8 @@ namespace Surgeo.Demo
                 float half = Mathf.Lerp(fromHalf, toHalf, Smooth(Mathf.Clamp01(t / duration)));
                 if (Wall != null && grips.Count == 2)
                 {
-                    Wall.SetRetraction(grips[0], towards * half);
-                    Wall.SetRetraction(grips[1], -towards * half);
+                    _edgeOffsets[grips[0]] = towards * half;
+                    _edgeOffsets[grips[1]] = -towards * half;
                 }
                 if (blades)
                 {
@@ -527,6 +537,7 @@ namespace Surgeo.Demo
         private void ReleaseEdges(List<LayeredTissueBody.WoundRetraction> grips)
         {
             if (Wall != null) foreach (LayeredTissueBody.WoundRetraction g in grips) Wall.ReleaseRetraction(g);
+            foreach (LayeredTissueBody.WoundRetraction g in grips) _edgeOffsets.Remove(g);
             grips.Clear();
         }
 
