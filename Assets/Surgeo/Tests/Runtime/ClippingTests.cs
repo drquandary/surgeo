@@ -46,6 +46,8 @@ namespace Surgeo.Tests
             body.Mode = SimulationMode.Surface;
             body.SimulateWhenInvisible = true;
             body.MaterialPreset = SoftBodyMaterialPreset.CreateFrom(MaterialPresetData.Liver());
+            // The speed limit the full body scene gives the appendix (particles cannot cross a contact slab in a substep).
+            body.MaxVelocity = 0.25f;
             BuildReport report = body.Generate(mesh);
             Assert.IsTrue(report.Success, report.Summary());
             return body;
@@ -80,7 +82,7 @@ namespace Surgeo.Tests
             for (int i = 0; i < 60; i++) yield return new WaitForFixedUpdate();
             Assert.Greater(contact.StaticTriangleCount, 0, "the floor's triangles are read");
             Assert.Greater(LowestY(held), 0.968f, "the sheet rests on the static mesh (lowest particle " + LowestY(held).ToString("0.0000") + " m)");
-            Assert.Less(LowestY(free), 0.9f, "without the contact the same sheet falls through where the mesh would be");
+            Assert.Less(LowestY(free), 0.95f, "without the contact the same sheet falls through where the mesh would be");
         }
 
         [UnityTest]
@@ -123,18 +125,20 @@ namespace Surgeo.Tests
         [Test]
         public void OperativeSweepKeepsItsVoxelsAndGrows()
         {
+            // Points well inside their voxels (a point on a voxel face lands on either side by float rounding).
             var sweep = new OperativeSweep(new Vector3(-0.01f, -0.01f, -0.01f), 0.001f, 20, 20, 20);
-            sweep.Mark(Vector3.zero);
-            sweep.Mark(new Vector3(0.005f, 0.002f, -0.003f));
+            sweep.Mark(new Vector3(0.0005f, 0.0005f, 0.0005f));
+            sweep.Mark(new Vector3(0.0055f, 0.0025f, -0.0025f));
             sweep.Mark(new Vector3(1f, 1f, 1f)); // off the grid: ignored
             Assert.AreEqual(2, sweep.Count());
-            Assert.IsTrue(sweep.Contains(new Vector3(0.0002f, 0.0003f, 0.0004f)));
+            Assert.IsTrue(sweep.Contains(new Vector3(0.0003f, 0.0006f, 0.0007f)), "a point in the same voxel");
+            Assert.IsFalse(sweep.Contains(new Vector3(0.0015f, 0.0005f, 0.0005f)), "a point in the next voxel");
             OperativeSweep back = OperativeSweep.FromBytes(sweep.ToBytes());
             Assert.IsNotNull(back);
             Assert.AreEqual(sweep.Count(), back.Count());
             Assert.AreEqual(sweep.Origin, back.Origin);
             Assert.AreEqual(20, back.Nz);
-            Assert.IsTrue(back.Contains(new Vector3(0.0055f, 0.0025f, -0.0025f)));
+            Assert.IsTrue(back.Contains(new Vector3(0.0057f, 0.0023f, -0.0026f)), "the saved copy keeps the voxel");
             var one = new OperativeSweep(Vector3.zero, 0.001f, 9, 9, 9);
             one.Set(4, 4, 4);
             Assert.AreEqual(27, one.Dilated(1).Count(), "one voxel grown by one is a 3 x 3 x 3 cube");

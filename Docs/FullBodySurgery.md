@@ -208,8 +208,9 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   keeps the instruments and the appendix out of them.
 * Appendix floor: the field colliders of the static parts within 40 mm of the appendix, except the ones it is attached
   to (the part that holds its base, the caecum, and the mesoappendix and appendicular vessels), are the static
-  surfaces of the appendix's `SoftBodySurfaceContact`. Its particles are limited to 0.25 m/s, so none crosses a
-  surface within a solver substep.
+  surfaces of the appendix's `SoftBodySurfaceContact` (simplified to about 3 mm edges). Each step the contact adds the
+  triangles within 6 mm of a particle that moved from rest, plus the farthest a particle travels in that step. Its
+  particles are limited to 0.25 m/s, so none crosses a surface within a solver substep.
 
 ## Verification
 

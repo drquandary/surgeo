@@ -43,7 +43,7 @@ namespace Surgeo.Runtime
         public float Friction = 0.1f;
         [Tooltip("Extra margin (world metres) round this body's bounds when picking triangles.")]
         public float Margin = 0.01f;
-        [Tooltip("Only triangles within this distance (world metres) of a particle of this body are added (cells of this size).")]
+        [Tooltip("Only triangles within this distance (world metres) of a particle of this body, plus the farthest a particle travels in one step, are added (cells of that size).")]
         public float Reach = 0.004f;
         [Tooltip("At most this many triangles per step (the nearest to this body's centre).")]
         public int MaxTriangles = 4096;
@@ -124,9 +124,18 @@ namespace Surgeo.Runtime
             float thickness = Thickness * body.WorldToSimScale;
             Vector3 centre = own.center;
             _candidates.Clear();
-            // Cells (size Reach) that hold a particle of this body: a triangle is kept only when its bounds, grown by
-            // Reach, touch one of them, so the solver sees the few triangles near the body, not all in its bounds.
-            float cell = Mathf.Max(0.001f, Reach);
+            // Cells (size Reach plus the farthest a particle of this body travels in one step) that hold a particle of
+            // this body: a triangle is kept only when its bounds, grown by that size, touch one of them, so the solver
+            // sees the few triangles near the body, not all in its bounds, and a fast particle still meets the triangle
+            // it reaches within the step.
+            float travel = 0f;
+            {
+                Vec3[] vel = body.State.Velocities;
+                float fastest2 = 0f;
+                if (vel != null) for (int i = 0; i < body.State.ParticleCount && i < vel.Length; i++) fastest2 = Math.Max(fastest2, vel[i].LengthSq);
+                travel = Mathf.Sqrt(fastest2) * body.SimToWorldScale * Time.fixedDeltaTime;
+            }
+            float cell = Mathf.Max(0.001f, Reach + Mathf.Min(travel, 0.05f));
             float inv = 1f / cell;
             bool statics = StaticSurfaces != null && StaticSurfaces.Length > 0;
             if (statics && _staticA == null) BuildStatic();
