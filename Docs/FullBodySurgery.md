@@ -202,8 +202,9 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   grows it by 3 mm and adds the appendix at rest plus 2.5 mm (for the parts the appendix is not attached to), then
   moves each static part that reaches into it: one direction of 26 (none towards the skin) with the least total push,
   every point in the space pushed until it leaves the space for good, the push fading with distance (0.5 mm per mm) so
-  the part bends instead of tearing. Bones are never moved, and a part that would have to move more than 25 mm is left
-  and reported (a path to change, not anatomy to move). Static parts do not collide with anything, so this is what
+  the part bends instead of tearing. Bones are never moved. A part that would have to move more than 25 mm (the
+  mesentery of the small intestine, under the ileum the Deaver moves) is pushed 25 mm, and the points still in the
+  space are reported. Static parts do not collide with anything, so this is what
   keeps the instruments and the appendix out of them.
 * Appendix floor: the field colliders of the static parts within 40 mm of the appendix, except the ones it is attached
   to (the part that holds its base, the caecum, and the mesoappendix and appendicular vessels), are the static
@@ -251,6 +252,49 @@ Tests on the same day: Unity EditMode 12 of 12, PlayMode 309 of 311 (2 skipped, 
 What was looked at by eye: the step screenshots of the runs (close up view) with ray tracing on and off. Lighting,
 the wet skin, the fat and muscle in the wound and the steel are as intended.
 
+### Clipping (2 October 2026)
+
+The clipping probe (`-surgeo-clip-check`, see Command line) counted, every 0.25 s of the scripted run, instrument
+surface points (1.5 mm apart) inside tissue and soft body particles inside instruments or static anatomy. The table
+gives the largest count of one check over the whole run (1280 x 720, close view). "Before" is the first probe run:
+the round 9 instrument paths, with the new instrument colliders and the appendix surface contact turned off
+(`-surgeo-no-tool-colliders -surgeo-no-soft-contact`). "After" is the final run: the operative sweep recorded in a
+first run of the same build, the static anatomy packed out of it, then measured in a second run.
+
+| Count (largest in one check) | Before | After |
+| --- | --- | --- |
+| Instrument points in static anatomy | 1,087 | 0 |
+| Instrument points in the abdominal wall | 2,074 | 0 |
+| Instrument points in the appendix (not the blade or the jaws) | 108 | 0 |
+| Instrument points in the ileum | 440 | 0 |
+| Instrument points in another instrument | 604 | 0 |
+| Wall, appendix and ileum particles inside instruments | 503, 178, 37 | 0, 0, 0 |
+| Appendix particles newly inside static anatomy | 2,100 | 0 (0 in the parts it is attached to as well) |
+| Appendix particles inside the wall | 503 | 0 |
+| Ileum particles newly inside static anatomy | 8 | 0, and 37 in its own mesentery (static here) |
+| Wall particles newly inside static anatomy | 2 | 1 (in the right superficial epigastric vein, which runs in the wall) |
+| Expected contact (scalpel blade in the tissue it cuts, jaws in the appendix) | 202 | 200 |
+
+What changed, found with the probe's own diagnostics (where the points lie in the wound frame, which layer, how
+stretched the tetrahedra that hold them are, and the instrument's pose): the blades were inside tetrahedra that the
+wall split had not separated (the split went through only 31 of 61 incision points while the skin was held open; the
+strokes now run with the skin back over the line, 54 of 61, and the model takes the depth along both edges'
+normals, 55 of 61 even with the skin held open); a deep grip made under held skin moved the edges by half (grips are
+now measured in the rest shape); the blades went to the bottom of the skin cut while only the skin was cut (the cut
+skin edges slope down to the line); the scalpel's handle, offset from its blade, crossed a retractor blade and the
+forceps (the edge now leads, the scalpel turns about its point at the skin, goes back through the cut and leaves on
+its way in); instruments turning in the air swept through the forceps' rings (they now fly at the safe height plus
+their own reach and come down their own lines); the Deaver's blade lay inside the ileum where the ileum wrapped round
+its edges (the block it holds is larger). Packing moved 29 static parts (largest push 21.8 mm, the middle part of
+the ileum); the mesentery of the small intestine would have had to move 70 mm and was left in place.
+
+Frame time without the probe (1280 x 720, ray tracing on), same build, two runs each: 35.1 and 37.9 ms mean with the
+instrument colliders and the appendix surface contact, 30.4 and 33.0 ms without them. The difference came mostly from
+the removal of the appendix (step 7): with up to 2,000 contact triangles the appendix's collision step took 16 to 19
+ms, the fixed step fell behind and frames reached 300 to 480 ms for about 3 s. After two changes (the wall triangles
+far from the appendix are rejected before any transform; the Burst collision step tests each particle only against
+the shapes in its cell of a grid when a body has 64 or more shapes) the run gave ROUND10_TIMING.
+
 ## DLSS 5 preview
 
 This section is about the earlier URP desktop build of this scene (before the layered wall, the hollow appendix and
@@ -286,7 +330,12 @@ is a neural image filter and adds no anatomical or physical accuracy.
   are soft bodies. The other parts do not move during the run. They are moved out of the operative sweep when the
   scene is built (packing), so the result holds for the scripted run that was recorded; an instrument the hands
   (mouse) move somewhere else can still pass through static anatomy. The appendix does collide with the static
-  parts around it (except the ones it is attached to), the ileum does not.
+  parts around it (except the ones it is attached to), the ileum does not: when the Deaver moves it, up to 37
+  ileum particles go into its own mesentery, a large static sheet that packing cannot move far enough (it would have
+  to move 70 mm). Static vessels inside the wall (the superficial epigastric vessels) do not move with it.
+* Packing moves static parts away from where the operation went (up to 25 mm), for example the appendicular artery
+  and the mesoappendix away from the appendix (13.5 and 17.3 mm), since neither is divided in this simplified
+  operation.
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
   sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
   muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The

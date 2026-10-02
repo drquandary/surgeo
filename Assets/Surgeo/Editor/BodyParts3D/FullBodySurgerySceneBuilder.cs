@@ -1103,8 +1103,9 @@ namespace Surgeo.Editor.BodyParts3D
         public const float PackSlope = 0.5f;
         /// <summary>Largest push (m) looked for along one direction.</summary>
         public const float PackMaxShift = 0.1f;
-        /// <summary>A part that would have to move further than this (m) is left where it is and reported: the sweep then
-        /// goes deep into it, which is a path to change, not anatomy to move.</summary>
+        /// <summary>The furthest (m) a static part is pushed. A part that would have to move further (the sweep goes deep
+        /// into it: the mesentery under the ileum the Deaver moves) is pushed this far and the points still in the space
+        /// are reported.</summary>
         public const float PackMaxPush = 0.025f;
 
         /// <summary>
@@ -1283,12 +1284,22 @@ namespace Surgeo.Editor.BodyParts3D
                     maxShift = Mathf.Max(maxShift, d[i]);
                 }
                 if (count == 0) continue;
+                string clampNote = "";
                 if (maxShift > PackMaxPush)
                 {
-                    sb.Append("\n  ").Append(part.Id).Append(' ').Append(part.Name).Append(": would move ").Append((maxShift * 1000f).ToString("0.0")).Append(" mm (over ")
-                      .Append((PackMaxPush * 1000f).ToString("0")).Append(" mm): left where it is, ").Append(insideV.Count).Append(" vertices in the space");
-                    unresolvedTotal += insideV.Count;
-                    continue;
+                    // A large part (the mesentery under the bowel the Deaver moves): pushed by at most PackMaxPush, the
+                    // points that need more stay in the space (counted), the part does not tear or travel far.
+                    int still = 0;
+                    for (int i = 0; i < nv; i++)
+                    {
+                        if (d[i] <= 1e-5f) continue;
+                        if (d[i] > PackMaxPush) d[i] = PackMaxPush;
+                        moved[i] = fromCat.MultiplyPoint3x4(p[i] + best * d[i]);
+                        if (current.Contains(p[i] + best * d[i])) still++;
+                    }
+                    clampNote = " (would need " + (maxShift * 1000f).ToString("0.0") + " mm; held to " + (PackMaxPush * 1000f).ToString("0") + " mm, " + still + " vertices still in the space)";
+                    unresolved += still;
+                    maxShift = PackMaxPush;
                 }
                 Mesh copy = UnityEngine.Object.Instantiate(mesh);
                 copy.vertices = moved;
@@ -1308,7 +1319,7 @@ namespace Surgeo.Editor.BodyParts3D
                 unresolvedTotal += unresolved;
                 sb.Append("\n  ").Append(part.Id).Append(' ').Append(part.Name).Append(": ").Append(insideV.Count).Append(" vertices and ").Append(insideT.Count)
                   .Append(" triangle centres in the space; pushed along ").Append(best.ToString("F2")).Append(" up to ").Append((maxShift * 1000f).ToString("0.0")).Append(" mm, ")
-                  .Append(count).Append(" vertices moved").Append(unresolved > 0 ? ", " + unresolved + " points left in the space" : "");
+                  .Append(count).Append(" vertices moved").Append(unresolved > 0 ? ", " + unresolved + " points left in the space" : "").Append(clampNote);
             }
             Debug.Log("Surgeo: operative field packed in " + clock.ElapsedMilliseconds + " ms: sweep " + (sweep != null ? sweep.Count() + " voxels (" + (sweep.Voxel * 1000f).ToString("0.0") + " mm), grown by " + (PackMargin * 1000f).ToString("0.0") + " mm to " + sweepVoxels : "none") +
                       ", with the appendix at rest (plus " + (AppendixClearance * 1000f).ToString("0.0") + " mm) " + spaceWithAppendix.Count() + "; " + movedParts + " static parts moved, " + movedVertices + " vertices, " + unresolvedTotal + " points left in the space." +

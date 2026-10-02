@@ -50,6 +50,11 @@ What is verified, and how:
 * Full body appendectomy (`Docs/FullBodySurgery.md`): with the layered abdominal wall, the hollow appendix and the
   volumetric kidney and liver segment, the scripted operation in the HDRP desktop build completes all 8 steps the
   simulation recognises (52 s run; mean frame 27.6 ms with ray tracing, 13.3 ms without; 1600 x 900, RTX 4090).
+  Clipping (round 10): a probe in the build counts instrument points inside tissue and particles inside instruments
+  or static anatomy every 0.25 s. In the final run every count is 0 (instruments in static anatomy, the wall, the
+  appendix, the ileum or each other; tissue in instruments; the appendix in the wall or in static anatomy), except
+  37 ileum particles in the ileum's own static mesentery and 1 wall particle in a static vein of the wall; before
+  the round the largest counts were 1,087 to 2,100 points.
 * Burst and managed backends: besides the Unity test, a stand in harness runs the Burst job code outside Unity in
   three job orders over 12 scenarios (drops, grabs off a floor, a rolling stiff ball, squeezing, tearing,
   attachments, cutting cloth and solids while simulating); both backends give bitwise identical particles.
@@ -122,7 +127,8 @@ splits the abdominal wall, moves the terminal ileum aside, grasps the appendix, 
 in a kidney dish. The abdominal wall under the incision is layered tissue (skin, fat, fascia, muscle, as thick as
 the body there), the appendix is a hollow organ wall, the terminal ileum is a pair of volume soft bodies, and the
 right kidney and a liver segment are cuttable volumetric organs; the cuts, grasps and the fall into the dish are
-simulated; the instrument paths are scripted; the other parts are static. A step panel shows what the simulation
+simulated; the instrument paths are scripted (the instruments are solid: the tissue is pushed by them); the other
+parts are static and are moved out of the space the operation uses when the scene is built. A step panel shows what the simulation
 recognised. Desktop only (HDRP ray tracing by default). Details, keys, command line options and limits:
 `Docs/FullBodySurgery.md`.
 
