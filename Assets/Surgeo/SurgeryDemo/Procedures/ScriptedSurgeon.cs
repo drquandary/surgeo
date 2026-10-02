@@ -479,6 +479,34 @@ namespace Surgeo.Demo
             }
         }
 
+        /// <summary>For the log: per grip, how many of its particles (fully moved ones) still have its attachment, and where they are across the incision (mean, mm) against where they should be.</summary>
+        private string EdgeReport(List<LayeredTissueBody.WoundRetraction> grips, Vector3 mid, Vector3 perp)
+        {
+            if (Wall == null || Wall.Body == null || Wall.Body.State == null) return "no wall";
+            SoftBodyState st = Wall.Body.State;
+            Matrix4x4 toWorld = Wall.Body.SimToWorld;
+            var sb = new System.Text.StringBuilder();
+            foreach (LayeredTissueBody.WoundRetraction g in grips)
+            {
+                var owned = new HashSet<int>();
+                var targets = new Dictionary<int, Vec3>();
+                for (int i = 0; i < st.Attachments.Count; i++)
+                    if (st.Attachments.Items[i].Owner == g.Owner) { owned.Add(st.Attachments.Items[i].Particle); targets[st.Attachments.Items[i].Particle] = st.Attachments.Items[i].Target; }
+                int full = 0, attached = 0;
+                double now = 0, want = 0;
+                foreach (var h in g.Held)
+                {
+                    if (h.scale < 0.95f || h.particle >= st.ParticleCount) continue;
+                    full++;
+                    now += Vector3.Dot(toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[h.particle])) - mid, perp);
+                    if (owned.Contains(h.particle)) { attached++; want += Vector3.Dot(toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(targets[h.particle])) - mid, perp); }
+                }
+                sb.Append(sb.Length > 0 ? " | " : "").Append("owner ").Append(g.Owner).Append(": ").Append(full).Append(" fully moved, ").Append(attached).Append(" attached, across now ")
+                  .Append(full > 0 ? (now / full * 1000.0).ToString("0.0") : "-").Append(" mm, target ").Append(attached > 0 ? (want / attached * 1000.0).ToString("0.0") : "-").Append(" mm");
+            }
+            return sb.ToString();
+        }
+
         private void ReleaseEdges(List<LayeredTissueBody.WoundRetraction> grips)
         {
             if (Wall != null) foreach (LayeredTissueBody.WoundRetraction g in grips) Wall.ReleaseRetraction(g);
@@ -796,6 +824,7 @@ namespace Surgeo.Demo
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA + n * 0.05f, RetractorRot(-1f), 0.4f);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA, RetractorRot(-1f), 0.5f);
             yield return Retract(_edgesSkin, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
+            Debug.Log("[Surgeo] Scripted surgeon: skin edge grips: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("02_skin_open");
@@ -819,6 +848,7 @@ namespace Surgeo.Demo
                 if (Wall != null) Wall.ResetBlade();
                 yield return Move(Scalpel, ScalpelTip, mEnd + n * 0.05f, scalpelRot, 0.5f);
             }
+            Debug.Log("[Surgeo] Scripted surgeon: skin edge grips after the split: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
             // The skin edges stay held. The blades come back over the line at their height (1 mm higher), the layers under
@@ -836,6 +866,7 @@ namespace Surgeo.Demo
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inA, RetractorRot(-1f), 0.7f);
             yield return Retract(_edgesDeep, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
+            Debug.Log("[Surgeo] Scripted surgeon: edge grips at the end of the split: skin " + EdgeReport(_edgesSkin, mid, perp) + "; deep " + EdgeReport(_edgesDeep, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("03_muscle_split");
