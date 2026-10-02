@@ -415,6 +415,8 @@ namespace Surgeo.Demo
         }
 
         private bool _reported;
+        private int _contactMax;
+        private long _contactSum;
 
         private void Check()
         {
@@ -474,6 +476,11 @@ namespace Surgeo.Demo
                 }
             }
 
+            if (_appendix != null && _appendix.Object != null)
+            {
+                var contact = _appendix.Object.GetComponent<SoftBodySurfaceContact>();
+                if (contact != null) { _contactMax = Math.Max(_contactMax, contact.LastTriangleCount); _contactSum += contact.LastTriangleCount; }
+            }
             string phase = Surgeon.PhaseIndex + " " + Surgeon.Phase;
             PhaseMax pm = _phases.Count > 0 && _phases[_phases.Count - 1].Phase == phase ? _phases[_phases.Count - 1] : null;
             if (pm == null) { pm = new PhaseMax { Phase = phase }; _phases.Add(pm); }
@@ -631,6 +638,7 @@ namespace Surgeo.Demo
             }
             var totals = new Dictionary<string, int>();
             foreach (PhaseMax pm in _phases) foreach (string c in Columns) if (pm.Values.TryGetValue(c, out int v) && (!totals.TryGetValue(c, out int t) || v > t)) totals[c] = v;
+            sb.Append("\n  appendix contact triangles per step: max ").Append(_contactMax).Append(", mean ").Append(_checks > 0 ? (_contactSum / _checks).ToString() : "0");
             sb.Append("\n  whole run:");
             foreach (string c in Columns) sb.Append(' ').Append(c).Append('=').Append(totals.TryGetValue(c, out int v2) ? v2 : 0);
             Debug.Log(sb.ToString());

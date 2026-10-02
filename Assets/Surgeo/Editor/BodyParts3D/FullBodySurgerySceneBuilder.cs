@@ -208,8 +208,6 @@ namespace Surgeo.Editor.BodyParts3D
             }
             EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.3f);
             ConformToSkin(skin, staticParts, muscleRest);
-            EditorUtility.DisplayProgressBar("Surgeo", "Making room for the operation", 0.32f);
-            PackOperativeField(root.transform, staticParts, plan.SkinNormal);
             Material skinMat = catalog.MaterialFor(skinEntry.Look), muscleMat = catalog.MaterialFor(muscleEntry.Look), bowelMat = catalog.MaterialFor(appendixEntry.Look);
             StaticMesh(skinRest, "Skin_WithWindow", skinEntry.Id + " " + skinEntry.Name, Group(skinEntry.Look), skinMat);
             StaticMesh(muscleRest, "ExternalOblique_WithWindow", muscleEntry.Id + " " + muscleEntry.Name, Group(muscleEntry.Look), muscleMat);
@@ -227,6 +225,8 @@ namespace Surgeo.Editor.BodyParts3D
 
             EditorUtility.DisplayProgressBar("Surgeo", "The appendix wall", 0.5f);
             MeshData appendixWall = AppendixWallSurface(appendix, AppendixSpacing, out Vec3[] appendixLine, out float[] appendixRadii);
+            EditorUtility.DisplayProgressBar("Surgeo", "Making room for the operation", 0.45f);
+            PackOperativeField(root.transform, staticParts, plan.SkinNormal, appendixLine, appendixRadii);
             LayeredTissueSpec bowelSpec = LayeredTissueSpec.BowelWall();
             // The muscle coat is under a little tension (illustrative, as in the hollow organ lab), so an opened wall gapes.
             bowelSpec.Layers[0].InPlanePrestretch = 0.97f;
@@ -355,7 +355,7 @@ namespace Surgeo.Editor.BodyParts3D
             surgeon.RetractorCaudal = tools.RetractorB; surgeon.RetractorCaudalBlade = tools.RetractorBBlade;
             surgeon.IleumRetractor = tools.Deaver; surgeon.IleumRetractorBlade = tools.DeaverBlade;
             surgeon.RetractorHandleAngle = RetractorHandleAngle;
-            surgeon.IleumRetractorHandleAngle = RetractorHandleAngle;
+            surgeon.IleumRetractorHandleAngle = DeaverHandleAngle;
             surgeon.DishDrop = tools.DishDrop;
             surgeon.IncisionStart = plan.IncisionStart;
             surgeon.IncisionEnd = plan.IncisionEnd;
@@ -1052,9 +1052,10 @@ namespace Surgeo.Editor.BodyParts3D
             tools.Forceps.SetPositionAndRotation(trayTop + new Vector3(0.0f, 0.005f, 0.1f), Quaternion.Euler(90f, 90f, 0f));
 
             // Retractors: handle along +z to the blade, blade hanging down (-y) at the far end; Blade child at its lower middle.
-            tools.RetractorA = Retractor("Langenbeck Retractor A (scripted)", 0.02f, 0.025f, 0.003f, steel, out tools.RetractorABlade);
-            tools.RetractorB = Retractor("Langenbeck Retractor B (scripted)", 0.02f, 0.025f, 0.003f, steel, out tools.RetractorBBlade);
-            tools.Deaver = Retractor("Deaver Retractor (scripted)", 0.022f, 0.065f, 0f, steel, out tools.DeaverBlade);
+            // Plain blades (no lip): a lip would have to go into tissue that is not cut to hook under the edge.
+            tools.RetractorA = Retractor("Langenbeck Retractor A (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, out tools.RetractorABlade);
+            tools.RetractorB = Retractor("Langenbeck Retractor B (scripted)", 0.02f, 0.025f, 0f, RetractorHandleAngle, steel, out tools.RetractorBBlade);
+            tools.Deaver = Retractor("Deaver Retractor (scripted)", 0.022f, 0.065f, 0f, DeaverHandleAngle, steel, out tools.DeaverBlade);
             tools.RetractorA.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, 0.0f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.RetractorB.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.05f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.Deaver.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.1f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
@@ -1106,17 +1107,27 @@ namespace Surgeo.Editor.BodyParts3D
         /// (<see cref="PackSlope"/>) so the part bends instead of tearing. A point that the fading push would leave in
         /// the space is pushed through it as well, round after round. The part keeps its triangles; only vertices move.
         /// </summary>
-        private static void PackOperativeField(Transform root, List<(BodyPartEntry part, GameObject go)> parts, Vector3 skinNormal)
+        private static void PackOperativeField(Transform root, List<(BodyPartEntry part, GameObject go)> parts, Vector3 skinNormal, Vec3[] appendixLine, float[] appendixRadii)
         {
-            if (!System.IO.File.Exists(SweepAsset))
-            {
-                Debug.Log("Surgeo: no operative sweep at " + SweepAsset + " (record one with the player flag -surgeo-sweep-out); the static anatomy stays where it lies.");
-                return;
-            }
-            OperativeSweep sweep = OperativeSweep.FromBytes(System.IO.File.ReadAllBytes(SweepAsset));
-            if (sweep == null) { Debug.LogWarning("Surgeo: " + SweepAsset + " is not an operative sweep; the static anatomy stays where it lies."); return; }
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            OperativeSweep space = sweep.Dilated(Mathf.CeilToInt(PackMargin / sweep.Voxel));
+            OperativeSweep sweep = null;
+            if (System.IO.File.Exists(SweepAsset))
+            {
+                sweep = OperativeSweep.FromBytes(System.IO.File.ReadAllBytes(SweepAsset));
+                if (sweep == null) Debug.LogWarning("Surgeo: " + SweepAsset + " is not an operative sweep; only the room round the appendix is made.");
+            }
+            else Debug.Log("Surgeo: no operative sweep at " + SweepAsset + " (record one with the player flag -surgeo-sweep-out); only the room round the appendix is made.");
+            Vector3 appendixCentre = Vector3.zero;
+            foreach (Vec3 q in appendixLine) appendixCentre += CoreConvert.ToVector3(q);
+            appendixCentre /= Mathf.Max(1, appendixLine.Length);
+            // The sweep grown by the margin (the space every part is pushed out of) and the appendix at rest grown by its
+            // clearance (only the parts it is not attached to are pushed out of that).
+            OperativeSweep space = sweep != null ? sweep.Dilated(Mathf.CeilToInt(PackMargin / sweep.Voxel)) : new OperativeSweep(appendixCentre - Vector3.one * 0.12f, 0.0015f, 160, 160, 160);
+            int sweepVoxels = space.Count();
+            OperativeSweep spaceWithAppendix = space.Copy();
+            for (int i = 0; i + 1 < appendixLine.Length; i++)
+                MarkCapsule(spaceWithAppendix, CoreConvert.ToVector3(appendixLine[i]), CoreConvert.ToVector3(appendixLine[i + 1]), Mathf.Max(appendixRadii[i], appendixRadii[i + 1]) + AppendixClearance);
+            Vector3 basePoint = CoreConvert.ToVector3(appendixLine[0]);
             Vector3 smin = space.Origin, smax = space.Max;
             Vector3 outward = skinNormal.sqrMagnitude > 1e-8f ? skinNormal.normalized : Vector3.back;
             var dirs = new List<Vector3>();
@@ -1130,17 +1141,19 @@ namespace Surgeo.Editor.BodyParts3D
                         dirs.Add(u);
                     }
             float step = space.Voxel * 0.5f;
+            var bones = new List<string>();
 
             // Distance along u at which the ray from x leaves the space for good (0 when it never enters), -1 when it is
             // still inside at PackMaxShift.
+            OperativeSweep current = space;
             float FarExit(Vector3 x, Vector3 u)
             {
                 float last = -1f;
                 for (float t = 0f; t <= PackMaxShift; t += step)
-                    if (space.Contains(x + u * t)) last = t;
+                    if (current.Contains(x + u * t)) last = t;
                 if (last < 0f) return 0f;
                 if (last + step > PackMaxShift) return -1f;
-                return last + space.Voxel;
+                return last + current.Voxel;
             }
 
             var sb = new System.Text.StringBuilder();
@@ -1161,6 +1174,7 @@ namespace Surgeo.Editor.BodyParts3D
                 }
                 if (hi.x < smin.x || hi.y < smin.y || hi.z < smin.z || lo.x > smax.x || lo.y > smax.y || lo.z > smax.z) continue;
 
+                current = IsAttachedToAppendix(part, mesh, toCat, basePoint) ? space : spaceWithAppendix;
                 Vector3[] local = mesh.vertices;
                 int nv = local.Length;
                 var p = new Vector3[nv];
@@ -1174,9 +1188,10 @@ namespace Surgeo.Editor.BodyParts3D
                 // path with all three corners outside it).
                 var insideV = new List<int>();
                 var insideT = new List<int>();
-                for (int i = 0; i < nv; i++) if (space.Contains(p[i])) insideV.Add(i);
-                for (int t = 0; t < nt; t++) if (space.Contains(centre[t])) insideT.Add(t);
+                for (int i = 0; i < nv; i++) if (current.Contains(p[i])) insideV.Add(i);
+                for (int t = 0; t < nt; t++) if (current.Contains(centre[t])) insideT.Add(t);
                 if (insideV.Count == 0 && insideT.Count == 0) continue;
+                if (IsBone(part)) { bones.Add(part.Id + " " + part.Name + " (" + insideV.Count + " vertices)"); continue; }
 
                 // The direction with the least total push.
                 Vector3 best = Vector3.zero;
@@ -1228,7 +1243,7 @@ namespace Surgeo.Editor.BodyParts3D
                     unresolved = 0;
                     for (int i = 0; i < nv; i++)
                     {
-                        if (d[i] <= 0f || !space.Contains(p[i] + best * d[i])) continue;
+                        if (d[i] <= 0f || !current.Contains(p[i] + best * d[i])) continue;
                         float e = FarExit(p[i], best);
                         if (e <= need[i] || e < 0f) { unresolved++; continue; }
                         Require(i, e); added++;
@@ -1237,7 +1252,7 @@ namespace Surgeo.Editor.BodyParts3D
                     {
                         int a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
                         float dt = (d[a] + d[b] + d[c]) * (1f / 3f);
-                        if (dt <= 0f || !space.Contains(centre[t] + best * dt)) continue;
+                        if (dt <= 0f || !current.Contains(centre[t] + best * dt)) continue;
                         float e = FarExit(centre[t], best);
                         if (e < 0f || (e <= need[a] && e <= need[b] && e <= need[c])) { unresolved++; continue; }
                         Require(a, e); Require(b, e); Require(c, e); added++;
@@ -1278,8 +1293,43 @@ namespace Surgeo.Editor.BodyParts3D
                   .Append(" triangle centres in the space; pushed along ").Append(best.ToString("F2")).Append(" up to ").Append((maxShift * 1000f).ToString("0.0")).Append(" mm, ")
                   .Append(count).Append(" vertices moved").Append(unresolved > 0 ? ", " + unresolved + " points left in the space" : "");
             }
-            Debug.Log("Surgeo: operative field packed in " + clock.ElapsedMilliseconds + " ms: sweep " + sweep.Count() + " voxels (" + (sweep.Voxel * 1000f).ToString("0.0") + " mm), grown by " +
-                      (PackMargin * 1000f).ToString("0.0") + " mm to " + space.Count() + "; " + movedParts + " static parts moved, " + movedVertices + " vertices, " + unresolvedTotal + " points left in the space." + sb);
+            Debug.Log("Surgeo: operative field packed in " + clock.ElapsedMilliseconds + " ms: sweep " + (sweep != null ? sweep.Count() + " voxels (" + (sweep.Voxel * 1000f).ToString("0.0") + " mm), grown by " + (PackMargin * 1000f).ToString("0.0") + " mm to " + sweepVoxels : "none") +
+                      ", with the appendix at rest (plus " + (AppendixClearance * 1000f).ToString("0.0") + " mm) " + spaceWithAppendix.Count() + "; " + movedParts + " static parts moved, " + movedVertices + " vertices, " + unresolvedTotal + " points left in the space." +
+                      (bones.Count > 0 ? " Bones are never moved; in the space: " + string.Join(", ", bones) + "." : "") + sb);
+        }
+
+        /// <summary>Room (m) kept between the appendix at rest and the static parts it is not attached to.</summary>
+        public const float AppendixClearance = 0.0025f;
+
+        /// <summary>Bones and cartilage: never moved by the packing (an instrument path through them is a path to change).</summary>
+        private static bool IsBone(BodyPartEntry part)
+        {
+            string look = part.Look ?? "";
+            return look.IndexOf("Bone", StringComparison.OrdinalIgnoreCase) >= 0 || look.IndexOf("Cartilage", StringComparison.OrdinalIgnoreCase) >= 0 || look.IndexOf("Tooth", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// The parts the appendix is attached to: the one that holds its base (the base point lies inside it: the
+        /// caecum) and its own mesentery and vessels (mesoappendix, appendicular artery and vein).
+        /// </summary>
+        private static bool IsAttachedToAppendix(BodyPartEntry part, Mesh mesh, Matrix4x4 toCat, Vector3 basePoint)
+        {
+            string n = part.Name ?? "";
+            return n.IndexOf("Mesoappendix", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Appendicular", StringComparison.OrdinalIgnoreCase) >= 0 || Contains(mesh, toCat, basePoint);
+        }
+
+        /// <summary>Sets every voxel whose centre lies within radius of the segment a to b.</summary>
+        private static void MarkCapsule(OperativeSweep grid, Vector3 a, Vector3 b, float radius)
+        {
+            Vector3 lo = Vector3.Min(a, b) - Vector3.one * radius, hi = Vector3.Max(a, b) + Vector3.one * radius;
+            float v = grid.Voxel;
+            int x0 = Mathf.Max(0, Mathf.FloorToInt((lo.x - grid.Origin.x) / v)), x1 = Mathf.Min(grid.Nx - 1, Mathf.FloorToInt((hi.x - grid.Origin.x) / v));
+            int y0 = Mathf.Max(0, Mathf.FloorToInt((lo.y - grid.Origin.y) / v)), y1 = Mathf.Min(grid.Ny - 1, Mathf.FloorToInt((hi.y - grid.Origin.y) / v));
+            int z0 = Mathf.Max(0, Mathf.FloorToInt((lo.z - grid.Origin.z) / v)), z1 = Mathf.Min(grid.Nz - 1, Mathf.FloorToInt((hi.z - grid.Origin.z) / v));
+            for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                    for (int z = z0; z <= z1; z++)
+                        if (DistanceToSegment(grid.Origin + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * v, a, b) <= radius) grid.Set(x, y, z);
         }
 
         /// <summary>Static parts with a vertex this close (m) to the way from the incision to the appendix tip get a field collider.</summary>
@@ -1361,8 +1411,7 @@ namespace Surgeo.Editor.BodyParts3D
                     near = p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z;
                 }
                 if (!near) continue;
-                string n = part.Name ?? "";
-                if (n.IndexOf("Mesoappendix", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Appendicular", StringComparison.OrdinalIgnoreCase) >= 0 || Contains(mesh, toCat, basePoint))
+                if (IsAttachedToAppendix(part, mesh, toCat, basePoint))
                 {
                     left.Add(part.Id + " " + part.Name);
                     continue;
@@ -1419,7 +1468,7 @@ namespace Surgeo.Editor.BodyParts3D
         /// on the instrument (it is moved by its transform).
         /// </summary>
         /// <summary>Thinnest instrument collider (m): a thin blade gets a collider this thick, so the tissue particles cannot slip past it.</summary>
-        public const float MinSolidThickness = 0.004f;
+        public const float MinSolidThickness = 0.002f;
 
         private static void MakeSolid(Transform instrument, PhysicsMaterial surface, int layer, params string[] partNames)
         {
@@ -1452,21 +1501,22 @@ namespace Surgeo.Editor.BodyParts3D
             rb.useGravity = false;
         }
 
-        /// <summary>Handle angle (degrees above the skin) the scripted surgeon holds the retractors at; the blades are built at this angle to the handle, so they hang straight down into the wound.</summary>
+        /// <summary>Handle angle (degrees above the skin) the scripted surgeon holds the wound retractors at; the blades are built at this angle to the handle, so they hang straight down into the wound.</summary>
         public const float RetractorHandleAngle = 45f;
+        /// <summary>The same for the Deaver retractor (steeper: its handle rises out of the wound over the medial skin).</summary>
+        public const float DeaverHandleAngle = 60f;
 
         /// <summary>
         /// A retractor: a handle along +z from the root to the blade mount, the blade hanging from the mount along the
-        /// mount's -y (tilted by <see cref="RetractorHandleAngle"/>, so with the handle at that angle the blade is
-        /// perpendicular to the skin) and a lip of lipLength (0 for none) at the blade's lower end, pointing back under
+        /// mount's -y (tilted by handleAngle, so with the handle held at that angle the blade is perpendicular to the skin) and a lip of lipLength (0 for none) at the blade's lower end, pointing back under
         /// the wound edge. "Blade Point" is on the blade 80 % of the way down.
         /// </summary>
-        private static Transform Retractor(string name, float bladeWidth, float bladeDepth, float lipLength, Material steel, out Transform bladePoint)
+        private static Transform Retractor(string name, float bladeWidth, float bladeDepth, float lipLength, float handleAngle, Material steel, out Transform bladePoint)
         {
             var root = new GameObject(name).transform;
             Part(PrimitiveType.Cube, root, "Handle", new Vector3(0f, 0f, 0.055f), Quaternion.identity, new Vector3(0.007f, 0.0025f, 0.11f), steel);
             Transform mount = Child(root, "Blade Mount", new Vector3(0f, 0f, 0.11f));
-            mount.localRotation = Quaternion.Euler(-RetractorHandleAngle, 0f, 0f);
+            mount.localRotation = Quaternion.Euler(-handleAngle, 0f, 0f);
             Part(PrimitiveType.Cube, mount, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, 0.0015f), steel);
             if (lipLength > 0f)
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
