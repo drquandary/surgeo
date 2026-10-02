@@ -175,10 +175,23 @@ namespace Surgeo.Runtime
                 Vec3[] pos = other.State.Positions;
                 int n = other.State.ParticleCount;
                 Matrix4x4 otherToWorld = other.SimToWorld;
+                // This body's grown bounds in the other body's simulation space: most of its triangles are far away and
+                // are rejected there, before any transform.
+                Matrix4x4 worldToOther = other.WorldToSim;
+                Vector3 olo = Vector3.positiveInfinity, ohi = Vector3.negativeInfinity;
+                for (int k = 0; k < 8; k++)
+                {
+                    Vector3 c = worldToOther.MultiplyPoint3x4(new Vector3((k & 1) == 0 ? own.min.x : own.max.x, (k & 2) == 0 ? own.min.y : own.max.y, (k & 4) == 0 ? own.min.z : own.max.z));
+                    olo = Vector3.Min(olo, c); ohi = Vector3.Max(ohi, c);
+                }
                 for (int k = 0; k + 2 < tris.Count; k += 3)
                 {
                     int ia = tris[k], ib = tris[k + 1], ic = tris[k + 2];
                     if (ia >= n || ib >= n || ic >= n) continue;
+                    Vec3 pa = pos[ia], pb = pos[ib], pc = pos[ic];
+                    if (Math.Max(pa.x, Math.Max(pb.x, pc.x)) < olo.x || Math.Min(pa.x, Math.Min(pb.x, pc.x)) > ohi.x ||
+                        Math.Max(pa.y, Math.Max(pb.y, pc.y)) < olo.y || Math.Min(pa.y, Math.Min(pb.y, pc.y)) > ohi.y ||
+                        Math.Max(pa.z, Math.Max(pb.z, pc.z)) < olo.z || Math.Min(pa.z, Math.Min(pb.z, pc.z)) > ohi.z) continue;
                     Vector3 a = otherToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[ia]));
                     Vector3 b = otherToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[ib]));
                     Vector3 c = otherToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[ic]));

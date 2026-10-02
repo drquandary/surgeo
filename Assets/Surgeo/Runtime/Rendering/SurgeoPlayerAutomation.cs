@@ -268,8 +268,17 @@ namespace Surgeo.Runtime
                 }
                 int gcNow = System.GC.CollectionCount(0);
                 if (frames > 1 && dt > 0.25f && hitches++ < 20)
+                {
+                    // The soft bodies with the slowest last step (step, collision gather, shapes).
+                    var bodies = new List<(float ms, string line)>();
+                    foreach (var b in FindObjectsByType<Surgeo.Runtime.SoftBodyObject>(FindObjectsSortMode.None))
+                        bodies.Add((b.LastStepMilliseconds, b.name + " " + b.LastStepMilliseconds.ToString("0.0") + " ms (gather " + b.LastGatherMilliseconds.ToString("0.0") + " ms, " + b.LastShapeCount + " shapes)"));
+                    bodies.Sort((x, y) => y.ms.CompareTo(x.ms));
+                    var top = new List<string>();
+                    for (int k = 0; k < Mathf.Min(3, bodies.Count); k++) top.Add(bodies[k].line);
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run (garbage collections since the last frame " +
-                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB).");
+                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + ".");
+                }
                 gcLast = gcNow;
                 while (pending.Count > 0)
                 {

@@ -128,6 +128,9 @@ namespace Surgeo.Runtime
 
         /// <summary>Statistics of the last step (milliseconds for gather + solve + post processing + render upload).</summary>
         public float LastStepMilliseconds { get; private set; }
+        /// <summary>Time of the last step's collision gather (colliders and shape providers) and the shapes it gave.</summary>
+        public float LastGatherMilliseconds { get; private set; }
+        public int LastShapeCount { get; private set; }
         public string BackendName => _solver != null ? _solver.Name : "none";
         public SoftBodyRenderer Renderer => _renderer;
         public SoftBodyCollisionSystem Collision => _collision;
@@ -390,6 +393,8 @@ namespace Surgeo.Runtime
                 }
                 shapeCount = _shapes.Count;
             }
+            LastGatherMilliseconds = (float)_stopwatch.Elapsed.TotalMilliseconds;
+            LastShapeCount = shapeCount;
             if (_shapeArray.Length < shapeCount) _shapeArray = new CollisionShape[Mathf.Max(shapeCount, _shapeArray.Length * 2)];
             _shapes.CopyTo(_shapeArray);
             FillSolverSettings();
