@@ -1406,10 +1406,13 @@ namespace Surgeo.Editor.BodyParts3D
         /// that holds its base (the base point lies inside it: the caecum) and its own mesentery and vessels
         /// (mesoappendix, appendicular artery and vein), which it leaves when it is divided. Skin and hair are left out.
         /// </summary>
-        private static MeshFilter[] AppendixFloor(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData appendixWall, Vec3[] line, out string note)
+        private static MeshCollider[] AppendixFloor(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData appendixWall, Vec3[] line, out string note)
         {
-            var result = new List<MeshFilter>();
+            // The field colliders (BuildFieldColliders), not the drawn meshes: static batching replaces a static part's
+            // drawn mesh with a combined one in a build.
+            var result = new List<MeshCollider>();
             var left = new List<string>();
+            int noCollider = 0;
             Bounds3 ab = appendixWall.ComputeBounds();
             Vector3 lo = CoreConvert.ToVector3(ab.Min) - Vector3.one * AppendixFloorReach, hi = CoreConvert.ToVector3(ab.Max) + Vector3.one * AppendixFloorReach;
             Vector3 basePoint = CoreConvert.ToVector3(line[0]);
@@ -1433,9 +1436,12 @@ namespace Surgeo.Editor.BodyParts3D
                     left.Add(part.Id + " " + part.Name);
                     continue;
                 }
-                result.Add(filter);
+                Transform fc = go.transform.Find("Field collider");
+                MeshCollider mc = fc != null ? fc.GetComponent<MeshCollider>() : null;
+                if (mc == null || mc.sharedMesh == null) { noCollider++; continue; }
+                result.Add(mc);
             }
-            note = result.Count + " static parts within " + (AppendixFloorReach * 1000f).ToString("0") + " mm; attached ones left out: " + (left.Count > 0 ? string.Join(", ", left) : "none") + ".";
+            note = result.Count + " static parts within " + (AppendixFloorReach * 1000f).ToString("0") + " mm (" + noCollider + " more without a field collider); attached ones left out: " + (left.Count > 0 ? string.Join(", ", left) : "none") + ".";
             return result.ToArray();
         }
 

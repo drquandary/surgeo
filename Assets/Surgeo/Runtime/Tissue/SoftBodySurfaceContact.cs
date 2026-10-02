@@ -14,7 +14,7 @@ namespace Surgeo.Runtime
     /// meets the wound walls; for any other body it is the state's surface. Only the triangles whose bounds touch this
     /// body's bounds (plus a margin) and come within <see cref="Reach"/> of one of its particles are added, as two sided
     /// triangle shapes of a small thickness, every step.
-    /// <see cref="StaticSurfaces"/> adds the triangles of static meshes near the body the same way (the anatomy the
+    /// <see cref="StaticSurfaces"/> adds the triangles of static mesh colliders near the body the same way (the anatomy the
     /// body lies on and is taken out past: it rests on them instead of falling through).
     /// Use: the appendix taken out through the abdominal wall (it slides past the wound walls instead of through them).
     /// </summary>
@@ -25,8 +25,8 @@ namespace Surgeo.Runtime
     {
         [Tooltip("Bodies whose surfaces this body collides with.")]
         public SoftBodyObject[] Others = Array.Empty<SoftBodyObject>();
-        [Tooltip("Static meshes (they do not move) whose triangles this body collides with, two sided.")]
-        public MeshFilter[] StaticSurfaces = Array.Empty<MeshFilter>();
+        [Tooltip("Static mesh colliders (they do not move) whose triangles this body collides with, two sided. Mesh colliders, not mesh filters: static batching replaces a static part's drawn mesh with a combined one in a build.")]
+        public MeshCollider[] StaticSurfaces = Array.Empty<MeshCollider>();
         [Tooltip("Thickness of the other bodies' surface triangles (world metres).")]
         public float Thickness = 0.001f;
         [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
@@ -199,7 +199,7 @@ namespace Surgeo.Runtime
         private void BuildStatic()
         {
             var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>();
-            foreach (MeshFilter f in StaticSurfaces)
+            foreach (MeshCollider f in StaticSurfaces)
             {
                 Mesh m = f != null ? f.sharedMesh : null;
                 if (m == null) continue;

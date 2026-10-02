@@ -51,14 +51,16 @@ namespace Surgeo.Tests
             return body;
         }
 
-        private MeshFilter StaticFloor(Vector3 position)
+        private MeshCollider StaticFloor(Vector3 position)
         {
-            var go = new GameObject("static floor (no collider)");
+            // A mesh collider on its own layer that the sheet does not collide with: only the contact can hold it.
+            var go = new GameObject("static floor");
             _created.Add(go);
             go.transform.position = position;
-            var filter = go.AddComponent<MeshFilter>();
-            filter.sharedMesh = CoreConvert.ToUnityMesh(ProceduralMeshes.Plane(0.3f, 0.3f, 6, 6, "floor"));
-            return filter;
+            go.layer = 31;
+            var c = go.AddComponent<MeshCollider>();
+            c.sharedMesh = CoreConvert.ToUnityMesh(ProceduralMeshes.Plane(0.3f, 0.3f, 6, 6, "floor"));
+            return c;
         }
 
         private static float LowestY(SoftBodyObject body)
@@ -69,13 +71,15 @@ namespace Surgeo.Tests
         }
 
         [UnityTest]
-        public IEnumerator SurfaceContactHoldsASheetOnAStaticMesh()
+        public IEnumerator SurfaceContactHoldsASheetOnAStaticMeshCollider()
         {
-            MeshFilter floor = StaticFloor(new Vector3(0f, 0.97f, 0f));
+            MeshCollider floor = StaticFloor(new Vector3(0f, 0.97f, 0f));
             SoftBodyObject held = Sheet("held", 0.1f, 10, new Vector3(0f, 1f, 0f));
+            held.CollisionLayers = ~(1 << 31);
             var contact = held.gameObject.AddComponent<SoftBodySurfaceContact>();
             contact.StaticSurfaces = new[] { floor };
             SoftBodyObject free = Sheet("free", 0.1f, 10, new Vector3(0.6f, 1f, 0f));
+            free.CollisionLayers = ~(1 << 31);
             held.gameObject.SetActive(true);
             free.gameObject.SetActive(true);
             for (int i = 0; i < 60; i++) yield return new WaitForFixedUpdate();

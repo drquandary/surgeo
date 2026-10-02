@@ -623,7 +623,7 @@ namespace Surgeo.Demo
             if (_appendix == null || _appendix.Object == null || _fieldColliders.Count == 0) return;
             var contact = _appendix.Object.GetComponent<SoftBodySurfaceContact>();
             var floor = new HashSet<GameObject>();
-            if (contact != null && contact.StaticSurfaces != null) foreach (MeshFilter f in contact.StaticSurfaces) if (f != null) floor.Add(f.gameObject);
+            if (contact != null && contact.StaticSurfaces != null) foreach (MeshCollider f in contact.StaticSurfaces) if (f != null) floor.Add(f.transform.parent != null ? f.transform.parent.gameObject : f.gameObject);
             Bounds b = _appendix.Object.WorldBounds;
             b.Expand(0.01f);
             for (int i = 0; i < _fieldColliders.Count; i++)
