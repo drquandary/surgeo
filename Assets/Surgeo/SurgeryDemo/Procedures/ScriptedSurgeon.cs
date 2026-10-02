@@ -66,6 +66,8 @@ namespace Surgeo.Demo
         public float WoundHalfOpening = 0.018f;
         [Tooltip("How far (m) each skin edge is held from the line while the wall under it is split (wider stretches the tissue under the skin so far that the split does not go through).")]
         public float SkinHalfOpening = 0.012f;
+        [Tooltip("How far (m) each skin edge is held from the line while the wall is split; negative keeps SkinHalfOpening. Smaller lifts the blades out of the wound first and lets the skin edges come back over the line.")]
+        public float SplitSkinHalfOpening = -1f;
         [Tooltip("Radius (m) of a retractor's grip on its wound edge: the particles it moves, with a share that fades out with the distance.")]
         public float RetractRadius = 0.045f;
         public Vector3 IleumPushPoint;
@@ -184,7 +186,29 @@ namespace Surgeo.Demo
         {
             // -surgeo-no-director keeps the desktop camera where the person (or -surgeo-view) put it.
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
+            // -surgeo-surgeon-set Name=value,Name=value sets public fields of this component (checks of the choreography).
+            string set = SurgeoCommandLine.RawValue("-surgeo-surgeon-set");
+            if (!string.IsNullOrEmpty(set)) ApplySettings(set);
             if (AutoStart) BeginScriptedRun();
+        }
+
+        /// <summary>Sets public float, int and bool fields from "Name=value,Name=value" (invariant culture) and logs each.</summary>
+        public void ApplySettings(string list)
+        {
+            foreach (string item in list.Split(','))
+            {
+                string[] kv = item.Split('=');
+                if (kv.Length != 2) continue;
+                System.Reflection.FieldInfo f = GetType().GetField(kv[0].Trim(), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                if (f == null) { Debug.LogWarning("[Surgeo] Scripted surgeon: no field " + kv[0]); continue; }
+                string v = kv[1].Trim();
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                if (f.FieldType == typeof(float) && float.TryParse(v, System.Globalization.NumberStyles.Float, ci, out float fv)) f.SetValue(this, fv);
+                else if (f.FieldType == typeof(int) && int.TryParse(v, System.Globalization.NumberStyles.Integer, ci, out int iv)) f.SetValue(this, iv);
+                else if (f.FieldType == typeof(bool) && bool.TryParse(v, out bool bv)) f.SetValue(this, bv);
+                else { Debug.LogWarning("[Surgeo] Scripted surgeon: cannot set " + kv[0] + " to " + v); continue; }
+                Debug.Log("[Surgeo] Scripted surgeon: " + f.Name + " = " + f.GetValue(this));
+            }
         }
 
         private IEnumerable<Transform> Instruments()
@@ -910,16 +934,38 @@ namespace Surgeo.Demo
             Vector3 mStart = Vector3.Lerp(start, end, shrink), mEnd = Vector3.Lerp(start, end, 1f - shrink);
             int splitSteps = StrokeSteps(mStart, mEnd), splitCuts = 0;
             float[] depths = { Mathf.Max(skinDepth, wallDepth * 0.55f), wallDepth };
+            float splitHalf = SplitSkinHalfOpening >= 0f ? Mathf.Min(SplitSkinHalfOpening, SkinHalfOpening) : SkinHalfOpening;
+            bool bladesOut = splitHalf < SkinHalfOpening - 1e-4f;
+            if (bladesOut)
+            {
+                // The blades go straight up out of the wound, then the skin edges come back towards the line.
+                float inS = SkinHalfOpening - RetractorLag;
+                yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inS + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inS + n * 0.05f, RetractorRot(-1f), 0.6f);
+                yield return Retract(_edgesSkin, null, perp, SkinHalfOpening, splitHalf, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.6f);
+            }
+            // Diagnostics for the log: per open incision point, the deepest the blade got below it and the level reached.
+            var trace = new SortedDictionary<int, (float depth, float cos, int level, int cutBefore)>();
+            LayeredTissueModel.DeepenTrace = (traceId, tracePoint, traceDepth, traceCos, traceLevel, traceCut) =>
+            {
+                if (!trace.TryGetValue(tracePoint, out var was)) was = (float.MinValue, 1f, -1, traceCut);
+                trace[tracePoint] = (Mathf.Max(was.depth, traceDepth), Mathf.Min(was.cos, traceCos), Mathf.Max(was.level, traceLevel), was.cutBefore);
+            };
             for (int k = 0; k < depths.Length; k++)
             {
+                trace.Clear();
                 if (k == 0) yield return Approach(Scalpel, ScalpelTip, mStart + n * 0.05f, scalpelRot, 1.8f);
                 else yield return Move(Scalpel, ScalpelTip, mStart + n * 0.05f, scalpelRot, 0.6f);
                 yield return Move(Scalpel, ScalpelTip, mStart - n * Mathf.Min(depths[k], 0.012f), scalpelRot, 0.6f);
                 if (Wall != null) Wall.ResetBlade();
                 yield return Slice(wallCut, Scalpel, ScalpelTip, scalpelRot, mStart, mEnd, n * 0.01f, -n * depths[k], perp, splitSteps, 2.8f, (did, r) => { if (did) splitCuts++; }, -n * Mathf.Min(depths[k], 0.012f));
                 if (Wall != null) Wall.ResetBlade();
+                var sbTrace = new System.Text.StringBuilder();
+                foreach (var tkv in trace)
+                    sbTrace.Append(' ').Append(tkv.Key).Append(':').Append((tkv.Value.depth * 1000f).ToString("0")).Append('/').Append(tkv.Value.cos.ToString("0.00")).Append('/').Append(tkv.Value.cutBefore).Append('>').Append(tkv.Value.level);
+                Debug.Log("[Surgeo] Scripted surgeon: split stroke " + (k + 1) + " at " + (depths[k] * 1000f).ToString("0.0") + " mm, open points reached (point:depth mm along the column normal/cos to rest normal/level before>level reached):" + sbTrace);
                 yield return Move(Scalpel, ScalpelTip, mEnd + n * 0.05f, scalpelRot, 0.5f);
             }
+            LayeredTissueModel.DeepenTrace = null;
             Debug.Log("[Surgeo] Scripted surgeon: skin edge grips after the split: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
@@ -930,9 +976,12 @@ namespace Surgeo.Demo
             float bottom = WallBottomBelow(mid, n, 0.012f, wallDepth);
             rec = Wall != null ? Wall.NearestIncision(mid) : null;
             (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, _edgesSkin);
-            yield return Retract(_edgesDeep, null, perp, 0f, SkinHalfOpening, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.6f);
+            if (splitHalf > 1e-4f) yield return Retract(_edgesDeep, null, perp, 0f, splitHalf, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.4f);
+            if (bladesOut) yield return Retract(_edgesSkin, _edgesDeep, perp, splitHalf, SkinHalfOpening, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.6f);
+            else yield return Retract(_edgesDeep, null, perp, splitHalf, SkinHalfOpening, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.4f);
             float inB = SkinHalfOpening - RetractorLag;
             Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
+            if (bladesOut) yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inB + n * 0.01f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inB + n * 0.01f, RetractorRot(-1f), 0.5f);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inB, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inB, RetractorRot(-1f), 0.8f);
             yield return Retract(_edgesSkin, _edgesDeep, perp, SkinHalfOpening, WoundHalfOpening + RetractorLag, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");

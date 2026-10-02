@@ -441,7 +441,7 @@ namespace Surgeo.Demo
                     bool inWall = InsideTets(_wall, p), inAppendix = InsideTets(_appendix, p);
                     if (part.Expected && (inAppendix || (inWall && part.Blade))) { _row["expected_tool_contact"]++; continue; }
                     if (si != 0) { _row["tool_in_static"]++; Add(staticHits, StaticName(si)); Add(toolHits, part.Name); }
-                    if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); }
+                    if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); WallHit(part, p); }
                     if (inAppendix) { _row["tool_in_appendix"]++; Add(toolHits, part.Name); }
                     foreach (Body b in _bodies) if (b.Name == "ileum" && InsideTets(b, p)) { _row["tool_in_ileum"]++; Add(toolHits, part.Name); }
                     // Inside a part of another instrument (instruments passing through each other).
@@ -501,6 +501,7 @@ namespace Surgeo.Demo
             foreach (var kv in staticHits) pm.Max("static part " + kv.Key, kv.Value);
             foreach (var kv in toolHits) pm.Max("tool part " + kv.Key, kv.Value);
             foreach (var kv in pairHits) pm.Max("pair " + kv.Key, kv.Value);
+            FlushWallHits(phase);
             _checks++;
             if (_csv != null)
             {
@@ -657,20 +658,82 @@ namespace Surgeo.Demo
         }
         private static int Cl(float v, int n) => Mathf.Clamp((int)Mathf.Floor(v), 0, n - 1);
 
-        private bool InsideTets(Body b, Vector3 p)
+        // Where instrument points lie inside the abdominal wall, per part (this check): wound frame (along the incision
+        // from its middle, across from the line toward the start point's right, depth below the skin plane, mm), the
+        // layer of the tetrahedron that holds the point and its stretch (longest edge now / at rest; a tetrahedron the
+        // cut did not separate stretches across the opening).
+        private sealed class WallStats
         {
-            if (b == null || b.Gx == 0 || b.Object == null || b.Object.State == null) return false;
+            public int Count, Stretched;
+            public Vector3 Min = Vector3.one * 1e9f, Max = Vector3.one * -1e9f;
+            public readonly Dictionary<string, int> Layers = new Dictionary<string, int>();
+            public float MaxStretch;
+        }
+        private readonly Dictionary<string, WallStats> _wallNow = new Dictionary<string, WallStats>();
+        private readonly Dictionary<string, (int count, string line)> _wallWorst = new Dictionary<string, (int, string)>();
+
+        private void WallHit(ToolPart part, Vector3 p)
+        {
+            if (_wall == null || Surgeon == null) return;
+            int tet = TetAt(_wall, p);
+            if (!_wallNow.TryGetValue(part.Name, out WallStats ws)) { ws = new WallStats(); _wallNow[part.Name] = ws; }
+            ws.Count++;
+            Transform root = Surgeon.Patient;
+            Vector3 l = root != null ? root.InverseTransformPoint(p) : p;
+            Vector3 a = Surgeon.IncisionStart, b = Surgeon.IncisionEnd, n = Surgeon.SkinNormal.normalized;
+            Vector3 dir = (b - a).normalized, perp = Vector3.Cross(n, dir).normalized, mid = (a + b) * 0.5f;
+            Vector3 f = new Vector3(Vector3.Dot(l - mid, dir), Vector3.Dot(l - mid, perp), -Vector3.Dot(l - mid, n)) * 1000f;
+            ws.Min = Vector3.Min(ws.Min, f); ws.Max = Vector3.Max(ws.Max, f);
+            if (tet < 0) return;
+            SoftBodyState st = _wall.Object.State;
+            VolumeConstraintData t = st.Volume.Items[tet];
+            string layer = st.LayerMaterials != null && t.Layer >= 0 && t.Layer < st.LayerMaterials.Length && st.LayerMaterials[t.Layer] != null ? st.LayerMaterials[t.Layer].Name : "layer " + t.Layer;
+            Add(ws.Layers, layer);
+            int[] q = { t.A, t.B, t.C, t.D };
+            float worst = 0f;
+            for (int i = 0; i < 4; i++)
+                for (int j = i + 1; j < 4; j++)
+                {
+                    float rest = Vec3.Distance(st.RestPositions[q[i]], st.RestPositions[q[j]]);
+                    if (rest > 1e-7f) worst = Mathf.Max(worst, Vec3.Distance(st.Positions[q[i]], st.Positions[q[j]]) / rest);
+                }
+            ws.MaxStretch = Mathf.Max(ws.MaxStretch, worst);
+            if (worst > 1.5f) ws.Stretched++;
+        }
+
+        private void FlushWallHits(string phase)
+        {
+            foreach (var kv in _wallNow)
+            {
+                string key = phase + "|" + kv.Key;
+                WallStats ws = kv.Value;
+                if (_wallWorst.TryGetValue(key, out var old) && old.count >= ws.Count) continue;
+                var layers = new List<string>();
+                foreach (var lk in ws.Layers) layers.Add(lk.Key + " " + lk.Value);
+                _wallWorst[key] = (ws.Count, "step " + phase + ", " + kv.Key + ": " + ws.Count + " points in the wall; along " + ws.Min.x.ToString("0") + ".." + ws.Max.x.ToString("0") +
+                    " mm, across " + ws.Min.y.ToString("0") + ".." + ws.Max.y.ToString("0") + " mm, depth " + ws.Min.z.ToString("0") + ".." + ws.Max.z.ToString("0") + " mm; layers " + string.Join(", ", layers) +
+                    "; stretched over 1.5 x: " + ws.Stretched + " (largest " + ws.MaxStretch.ToString("0.0") + " x)");
+            }
+            _wallNow.Clear();
+        }
+
+        /// <summary>Index of the wall tetrahedron that holds the point, -1 for none.</summary>
+        private int TetAt(Body b, Vector3 p)
+        {
+            if (b == null || b.Gx == 0 || b.Object == null || b.Object.State == null) return -1;
             int x = (int)Mathf.Floor((p.x - b.GridMin.x) / b.Cell), y = (int)Mathf.Floor((p.y - b.GridMin.y) / b.Cell), z = (int)Mathf.Floor((p.z - b.GridMin.z) / b.Cell);
-            if (x < 0 || y < 0 || z < 0 || x >= b.Gx || y >= b.Gy || z >= b.Gz) return false;
+            if (x < 0 || y < 0 || z < 0 || x >= b.Gx || y >= b.Gy || z >= b.Gz) return -1;
             int ci = (x * b.Gy + y) * b.Gz + z;
             var tets = b.Object.State.Volume;
             for (int k = b.Start[ci]; k < b.Start[ci + 1]; k++)
             {
                 var tet = tets.Items[b.Items[k]];
-                if (InTet(p, b.World[tet.A], b.World[tet.B], b.World[tet.C], b.World[tet.D])) return true;
+                if (InTet(p, b.World[tet.A], b.World[tet.B], b.World[tet.C], b.World[tet.D])) return b.Items[k];
             }
-            return false;
+            return -1;
         }
+
+        private bool InsideTets(Body b, Vector3 p) => TetAt(b, p) >= 0;
 
         /// <summary>Strictly inside (0.1 % margin of the barycentric weights), so a point on a face does not count.</summary>
         private static bool InTet(Vector3 p, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
@@ -711,6 +774,9 @@ namespace Surgeo.Demo
             sb.Append("\n  whole run:");
             foreach (string c in Columns) sb.Append(' ').Append(c).Append('=').Append(totals.TryGetValue(c, out int v2) ? v2 : 0);
             Debug.Log(sb.ToString());
+            var wall = new List<string>();
+            foreach (var kv in _wallWorst) wall.Add(kv.Value.line);
+            if (wall.Count > 0) Debug.Log("Surgeo: clipping probe: instrument points in the wall (largest check per step and part):\n  " + string.Join("\n  ", wall));
             _csv?.Flush();
             WriteSweep();
         }

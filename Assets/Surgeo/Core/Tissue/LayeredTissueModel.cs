@@ -829,6 +829,7 @@ namespace Surgeo.Core.Tissue
                     float d = Math.Min(Vec3.Distance(mid, c1), Vec3.Distance(mid, c2));
                     if (d > tol + 0.5f * Vec3.Distance(_topPos[a], _topPos[b])) continue;
                     int level = Math.Min(maxLevel, CutLevel(a, mid, in sweep));
+                    DeepenTrace?.Invoke(rec.Id, i, Spec.Shell ? 0f : DepthBelow(mid, ColumnCurrentNormal(a), in sweep), Vec3.Dot(ColumnCurrentNormal(a), _colNormal[a]), level, _colCut[a]);
                     if (level <= _colCut[a]) continue;
                     Deepen(a, b, level);
                     rec.Levels[i] = level;
@@ -837,6 +838,13 @@ namespace Surgeo.Core.Tissue
             }
             return count;
         }
+
+        /// <summary>
+        /// Diagnostics: called for every open incision point a stroke along the wound reaches (incision id, point, depth of
+        /// the blade tip below the point along the column's current normal, cosine between that normal and the column's
+        /// rest normal, the level the blade reaches, the level the point was cut to). Null in normal use.
+        /// </summary>
+        public static Action<int, int, float, float, int, int> DeepenTrace;
 
         private int MaxCutLevel => Spec.Shell || Spec.AllowThroughCut ? LevelCount :
             (Spec.MaxCutLevel >= 1 ? Math.Min(Spec.MaxCutLevel, LevelCount - 1) : Math.Max(1, LevelCount - 2));
