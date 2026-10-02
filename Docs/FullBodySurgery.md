@@ -294,7 +294,10 @@ instrument colliders and the appendix surface contact, 30.4 and 33.0 ms without 
 the removal of the appendix (step 7): with up to 2,000 contact triangles the appendix's collision step took 16 to 19
 ms, the fixed step fell behind and frames reached 300 to 480 ms for about 3 s. After two changes (the wall triangles
 far from the appendix are rejected before any transform; the Burst collision step tests each particle only against
-the shapes in its cell of a grid when a body has 64 or more shapes) the run gave ROUND10_TIMING.
+the shapes in its cell of a grid when a body has 64 or more shapes) the appendix's step took 8.5 to 12 ms and the
+mean frame was 30.4 ms, with 4 frames of 270 to 390 ms left. The scripted surgeon now limits the catch up to 50 ms
+(`MaxFrameTime`, `Time.maximumDeltaTime`, as the cutting labs do): in a heavy moment the simulation runs slower
+for a moment instead of the frames growing. With that: ROUND10_TIMING.
 
 ## DLSS 5 preview
 
