@@ -439,7 +439,9 @@ namespace Surgeo.Demo
                     // Expected contact: the scalpel blade in the tissue it cuts (wall, appendix), the forceps jaws in the
                     // appendix they hold. Everything else counts as clipping, for these parts too.
                     bool inWall = InsideTets(_wall, p), inAppendix = InsideTets(_appendix, p);
-                    if (part.Expected && (inAppendix || (inWall && part.Blade))) { _row["expected_tool_contact"]++; continue; }
+                    // The mesoappendix and the appendicular artery are divided with the appendix in the operation (they are
+                    // static here): the scalpel blade in them is expected contact too.
+                    if (part.Expected && (inAppendix || (inWall && part.Blade) || (part.Blade && si != 0 && Divided(si)))) { _row["expected_tool_contact"]++; continue; }
                     if (si != 0) { _row["tool_in_static"]++; Add(staticHits, StaticName(si)); Add(toolHits, part.Name); }
                     if (inWall) { _row["tool_in_wall"]++; Add(toolHits, part.Name); WallHit(part, p, _wall); }
                     if (inAppendix) { _row["tool_in_appendix"]++; Add(toolHits, part.Name); }
@@ -511,6 +513,18 @@ namespace Surgeo.Demo
                 sb.Append(',').Append(Worst(staticHits)).Append(',').Append(Worst(toolHits));
                 _csv.WriteLine(sb.ToString());
             }
+        }
+
+        private readonly Dictionary<int, bool> _divided = new Dictionary<int, bool>();
+
+        /// <summary>A static part divided with the appendix in the operation (the mesoappendix, the appendicular vessels).</summary>
+        private bool Divided(int si)
+        {
+            if (_divided.TryGetValue(si, out bool d)) return d;
+            string name = StaticName(si);
+            d = name.Contains("Mesoappendix") || name.Contains("Appendicular");
+            _divided[si] = d;
+            return d;
         }
 
         /// <summary>The name of the static part (the field collider's parent) for a grid value.</summary>

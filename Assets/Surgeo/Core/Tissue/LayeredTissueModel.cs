@@ -3020,7 +3020,8 @@ namespace Surgeo.Core.Tissue
 
         /// <summary>
         /// Columns on one side of an incision near a point: a flood over the surface from the path columns of that side
-        /// within radius (top positions), never through the other side's path columns. side 0 = SideA, 1 = SideB.
+        /// within radius (top rest positions: a wound edge already held open still counts from the line), never through the
+        /// other side's path columns. side 0 = SideA, 1 = SideB.
         /// </summary>
         public void CollectSideColumns(IncisionRecord rec, int side, Vec3 center, float radius, List<int> result)
         {
@@ -3037,7 +3038,7 @@ namespace Surgeo.Core.Tissue
             for (int i = 0; i < own.Count; i++)
             {
                 int c = own[i];
-                if (!rec.IsOpen(i) || Vec3.DistanceSq(_topPos[c], center) > r2 || !seen.Add(c)) continue;
+                if (!rec.IsOpen(i) || Vec3.DistanceSq(_topRest[c], center) > r2 || !seen.Add(c)) continue;
                 queue.Enqueue(c);
             }
             var nb = new List<int>(16);
@@ -3051,7 +3052,7 @@ namespace Surgeo.Core.Tissue
                 Mesh2D.GetVertexNeighbours(c, nb);
                 foreach (int x in nb)
                 {
-                    if (blocked.Contains(x) || Vec3.DistanceSq(_topPos[x], center) > r2 || seen.Contains(x)) continue;
+                    if (blocked.Contains(x) || Vec3.DistanceSq(_topRest[x], center) > r2 || seen.Contains(x)) continue;
                     if (sideSign != 0f && !_recordColumns.Contains(x))
                     {
                         float sx = SideOfIncision(_topRest[x], rec, out bool beyond);
@@ -3121,7 +3122,8 @@ namespace Surgeo.Core.Tissue
         /// (1 - min(1, max(0, |a| - flat) / (radius - flat)))^2 * (1 - min(1, |p| / radius))^2 of the displacement, a and
         /// p its offsets from the centre along the incision and across it: every column of the wound edge in front of the
         /// blade moves with the blade, and the tissue behind and beyond fades as before. skip leaves out particles
-        /// (those another grip holds).
+        /// (those another grip holds). Distances are taken in the rest shape: a second grip made while a first one holds
+        /// the edge open (the deeper layers under held skin) still moves the edge columns by the whole displacement.
         /// </summary>
         public void RetractionField(IncisionRecord rec, int side, Vec3 center, float radius, List<(int particle, float scale)> result, Vec3 along, float flat, Func<int, bool> skip)
         {
@@ -3132,14 +3134,14 @@ namespace Surgeo.Core.Tissue
             // The incision's depth near the centre: the deepest open point within the radius.
             int depth = 1;
             for (int i = 0; i < rec.Count; i++)
-                if (rec.IsOpen(i) && Vec3.Distance(_topPos[rec.SideA[i]], center) <= radius) depth = Math.Max(depth, rec.Levels[i]);
+                if (rec.IsOpen(i) && Vec3.Distance(_topRest[rec.SideA[i]], center) <= radius) depth = Math.Max(depth, rec.Levels[i]);
             bool flatAlong = flat > 0f && along.LengthSq > 1e-12f && flat < radius;
             foreach (int col in cols)
             {
                 float scale;
                 if (flatAlong)
                 {
-                    Vec3 d = _topPos[col] - center;
+                    Vec3 d = _topRest[col] - center;
                     float a = Vec3.Dot(d, along);
                     float across = (d - along * a).Length;
                     float ra = Math.Min(1f, Math.Max(0f, Math.Abs(a) - flat) / (radius - flat));
@@ -3148,7 +3150,7 @@ namespace Surgeo.Core.Tissue
                 }
                 else
                 {
-                    float r = Math.Min(1f, Vec3.Distance(_topPos[col], center) / radius);
+                    float r = Math.Min(1f, Vec3.Distance(_topRest[col], center) / radius);
                     scale = (1f - r) * (1f - r);
                 }
                 if (!(scale > 1e-4f)) continue;
