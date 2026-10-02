@@ -75,6 +75,62 @@ namespace Surgeo.Tests
             Assert.Less(worstRound, 0.8f, "without the flat part the field fades along the edge");
         }
 
+        private static int ThroughBetween(LayeredTissueModel model, float from, float to)
+        {
+            int through = 0;
+            IncisionRecord rec = model.Incisions.Incisions[0];
+            for (int i = 0; i < rec.Count; i++)
+            {
+                float x = model.TopPosition(rec.SideA[i]).x;
+                if (rec.IsOpen(i) && x > from && x < to && rec.Levels[i] >= model.LevelCount) through++;
+            }
+            return through;
+        }
+
+        [Test]
+        public void StrokeAlongAWoundWithTurnedEdgesDeepensIt()
+        {
+            // Two walls cut through the skin alike. In the second the top of every wound edge column is pushed 5 mm down
+            // (as a held open edge rolls: its surface turns to face the other edge). A stroke through the wall along the
+            // wound must deepen both alike: the depth is taken along the wound's normal (both edges together), not along
+            // one turned edge's normal.
+            int[] through = new int[2];
+            for (int k = 0; k < 2; k++)
+            {
+                var spec = LayeredTissueSpec.AbdominalWall();
+                spec.AllowThroughCut = true;
+                MeshData mesh = TissuePatchMesh.Grid(0.10f, 0.08f, 0.004f, 0f);
+                var model = LayeredTissueModel.Build(mesh, spec, out SoftBodyAssetData asset);
+                var s = SoftBodyState.FromAsset(asset, MaterialPresetData.ByName(spec.Layers[0].Preset));
+                model.Attach(s);
+                var settings = new SolverSettings { Substeps = 6, Iterations = 1, EnableTearing = false };
+                var solver = new XPBDSolverCore();
+                Cut(model, s, solver, settings, -0.03f, 0.03f, 0.003f);
+                IncisionRecord rec = model.Incisions.Incisions[0];
+                if (k == 1)
+                {
+                    var moved = new HashSet<int>();
+                    for (int i = 0; i < rec.Count; i++)
+                    {
+                        if (!rec.IsOpen(i)) continue;
+                        foreach (int col in new[] { rec.SideA[i], rec.SideB[i] })
+                        {
+                            int top = model.Node(col, 0);
+                            if (moved.Add(top)) s.Positions[top] = s.Positions[top] - new Vec3(0f, 0.005f, 0f);
+                        }
+                    }
+                }
+                var result = new LayeredCutResult();
+                // Deep enough below the lowered edges as well.
+                float depth = spec.TotalThickness + 0.012f;
+                for (float x = -0.024f; x < 0.024f; x += 0.00104f) model.Cut(Stroke(x, x + 0.00104f, depth), result);
+                through[k] = ThroughBetween(model, -0.02f, 0.02f);
+            }
+            TestContext.WriteLine("points cut through the wall between -20 and 20 mm: edges as cut " + through[0] + ", edges turned " + through[1]);
+            Assert.Greater(through[0], 25);
+            Assert.GreaterOrEqual(through[1], through[0] - 2, "the turned edges are deepened as far");
+        }
+
         [Test]
         public void SkinGripHoldsWhileTheWallIsSplit()
         {

@@ -828,8 +828,12 @@ namespace Surgeo.Core.Tissue
                     Vec3 c2 = MathUtil.ClosestPointOnTriangle(mid, qa, qc, qd, out _);
                     float d = Math.Min(Vec3.Distance(mid, c1), Vec3.Distance(mid, c2));
                     if (d > tol + 0.5f * Vec3.Distance(_topPos[a], _topPos[b])) continue;
-                    int level = Math.Min(maxLevel, CutLevel(a, mid, in sweep));
-                    DeepenTrace?.Invoke(rec.Id, i, Spec.Shell ? 0f : DepthBelow(mid, ColumnCurrentNormal(a), in sweep), Vec3.Dot(ColumnCurrentNormal(a), _colNormal[a]), level, _colCut[a]);
+                    // A patch: the depth below the wound's own surface normal, the two edges' normals together. A wound
+                    // edge held open turns its columns' surface (up to sideways, facing the other edge), and the depth
+                    // along one edge's normal alone then falls short: the stroke did not deepen there.
+                    Vec3 wn = Spec.Shell ? Vec3.Zero : WoundNormal(a, b);
+                    int level = Spec.Shell ? Math.Min(maxLevel, CutLevel(a, mid, in sweep)) : Math.Min(maxLevel, LevelForDepth(a, DepthBelow(mid, wn, in sweep)));
+                    DeepenTrace?.Invoke(rec.Id, i, Spec.Shell ? 0f : DepthBelow(mid, wn, in sweep), Vec3.Dot(ColumnCurrentNormal(a), _colNormal[a]), level, _colCut[a]);
                     if (level <= _colCut[a]) continue;
                     Deepen(a, b, level);
                     rec.Levels[i] = level;
@@ -2321,6 +2325,18 @@ namespace Surgeo.Core.Tissue
         }
 
         // ================================================================== depth
+
+        /// <summary>
+        /// The surface normal at an open wound point: the sum of its two edge columns' current normals (the sideways parts
+        /// of edges turned towards each other cancel; a wound turned as a whole keeps its turn), or the rest normal when
+        /// they cancel out almost completely.
+        /// </summary>
+        private Vec3 WoundNormal(int a, int b)
+        {
+            Vec3 n = ColumnCurrentNormal(a) + ColumnCurrentNormal(b);
+            float len = n.Length;
+            return len > 0.3f ? n * (1f / len) : _colNormal[a];
+        }
 
         private Vec3 ColumnCurrentNormal(int col)
         {
