@@ -64,6 +64,8 @@ namespace Surgeo.Demo
         [Range(0.3f, 1f)] public float MuscleSplitShare = 0.8f;
         [Tooltip("How far each retractor pulls its wound edge.")]
         public float WoundHalfOpening = 0.018f;
+        [Tooltip("How far (m) each skin edge is held from the line while the wall under it is split (wider stretches the tissue under the skin so far that the split does not go through).")]
+        public float SkinHalfOpening = 0.012f;
         [Tooltip("Radius (m) of a retractor's grip on its wound edge: the particles it moves, with a share that fades out with the distance.")]
         public float RetractRadius = 0.045f;
         public Vector3 IleumPushPoint;
@@ -470,11 +472,12 @@ namespace Surgeo.Demo
         }
 
         /// <summary>
-        /// Moves held wound edges from one half opening to another over seconds (each edge towards its side); with
+        /// Moves held wound edges (one or two sets of [towards side, other side]) from one half opening to another over
+        /// seconds (each edge towards its side); with
         /// blades set, the two retractor blade points go along, RetractorLag inside their edges, from their lines (the
         /// blade point on the incision line at its depth).
         /// </summary>
-        private IEnumerator Retract(List<LayeredTissueBody.WoundRetraction> grips, Vector3 towards, float fromHalf, float toHalf, bool blades, Vector3 lineA, Vector3 lineB, Quaternion rotA, Quaternion rotB, float seconds)
+        private IEnumerator Retract(List<LayeredTissueBody.WoundRetraction> grips, List<LayeredTissueBody.WoundRetraction> grips2, Vector3 towards, float fromHalf, float toHalf, bool blades, Vector3 lineA, Vector3 lineB, Quaternion rotA, Quaternion rotB, float seconds)
         {
             float duration = Mathf.Max(0.02f, seconds / Mathf.Max(0.05f, Speed));
             float t = 0f;
@@ -483,10 +486,11 @@ namespace Surgeo.Demo
                 while (Paused) yield return _wait;
                 t += Time.fixedDeltaTime;
                 float half = Mathf.Lerp(fromHalf, toHalf, Smooth(Mathf.Clamp01(t / duration)));
-                if (Wall != null && grips.Count == 2)
+                foreach (List<LayeredTissueBody.WoundRetraction> set in new[] { grips, grips2 })
                 {
-                    _edgeOffsets[grips[0]] = towards * half;
-                    _edgeOffsets[grips[1]] = -towards * half;
+                    if (set == null || set.Count != 2) continue;
+                    _edgeOffsets[set[0]] = towards * half;
+                    _edgeOffsets[set[1]] = -towards * half;
                 }
                 if (blades)
                 {
@@ -887,11 +891,11 @@ namespace Surgeo.Demo
             yield return Approach(RetractorCranial, RetractorCranialBlade, lineA + n * 0.05f + perp * 0.025f, RetractorRot(1f), 1.4f);
             yield return Approach(RetractorCaudal, RetractorCaudalBlade, lineB + n * 0.05f - perp * 0.025f, RetractorRot(-1f), 1.4f, 0.04f);
             (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, null);
-            yield return Retract(_edgesSkin, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
+            yield return Retract(_edgesSkin, null, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
             float inA = EdgeSpread - RetractorLag;
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA + n * 0.05f, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA + n * 0.05f, RetractorRot(-1f), 0.4f);
             yield return MoveTwo(RetractorCranial, RetractorCranialBlade, lineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, lineB - perp * inA, RetractorRot(-1f), 0.5f);
-            yield return Retract(_edgesSkin, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
+            yield return Retract(_edgesSkin, null, perp, EdgeSpread, SkinHalfOpening, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.0f);
             Debug.Log("[Surgeo] Scripted surgeon: skin edge grips: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
@@ -919,20 +923,18 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Scripted surgeon: skin edge grips after the split: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
-            // The skin edges stay held. The blades come back over the line at their height (1 mm higher), the layers under
-            // the skin cut are held the same way (their own grip) and drawn a few millimetres apart, the blades go down
-            // between them until they are just under the wall, then the deep edges and the blades go out to the skin edges.
+            // The skin edges stay held (SkinHalfOpening from the line). The layers under the skin cut are held the same way
+            // (their own grip) and drawn as far apart as the skin, the blades go straight down between them until they
+            // are just under the wall, then skin, deep edges and blades go out together.
             ReleaseWall();
             float bottom = WallBottomBelow(mid, n, 0.012f, wallDepth);
-            float hA = Vector3.Dot(RetractorCranialBlade.position - mid, n) + 0.001f, hB = Vector3.Dot(RetractorCaudalBlade.position - mid, n) + 0.001f;
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, mid + perp * inA + n * hA, RetractorRot(1f),
-                                 RetractorCaudal, RetractorCaudalBlade, mid - perp * inA + n * hB, RetractorRot(-1f), 0.6f);
             rec = Wall != null ? Wall.NearestIncision(mid) : null;
             (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, _edgesSkin);
-            yield return Retract(_edgesDeep, perp, 0f, EdgeSpread, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.5f);
+            yield return Retract(_edgesDeep, null, perp, 0f, SkinHalfOpening, false, Vector3.zero, Vector3.zero, Quaternion.identity, Quaternion.identity, 0.6f);
+            float inB = SkinHalfOpening - RetractorLag;
             Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
-            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inA, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inA, RetractorRot(-1f), 0.7f);
-            yield return Retract(_edgesDeep, perp, EdgeSpread, WoundHalfOpening + RetractorLag, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
+            yield return MoveTwo(RetractorCranial, RetractorCranialBlade, deepLineA + perp * inB, RetractorRot(1f), RetractorCaudal, RetractorCaudalBlade, deepLineB - perp * inB, RetractorRot(-1f), 0.8f);
+            yield return Retract(_edgesSkin, _edgesDeep, perp, SkinHalfOpening, WoundHalfOpening + RetractorLag, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
             Debug.Log("[Surgeo] Scripted surgeon: edge grips at the end of the split: skin " + EdgeReport(_edgesSkin, mid, perp) + "; deep " + EdgeReport(_edgesDeep, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));

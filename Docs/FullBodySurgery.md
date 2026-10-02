@@ -260,8 +260,10 @@ is a neural image filter and adds no anatomical or physical accuracy.
 ## Limits
 
 * Only the abdominal wall under the incision, the appendix, the terminal ileum, the right kidney and the liver segment
-  are soft bodies. The other parts do not move and do not collide, so the appendix passes through static tissue when
-  it is lifted.
+  are soft bodies. The other parts do not move during the run. They are moved out of the operative sweep when the
+  scene is built (packing), so the result holds for the scripted run that was recorded; an instrument the hands
+  (mouse) move somewhere else can still pass through static anatomy. The appendix does collide with the static
+  parts around it (except the ones it is attached to), the ileum does not.
 * The BodyParts3D 4.0 part list has no rectus abdominis, internal oblique or transversus abdominis (and no rectus
   sheath or aponeurosis). The wall model has the layers of `LayeredTissueSpec.AbdominalWall` (skin, fat, fascia,
   muscle) with illustrative thicknesses, scaled per column to the measured depth of the external oblique. The
@@ -269,10 +271,10 @@ is a neural image filter and adds no anatomical or physical accuracy.
   and no suturing.
 * The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
   the static bowel.
-* Nothing stops an instrument from passing through tissue: the paths are
-  set so that they stay clear of the skin and the drape, but the handles can still touch the skin in places, and the
-  scalpel and the retractor blades go into the tissue by design. Contact between the instruments and the soft tissue
-  (collision) is not built yet.
+* Instrument contact is one way: the soft tissue is pushed by the instruments, the instruments (kinematic, scripted)
+  do not feel it. The scalpel blade has no collider (it cuts). Particles collide with instrument shapes, but a thin
+  plate can still lie inside the tissue's tetrahedra where the tissue wraps round its edge; the clipping probe counts
+  these points.
 * The instruments are visual and scripted. The simulated hands (mouse) are hidden from the start of the script
   until Backspace. After a reset they can grab and cut, but the script does not react to what they did.
 * The full body scene is for desktop only. A Quest cannot run 2,234 parts with these materials.
