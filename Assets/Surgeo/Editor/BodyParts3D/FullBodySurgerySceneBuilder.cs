@@ -293,6 +293,9 @@ namespace Surgeo.Editor.BodyParts3D
             // 0.8 mm at 0.25 m/s, under its contact distance), and the surfaces within a step's travel are in the list.
             appendixTissue.GetComponent<SoftBodyObject>().MaxVelocity = AppendixMaxSpeed;
             appendixContact.Reach = 0.006f;
+            // At rest the packing keeps 2.5 mm between the appendix and the static parts: only particles that moved
+            // look for surfaces (the solver's cost grows with the triangles it gets).
+            appendixContact.ActiveDistance = 0.0015f;
 
             EditorUtility.DisplayProgressBar("Surgeo", "Operative field colliders", 0.66f);
             int fieldParts = BuildFieldColliders(root.transform, staticParts, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), CoreConvert.ToVector3(appendixLine[appendixLine.Length - 1]), fieldLayer);

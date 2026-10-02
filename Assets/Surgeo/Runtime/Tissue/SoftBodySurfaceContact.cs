@@ -47,6 +47,8 @@ namespace Surgeo.Runtime
         public float Reach = 0.004f;
         [Tooltip("At most this many triangles per step (the nearest to this body's centre).")]
         public int MaxTriangles = 4096;
+        [Tooltip("Only particles at least this far (world metres) from their rest position look for triangles (0: all). A body resting where it was built needs no contact; one that moves (lifted, fallen, carried) does.")]
+        public float ActiveDistance = 0f;
 
         /// <summary>Triangles added at the last step.</summary>
         public int LastTriangleCount { get; private set; }
@@ -132,10 +134,14 @@ namespace Surgeo.Runtime
             _staticCells.Clear();
             {
                 Vec3[] own3 = body.State.Positions;
+                Vec3[] rest = body.State.RestPositions;
                 Matrix4x4 simToWorld = body.SimToWorld;
                 const float invStatic = 1f / StaticCell;
+                float active = ActiveDistance * body.WorldToSimScale;
+                float active2 = active * active;
                 for (int i = 0; i < body.State.ParticleCount; i++)
                 {
+                    if (active > 0f && rest != null && i < rest.Length && (own3[i] - rest[i]).LengthSq < active2) continue;
                     Vector3 w = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(own3[i]));
                     _cells.Add(Key(Mathf.FloorToInt(w.x * inv), Mathf.FloorToInt(w.y * inv), Mathf.FloorToInt(w.z * inv)));
                     if (statics) _staticCells.Add(Key(Mathf.FloorToInt(w.x * invStatic), Mathf.FloorToInt(w.y * invStatic), Mathf.FloorToInt(w.z * invStatic)));
