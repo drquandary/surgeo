@@ -26,6 +26,10 @@ namespace Surgeo.Runtime
     ///                                 the procedure was in at every frame.
     ///   -surgeo-record-fps n          frames per second of the recording (default 30)
     ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
+    ///   -surgeo-record-screen         record the frame the window shows (the back buffer at the end of the frame, at
+    ///                                 the window's size; -surgeo-record-size is ignored) instead of rendering the camera
+    ///                                 again: anything that works inside the game's own rendering is in it (for example
+    ///                                 a DLSS 5 pass that runs inside the game's DLSS call), also when the window is hidden
     ///   -surgeo-dump-meshes folder    with -surgeo-screenshot: just before it, write the drawn mesh of every
     ///                                 layered tissue (positions, normals, UV2, UV3, submesh triangles) as text
     ///   -surgeo-normal-scale x        set the normal map strength (_NormalScale) of every material, for checks
@@ -149,14 +153,27 @@ namespace Surgeo.Runtime
             int frame = 0;
             float started = Time.realtimeSinceStartup;
             Debug.Log("Surgeo: recording " + width + "x" + height + " at " + Time.captureFramerate + " fps to " + folder);
+            bool screen = SurgeoCommandLine.Has("-surgeo-record-screen");
+            if (screen) Debug.Log("Surgeo: recording the frames the window shows (back buffer, " + Screen.width + "x" + Screen.height + ").");
             while (_recording)
             {
                 yield return new WaitForEndOfFrame();
+                RenderTexture oldActive = RenderTexture.active;
+                if (screen)
+                {
+                    Texture2D shot = ScreenCapture.CaptureScreenshotAsTexture();
+                    File.WriteAllBytes(Path.Combine(folder, "frame_" + frame.ToString("00000") + ".jpg"), shot.EncodeToJPG(92));
+                    Destroy(shot);
+                    string st = run.StatusLine ?? "";
+                    int sc = st.IndexOf(';');
+                    steps.Append(frame).Append('\t').Append(st.StartsWith("step ") && sc > 5 ? st.Substring(5, sc - 5) : st).Append('\n');
+                    frame++;
+                    continue;
+                }
                 RenderTexture oldTarget = cam.targetTexture;
                 cam.targetTexture = rt;
                 cam.Render();
                 cam.targetTexture = oldTarget;
-                RenderTexture oldActive = RenderTexture.active;
                 RenderTexture.active = rt;
                 tex.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
                 tex.Apply(false);
