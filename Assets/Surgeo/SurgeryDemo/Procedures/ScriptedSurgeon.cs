@@ -456,6 +456,16 @@ namespace Surgeo.Demo
             LayeredTissueBody.WoundRetraction a = Wall.GripWoundEdge(rec, SideToward(rec, centre, towards), centre, RetractRadius, ownerA, along, RetractorFlat, held);
             LayeredTissueBody.WoundRetraction b = Wall.GripWoundEdge(rec, SideToward(rec, centre, -towards), centre, RetractRadius, ownerB, along, RetractorFlat, held);
             into.Add(a); into.Add(b);
+            // The wall's rest support lets go of what the grips hold: two attachments on one particle fight, and the one
+            // solved last wins (a cut reorders them), so a held edge would spring back to rest.
+            var support = Wall.GetComponent<SoftBodyRestSupport>();
+            if (support != null)
+            {
+                var ids = new List<int>(a.Count + b.Count);
+                foreach (var h in a.Held) ids.Add(h.particle);
+                foreach (var h in b.Held) ids.Add(h.particle);
+                support.Release(ids);
+            }
             return (a.Count, b.Count);
         }
 
