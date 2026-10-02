@@ -672,8 +672,8 @@ namespace Surgeo.Demo
 
         /// <summary>
         /// The ileum particles in front of the ileum retractor's blade face: across within the blade's half width plus
-        /// 4 mm, along the push from 1 mm behind the face to IleumBlockDepth in front, and above the blade's lower end
-        /// less 2 mm.
+        /// IleumBlockSide, along the push from IleumBlockBehind behind the face to IleumBlockDepth in front, and above
+        /// the blade's lower end less IleumBlockBelow.
         /// </summary>
         private void IleumInFront(SoftBodyObject b, Transform bladePoint, Vector3 up, Vector3 push, List<int> result)
         {
