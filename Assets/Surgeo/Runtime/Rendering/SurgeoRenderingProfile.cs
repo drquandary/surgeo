@@ -62,5 +62,28 @@ namespace Surgeo.Runtime
                 if (string.Equals(a, name, System.StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
+
+        /// <summary>
+        /// Sets public float, int and bool fields of target from "Name=value,Name=value" (invariant culture) and logs
+        /// each with label; unknown names and bad values are logged as warnings and skipped.
+        /// </summary>
+        public static void SetFields(object target, string list, string label)
+        {
+            if (target == null || string.IsNullOrEmpty(list)) return;
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string item in list.Split(','))
+            {
+                string[] kv = item.Split('=');
+                if (kv.Length != 2) continue;
+                System.Reflection.FieldInfo f = target.GetType().GetField(kv[0].Trim(), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                if (f == null) { UnityEngine.Debug.LogWarning("[Surgeo] " + label + ": no field " + kv[0]); continue; }
+                string v = kv[1].Trim();
+                if (f.FieldType == typeof(float) && float.TryParse(v, System.Globalization.NumberStyles.Float, ci, out float fv)) f.SetValue(target, fv);
+                else if (f.FieldType == typeof(int) && int.TryParse(v, System.Globalization.NumberStyles.Integer, ci, out int iv)) f.SetValue(target, iv);
+                else if (f.FieldType == typeof(bool) && bool.TryParse(v, out bool bv)) f.SetValue(target, bv);
+                else { UnityEngine.Debug.LogWarning("[Surgeo] " + label + ": cannot set " + kv[0] + " to " + v); continue; }
+                UnityEngine.Debug.Log("[Surgeo] " + label + ": " + f.Name + " = " + System.Convert.ToString(f.GetValue(target), ci));
+            }
+        }
     }
 }

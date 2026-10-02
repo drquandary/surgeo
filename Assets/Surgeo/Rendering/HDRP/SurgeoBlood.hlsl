@@ -61,10 +61,10 @@ void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
 #endif
     if (_SurgeoBloodAmount > 0.0)
     {
-        // Instrument band: the front is ragged by the same kind of noise (about 1.5 mm features).
+        // Instrument band: the front is ragged by the same kind of noise (the fine features).
         float front = dot(positionOS, _SurgeoBloodAxis.xyz) - _SurgeoBloodAxis.w;
         float feather = max(_SurgeoBloodFeather, 1e-4);
-        float jag = (SurgeoBloodNoise(positionM * 650.0 + 11.0) - 0.5) * feather * 2.0 * _SurgeoBloodEdgeNoise;
+        float jag = (SurgeoBloodNoise(positionM * _SurgeoBloodNoise.y + 11.0) - 0.5) * feather * 2.0 * _SurgeoBloodEdgeNoise;
         amount = max(amount, _SurgeoBloodAmount * saturate((front + jag) / feather));
     }
 }
@@ -77,11 +77,12 @@ void SurgeoApplyBlood(FragInputs input, inout SurfaceData surfaceData)
     float b;
     SurgeoBloodSample(input, positionM, b);
 
-    // Thickness varies around the per vertex amount (about 2 mm and 0.6 mm features); the film edge becomes ragged.
-    float n = 0.65 * SurgeoBloodNoise(positionM * 450.0) + 0.35 * SurgeoBloodNoise(positionM * 1700.0 + 7.3);
+    // Thickness varies around the per vertex amount (features of _SurgeoBloodNoise.x and .y per metre, about 4.5 and
+    // 1.5 mm); the film edge becomes ragged without speckles.
+    float n = lerp(SurgeoBloodNoise(positionM * _SurgeoBloodNoise.x), SurgeoBloodNoise(positionM * _SurgeoBloodNoise.y + 7.3), _SurgeoBloodNoise.z);
     float bn = b * (1.0 + _SurgeoBloodEdgeNoise * (2.0 * n - 1.0));
-    float cover = smoothstep(0.02, 0.06, bn);
-    float opaque = smoothstep(0.08, 0.5, bn) * cover;   // blood thick enough to hide what is under it
+    float cover = smoothstep(_SurgeoBloodCover.x, _SurgeoBloodCover.y, bn);
+    float opaque = smoothstep(_SurgeoBloodCover.z, _SurgeoBloodCover.w, bn) * cover;   // blood thick enough to hide what is under it
     float pool = saturate(bn * 1.5) * cover;            // how much the blood fills the texture relief
 
     // Colour: what is under the film, absorbed per channel, plus the blood's own scattered colour.

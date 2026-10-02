@@ -70,6 +70,7 @@ namespace Surgeo.Editor.Rendering
             material.SetFloat("_DoubleSidedNormalMode", 0f); // Flip: the inside of an opened shell is lit from inside
             material.SetFloat("_ReceivesSSR", 1f);
             material.SetFloat("_EnableGeometricSpecularAA", 1f); // thin wet highlights on small triangles
+            ResetBloodLook(material);
             Validate(material);
             material.enableInstancing = true;
             EditorUtility.SetDirty(material);
@@ -92,6 +93,31 @@ namespace Surgeo.Editor.Rendering
             // Thickness (0..1 of the remap) for transmission: thin tissue lets more light through.
             material.SetFloat("_Thickness", 0.6f);
             material.SetVector("_ThicknessRemap", new Vector4(0f, 1f, 0f, 0f));
+        }
+
+        /// <summary>The blood look properties of Surgeo/TissueHDRP (SurgeoBlood.hlsl); the shader's defaults are the look.</summary>
+        public static readonly string[] BloodLookProperties = { "_SurgeoBloodColor", "_SurgeoBloodAbsorb", "_SurgeoBloodSmoothness", "_SurgeoBloodBump", "_SurgeoBloodEdgeNoise", "_SurgeoBloodNoise", "_SurgeoBloodCover" };
+
+        /// <summary>
+        /// Sets the blood look of a material to the shader's defaults (a material keeps the values it was saved with, so
+        /// a changed default in the shader reaches the materials only through this).
+        /// </summary>
+        public static void ResetBloodLook(Material m)
+        {
+            Shader sh = m.shader;
+            if (sh == null) return;
+            foreach (string name in BloodLookProperties)
+            {
+                int i = sh.FindPropertyIndex(name);
+                if (i < 0) continue;
+                switch (sh.GetPropertyType(i))
+                {
+                    case ShaderPropertyType.Color: m.SetColor(name, (Color)sh.GetPropertyDefaultVectorValue(i)); break;
+                    case ShaderPropertyType.Vector: m.SetVector(name, sh.GetPropertyDefaultVectorValue(i)); break;
+                    case ShaderPropertyType.Float:
+                    case ShaderPropertyType.Range: m.SetFloat(name, sh.GetPropertyDefaultFloatValue(i)); break;
+                }
+            }
         }
 
         // ------------------------------------------------------------------ room and generic Lit
@@ -118,6 +144,7 @@ namespace Surgeo.Editor.Rendering
             target.SetFloat("_DoubleSidedEnable", 0f);
             target.SetFloat("_EnableGeometricSpecularAA", 1f);
             target.SetFloat("_SurgeoBloodAmount", 0f);
+            ResetBloodLook(target);
             Validate(target);
             target.enableInstancing = false; // every bloody part gets its own copy at run time
             EditorUtility.SetDirty(target);

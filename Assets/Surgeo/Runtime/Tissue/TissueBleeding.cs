@@ -45,12 +45,28 @@ namespace Surgeo.Runtime
         public float WetThreshold = 0.05f;
 
         [Header("Film (BloodFilm)")]
-        [Tooltip("Film that stays on a slope (units).")]
+        [Tooltip("Film that stays on a slope (units) where nothing else is set.")]
         public float Hold = 0.05f;
+        [Tooltip("Film a wound wall keeps (units): the cut surface stays coated.")]
+        public float WallHold = 0.15f;
+        [Tooltip("Size (m) of the patches over which the wall coat varies.")]
+        public float WallHoldPatch = 0.003f;
+        [Tooltip("How much the wall coat varies (0: WallHold everywhere, 0.7: from 0.3 to 1.7 times WallHold).")]
+        [Range(0f, 1f)] public float WallHoldVariation = 0.7f;
+        [Tooltip("Film the top surface (skin, serosa) keeps before blood runs on (units): blood beads at the wound edge and runs in a few streaks.")]
+        public float SkinHold = 0.3f;
+        [Tooltip("Runs follow the steepest way (BloodFilm.FlowPower).")]
+        public float FlowPower = 3f;
         [Tooltip("Most a low point on the open edge keeps (the rest drips off).")]
         public float DripLimit = 0.6f;
         [Tooltip("Largest amount on a point (a deep pool).")]
         public float MaxAmount = 2f;
+        [Tooltip("Share of the excess above Hold that runs to lower neighbours per second at slope 1.")]
+        public float FlowRate = 12f;
+        [Tooltip("Share of the difference to a drier neighbour that wet blood spreads per second (on the flat).")]
+        public float SpreadRate = 0.4f;
+        [Tooltip("Only blood above this spreads on the flat.")]
+        public float SpreadMin = 0.2f;
 
         public LayeredTissueBody Tissue { get; private set; }
         public BloodFilm Film { get; } = new BloodFilm();
@@ -69,6 +85,61 @@ namespace Surgeo.Runtime
         private float _topologyTime;
         private readonly List<int> _wet = new List<int>(1024);
         private readonly System.Diagnostics.Stopwatch _clock = new System.Diagnostics.Stopwatch();
+
+        private void Start()
+        {
+            // -surgeo-blood-set Name=value,... sets public fields of every TissueBleeding (checks of the look).
+            SurgeoCommandLine.SetFields(this, SurgeoCommandLine.RawValue("-surgeo-blood-set"), "bleeding '" + name + "'");
+            ApplyShaderLook();
+        }
+
+        private static bool _lookApplied;
+
+        /// <summary>
+        /// -surgeo-blood-look Name=value,... sets the blood shading of every Surgeo/TissueHDRP material in the scene (once):
+        /// Color=r:g:b (sRGB), Absorb=r:g:b, Smoothness, Bump (m per unit), EdgeNoise (SurgeoBlood.hlsl).
+        /// </summary>
+        public static void ApplyShaderLook()
+        {
+            if (_lookApplied) return;
+            _lookApplied = true;
+            string list = SurgeoCommandLine.RawValue("-surgeo-blood-look");
+            if (string.IsNullOrEmpty(list)) return;
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            var values = new List<(int id, Vector4 v, bool color, bool vector)>();
+            foreach (string item in list.Split(','))
+            {
+                string[] kv = item.Split('=');
+                if (kv.Length != 2) continue;
+                string[] parts = kv[1].Split(':');
+                var v = Vector4.zero;
+                bool ok = true;
+                for (int i = 0; i < parts.Length && i < 4; i++)
+                {
+                    ok &= float.TryParse(parts[i], System.Globalization.NumberStyles.Float, ci, out float x);
+                    v[i] = x;
+                }
+                if (!ok) { Debug.LogWarning("[Surgeo] blood look: cannot read " + item); continue; }
+                string key = kv[0].Trim();
+                bool vector = parts.Length > 1;
+                if (key == "Color") v.w = 1f;
+                values.Add((Shader.PropertyToID("_SurgeoBlood" + key), v, key == "Color", vector));
+                Debug.Log("[Surgeo] blood look: _SurgeoBlood" + key + " = " + kv[1]);
+            }
+            var done = new HashSet<Material>();
+            foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                foreach (Material m in r.sharedMaterials)
+                {
+                    if (m == null || !done.Add(m) || !m.HasProperty("_SurgeoBloodColor")) continue;
+                    foreach (var (id, v, color, vector) in values)
+                    {
+                        if (color) m.SetColor(id, new Color(v.x, v.y, v.z, 1f));
+                        else if (vector) m.SetVector(id, v);
+                        else m.SetFloat(id, v.x);
+                    }
+                }
+            Debug.Log("[Surgeo] blood look set on " + done.Count + " materials (those with the blood properties).");
+        }
 
         private void OnEnable() { if (!_all.Contains(this)) _all.Add(this); }
         private void OnDisable() { _all.Remove(this); }
@@ -110,7 +181,7 @@ namespace Surgeo.Runtime
             if (_renderer.TopologyVersion != _topologyVersion && (_topologyVersion == int.MinValue || Time.time - _topologyTime >= TopologyInterval))
             {
                 _topologyTime = Time.time;
-                Film.SetTopology(state.ParticleCount, _renderer.DrawnTriangles);
+                RebuildSurface(state);
                 if (Bleed) AddSources(state);
                 _topologyVersion = _renderer.TopologyVersion;
             }
@@ -132,7 +203,64 @@ namespace Surgeo.Runtime
             Film.Hold = Hold;
             Film.DripLimit = DripLimit;
             Film.MaxAmount = MaxAmount;
+            Film.FlowRate = FlowRate;
+            Film.FlowPower = FlowPower;
+            Film.SpreadRate = SpreadRate;
+            Film.SpreadMin = SpreadMin;
         }
+
+        /// <summary>
+        /// The film's surface: the drawn triangles except the bottom (the underside of a slab, the lumen of a hollow
+        /// organ: blood is not drawn there). Wound wall particles keep WallHold, the rest of the top surface SkinHold, and
+        /// the open edge of the top surface away from the wound (the edge of the simulated patch, where the static skin
+        /// goes on) keeps no more than that: what runs there goes on beyond the patch.
+        /// </summary>
+        private void RebuildSurface(SoftBodyState state)
+        {
+            List<int> tris = _renderer.DrawnTriangles;
+            List<int> sub = _renderer.DrawnSubMesh;
+            List<bool> cut = _renderer.DrawnCut;
+            int bottom = Tissue.Model.BottomSubMesh;
+            _filmTris.Clear();
+            for (int t = 0; t < sub.Count; t++)
+            {
+                if (sub[t] == bottom) continue;
+                _filmTris.Add(tris[t * 3]); _filmTris.Add(tris[t * 3 + 1]); _filmTris.Add(tris[t * 3 + 2]);
+            }
+            Film.SetTopology(state.ParticleCount, _filmTris);
+            int n = Film.Count;
+            if (_kind.Length < n) _kind = new byte[Math.Max(n, _kind.Length * 2)];
+            Array.Clear(_kind, 0, n);
+            for (int t = 0; t < sub.Count; t++)
+            {
+                byte k = cut[t] ? (byte)2 : sub[t] == 0 ? (byte)1 : (byte)0;
+                if (k == 0) continue;
+                for (int c = 0; c < 3; c++)
+                {
+                    int p = tris[t * 3 + c];
+                    if (p < n && _kind[p] < k) _kind[p] = k;
+                }
+            }
+            Film.ClearSurfaceSettings();
+            for (int i = 0; i < n; i++)
+            {
+                if (_kind[i] == 2)
+                {
+                    // Patches of a thinner and a thicker coat, so the cut tissue shows through in places.
+                    Vec3 r = state.RestPositions[i];
+                    float f = 1f / Math.Max(1e-4f, WallHoldPatch);
+                    Film.SetHold(i, WallHold * (1f - WallHoldVariation + 2f * WallHoldVariation * ValueNoise(r.x * f + 31.7f, r.y * f + 5.3f, r.z * f + 17.1f)));
+                }
+                else if (_kind[i] == 1)
+                {
+                    Film.SetHold(i, SkinHold);
+                    if (Film.IsBoundary(i)) Film.SetDripLimit(i, SkinHold);
+                }
+            }
+        }
+
+        private readonly List<int> _filmTris = new List<int>(4096);
+        private byte[] _kind = Array.Empty<byte>(); // 0 other, 1 top surface, 2 wound wall
 
         /// <summary>Every particle of a drawn wound wall triangle bleeds (a particle cut earlier keeps its clock).</summary>
         private void AddSources(SoftBodyState state)

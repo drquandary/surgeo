@@ -296,6 +296,8 @@ float4 _SurgeoBloodAbsorb;
 float _SurgeoBloodSmoothness;
 float _SurgeoBloodBump;
 float _SurgeoBloodEdgeNoise;
+float4 _SurgeoBloodNoise;
+float4 _SurgeoBloodCover;
 float4 _SurgeoBloodAxis;
 float _SurgeoBloodFeather;
 float _SurgeoBloodAmount;

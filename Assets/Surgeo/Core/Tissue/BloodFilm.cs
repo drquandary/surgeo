@@ -10,12 +10,13 @@ namespace Surgeo.Core.Tissue
     ///
     /// Per step: every source adds its rate times dt, the rate falling from its full value to <see cref="Ooze"/> of it
     /// with time constant <see cref="FadeTime"/> after the particle started bleeding (a fresh cut bleeds, then oozes).
-    /// Then the blood above <see cref="Hold"/> (the film that stays on a slope) runs to the lower neighbours, in
-    /// proportion to the slope (height difference over edge length, along the up direction), at most
-    /// <see cref="FlowRate"/> of the excess per second. Wet blood (above <see cref="SpreadMin"/>) also spreads to
-    /// drier neighbours on the flat (<see cref="SpreadRate"/>), so a pool widens. A low point on the open boundary of the
-    /// surface that a slope runs down to (the bottom of a wound cut through the wall) keeps at most
-    /// <see cref="DripLimit"/>: the rest drips off.
+    /// Then the blood above <see cref="Hold"/> (the film that stays on a slope; per particle with SetHold) runs to the
+    /// lower neighbours, at most <see cref="FlowRate"/> of the excess per second (times the summed slope, up to 1),
+    /// shared in proportion to slope to the power <see cref="FlowPower"/> (slope: height difference over edge length,
+    /// along the up direction), so it runs down the steepest way in streaks. Wet blood (above <see cref="SpreadMin"/>)
+    /// also spreads to drier neighbours on the flat (<see cref="SpreadRate"/>), so a pool widens. A low point on the
+    /// open boundary of the surface that a slope runs down to (the bottom of a wound cut through the wall) keeps at most
+    /// <see cref="DripLimit"/> (per particle with SetDripLimit): the rest drips off.
     /// Nothing else is lost: flow and spreading move blood, they do not make or remove it.
     ///
     /// This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing. It gives the patterns a
@@ -41,6 +42,11 @@ namespace Surgeo.Core.Tissue
         public float Ooze = 0.25f;
         /// <summary>Slopes below this count as flat (no downhill flow).</summary>
         public float FlatSlope = 0.05f;
+        /// <summary>
+        /// The moving blood goes to the lower neighbours in proportion to slope to this power: 1 spreads it over the
+        /// slope, higher values send it down the steepest way (runs and streaks rather than a sheet).
+        /// </summary>
+        public float FlowPower = 3f;
 
         public int Count { get; private set; }
         /// <summary>Blood per particle (only the first Count entries are used).</summary>
@@ -54,6 +60,8 @@ namespace Surgeo.Core.Tissue
         private float[] _next = new float[0];
         private float[] _rate = new float[0];
         private float[] _age = new float[0];
+        private float[] _holdOf = new float[0];  // per particle Hold (negative: Hold)
+        private float[] _dripOf = new float[0];  // per particle DripLimit (negative: DripLimit)
         private bool[] _boundary = new bool[0];
         private bool[] _surface = new bool[0];
         private int[] _start = new int[1];
@@ -87,12 +95,14 @@ namespace Surgeo.Core.Tissue
                 Array.Resize(ref _next, cap);
                 Array.Resize(ref _rate, cap);
                 Array.Resize(ref _age, cap);
+                Array.Resize(ref _holdOf, cap);
+                Array.Resize(ref _dripOf, cap);
                 Array.Resize(ref _boundary, cap);
                 Array.Resize(ref _surface, cap);
                 for (int i = Count; i < cap; i++) _age[i] = -1f;
             }
-            for (int i = n; i < Count; i++) { _a[i] = 0f; _rate[i] = 0f; _age[i] = -1f; }
-            for (int i = Count; i < n; i++) { _a[i] = 0f; _rate[i] = 0f; _age[i] = -1f; }
+            for (int i = n; i < Count; i++) { _a[i] = 0f; _rate[i] = 0f; _age[i] = -1f; _holdOf[i] = -1f; _dripOf[i] = -1f; }
+            for (int i = Count; i < n; i++) { _a[i] = 0f; _rate[i] = 0f; _age[i] = -1f; _holdOf[i] = -1f; _dripOf[i] = -1f; }
             Count = n;
         }
 
@@ -178,6 +188,18 @@ namespace Surgeo.Core.Tissue
             if (_age[i] < 0f) _age[i] = 0f;
         }
 
+        /// <summary>The film particle i keeps on a slope (negative: back to Hold). For a surface that holds more or less (skin, a cut wall).</summary>
+        public void SetHold(int i, float hold) { if ((uint)i < (uint)Count) _holdOf[i] = hold; }
+        /// <summary>The most particle i keeps when it is a drip point on the open boundary (negative: back to DripLimit).</summary>
+        public void SetDripLimit(int i, float limit) { if ((uint)i < (uint)Count) _dripOf[i] = limit; }
+        public float HoldOf(int i) => (uint)i < (uint)Count && _holdOf[i] >= 0f ? _holdOf[i] : Hold;
+        public float DripLimitOf(int i) => (uint)i < (uint)Count && _dripOf[i] >= 0f ? _dripOf[i] : DripLimit;
+        /// <summary>Every particle back to Hold and DripLimit.</summary>
+        public void ClearSurfaceSettings()
+        {
+            for (int i = 0; i < Count; i++) { _holdOf[i] = -1f; _dripOf[i] = -1f; }
+        }
+
         public bool IsSurface(int i) => (uint)i < (uint)Count && _surface[i];
         public bool IsBoundary(int i) => (uint)i < (uint)Count && _boundary[i];
         public float Rate(int i) => (uint)i < (uint)Count ? _rate[i] : 0f;
@@ -223,28 +245,31 @@ namespace Surgeo.Core.Tissue
 
             // Downhill flow (from the amounts at the start of the step, into a second buffer).
             Array.Copy(_a, _next, n);
+            float power = Math.Max(0.5f, FlowPower);
             for (int i = 0; i < n; i++)
             {
                 if (!_surface[i]) continue;
-                float excess = _a[i] - Hold;
+                float excess = _a[i] - (_holdOf[i] >= 0f ? _holdOf[i] : Hold);
                 if (excess <= 0f) continue;
                 float hi = Vec3.Dot(positions[i], up);
-                float sum = 0f;
+                float sum = 0f, wsum = 0f;
                 for (int k = _start[i]; k < _start[i + 1]; k++)
                 {
                     int j = _nbr[k];
                     float d = Vec3.Distance(positions[i], positions[j]);
                     float s = d > 1e-9f ? (hi - Vec3.Dot(positions[j], up)) / d : 0f;
-                    s = s > FlatSlope ? s : 0f;
-                    _w[k] = s;
+                    if (s <= FlatSlope) { _w[k] = 0f; continue; }
                     sum += s;
+                    float w = power == 1f ? s : (power == 3f ? s * s * s : MathF.Pow(s, power));
+                    _w[k] = w;
+                    wsum += w;
                 }
-                if (sum <= 0f) continue;
+                if (sum <= 0f || wsum <= 0f) continue;
                 float move = excess * Math.Min(1f, FlowRate * dt * Math.Min(1f, sum));
                 if (move <= 0f) continue;
                 _next[i] -= move;
                 for (int k = _start[i]; k < _start[i + 1]; k++)
-                    if (_w[k] > 0f) _next[_nbr[k]] += move * (_w[k] / sum);
+                    if (_w[k] > 0f) _next[_nbr[k]] += move * (_w[k] / wsum);
             }
             float[] swap = _a; _a = _next; _next = swap;
 
@@ -274,7 +299,8 @@ namespace Surgeo.Core.Tissue
             // Drips off the open boundary, and the cap.
             for (int i = 0; i < n; i++)
             {
-                if (_boundary[i] && _a[i] > DripLimit)
+                float limit = _dripOf[i] >= 0f ? _dripOf[i] : DripLimit;
+                if (_boundary[i] && _a[i] > limit)
                 {
                     // The lowest point of a slope that ends at the open edge: no neighbour lower, one clearly higher.
                     float hi = Vec3.Dot(positions[i], up);
@@ -286,7 +312,7 @@ namespace Surgeo.Core.Tissue
                         if (dh < 0f) { lowest = false; break; }
                         if (dh > FlatSlope * Vec3.Distance(positions[i], positions[j])) slopeAbove = true;
                     }
-                    if (lowest && slopeAbove) { Dripped += _a[i] - DripLimit; _a[i] = DripLimit; }
+                    if (lowest && slopeAbove) { Dripped += _a[i] - limit; _a[i] = limit; }
                 }
                 if (_a[i] > MaxAmount) { Dripped += _a[i] - MaxAmount; _a[i] = MaxAmount; }
                 if (_a[i] < 0f) _a[i] = 0f;

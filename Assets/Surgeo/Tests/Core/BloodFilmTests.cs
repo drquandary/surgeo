@@ -161,6 +161,45 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void FlowGoesMostlyDownTheSteepestWay()
+        {
+            // A point with two lower neighbours, slopes 0.707 and 0.447, and a third at its own height (flat).
+            var p = new[] { new Vec3(0f, 0f, 0f), new Vec3(0.002f, -0.002f, 0f), new Vec3(0f, -0.001f, 0.002f), new Vec3(-0.002f, 0f, 0f) };
+            var tris = new List<int> { 0, 1, 3, 0, 3, 2 };
+            double Ratio(float power)
+            {
+                var film = new BloodFilm { FlowPower = power, SpreadRate = 0f, DripLimit = 100f };
+                film.SetTopology(p.Length, tris);
+                film.Add(0, 1f);
+                film.Step(1f / 60f, p, Up);
+                Assert.AreEqual(0f, film.Amount[3], 1e-7f, "nothing runs to the flat neighbour");
+                return film.Amount[1] / film.Amount[2];
+            }
+            double r1 = Ratio(1f), r3 = Ratio(3f);
+            TestContext.WriteLine("steep / gentle share: power 1 " + r1.ToString("0.00") + ", power 3 " + r3.ToString("0.00"));
+            Assert.AreEqual(0.7071 / 0.4472, r1, 0.02, "power 1: in proportion to the slope");
+            Assert.AreEqual(Math.Pow(0.7071 / 0.4472, 3), r3, 0.05, "power 3: the steepest way takes most");
+        }
+
+        [Test]
+        public void PerParticleHoldKeepsMoreFilm()
+        {
+            var tris = new List<int>();
+            Vec3[] p = Grid(10, 3, 0.002f, 1f, tris);
+            var film = new BloodFilm { DripLimit = 100f, SpreadRate = 0f };
+            film.SetTopology(p.Length, tris);
+            for (int z = 0; z < 3; z++) { film.SetSource(z, 1f); film.SetHold(5 * 3 + z, 0.4f); }
+            Run(film, p, 3f);
+            float held = film.Amount[5 * 3 + 1], plain = film.Amount[4 * 3 + 1];
+            TestContext.WriteLine("row 5 (hold 0.4) " + held.ToString("0.000") + ", row 4 (hold " + film.Hold + ") " + plain.ToString("0.000"));
+            Assert.AreEqual(0.4f, film.HoldOf(5 * 3 + 1), 1e-6f);
+            Assert.Greater(held, 0.35f, "the particle keeps its own hold");
+            Assert.Less(plain, 0.35f);
+            film.SetHold(5 * 3 + 1, -1f);
+            Assert.AreEqual(film.Hold, film.HoldOf(5 * 3 + 1), 1e-6f, "negative goes back to Hold");
+        }
+
+        [Test]
         public void ClearStartsDry()
         {
             var tris = new List<int>();

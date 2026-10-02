@@ -219,6 +219,7 @@ namespace Surgeo.Editor.BodyParts3D
             wallMats[0] = skinMat;
             for (int i = 0; i < wallSpec.Layers.Count; i++) wallMats[1 + i] = TissueMaterialLibrary.ForTissue(wallSpec.Layers[i].Look);
             wallMats[wallMats.Length - 1] = TissueMaterialLibrary.ForTissue("Muscle");
+            ResetBloodLook(wallMats);
             LayeredTissueBody wall = CreateLayered("Abdominal wall (layered tissue)", SaveMesh(skinPatch, "SkinWindow_Mesh"), wallSpec, Group(skinEntry.Look), wallMats, false);
             wall.ThicknessScale = wallScale;
             wall.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.1f;
@@ -237,6 +238,7 @@ namespace Surgeo.Editor.BodyParts3D
             bowelMats[0] = bowelMat;
             for (int i = 0; i < bowelSpec.Layers.Count; i++) bowelMats[1 + i] = TissueMaterialLibrary.ForTissue(bowelSpec.Layers[i].Look);
             bowelMats[bowelMats.Length - 1] = TissueMaterialLibrary.ForTissue("Mucosa");
+            ResetBloodLook(bowelMats);
             LayeredTissueBody appendixTissue = CreateLayered("Appendix (hollow organ wall)", SaveMesh(appendixWall, "AppendixWall_Mesh"), bowelSpec, Group(appendixEntry.Look), bowelMats, true);
             var appendixSupport = appendixTissue.gameObject.AddComponent<SoftBodyRestSupport>();
             appendixSupport.Compliance = 0.05f;
@@ -1581,6 +1583,17 @@ namespace Surgeo.Editor.BodyParts3D
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
             bladePoint = Child(mount, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0f));
             return root;
+        }
+
+        /// <summary>The blood look of the soft bodies' materials from the shader's defaults (the catalog's materials keep old values otherwise).</summary>
+        private static void ResetBloodLook(Material[] materials)
+        {
+            foreach (Material m in materials)
+            {
+                if (m == null || !m.HasProperty("_SurgeoBloodColor")) continue;
+                HdrpMaterials.ResetBloodLook(m);
+                EditorUtility.SetDirty(m);
+            }
         }
 
         /// <summary>

@@ -49,6 +49,8 @@ namespace Surgeo.Runtime
 
         private void Start()
         {
+            // -surgeo-instrument-blood-set Name=value,... sets public fields of every InstrumentBlood (checks of the look).
+            SurgeoCommandLine.SetFields(this, SurgeoCommandLine.RawValue("-surgeo-instrument-blood-set"), "instrument blood '" + name + "'");
             foreach (Part p in Parts)
             {
                 if (p?.Renderer == null) continue;
