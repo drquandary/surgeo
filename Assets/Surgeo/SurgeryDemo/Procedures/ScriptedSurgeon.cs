@@ -899,16 +899,17 @@ namespace Surgeo.Demo
             // 7. Take the appendix out and let it go over the kidney dish.
             Enter(7);
             Look(mid + n * 0.04f, yaw + 10f, 45f, 0.42f, 1.0f);
-            yield return Move(Forceps, ForcepsJaws, mid + n * RemovalLift, forcepsRot, 1.8f);
+            yield return Move(Forceps, ForcepsJaws, mid + n * RemovalLift, forcepsRot, 2.4f);
             if (DishDrop != null)
             {
                 Look(DishDrop.position - Vector3.up * 0.03f, SurgeonYaw(DishDrop.position) + 20f, 50f, 0.38f, 1.4f);
                 // Across at the lifted height (the hanging piece clears the drape), then down into the dish.
                 Vector3 over = DishDrop.position + Vector3.up * 0.05f;
                 over.y = Mathf.Max(over.y, (mid + n * RemovalLift).y);
-                yield return Move(Forceps, ForcepsJaws, over, forcepsRot, 1.2f);
-                yield return Move(Forceps, ForcepsJaws, DishDrop.position + Vector3.up * 0.05f, forcepsRot, 0.6f);
-                yield return Move(Forceps, ForcepsJaws, DishDrop.position, forcepsRot, 0.6f);
+                // Slowly enough that the hanging appendix follows (its particles have a speed limit).
+                yield return Move(Forceps, ForcepsJaws, over, forcepsRot, 2.2f);
+                yield return Move(Forceps, ForcepsJaws, DishDrop.position + Vector3.up * 0.05f, forcepsRot, 0.9f);
+                yield return Move(Forceps, ForcepsJaws, DishDrop.position, forcepsRot, 0.9f);
             }
             yield return Jaws(0.15f, 1f, 0.3f);
             LetGo(_ownerForceps);

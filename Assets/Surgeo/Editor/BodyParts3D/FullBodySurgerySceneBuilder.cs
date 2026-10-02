@@ -289,8 +289,8 @@ namespace Surgeo.Editor.BodyParts3D
             appendixTissue.GetComponent<SoftBodyObject>().CollisionLayers = ~(fieldMask | graspMask);
             var appendixContact = appendixTissue.gameObject.AddComponent<SoftBodySurfaceContact>();
             appendixContact.Others = new[] { wall.GetComponent<SoftBodyObject>() };
-            // Slow enough that no particle crosses a surface within one substep (6 substeps at 72 Hz: 1.2 mm at 0.5 m/s,
-            // under its contact distance), and the surfaces within a step's travel are in the list.
+            // Slow enough that no particle crosses a surface within one substep (6 substeps of the 50 Hz physics step:
+            // 0.8 mm at 0.25 m/s, under its contact distance), and the surfaces within a step's travel are in the list.
             appendixTissue.GetComponent<SoftBodyObject>().MaxVelocity = AppendixMaxSpeed;
             appendixContact.Reach = 0.008f;
 
@@ -1385,7 +1385,7 @@ namespace Surgeo.Editor.BodyParts3D
         }
 
         /// <summary>Speed limit (m/s) of the appendix particles: no surface is crossed within one solver substep.</summary>
-        public const float AppendixMaxSpeed = 0.5f;
+        public const float AppendixMaxSpeed = 0.25f;
 
         /// <summary>Static parts the appendix rests on and is taken out past, within this distance (m) of it.</summary>
         public const float AppendixFloorReach = 0.04f;

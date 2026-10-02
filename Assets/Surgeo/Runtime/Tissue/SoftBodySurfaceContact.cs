@@ -27,8 +27,10 @@ namespace Surgeo.Runtime
         public SoftBodyObject[] Others = Array.Empty<SoftBodyObject>();
         [Tooltip("Static meshes (they do not move) whose triangles this body collides with, two sided.")]
         public MeshFilter[] StaticSurfaces = Array.Empty<MeshFilter>();
-        [Tooltip("Thickness of the other surfaces' triangles (world metres).")]
-        public float Thickness = 0.0005f;
+        [Tooltip("Thickness of the other bodies' surface triangles (world metres).")]
+        public float Thickness = 0.001f;
+        [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
+        public float StaticThickness = 0.002f;
         [Tooltip("Friction of the contact (low: the tissue slides along the other tissue).")]
         public float Friction = 0.1f;
         [Tooltip("Extra margin (world metres) round this body's bounds when picking triangles.")]
@@ -150,6 +152,7 @@ namespace Surgeo.Runtime
                     }
                 }
             }
+            int staticCount = _candidates.Count;
             foreach (SoftBodyObject other in Others ?? Array.Empty<SoftBodyObject>())
             {
                 if (other == null || other == body || other.State == null) continue;
@@ -172,13 +175,21 @@ namespace Surgeo.Runtime
                     _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c))));
                 }
             }
-            if (_candidates.Count > MaxTriangles) _candidates.Sort((x, y) => x.d.CompareTo(y.d));
+            // Static triangles carry a negative d while sorting so a cap never drops them before the moving ones.
+            if (_candidates.Count > MaxTriangles)
+            {
+                for (int i = 0; i < staticCount; i++) { var t = _candidates[i]; t.d = -1f / (1f + t.d); _candidates[i] = t; }
+                _candidates.Sort((x, y) => x.d.CompareTo(y.d));
+                staticCount = 0;
+                for (int i = 0; i < _candidates.Count; i++) if (_candidates[i].d < 0f) staticCount++;
+            }
             int count = Math.Min(_candidates.Count, Math.Max(0, MaxTriangles));
             int id = GetInstanceID();
+            float staticThickness = StaticThickness * body.WorldToSimScale;
             for (int i = 0; i < count; i++)
             {
                 var t = _candidates[i];
-                shapes.Add(CollisionShape.Triangle(t.a, t.b, t.c, thickness, Friction, id));
+                shapes.Add(CollisionShape.Triangle(t.a, t.b, t.c, i < staticCount ? staticThickness : thickness, Friction, id));
                 sources.Add(null);
             }
             LastTriangleCount = count;
