@@ -17,7 +17,6 @@ Material:
   - _ENABLE_GEOMETRIC_SPECULAR_AA
   - _MAPPING_TRIPLANAR
   - _MASKMAP
-  - _MATERIAL_FEATURE_CLEAR_COAT
   - _MATERIAL_FEATURE_SUBSURFACE_SCATTERING
   - _MATERIAL_FEATURE_TRANSMISSION
   - _NORMALMAP
@@ -158,7 +157,7 @@ Material:
     - _BlendMode: 0
     - _BumpHeight: 0.0005
     - _CavityStrength: 0.6
-    - _CoatMask: 0.5
+    - _CoatMask: 0
     - _CoatSmoothness: 0.93
     - _Cull: 0
     - _CullMode: 0
@@ -225,8 +224,8 @@ Material:
     - _RefractionModel: 0
     - _ScatterWrap: 0.5
     - _Smoothness: 0.6
-    - _SmoothnessRemapMax: 0.75
-    - _SmoothnessRemapMin: 0.45000002
+    - _SmoothnessRemapMax: 0.63
+    - _SmoothnessRemapMin: 0.33
     - _SmoothnessVariation: 0.3
     - _SpecularAAScreenSpaceVariance: 0.1
     - _SpecularAAThreshold: 0.2
@@ -288,9 +287,14 @@ Material:
     - _SpecularColor: {r: 1, g: 1, b: 1, a: 1}
     - _SurgeoBloodAbsorb: {r: 0.8, g: 16, b: 18, a: 6}
     - _SurgeoBloodAxis: {r: 0, g: 0, b: 1, a: 1000}
-    - _SurgeoBloodColor: {r: 0.44, g: 0.04, b: 0.05, a: 1}
+    - _SurgeoBloodColor: {r: 0.36, g: 0.03, b: 0.04, a: 1}
     - _SurgeoBloodCover: {r: 0.03, g: 0.09, b: 0, a: 0}
     - _SurgeoBloodNoise: {r: 220, g: 650, b: 0.3, a: 0}
+    - _SurgeoPrep: {r: 0.62, g: 0.27, b: 0.09, a: 0}
+    - _SurgeoPrepArea: {r: 0, g: 0, b: 0, a: 0}
+    - _SurgeoPrepNoise: {r: 60, g: 0.5, b: 0.48, a: 0}
+    - _SurgeoSkin: {r: 0, g: 1400, b: 0, a: 0}
+    - _SurgeoWet: {r: 0.35, g: 0.86, b: 450, a: 0.00002}
     - _ThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _TransmissionColor: {r: 0.9, g: 0.7, b: 0.5, a: 1}
     - _TransmittanceColor: {r: 1, g: 1, b: 1, a: 1}
