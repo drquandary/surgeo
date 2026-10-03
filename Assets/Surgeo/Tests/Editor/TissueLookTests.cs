@@ -12,7 +12,7 @@ namespace Surgeo.Tests
     /// The look of the operating field: the HDRP surface of the tissue looks (skin dry with pores and furrows, moist
     /// tissue with wet film patches over part of it, blood and fluid wet all over, hair without film), the tissue
     /// materials without HDRP's clear coat and the prepped skin with the iodine stain (when the HDRP materials exist),
-    /// and the drape window (whole cells around the incision, inside the skin patch).
+    /// and the drape window (whole cells around the incision, inside the skin patch) with its folded edge.
     /// </summary>
     public class TissueLookTests
     {
@@ -82,6 +82,37 @@ namespace Surgeo.Tests
             Assert.GreaterOrEqual(w.xMax - start.x, FullBodySurgerySceneBuilder.WindowSideMargin - 0.5f * cell, "margin beside the line");
             Assert.Greater(w.xMin, b.Min.x); Assert.Less(w.xMax, b.Max.x);
             Assert.Greater(w.yMin, b.Min.z); Assert.Less(w.yMax, b.Max.z);
+        }
+
+        [Test]
+        public void WindowHemLiesOnTheSheetOutsideTheOpeningAndFacesOut()
+        {
+            var window = new Rect(-0.03f, -0.045f, 0.06f, 0.09f);
+            const float sheet = 0.9f, r = 0.0025f;
+            Mesh hem = FullBodySurgerySceneBuilder.WindowHem(window, (x, z) => sheet, 0.005f, r);
+            try
+            {
+                Vector3[] v = hem.vertices, n = hem.normals;
+                int[] t = hem.triangles;
+                Assert.Greater(v.Length, 0);
+                foreach (Vector3 p in v)
+                {
+                    Assert.GreaterOrEqual(p.y, sheet - r * 0.5f, "on the sheet (the lower part of the roll in it)");
+                    Assert.LessOrEqual(p.y, sheet + r * 1.7f, "no higher than the roll");
+                    // Not over the opening: at most the roll's own radius inside the window edge.
+                    bool inside = p.x > window.xMin + 1e-4f && p.x < window.xMax - 1e-4f && p.z > window.yMin + 1e-4f && p.z < window.yMax - 1e-4f;
+                    Assert.IsFalse(inside, "the roll lies outside the opening: " + p.ToString("F4"));
+                }
+                int outward = 0;
+                for (int k = 0; k < t.Length; k += 3)
+                {
+                    Vector3 face = Vector3.Cross(v[t[k + 1]] - v[t[k]], v[t[k + 2]] - v[t[k]]);
+                    Vector3 vn = n[t[k]] + n[t[k + 1]] + n[t[k + 2]];
+                    if (Vector3.Dot(face, vn) > 0f) outward++;
+                }
+                Assert.AreEqual(t.Length / 3, outward, "every face faces out (Unity's winding)");
+            }
+            finally { Object.DestroyImmediate(hem); }
         }
     }
 }

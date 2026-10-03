@@ -33,10 +33,11 @@ Simulated (soft bodies):
 Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
 retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
-blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision). Each blade follows the edge it moves:
-its centre stays `RetractorContact` (2.5 mm) inside the mean position of the edge particles it moves fully (half the
-2 mm blade, the wall's 1 mm collision margin and a little more), so the steel touches the edge, and an edge moves only
-while a blade is in contact with it. The
+blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision). Each blade follows the edges it moves:
+its centre stays `RetractorContact` (2.5 mm) inside the mean position of the skin edge particles it moves fully (half
+the 2 mm blade, the wall's 1 mm collision margin and a little more) and `DeepContact` (4.5 mm) inside that of the
+deeper layers once the wall is split (their cut faces bulge towards the line beyond that mean), so the steel touches
+the edge, and an edge moves only while a blade is in contact with it. The
 Deaver retractor moves the ileum aside: the ileum in front of its blade face (as wide as the blade plus 15 mm each
 side, from 8 mm behind the face to 25 mm in front of it and from 12 mm under the blade's lower end up) moves with the
 blade, the rest follows through the tissue. The forceps hold appendix particles with
@@ -98,11 +99,11 @@ The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the f
    the whole line with the skin held open). Then the skin edges come back to 5 mm from the line with the blades
    (`DeepEntryHalf`), the deeper layers are held the same way as the skin (their own grip, in the rest shape so a held
    edge still moves by the whole amount), the blades go straight down to 1.5 mm under the wall while the deep edges
-   open 1.5 mm beyond the blades as the blades start down (in the first 15 % of the way down, `DeepWedgeLead`,
-   `DeepWedgeMargin`), and skin edges, deep edges and blades go out
-   together to 18 mm plus `RetractorContact` (the blades about 19 mm from the line). Until 2 October 2026 the edges
-   were drawn apart before the blades went in, the blades left the wound for the split (the skin edges came back over
-   the line by themselves) and each blade stayed 3 mm inside its edge, so the skin moved with nothing touching it.
+   open in front of the blades' lower ends (to `DeepContact` outside the blades, in the first 30 % of the way down,
+   `DeepWedgeLead`), and skin edges, deep edges and blades go out together to 18 mm plus `DeepContact` from the
+   line. Until 2 October 2026 the edges were drawn apart before the blades went in, the blades left the wound for the
+   split (the skin edges came back over the line by themselves) and each blade stayed 3 mm inside its edge, so the
+   skin moved with nothing touching it.
 4. A Deaver retractor comes down lateral of the ileum (clear of every part of it its blade would meet), holds the
    ileum in front of its blade (see above) and moves it 20 mm towards the midline.
 5. Babcock forceps grasp the appendix particles within 7 mm of the grasp point and lift them 12 mm.

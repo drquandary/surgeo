@@ -897,6 +897,69 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>Radius (m) of the skin painted with povidone iodine around the incision (under the drape beyond the window).</summary>
         public const float PrepRadius = 0.15f;
+        /// <summary>Radius (m) of the folded edge of the drape window.</summary>
+        public const float HemRadius = 0.0025f;
+
+        /// <summary>
+        /// A roll of radius r along each edge of the window (world xz), lying on the sheet (height(x, z) is the sheet's
+        /// height) just outside the opening; points every step metres. One mesh for the four edges (open tubes, 10
+        /// sides; the corners overlap).
+        /// </summary>
+        public static Mesh WindowHem(Rect window, Func<float, float, float> height, float step, float r)
+        {
+            var vertices = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var triangles = new List<int>();
+            const int sides = 10;
+            void Edge(Vector2 a, Vector2 b, Vector2 outward)
+            {
+                float len = Vector2.Distance(a, b);
+                int n = Mathf.Max(2, Mathf.CeilToInt(len / step) + 1);
+                Vector3 along = new Vector3(b.x - a.x, 0f, b.y - a.y).normalized;
+                Vector3 side = new Vector3(outward.x, 0f, outward.y);
+                int start = vertices.Count;
+                for (int k = 0; k < n; k++)
+                {
+                    Vector2 p = Vector2.Lerp(a, b, k / (float)(n - 1));
+                    // Sample the sheet a little outside the edge (the cells on the edge belong to the sheet).
+                    Vector2 q = p + outward * r;
+                    Vector3 c = new Vector3(q.x, height(q.x, q.y) + r * 0.6f, q.y);
+                    for (int sIdx = 0; sIdx < sides; sIdx++)
+                    {
+                        float ang = sIdx * Mathf.PI * 2f / sides;
+                        Vector3 nrm = side * Mathf.Cos(ang) + Vector3.up * Mathf.Sin(ang);
+                        vertices.Add(c + nrm * r);
+                        normals.Add(nrm);
+                    }
+                }
+                for (int k = 0; k < n - 1; k++)
+                    for (int sIdx = 0; sIdx < sides; sIdx++)
+                    {
+                        int i0 = start + k * sides + sIdx, i1 = start + k * sides + (sIdx + 1) % sides;
+                        int j0 = i0 + sides, j1 = i1 + sides;
+                        // Outward facing whichever way the edge runs: the face normal of (i0, j0, i1) is
+                        // cross(along, around), which at the first side is cross(along, up).
+                        if (Vector3.Dot(Vector3.Cross(along, Vector3.up), side) > 0f) { triangles.Add(i0); triangles.Add(j0); triangles.Add(i1); triangles.Add(i1); triangles.Add(j0); triangles.Add(j1); }
+                        else { triangles.Add(i0); triangles.Add(i1); triangles.Add(j0); triangles.Add(i1); triangles.Add(j1); triangles.Add(j0); }
+                    }
+            }
+            Vector2 c00 = new Vector2(window.xMin, window.yMin), c10 = new Vector2(window.xMax, window.yMin), c11 = new Vector2(window.xMax, window.yMax), c01 = new Vector2(window.xMin, window.yMax);
+            Edge(c00 - Vector2.right * r, c10 + Vector2.right * r, Vector2.down);
+            Edge(c10 - Vector2.up * r, c11 + Vector2.up * r, Vector2.right);
+            Edge(c11 + Vector2.right * r, c01 - Vector2.right * r, Vector2.up);
+            Edge(c01 + Vector2.up * r, c00 - Vector2.up * r, Vector2.left);
+            var mesh = new Mesh { name = "DrapeWindowHem" };
+            mesh.SetVertices(vertices);
+            mesh.SetNormals(normals);
+            mesh.SetTriangles(triangles, 0);
+            var uv = new Vector2[vertices.Count];
+            for (int i = 0; i < uv.Length; i++) uv[i] = new Vector2(vertices[i].x, vertices[i].z);
+            mesh.uv = uv;
+            mesh.RecalculateTangents();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         /// <summary>How far (m) towards the head from the incision the anaesthesia screen stands (about the lower chest).</summary>
         public const float ScreenFromSite = 0.36f;
         /// <summary>Drape window margins (m): beyond each end of the incision, and either side of it.</summary>
@@ -1050,6 +1113,22 @@ namespace Surgeo.Editor.BodyParts3D
             sheet.isStatic = true;
             renderers.Add(r);
             Debug.Log("Surgeo: drape sheet " + nx + " x " + nz + " points, " + open + " cells open over the window.");
+            // The folded edge of the opening: a soft roll along each window edge, on the sheet, so the opening shows
+            // the cloth's thickness instead of a paper edge.
+            Mesh hem = WindowHem(window, (x, z) =>
+            {
+                int i = Mathf.Clamp(Mathf.RoundToInt((x - x0) / dx), 0, nx - 1), j = Mathf.Clamp(Mathf.RoundToInt((z - z0) / dz), 0, nz - 1);
+                return h[j * nx + i];
+            }, cell * 0.5f, HemRadius);
+            hem = SurgeoEditorUtil.SaveMeshAsset(hem, AssetFolder, "DrapeWindowHem");
+            var hemGo = new GameObject("Window Hem");
+            hemGo.transform.SetParent(root.transform, false);
+            hemGo.AddComponent<MeshFilter>().sharedMesh = hem;
+            var hemR = hemGo.AddComponent<MeshRenderer>();
+            hemR.sharedMaterial = drape;
+            hemR.shadowCastingMode = ShadowCastingMode.On;
+            hemGo.isStatic = true;
+            renderers.Add(hemR);
             float len = x1 - xFoot, cxs = (xFoot + x1) * 0.5f;
             renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt North", new Vector3(cxs, tableTop.y - hang * 0.5f, zMax), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
             renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt South", new Vector3(cxs, tableTop.y - hang * 0.5f, zMin), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
