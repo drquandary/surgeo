@@ -449,6 +449,24 @@ hidden (1920 x 1080, DLSS Quality): 30.0 ms mean without DLSS 5, 31.4 ms with it
 `Surgeo_DLSS5_routeB.mp4` (with DLSS 5) and `Surgeo_DLSS5_compare.mp4` (centre of the frame, without on the left,
 with on the right).
 
+Stronger settings (3 October 2026; `[DlssNr]` in the copy's `OptiScaler.ini`, defaults restored after the runs). The
+defaults are transfer strength 1.0 (the frame becomes the model's picture), intensity 1.0, local structure, local tone
+1.0 and skin structure following local structure. Each setting was recorded once (2560 x 1440, the same scripted run)
+and compared with a run without DLSS 5 at the same size, frames 300, 900 and 1500:
+
+| Setting | Mean difference (of 255) | Largest 1 % of pixels | Colour |
+| --- | --- | --- | --- |
+| defaults (1920 x 1080 runs) | 4.6 to 5.4 | 21 to 34 | red up 3 to 6, blue down 3 to 6 |
+| strength 1.5, intensity 1.5 | 7.8 to 8.6 | 45 to 51 | blue down 5 to 10 |
+| strength 2.0, intensity 1.5, skin structure 1.0 | 8.1 to 9.7 | 50 to 53 | blue down 6 to 11 |
+| strength 3.0, intensity 2, local tone 2, local structure 2, skin structure 2 | 17.8 to 24.6 | 61 to 87 | red up 13 to 20, blue down up to 19 |
+
+The test view (`DebugView=3`, the change times twenty) is not flat grey anywhere: the model changes the whole frame,
+most at edges. What it changes here is mostly colour and tone (warmer, deeper skin, more contrast in the wound); it
+adds little new fine detail. At strength 3.0 the change is clear but reads as a strong warm colour grade. Videos:
+`Surgeo_DLSS5_strength15.mp4`, `Surgeo_DLSS5_strength20.mp4`, `Surgeo_DLSS5_strength30.mp4` (without on the left)
+and `Surgeo_DLSS5_testview.mp4`.
+
 ## Limits
 
 * Only the abdominal wall under the incision, the appendix, the terminal ileum, the right kidney and the liver segment
