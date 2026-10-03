@@ -897,15 +897,15 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>Radius (m) of the skin painted with povidone iodine around the incision (under the drape beyond the window).</summary>
         public const float PrepRadius = 0.15f;
-        /// <summary>Radius (m) of the folded edge of the drape window.</summary>
-        public const float HemRadius = 0.0025f;
+        /// <summary>Half width (m) of the folded edge of the drape window (it is 0.4 times as high).</summary>
+        public const float HemRadius = 0.002f;
 
         /// <summary>
-        /// A roll of radius r along each edge of the window (world xz), lying on the sheet (height(x, z) is the sheet's
-        /// height) just outside the opening; points every step metres. One mesh for the four edges (open tubes, 10
-        /// sides; the corners overlap).
+        /// A flat roll (2 r wide, flat times as high) along each edge of the window (world xz), lying on the sheet
+        /// (height(x, z) is the sheet's height, smoothed along the edge) just outside the opening, like a folded cloth
+        /// edge; points every step metres. One mesh for the four edges (open tubes, 10 sides; the corners overlap).
         /// </summary>
-        public static Mesh WindowHem(Rect window, Func<float, float, float> height, float step, float r)
+        public static Mesh WindowHem(Rect window, Func<float, float, float> height, float step, float r, float flat = 0.4f)
         {
             var vertices = new List<Vector3>();
             var normals = new List<Vector3>();
@@ -918,18 +918,27 @@ namespace Surgeo.Editor.BodyParts3D
                 Vector3 along = new Vector3(b.x - a.x, 0f, b.y - a.y).normalized;
                 Vector3 side = new Vector3(outward.x, 0f, outward.y);
                 int start = vertices.Count;
+                // The sheet's height a little outside the edge (the cells on the edge belong to the sheet), smoothed
+                // along the edge (the sheet's 1 cm cells would make the roll wave).
+                var hs = new float[n];
                 for (int k = 0; k < n; k++)
                 {
-                    Vector2 p = Vector2.Lerp(a, b, k / (float)(n - 1));
-                    // Sample the sheet a little outside the edge (the cells on the edge belong to the sheet).
-                    Vector2 q = p + outward * r;
-                    Vector3 c = new Vector3(q.x, height(q.x, q.y) + r * 0.6f, q.y);
+                    Vector2 q = Vector2.Lerp(a, b, k / (float)(n - 1)) + outward * r;
+                    hs[k] = height(q.x, q.y);
+                }
+                for (int k = 0; k < n; k++)
+                {
+                    float sum = 0f; int cnt = 0;
+                    for (int o = -3; o <= 3; o++) { int kk = k + o; if (kk < 0 || kk >= n) continue; sum += hs[kk]; cnt++; }
+                    Vector2 q = Vector2.Lerp(a, b, k / (float)(n - 1)) + outward * r;
+                    Vector3 c = new Vector3(q.x, sum / cnt + flat * r * 0.5f, q.y);
                     for (int sIdx = 0; sIdx < sides; sIdx++)
                     {
+                        // A flat roll: as wide as 2 r, flat times as high; the normal of the ellipse.
                         float ang = sIdx * Mathf.PI * 2f / sides;
-                        Vector3 nrm = side * Mathf.Cos(ang) + Vector3.up * Mathf.Sin(ang);
-                        vertices.Add(c + nrm * r);
-                        normals.Add(nrm);
+                        float cs = Mathf.Cos(ang), sn = Mathf.Sin(ang);
+                        vertices.Add(c + (side * cs + Vector3.up * (sn * flat)) * r);
+                        normals.Add((side * (cs * flat) + Vector3.up * sn).normalized);
                     }
                 }
                 for (int k = 0; k < n - 1; k++)

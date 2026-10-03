@@ -98,7 +98,7 @@ namespace Surgeo.Tests
                 foreach (Vector3 p in v)
                 {
                     Assert.GreaterOrEqual(p.y, sheet - r * 0.5f, "on the sheet (the lower part of the roll in it)");
-                    Assert.LessOrEqual(p.y, sheet + r * 1.7f, "no higher than the roll");
+                    Assert.LessOrEqual(p.y, sheet + r * 0.65f, "a flat roll: 0.4 times as high as wide, its lower part in the sheet");
                     // Not over the opening: at most the roll's own radius inside the window edge.
                     bool inside = p.x > window.xMin + 1e-4f && p.x < window.xMax - 1e-4f && p.z > window.yMin + 1e-4f && p.z < window.yMax - 1e-4f;
                     Assert.IsFalse(inside, "the roll lies outside the opening: " + p.ToString("F4"));

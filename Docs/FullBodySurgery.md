@@ -33,7 +33,8 @@ Simulated (soft bodies):
 Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
 retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
-blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision). Each blade follows the edges it moves:
+blade (`LayeredTissueBody.GripWoundEdge` with a flat part 14 mm either side of the middle along the incision,
+`RetractorFlat`; the blade is 20 mm wide). Each blade follows the edges it moves:
 its centre stays `RetractorContact` (2.5 mm) inside the mean position of the skin edge particles it moves fully (half
 the 2 mm blade, the wall's 1 mm collision margin and a little more) and `DeepContact` (4.5 mm) inside that of the
 deeper layers once the wall is split (their cut faces bulge towards the line beyond that mean), so the steel touches
@@ -171,7 +172,9 @@ The cut tissue bleeds, for the picture only (it does not change the simulation).
 look of every tissue material (`Color=r:g:b` in sRGB, `Absorb=r:g:b:scatter`, `Smoothness`, `Bump`, `EdgeNoise`,
 `Noise=coarse:fine:weight`, `Cover=start:full`). The surgeon logs the blood after every step
 (`Scripted surgeon blood after ...`). The values were chosen by comparing step pictures of runs with different
-settings (for example `WallHold` 0.12 and 0.18, blood colour 0.44 and 0.36).
+settings (for example `WallHold` 0.12 and 0.18, blood colour 0.44 and 0.36). Under the surgical field lamps
+(3 October 2026) the blood at 0.44 looked bright and jelly like; it is 0.36, 0.03, 0.04 (sRGB) since then
+(`HdrpMaterials.BloodColor`, set by `ResetBloodLook` over the shader's default).
 
 This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction or
 swabs. Blood that drips off the bottom of the wall is gone (it is not drawn on the bowel), and the static anatomy and
@@ -435,6 +438,44 @@ instrument dipped into the wound picks up blood from its tip); the Core tests wi
 blood film tests: runs downhill and pools, a flat pool spreads but does not run, a low point on the open edge
 drips, a source bleeds then oozes, topology changes keep the blood, the open edge is found in linear time, the
 steepest way takes most, a particle keeps its own hold, clear starts dry).
+
+### Realism pass (3 October 2026)
+
+Request: "why does the skin move on its own? also the organs look to shiny, how can we make it all look more
+realistic?", then option A (the look first: shine, skin, drape, light; then the motion). Builds r12 to r16, each
+looked at step picture by step picture (close view, 1280 x 720), with variants run without a rebuild
+(`-surgeo-exposure`, `-surgeo-material-set`, `-surgeo-blood-look`, `-surgeo-surgeon-set`).
+
+| Measure | Round 11 | Round 12 |
+| --- | --- | --- |
+| Small white highlight spots on the skin left of the wound (step pictures; connected bright, colourless areas up to 300 pixels) | 81 to 256 per picture (0.12 to 0.49 % of the area) | 0 |
+| Small highlight spots around the wound, steps 3 to 6 | 51 to 88 | 3 to 6 |
+| Wall split strokes through the wall (of 61 incision points) | 54 | 60 |
+| Clipping probe, whole run | every count 0 except 1 wall particle in a static vein | every count 0 |
+| Mean frame time without the probe (1280 x 720) | 29.0 to 31.9 ms | 31.3 and 31.9 ms |
+
+What was compared and chosen:
+
+* Exposure EV100 0, 0.5 and 0.8 with the surgical field lamps: 0 washed the skin and the iodine out under ACES, 0.8
+  was dark; 0.5.
+* Iodine: the first colour (linear 0.75, 0.38, 0.14 at 0.9) read as orange skin; 0.62, 0.27, 0.09 at full strength
+  reads orange brown. The first build stained only the wall's skin, and where the window passed the wall's pinned rim
+  unstained static skin showed as light triangles; the stain now covers the skin within 15 cm on both.
+* Skin furrows 25 micrometres deep looked like crumpled paper; 12 micrometres, in two crossing families.
+* Blood colour 0.44 and 0.36 (sRGB red): 0.44 looked bright and jelly like under the lamps; 0.36.
+* The drape window edge was a paper edge; a flat roll along it (4 mm wide, 1.6 mm high) shows the cloth.
+* Retractors: with every edge followed at 2.5 mm, 167 to 281 instrument points were in the wall from step 3 on (the
+  blades in stretched tetrahedra of fat and muscle 2 to 13 mm under the skin plane: the deeper layers' cut faces lie
+  a few millimetres nearer the line than the mean of the particles the grip moves fully). Deep edges at 3.5 mm: 108
+  to 144 and 126; at 4.5, 5.0 and 5.5 mm: 0 from step 3 on. The wedge's lead and margin did not remove them (lead 0.4
+  of the way down: 170; 0.05, 0.15 and 0.3 with a 1.5 to 2 mm margin: 279 to 281). Skin edges at 3.0 mm left 0 points at step 2 but 80 from step 3 on with any deep setting
+  (the skin settles differently and the end of a blade goes into the deeper layers during the wedge), and a skin entry
+  of 7 mm instead of 5 gave 50 to 81. With skin 2.5 mm, deep 4.5 mm and entry 5 mm the only points left were 3 of
+  one blade at step 2 (in four runs): its end, 10 mm from the middle of the incision, at the skin surface, in a
+  stretched skin tetrahedron where the held edge (12 mm either side of the middle, `RetractorFlat`) began to fade.
+  With the held edge 14 mm either side every count is 0 (two runs, deep 4.5 and 5.0 mm); 13 and 15 mm gave 175 and
+  140 (other blade and instrument positions later in the run), so the zero holds for this scripted run, not for any
+  path, as the packing does.
 
 ## DLSS 5 preview
 

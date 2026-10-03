@@ -146,12 +146,19 @@ namespace Surgeo.Editor.Rendering
             material.SetVector("_ThicknessRemap", new Vector4(0f, 1f, 0f, 0f));
         }
 
-        /// <summary>The blood look properties of Surgeo/TissueHDRP (SurgeoBlood.hlsl); the shader's defaults are the look.</summary>
+        /// <summary>The blood look properties of Surgeo/TissueHDRP (SurgeoBlood.hlsl); the shader's defaults are the look, except the colour (BloodColor).</summary>
         public static readonly string[] BloodLookProperties = { "_SurgeoBloodColor", "_SurgeoBloodAbsorb", "_SurgeoBloodSmoothness", "_SurgeoBloodBump", "_SurgeoBloodEdgeNoise", "_SurgeoBloodNoise", "_SurgeoBloodCover" };
 
         /// <summary>
+        /// Colour of thick blood (sRGB) on every Surgeo/TissueHDRP material: darker than the shader's default (0.44,
+        /// 0.04, 0.05), which looked bright and jelly like under the surgical field lamps (3 October 2026, compared with
+        /// -surgeo-blood-look Color=0.36:0.03:0.04 step picture by step picture).
+        /// </summary>
+        public static readonly Color BloodColor = new Color(0.36f, 0.03f, 0.04f, 1f);
+
+        /// <summary>
         /// Sets the blood look of a material to the shader's defaults (a material keeps the values it was saved with, so
-        /// a changed default in the shader reaches the materials only through this).
+        /// a changed default in the shader reaches the materials only through this), with the colour BloodColor.
         /// </summary>
         public static void ResetBloodLook(Material m)
         {
@@ -169,6 +176,7 @@ namespace Surgeo.Editor.Rendering
                     case ShaderPropertyType.Range: m.SetFloat(name, sh.GetPropertyDefaultFloatValue(i)); break;
                 }
             }
+            if (m.HasProperty("_SurgeoBloodColor")) m.SetColor("_SurgeoBloodColor", BloodColor);
         }
 
         // ------------------------------------------------------------------ room and generic Lit

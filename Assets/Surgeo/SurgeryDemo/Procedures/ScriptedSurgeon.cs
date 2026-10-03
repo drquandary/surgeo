@@ -95,7 +95,7 @@ namespace Surgeo.Demo
         [Tooltip("Height (m) above their lines from which the retractor blades go straight down into the cut while the edges open in front of them.")]
         public float BladeEntryHeight = 0.012f;
         [Tooltip("Half width (m) of the wound edge in front of each retractor blade that moves with the blade (the field fades beyond it).")]
-        public float RetractorFlat = 0.012f;
+        public float RetractorFlat = 0.014f;
         [Tooltip("How far (m) inside its wound edge (the mean position across the incision of the edge particles it moves fully) a retractor blade's centre goes: half the blade's collider thickness, the wall's collision margin and a little more. The blade follows the edge it moves, so the steel touches it without pressing into it.")]
         public float RetractorContact = 0.0025f;
         [Tooltip("As RetractorContact, for the deeper layers' edges once the wall is split: their cut faces bulge towards the line by a few millimetres beyond the mean position of the particles the grip moves fully, so the blade keeps further inside them (it then touches the bulge, not the stretched tissue across it).")]
