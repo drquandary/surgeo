@@ -12,8 +12,9 @@ namespace Surgeo.Runtime
     ///       spot angle O (degrees) and inner spot percent P (HDRP's inner cone, a share of the spot angle).
     ///   -surgeo-exposure EV100  fixed exposure on every volume in the scene;
     ///   -surgeo-sky-exposure EV  gradient sky exposure on every volume in the scene;
-    ///   -surgeo-material-set "Name:_Prop=a b c d|_Prop2=x;Name2:..."  float or vector properties of every material
-    ///       called Name that a renderer in the scene uses (the shared material, so every renderer with it changes).
+    ///   -surgeo-material-set "Name:_Prop=a/b/c/d|_Prop2=x;Name2:..."  float or vector properties (components split by
+    ///       '/' or spaces) of every material called Name that a renderer in the scene uses (the shared material, so
+    ///       every renderer with it changes).
     /// </summary>
     public static class SurgeoLookOverrides
     {
@@ -109,7 +110,7 @@ namespace Surgeo.Runtime
                             string[] p = kv.Split('=');
                             if (p.Length != 2) continue;
                             string prop = p[0].Trim();
-                            string[] parts = p[1].Trim().Split(' ');
+                            string[] parts = p[1].Trim().Split(new[] { ' ', '/' }, System.StringSplitOptions.RemoveEmptyEntries);
                             var f = new float[4];
                             int n = 0;
                             foreach (string part in parts)
