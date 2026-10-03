@@ -351,6 +351,16 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   retractor, a folded gauze swab and a kidney dish. The retractor blades are built at the handle angle the script holds them at (45 degrees
   for the Langenbecks, 60 for the Deaver), so they hang straight down into the wound; the Langenbecks have plain blades
   (a lip would have to go into tissue that is not cut). Colliders as in "Solid instruments" above.
+* Tissue between the organs (`BuildGapFill`, `GapFill` in Core): the BodyParts3D organs float in empty space, where a
+  patient has fat, omentum and mesentery, so the wound showed dark gaps between them. Near the operative field (a 130
+  mm box round the middle of the way from the incision to the appendix base, 2.5 mm voxels) every voxel inside a part
+  is marked (the static parts except skin and hair, by ray parity; the soft bodies at rest; the abdominal wall's slab
+  under the skin window), and the parts are closed with a 7 mm ball (an exact distance transform twice): what the
+  closing adds is the narrow gaps between the parts (up to about 14 mm wide). The fill is that, minus the wall's slab,
+  minus the operative sweep grown by 3 mm (the space the operation uses), minus everything within 4 mm of the soft
+  bodies at rest (they move), minus pieces under 40 voxels; its surface (surface nets over the set blurred once, three
+  passes of smoothing) is a static part with the fat look, with a field collider like the other parts. General: it
+  needs only the parts and the space the operation uses.
 * Operative field: every static part within 70 mm of the line from the incision to the appendix tip (127 parts) gets
   a mesh collider (a readable copy of its mesh) on the `OperativeField` layer. No soft body collides with that layer;
   the colliders are what the clipping probe measures against, and the appendix's static contact surfaces.
@@ -678,6 +688,12 @@ and `Surgeo_DLSS5_testview.mp4`.
   not the outcome of the tissue's own mechanics, which in this solver crush the tissue next to the steel instead.
   Each blade's contact is solved last, so the wall never goes into the steel, but the spread is held hard (no
   compliance): the edge does not slip on the steel or tear.
+* The tissue between the organs is a static fill shaped by the gaps (a closing of the parts), not an anatomical
+  omentum or mesentery: it does not move when the ileum is pushed aside (it keeps 4 mm from the soft bodies and stays
+  out of the space the operation uses) and has no vessels of its own.
+* Blood stains on static parts and the drape stay where they landed; a drop falls straight down (no splash), and the
+  ileum (no film) lets drops through to the parts under it. Stains are drawn with decals, which also paint any surface
+  inside their thin box (3 mm on a smooth surface, 5 mm on the drape).
 * Instrument contact is one way: the soft tissue is pushed by the instruments, the instruments (kinematic, scripted)
   do not feel it. The scalpel blade has no collider (it cuts). Particles collide with instrument shapes, but a thin
   plate can still lie inside the tissue's tetrahedra where the tissue wraps round its edge; the clipping probe counts

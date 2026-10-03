@@ -318,7 +318,7 @@ namespace Surgeo.Editor.BodyParts3D
                 if (liverEntry?.Mesh != null) softRest.Add(CoreConvert.ToMeshData(liverEntry.Mesh, liverEntry.Id));
                 GameObject fill = BuildGapFill(root.transform, staticParts, skinPatch, wallScale, wallSpec.TotalThickness, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), softRest, catalog.MaterialFor("Fat") ?? TissueMaterialLibrary.ForTissue("Fat"), Group("Fat"), out string fillNote);
                 Debug.Log("Surgeo: gap fill: " + fillNote);
-                if (fill != null) staticParts.Add((new BodyPartEntry { Id = "GapFill", Name = "Fat and connective tissue between the organs (filled)", Look = "Fat" }, fill));
+                if (fill != null) staticParts.Add((new BodyPartEntry { Id = GapFillId, Name = "Fat and connective tissue between the organs (filled)", Look = "Fat" }, fill));
             }
 
             EditorUtility.DisplayProgressBar("Surgeo", "Operative field colliders", 0.66f);
@@ -1644,6 +1644,8 @@ namespace Surgeo.Editor.BodyParts3D
             foreach (var (part, go) in parts)
             {
                 if (part.Look == "Skin" || part.Look == "Hair") continue;
+                // The gap fill keeps GapClearance from the appendix at rest and stays out of its way out: not a floor.
+                if (part.Id == GapFillId) continue;
                 var filter = go.GetComponent<MeshFilter>();
                 Mesh mesh = filter != null ? filter.sharedMesh : null;
                 if (mesh == null) continue;
@@ -1782,6 +1784,8 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>Voxel (m), the radius (m) of the ball whose closing fills the gaps (gaps up to about twice it close), and the half size (m) of the box round the operative field that is filled.</summary>
         public const float GapVoxel = 0.0025f, GapRadius = 0.007f, GapHalfSize = 0.065f;
+        /// <summary>Part id of the gap fill in the static part list.</summary>
+        public const string GapFillId = "GapFill";
         /// <summary>How far (m) the fill keeps from the soft bodies at rest (the appendix, the ileum; they move).</summary>
         public const float GapClearance = 0.004f;
 

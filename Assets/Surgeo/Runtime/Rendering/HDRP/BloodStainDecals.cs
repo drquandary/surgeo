@@ -30,6 +30,11 @@ namespace Surgeo.Runtime
         [Tooltip("Seconds between updates of the decals when no blood landed (cloth stains wick out slowly).")]
         public float Refresh = 0.25f;
 
+        [Tooltip("Soft bodies that can lie over a stain on a static part (the ileum, the appendix, the wall): while one does, that stain is hidden, so the decal does not paint the soft body (it moves; the stain stays). Empty: every soft body in the scene.")]
+        public List<SoftBodyObject> Covers = new List<SoftBodyObject>();
+        [Tooltip("How far (m) beyond a pool's box a soft body's particle hides it.")]
+        public float CoverMargin = 0.0015f;
+
         private BloodStains _stains;
         private readonly List<DecalProjector> _pool = new List<DecalProjector>();
         private int _version = int.MinValue;
@@ -63,9 +68,11 @@ namespace Surgeo.Runtime
             if (_stains == null) _stains = GetComponent<BloodStains>();
             if (_stains == null) return;
             BloodStainField f = _stains.Field;
+            // Every Refresh at least: cloth stains wick out and soft bodies move over pools (Covers).
             if (f.Version == _version && Time.time - _last < Refresh) return;
             _version = f.Version;
             _last = Time.time;
+            if (Covers.Count == 0) Covers.AddRange(FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None));
             int n = f.Count;
             for (int i = 0; i < n; i++)
             {
@@ -92,9 +99,33 @@ namespace Surgeo.Runtime
                 d.uvBias = new Vector2((v & 1) * 0.5f, (v >> 1) * 0.5f);
                 if (d.material != m) d.material = m;
                 d.fadeFactor = 1f;
-                if (!d.gameObject.activeSelf) d.gameObject.SetActive(true);
+                bool covered = !framed && s.Kind == BloodStainField.Kind.Film && Covered(c, nrm, half, 0.5f * Depth + CoverMargin);
+                if (d.gameObject.activeSelf == covered) d.gameObject.SetActive(!covered);
             }
             for (int i = n; i < _pool.Count; i++) if (_pool[i].gameObject.activeSelf) _pool[i].gameObject.SetActive(false);
+        }
+
+        /// <summary>True when a particle of a cover body lies in the box round a stain (half size across, half depth along the normal).</summary>
+        private bool Covered(Vector3 centre, Vector3 normal, float half, float halfDepth)
+        {
+            foreach (SoftBodyObject b in Covers)
+            {
+                if (b == null || b.State == null || !b.isActiveAndEnabled) continue;
+                Matrix4x4 w2s = b.WorldToSim;
+                float k = b.WorldToSimScale;
+                Vec3 c = CoreConvert.ToVec3(w2s.MultiplyPoint3x4(centre)), nn = CoreConvert.ToVec3(w2s.MultiplyVector(normal).normalized);
+                float h2 = half * k * half * k, hd = halfDepth * k;
+                Vec3[] pos = b.State.Positions;
+                int count = b.State.ParticleCount;
+                for (int i = 0; i < count; i++)
+                {
+                    Vec3 r = pos[i] - c;
+                    float along = Vec3.Dot(r, nn);
+                    if (along > hd || along < -hd) continue;
+                    if (r.LengthSq - along * along <= h2) return true;
+                }
+            }
+            return false;
         }
 
         private DecalProjector NewProjector(int i)
