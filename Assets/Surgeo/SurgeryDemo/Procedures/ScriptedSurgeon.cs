@@ -98,6 +98,8 @@ namespace Surgeo.Demo
         public float RetractorFlat = 0.012f;
         [Tooltip("How far (m) inside its wound edge (the mean position across the incision of the edge particles it moves fully) a retractor blade's centre goes: half the blade's collider thickness, the wall's collision margin and a little more. The blade follows the edge it moves, so the steel touches it without pressing into it.")]
         public float RetractorContact = 0.0025f;
+        [Tooltip("As RetractorContact, for the deeper layers' edges once the wall is split: their cut faces bulge towards the line by a few millimetres beyond the mean position of the particles the grip moves fully, so the blade keeps further inside them (it then touches the bulge, not the stretched tissue across it).")]
+        public float DeepContact = 0.0045f;
         [Tooltip("Time constant (s) of a retractor blade following its wound edge.")]
         public float RetractorFollow = 0.05f;
         [Tooltip("How far (m) each skin edge comes back towards the line, the blades with it, before the blades go down between the split deeper layers.")]
@@ -105,9 +107,9 @@ namespace Surgeo.Demo
         [Tooltip("Share of the way down into the skin cut over which the skin edges open in front of the blades.")]
         public float SkinWedgeLead = 0.45f;
         [Tooltip("Share of the way down through the split wall over which the deeper edges open in front of the blades (small: they open as the blades start down, so no tissue gets between a blade and the line).")]
-        public float DeepWedgeLead = 0.15f;
-        [Tooltip("How far (m) beyond RetractorContact the deeper edges open while the blades go down between them; the blades then take them the rest of the way.")]
-        public float DeepWedgeMargin = 0.0015f;
+        public float DeepWedgeLead = 0.3f;
+        [Tooltip("How far (m) beyond DeepContact the deeper edges open while the blades go down between them; the blades then take them the rest of the way.")]
+        public float DeepWedgeMargin = 0f;
         [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
         public float ForcepsSkinOffset = -0.003f;
         [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
@@ -595,24 +597,28 @@ namespace Surgeo.Demo
         private float _bladeA, _bladeB;
 
         /// <summary>
-        /// Moves each blade (cranial: towards side, caudal: the other) towards RetractorContact inside the nearest edge it
-        /// holds (the edges of grips and grips2 on its side), with the time constant RetractorFollow, never past
-        /// BladeEntryHalf from the line.
+        /// Moves each blade (cranial: towards side, caudal: the other) towards the nearest of the edges it holds (the
+        /// edges of grips and grips2 on its side), RetractorContact inside a skin edge and DeepContact inside a deeper
+        /// edge, with the time constant RetractorFollow, never past BladeEntryHalf from the line.
         /// </summary>
         private void FollowEdges(List<LayeredTissueBody.WoundRetraction> grips, List<LayeredTissueBody.WoundRetraction> grips2, Vector3 towards, float dt)
         {
-            float nearA = float.MaxValue, nearB = float.MaxValue;
+            float wantA = float.MaxValue, wantB = float.MaxValue;
             foreach (List<LayeredTissueBody.WoundRetraction> set in new[] { grips, grips2 })
             {
                 if (set == null || set.Count != 2) continue;
+                float contact = ContactFor(set);
                 float a = EdgeAcross(set[0], _mid, towards), b = EdgeAcross(set[1], _mid, -towards);
-                if (!float.IsNaN(a)) nearA = Mathf.Min(nearA, a);
-                if (!float.IsNaN(b)) nearB = Mathf.Min(nearB, b);
+                if (!float.IsNaN(a)) wantA = Mathf.Min(wantA, a - contact);
+                if (!float.IsNaN(b)) wantB = Mathf.Min(wantB, b - contact);
             }
             float k = RetractorFollow > 1e-4f ? 1f - Mathf.Exp(-dt / RetractorFollow) : 1f;
-            if (nearA < float.MaxValue) _bladeA = Mathf.Max(BladeEntryHalf, Mathf.Lerp(_bladeA, nearA - RetractorContact, k));
-            if (nearB < float.MaxValue) _bladeB = Mathf.Max(BladeEntryHalf, Mathf.Lerp(_bladeB, nearB - RetractorContact, k));
+            if (wantA < float.MaxValue) _bladeA = Mathf.Max(BladeEntryHalf, Mathf.Lerp(_bladeA, wantA, k));
+            if (wantB < float.MaxValue) _bladeB = Mathf.Max(BladeEntryHalf, Mathf.Lerp(_bladeB, wantB, k));
         }
+
+        /// <summary>How far inside a set of held edges a blade's centre stays: DeepContact for the deeper layers, RetractorContact for the skin.</summary>
+        private float ContactFor(List<LayeredTissueBody.WoundRetraction> set) => ReferenceEquals(set, _edgesDeep) ? DeepContact : RetractorContact;
 
         /// <summary>Puts the two retractor blade points on their lines, _bladeA and _bladeB across the incision.</summary>
         private void PlaceBlades(Vector3 lineA, Vector3 lineB, Vector3 towards, Quaternion rotA, Quaternion rotB)
@@ -638,7 +644,8 @@ namespace Surgeo.Demo
                 edgeFromA = _edgeOffsets.TryGetValue(grips[0], out Vector3 o0) ? Vector3.Dot(o0, towards) : 0f;
                 edgeFromB = _edgeOffsets.TryGetValue(grips[1], out Vector3 o1) ? -Vector3.Dot(o1, towards) : 0f;
             }
-            float edgeToA = _bladeA + RetractorContact + margin, edgeToB = _bladeB + RetractorContact + margin;
+            float contact = ContactFor(grips);
+            float edgeToA = _bladeA + contact + margin, edgeToB = _bladeB + contact + margin;
             float t = 0f;
             while (t < duration)
             {
@@ -1169,7 +1176,7 @@ namespace Surgeo.Demo
             (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, _edgesSkin);
             Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
             yield return WedgeIn(_edgesDeep, perp, lineA, deepLineA, lineB, deepLineB, RetractorRot(1f), RetractorRot(-1f), 0.9f, DeepWedgeLead, DeepWedgeMargin);
-            yield return Retract(_edgesSkin, _edgesDeep, perp, WoundHalfOpening + RetractorContact, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
+            yield return Retract(_edgesSkin, _edgesDeep, perp, WoundHalfOpening + DeepContact, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
             Debug.Log("[Surgeo] Scripted surgeon: edge grips at the end of the split: skin " + EdgeReport(_edgesSkin, mid, perp) + "; deep " + EdgeReport(_edgesDeep, mid, perp) + "; blades " + (_bladeA * 1000f).ToString("0.0") + " and " + (_bladeB * 1000f).ToString("0.0") + " mm from the line");
             Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
