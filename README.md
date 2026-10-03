@@ -24,18 +24,19 @@ the Skin preset in surface mode, a rib is a mesh in rigid mode.
 
 What is verified, and how:
 
-* Core (`Assets/Surgeo/Core`, pure C#): 281 NUnit tests pass with plain .NET 8
+* Core (`Assets/Surgeo/Core`, pure C#): 299 NUnit tests pass with plain .NET 8
   (`Tools/DotnetTests/Tests`). They cover analysis, repair, simplification, mesh subdivision, surface and volume generation,
   render binding, the XPBD solver (hanging cloth, ground contact, friction, volume retention, tearing,
   attachments, shape matching, self collision, determinism, momentum and energy, presets that differ) and cutting
   (plane, sphere, torus, blob, organ like shape, a BodyParts3D gallbladder, render mesh cutting, tearing) and the
   layered tissue (build, exact incision paths, depth, continued strokes, deepening, gaping, retraction), the hollow
-  organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests) and the blood film (9 tests).
+  organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests), the blood film and its stains (14
+  tests), the retraction by the blades (8 tests) and the gap fill between the organs (5 tests).
 * Unity: the project was opened in Unity 6000.0.80f1 (batch mode, Windows) and compiles with 0 errors. The Unity
-  Test Runner (2 October 2026) passes 12 of 12 EditMode tests (editor tools) and 327 of 329 PlayMode tests (2 skipped,
+  Test Runner (3 October 2026) passes 16 of 16 EditMode tests (editor tools) and 349 of 352 PlayMode tests (3 skipped,
   0 failed: the Core tests plus the Runtime tests: drop, cut, grabbing, rigid mode, runtime loader, the parts of the
   full body appendectomy, the layered tissue body, the surface contact and operative sweep of the clipping work, the
-  drawn bleeding, and
+  drawn bleeding and where it lands, and
   the Burst job backend, which matched the managed solver to 0.16 micrometres after 40 steps). It
   has NOT yet been run with a headset in Play mode or built for a Quest.
 * Layered tissue cutting (`Docs/LayeredTissueCutting.md`): a patch of skin, fat, fascia and muscle that a scalpel
@@ -66,6 +67,12 @@ What is verified, and how:
   and retractor blades that move only the wound edges they touch (they go into the cut, stay in for the wall split
   and follow the edges). White highlight spots on the skin 0 (81 to 256 per picture before); clipping probe 0 in
   every count; mean frame 30.3 to 31.9 ms.
+  Round 13: the retractor blades move the wound edges themselves, by contact plus a spread into the tissue behind
+  the wall (nothing moves before a blade touches it; the cut opens where a blade goes into it; a lens shaped wound);
+  more blood, which also lands where it goes (drops on the organs under the wound, runs off the skin into the drape,
+  a gauze swab that blots the incision and soaks it up), and fat filling the gaps between the organs near the field.
+  Clipping probe 0 in every count (the blades' contacts look one physics step ahead: the paths place the
+  instruments after the step).
 * Burst and managed backends: besides the Unity test, a stand in harness runs the Burst job code outside Unity in
   three job orders over 12 scenarios (drops, grabs off a floor, a rolling stiff ball, squeezing, tearing,
   attachments, cutting cloth and solids while simulating); both backends give bitwise identical particles.

@@ -574,11 +574,53 @@ physics step, so the tissue was solved against where the plate had been, and the
 on. The contacts and spreads now use where the plate will be at the end of the step (its last step
 repeated, `BladeLookAhead`): 0 (8 without it in the same build; 14 without it and without `BladeEndReach`).
 
-Frame time without the probe: 61.4 and 61.6 s of real time for the 62 s of the operation, mean frame 36.4 and 37.1 ms
+Frame time without the probe: 61.4 and 61.6 s of real time for the whole run (completed at 50.4 s), mean frame 36.4 and 37.1 ms
 (worst 184 and 719 ms; the long frame at 30.3 s, while the blades took the deeper layers). In the same session the
 earlier grips (`BladeDrivenRetraction` off) gave 40.7 and 36.5 ms and the blades before the look ahead 38.9 and 43.9
 ms: the blades cost no more than the grips. The median frame was 33.4 ms in every run of this day (8.3 ms in most runs
 of round 12): the PC paced frames at 30 per second this day, so these means are not comparable with round 12's.
+
+### Blood where it lands, the gauze, the tissue between the organs (3 October 2026)
+
+Request: after the comparison with photos of open appendectomies ("there should be way more blood no? ... there
+seems to be empty space between the organs?"), item 3 (blood on the surfaces) and item 4 (fill the gaps), general for
+any operation. Builds r21 to r27, each run with the clipping probe and looked at step picture by step picture (close
+view, 1280 x 720).
+
+What was seen and changed: the first stains fell through the wall (drops from the bottom of the skin cut, which does
+not go through, were let fall: now only drops from the underside of a wall cut through fall, the rest stay in the
+wound); the first run of the first stain build stalled one frame for 5.2 s at 12.8 s, as the first stains appeared,
+and the second run of the same build did not (the decal shaders are now warmed up before the run: in the first runs of the
+later builds the worst frame was 234 to 250 ms); the gauze
+read as paper (a cotton weave texture made in code, a puffier pad) and soaked up only 1.9 units (it soaks faster now:
+18 units in three dabs); the soaked stains were brown on the gauze and bright red on the drape (a fresh red atlas for
+the gauze, a dark one for the drape, where blood on blue green cloth reads maroon); decal boxes of 8 mm painted the
+ileum and the appendix where they lay near a stained static part, and the stains stayed when they moved (boxes of 3
+mm, a pool hidden while a soft body lies over it, and a drop that meets the appendix on its way down joins its film);
+the gap fill first touched the appendix (3 and then 4 appendix particles in it from step 5: it now keeps 4 mm from the
+soft bodies); with the fill among the appendix's contact surfaces, one new particle of the division ended in a
+static vein (in two runs of that build), and with the fill left out of them, 0. Blood amount: `WallHold` 0.18 and 0.3 with `BleedRate` 0.15 and 0.22 compared; 0.3 and
+0.22 chosen (more blood on the walls, and the skin band overflows into the drape as in the photos).
+
+Final build (r27): all 8 steps; clipping probe, whole run: every count 0. At the end: the wall 704 bleeding points,
+360 units on it, 1,532 bled, 1,154 dripped; the appendix 206.8 units; 36 stains (993 units): 2,383 drops fell on
+static parts, 113 onto the appendix, 77 soaked into the drape, 849 (319 units) stayed in the wound, 0 lost; the gauze
+soaked up 18.1 units in its three dabs and lies on the drape 81 mm from the middle of the incision; instruments: the
+scalpel 18 mm, the Langenbeck blades 21 mm, a forceps jaw 11 mm, the Deaver 16 mm. Gap fill: 85 parts in the box,
+7,450 voxels to fill, 154 left out in the operative sweep, 540 within 4 mm of a soft body, 6,662 kept (104 cm3),
+15,264 triangles, built in 0.6 s. Frame time without the probe: 67.1 and 67.2 s of real time for the whole run
+(the blot makes it 6.3 s longer: completed at 56.7 s of simulation time instead of 50.4 s), mean frame 33.7 and 35.6
+ms, worst 134 and 184 ms (median 33.4 ms: the 30 per second pacing of this day).
+
+Comparison pictures: `Surgeo_round13_before_after.png` (round 12 and 13, steps 2, 3, 6, 8) and
+`Surgeo_round13_vs_real.png` (round 13 above the photos).
+
+Tests on 3 October (round 13): the Core tests with plain .NET 8, 299 of 299 (new: the blade's shape and planes, the
+plane contact and hold solve order, the wound spread field, the cut level limit, the blades opening a wall like the
+patient's, drips recorded, surface normals, take, the stain field, the gap fill's distance transform, closing, small
+pieces and surface nets); Unity EditMode 16 of 16, PlayMode 349 of 352 (3 skipped: two as before and the explicit
+evidence that contact alone crushes the tissue; new: where a drop lands, a drop that stays in the wound, a run off
+the skin into the cloth, a swab's stains in its own frame).
 
 ## DLSS 5 preview
 
