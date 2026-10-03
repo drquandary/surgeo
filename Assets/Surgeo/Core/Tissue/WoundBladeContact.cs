@@ -27,6 +27,12 @@ namespace Surgeo.Core.Tissue
         /// pushed out in front of it: the blade goes into a closed cut on the line between the two faces.
         /// </summary>
         public float Inside;
+        /// <summary>
+        /// How far past each end of the plate (beyond Gap) the tissue of its own side is still kept in front of the face's
+        /// plane. Tissue just past the end of a blade goes with the edge the blade holds; without this a corner of the
+        /// plate can show through the tissue that wraps around its end while the blade moves (0: nothing past the ends).
+        /// </summary>
+        public float EndReach;
 
         /// <summary>Where the face that touches the tissue lies (across the plate, from its centre, towards Out) at height h above the lower edge.</summary>
         public float FaceAt(float h)
@@ -37,9 +43,10 @@ namespace Surgeo.Core.Tissue
 
         /// <summary>
         /// The contact plane for a particle of the blade's own side at p: false when the particle is outside the space
-        /// the blade can touch (beyond its ends or top by more than Gap, under its lower edge, or further than Inside
-        /// behind it). Otherwise the plane the particle must stay in front of: through the face in front of it (normal Out)
-        /// or, where the particle is inside the plate and nearer to one of its ends, through that end (normal along the
+        /// the blade can touch (beyond its ends by more than Gap plus EndReach, above its top by more than Gap, under its
+        /// lower edge, or further than Inside behind it). Otherwise the plane the particle must stay in front of: through
+        /// the face in front of it (normal Out; past an end, the face's plane carried on) or, where the particle is
+        /// inside the plate (or within Gap of an end) and nearer to one of its ends, through that end (normal along the
         /// blade). pushing is true when the particle is behind the plane now.
         /// </summary>
         public bool Plane(Vec3 p, out Vec3 point, out Vec3 normal, out bool pushing)
@@ -49,8 +56,16 @@ namespace Surgeo.Core.Tissue
             Vec3 d = p - Centre;
             float a = Vec3.Dot(d, Along), h = Vec3.Dot(d, Up) + HalfHeight, t = Vec3.Dot(d, Out);
             float absA = Math.Abs(a);
-            if (!(h >= 0f) || h > 2f * HalfHeight + Gap || absA > HalfWidth + Gap || t < -HalfThickness - Inside) return false;
+            if (!(h >= 0f) || h > 2f * HalfHeight + Gap || absA > HalfWidth + Gap + Math.Max(0f, EndReach) || t < -HalfThickness - Inside) return false;
             float face = FaceAt(h);
+            if (absA > HalfWidth + Gap)
+            {
+                // Past an end (within EndReach): in front of the face's plane.
+                normal = Out;
+                point = Centre + Out * face;
+                pushing = t < face;
+                return true;
+            }
             if (t < face && (absA > HalfWidth || HalfWidth + Gap - absA < face - t))
             {
                 // Out through the nearer end of the plate.

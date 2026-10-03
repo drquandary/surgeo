@@ -157,10 +157,12 @@ namespace Surgeo.Demo
         [Tooltip("How far (m) above the bottom of the skin the blades' lower edges stay while only the skin is open (the fat under the cut is not cut).")]
         public float SkinTipAbove = 0.0002f;
         [Tooltip("Tissue up to this far (m) under a blade's lower edge opens with the blade; further down the opening fades out over OpenRamp (the cut opens where the blade has gone into it).")]
-        public float OpenLead = 0.0015f;
+        public float OpenLead = 0.003f;
         public float OpenRamp = 0.003f;
         [Tooltip("How far (m) behind a blade's plate the tissue of its own side is still pushed out in front of it (the blade goes into a closed cut on the line between the faces).")]
         public float BladeInside = 0.0015f;
+        [Tooltip("How far (m) past each end of a blade the tissue of its own side is still kept in front of the face's plane (the tissue past the end of a blade goes with the edge it holds, so the plate's corners do not show through it while the blade moves). Keep the blade's half width plus BladeGap plus this within SpreadHalfWidth: past that the spread moves the tissue less than the blade and the two fight.")]
+        public float BladeEndReach = 0.0015f;
 
         [Header("Playback")]
         [Tooltip("1 = real time plan (about 50 s).")]
@@ -813,7 +815,8 @@ namespace Surgeo.Demo
                 HalfThickness = 0.5f * Mathf.Abs(sc.z) * k,
                 Gap = BladeGap * k,
                 Bevel = 0f,
-                Inside = BladeInside * k
+                Inside = BladeInside * k,
+                EndReach = BladeEndReach * k
             };
         }
 

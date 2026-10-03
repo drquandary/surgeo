@@ -30,7 +30,7 @@ namespace Surgeo.Core.Tissue
         public readonly List<(int particle, Vec3 start, float scale)> Held = new List<(int, Vec3, float)>();
         public int Count => Held.Count;
         /// <summary>Particles under the blade's lower edge within this distance still open fully.</summary>
-        public float OpenLead = 0.0015f;
+        public float OpenLead = 0.003f;
         /// <summary>Over this distance further down the opening fades to nothing.</summary>
         public float OpenRamp = 0.003f;
         /// <summary>At the last <see cref="Drive"/>: how far the blade's face was beyond FaceStart.</summary>

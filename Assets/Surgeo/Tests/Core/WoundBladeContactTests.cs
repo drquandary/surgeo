@@ -137,6 +137,20 @@ namespace Surgeo.Tests
             Assert.AreEqual(new Vec3(-1f, 0f, 0f), normal);
             BladeShape flat = Blade(Vec3.Zero, 0f);
             Assert.AreEqual(0.0015f, flat.FaceAt(0f), 1e-7f, "no bevel: the face down to the lower edge");
+            // EndReach: past an end the face's plane carries on (tissue past the end goes with the edge).
+            BladeShape reach = Blade(Vec3.Zero);
+            reach.EndReach = 0.003f;
+            Assert.IsTrue(reach.Plane(new Vec3(0.0106f, 0f, 0f), out point, out normal, out push), "past an end, within EndReach");
+            Assert.AreEqual(new Vec3(0f, 0f, 1f), normal);
+            Assert.AreEqual(0.0015f, point.z, 1e-7f, "the face's plane");
+            Assert.IsTrue(push);
+            Assert.IsTrue(reach.Plane(new Vec3(-0.0125f, 0f, 0.002f), out _, out normal, out push));
+            Assert.AreEqual(new Vec3(0f, 0f, 1f), normal);
+            Assert.IsFalse(push, "in front of the plane past the end: no push");
+            Assert.IsFalse(reach.Plane(new Vec3(0.0136f, 0f, 0f), out _, out _, out _), "past EndReach");
+            Assert.IsFalse(reach.Plane(new Vec3(0.0106f, 0f, -0.0026f), out _, out _, out _), "far behind, past an end");
+            Assert.IsTrue(reach.Plane(new Vec3(0.0098f, 0f, 0f), out point, out normal, out _), "inside near an end: still out through that end");
+            Assert.AreEqual(new Vec3(1f, 0f, 0f), normal);
         }
 
         // ------------------------------------------------------------------ a wall like the full body patient's
@@ -220,14 +234,18 @@ namespace Surgeo.Tests
             var c = new WoundBladeContact(owner);
             BladeShape s = Blade(Vec3.Zero, bevel);
             s.Out = new Vec3(0f, 0f, side);
+            s.EndReach = 0.0015f; // as the scripted surgeon's blades
             c.Shape = s;
             return c;
         }
 
         /// <summary>Blade surface points (1 mm apart, both faces) inside a tetrahedron of the wall, and particles inside a plate.</summary>
+        /// <summary>Where the last Clipping call found blade points in tissue: near an end, at the lower edge, on the face, on the back.</summary>
+        private static string ClipWhere = "";
+
         private static (int pointsInTissue, int particlesInPlate) Clipping(Wall w, params BladeShape[] blades)
         {
-            int inTissue = 0, inPlate = 0;
+            int inTissue = 0, inPlate = 0, ends = 0, lower = 0, faceSide = 0, back = 0;
             var vol = w.S.Volume;
             Vec3[] p = w.S.Positions;
             foreach (BladeShape b in blades)
@@ -245,7 +263,16 @@ namespace Surgeo.Tests
                     Vec3 t0 = p[t.A], t1 = p[t.B], t2 = p[t.C], t3 = p[t.D];
                     var tb = new Bounds3(Vec3.Min(Vec3.Min(t0, t1), Vec3.Min(t2, t3)), Vec3.Max(Vec3.Max(t0, t1), Vec3.Max(t2, t3)));
                     if (!tb.Intersects(box)) continue;
-                    foreach (Vec3 q in points) if (tb.Contains(q) && InTet(q, t0, t1, t2, t3)) inTissue++;
+                    foreach (Vec3 q in points)
+                    {
+                        if (!tb.Contains(q) || !InTet(q, t0, t1, t2, t3)) continue;
+                        inTissue++;
+                        Vec3 dq = q - b.Centre;
+                        if (Math.Abs(Vec3.Dot(dq, b.Along)) > b.HalfWidth - 0.0015f) ends++;
+                        else if (Vec3.Dot(dq, b.Up) + b.HalfHeight < 0.0015f) lower++;
+                        else if (Vec3.Dot(dq, b.Out) > 0f) faceSide++;
+                        else back++;
+                    }
                 }
                 for (int i = 0; i < w.S.ParticleCount; i++)
                 {
@@ -253,6 +280,7 @@ namespace Surgeo.Tests
                     if (Math.Abs(Vec3.Dot(d, b.Along)) < b.HalfWidth && Math.Abs(Vec3.Dot(d, b.Up)) < b.HalfHeight && Math.Abs(Vec3.Dot(d, b.Out)) < b.HalfThickness) inPlate++;
                 }
             }
+            ClipWhere = "ends " + ends + ", lower edge " + lower + ", face " + faceSide + ", back " + back;
             return (inTissue, inPlate);
         }
 
@@ -389,8 +417,9 @@ namespace Surgeo.Tests
         /// down under the wall and out to 22.5 mm. Each blade carries a WoundSpread per set (the skin, then the deeper
         /// layers) and a WoundBladeContact; the rest support lets go of what the spreads hold.
         /// </summary>
-        [Test]
-        public void BladesOpenTheSkinThenEveryLayer()
+        [TestCase(0.0015f)]
+        [TestCase(0.003f)]
+        public void BladesOpenTheSkinThenEveryLayer(float openLead)
         {
             Wall w = MakeWall();
             LayeredTissueModel m = w.Model;
@@ -412,6 +441,7 @@ namespace Surgeo.Tests
             var skinA = new WoundSpread(20); var skinB = new WoundSpread(21);
             var deepA = new WoundSpread(22); var deepB = new WoundSpread(23);
             var spreads = new[] { skinA, skinB, deepA, deepB };
+            foreach (var sp in spreads) sp.OpenLead = openLead;
             bool HeldByAny(int q) { foreach (var s in spreads) if (s.Holds(q)) return true; return false; }
             void Take(WoundSpread sa, WoundSpread sb)
             {
@@ -432,6 +462,8 @@ namespace Surgeo.Tests
                 a.Update(w.S); b.Update(w.S);
                 w.Step();
             }
+            int worstDuring = 0;
+            string worstWhere = "";
             void Move(float half0, float half1, float tip0, float tip1, float seconds)
             {
                 int steps = Math.Max(1, (int)(seconds / Dt));
@@ -439,6 +471,13 @@ namespace Surgeo.Tests
                 {
                     float u = Smooth(k / (float)steps);
                     StepAll(half0 + (half1 - half0) * u, tip0 + (tip1 - tip0) * u);
+                    if (k % 4 != 0) continue;
+                    var c = Clipping(w, a.Shape, b.Shape);
+                    if (c.pointsInTissue + c.particlesInPlate > worstDuring)
+                    {
+                        worstDuring = c.pointsInTissue + c.particlesInPlate;
+                        worstWhere = "half " + Mm(half0 + (half1 - half0) * u) + " tip " + Mm(tip0 + (tip1 - tip0) * u) + ": points " + c.pointsInTissue + " (" + ClipWhere + "), particles " + c.particlesInPlate;
+                    }
                 }
             }
             Take(skinA, skinB);
@@ -492,6 +531,7 @@ namespace Surgeo.Tests
                 Assert.AreEqual(0.0225f, EdgeZ(w, rec, plusZ, l), 0.0012f, "level " + l + " at the blade face");
                 Assert.AreEqual(-0.0225f, EdgeZ(w, rec, 1 - plusZ, l), 0.0012f, "level " + l + " at the other blade's face");
             }
+            TestContext.WriteLine("worst check while the blades moved: " + worstDuring + " (" + worstWhere + ")");
             Assert.AreEqual(0, clip.particlesInPlate, "no tissue inside the steel");
             Assert.LessOrEqual(clip.pointsInTissue, 5);
             Assert.Less(inverted, 150);
