@@ -9,7 +9,8 @@ namespace Surgeo.Runtime
     ///
     /// Film (a pool on an organ): a round body with a gently lobed edge, darker where it is thick (the middle), brighter
     /// red at the thin edge, and a few satellite drops around it (blood that fell from a few centimetres). Cloth (soaked
-    /// into a drape): a more ragged edge (wicking along the fibres), mottled, with a darker rim where it dries first.
+    /// into a drape or gauze): fresh red, a more ragged edge (wicking along the fibres), mottled, with a darker rim where
+    /// it dries first.
     /// </summary>
     public static class BloodSplatTextures
     {
@@ -81,7 +82,7 @@ namespace Surgeo.Runtime
                     {
                         // Soaked: dark red, mottled by the weave, a darker rim (the edge dries first).
                         float rim = Mathf.SmoothStep(0.25f, 0f, inner);
-                        c = Color.Lerp(new Color(0.34f, 0.035f, 0.04f), new Color(0.2f, 0.02f, 0.022f), 0.55f * rim + 0.25f * n1);
+                        c = Color.Lerp(new Color(0.48f, 0.04f, 0.05f), new Color(0.27f, 0.02f, 0.025f), 0.55f * rim + 0.3f * n1);
                         c *= 0.85f + 0.3f * n2;
                         a = cover * (0.82f + 0.18f * n2);
                     }

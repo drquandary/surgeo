@@ -347,6 +347,35 @@ namespace Surgeo.Editor.Rendering
             normal = HeightToNormalMap(height, size, 1.5f);
         }
 
+        /// <summary>
+        /// Cotton gauze: an open plain weave (10 threads a side per tile; the swab tiles it about 1.2 mm a thread),
+        /// white fuzzy threads over the darker gaps where the layers under it show, albedo and normal map.
+        /// </summary>
+        public static void Gauze(int size, out byte[] albedo, out byte[] normal)
+        {
+            var height = new float[size * size];
+            albedo = new byte[size * size * 4];
+            const int threads = 10;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float u = (x + 0.5f) / size, v = (y + 0.5f) / size;
+                    // Distance to the nearest warp and weft thread (in thread pitches), wobbling a little along them.
+                    float wu = u * threads + 0.08f * Fbm(v, u, 6, 2, 231), wv = v * threads + 0.08f * Fbm(u, v, 6, 2, 232);
+                    float du = MathF.Abs(wu - MathF.Round(wu)), dv = MathF.Abs(wv - MathF.Round(wv));
+                    float warp = 1f - Smooth(0.12f, 0.2f, du), weft = 1f - Smooth(0.12f, 0.2f, dv);
+                    bool over = ((int)MathF.Round(wu) + (int)MathF.Round(wv)) % 2 == 0;
+                    float thread = MathF.Max(warp * (over ? 1f : 0.8f), weft * (over ? 0.8f : 1f));
+                    float fuzz = Fbm(u, v, 48, 2, 233);
+                    int i = y * size + x;
+                    height[i] = thread * (0.8f + 0.2f * fuzz);
+                    float lit = 0.5f + 0.42f * thread + 0.06f * fuzz;
+                    var c = Rgb.S(236, 234, 226).Scale(lit);
+                    albedo[i * 4] = ToByte(c.R); albedo[i * 4 + 1] = ToByte(c.G); albedo[i * 4 + 2] = ToByte(c.B); albedo[i * 4 + 3] = 255;
+                }
+            normal = HeightToNormalMap(height, size, 2.5f);
+        }
+
         /// <summary>Operating room floor: speckled sheet vinyl, albedo, normal map and metallic/smoothness map.</summary>
         public static void Floor(int size, out byte[] albedo, out byte[] normal, out byte[] metallicGloss)
         {

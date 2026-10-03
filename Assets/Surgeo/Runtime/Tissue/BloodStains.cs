@@ -11,12 +11,14 @@ namespace Surgeo.Runtime
     /// drips gather until they make a drop (<see cref="DropAmount"/>), and the drop lands somewhere (<see cref="Field"/>,
     /// a <see cref="BloodStainField"/>; drawn by a pipeline's own component, BloodStainDecals on HDRP).
     ///
-    /// A drop from a wound wall (the bottom of a wound cut through the wall) falls straight down onto the first collider
+    /// A drop from a wound wall at the tissue's underside (the bottom of a wound cut through the wall) falls straight
+    /// down onto the first collider
     /// of <see cref="LandOn"/> (the static parts in the operative field) within <see cref="FallReach"/>: a glossy pool
     /// on an organ under the wound. A drop from the edge of the skin band the film draws runs on downhill over the skin
     /// (the plane of the skin where it left, gravity along it) until it reaches cloth (<see cref="Cloth"/>, the drape:
     /// looked for straight down under the run) within <see cref="RunReach"/>, and soaks in there: the dark spots on a
-    /// drape at the edge of its window below a wound. A drop that finds nothing within its reach is lost (counted).
+    /// drape at the edge of its window below a wound. A drop from a cut that does not go through stays in the wound, and
+    /// a drop that finds nothing within its reach is lost (both counted).
     ///
     /// General: it needs only bleeding tissue, colliders under it and cloth meshes, nothing of one operation.
     /// </summary>
@@ -63,6 +65,9 @@ namespace Surgeo.Runtime
         public int Soaked { get; private set; }
         public int Lost { get; private set; }
         public double LostAmount { get; private set; }
+        /// <summary>Drops from a cut that does not go through: they stay in the wound (counted, not drawn).</summary>
+        public int Held { get; private set; }
+        public double HeldAmount { get; private set; }
 
         private readonly List<TissueBleeding.Drop> _drops = new List<TissueBleeding.Drop>();
         private readonly List<ClothMesh> _cloth = new List<ClothMesh>();
@@ -112,6 +117,13 @@ namespace Surgeo.Runtime
                     }
                 }
                 LoseDrop(d.Amount);
+                return;
+            }
+            if (!d.FromTop && !d.Falls)
+            {
+                // From a cut that does not go through: the blood stays in the wound (more than its film holds there; not drawn).
+                Held++;
+                HeldAmount += d.Amount;
                 return;
             }
             if (LandOn.value != 0 && Physics.Raycast(d.Point + g * 0.0005f, g, out RaycastHit rh, FallReach, LandOn, QueryTriggerInteraction.Ignore))
@@ -177,7 +189,7 @@ namespace Surgeo.Runtime
 
         /// <summary>For the log.</summary>
         public string Summary() =>
-            Field.Count + " stains (" + Field.Landed.ToString("0.0") + " units), drops fell " + Fell + ", soaked " + Soaked + ", lost " + Lost + " (" + LostAmount.ToString("0.0") + " units)";
+            Field.Count + " stains (" + Field.Landed.ToString("0.0") + " units), drops fell " + Fell + ", soaked " + Soaked + ", lost " + Lost + " (" + LostAmount.ToString("0.0") + " units), held in the wound " + Held + " (" + HeldAmount.ToString("0.0") + " units)";
 
         // ------------------------------------------------------------------ cloth: static meshes, rays along gravity
 

@@ -398,7 +398,7 @@ namespace Surgeo.Editor.Rendering
 
         // ------------------------------------------------------------------ room and non tissue materials
 
-        public static readonly string[] RoomMaterialNames = { "Steel", "BladeSteel", "Drape", "Cloth", "Floor", "Wall", "Ceiling", "LampGlass", "LampHousing", "Glove", "TablePad", "Rubber", "Foam", "Monitor" };
+        public static readonly string[] RoomMaterialNames = { "Steel", "BladeSteel", "Drape", "Cloth", "Gauze", "Floor", "Wall", "Ceiling", "LampGlass", "LampHousing", "Glove", "TablePad", "Rubber", "Foam", "Monitor" };
 
         /// <summary>
         /// The instrument steel that can carry blood (InstrumentBlood): with HDRP, the blade steel on Surgeo/TissueHDRP
@@ -454,14 +454,10 @@ namespace Surgeo.Editor.Rendering
                     DoubleSided(m); // the drape's cut edge at the opening and cloth seen from below
                     break;
                 case "Gauze":
-                    // Folded cotton gauze: near white, matte, the coarse open weave as relief (the drape's weave, larger).
-                    Lit(m, new Color(0.9f, 0.9f, 0.88f), 0f, 0.08f);
-                    {
-                        Texture2D weave = LoadTexture(TextureFolder + "/Drape_Normal.png");
-                        if (weave != null && m.HasProperty("_BumpMap")) { m.SetTexture("_BumpMap", weave); m.EnableKeyword("_NORMALMAP"); }
-                        if (m.HasProperty("_BaseMap")) m.SetTextureScale("_BaseMap", new Vector2(5f, 5f));
-                        if (m.HasProperty("_BumpScale")) m.SetFloat("_BumpScale", 1.2f);
-                    }
+                    // Folded cotton gauze: white threads in an open weave over the darker layers under them, matte.
+                    Lit(m, Color.white, 0f, 0.06f);
+                    Maps(m, "Gauze", true, false, new Vector2(5f, 5f));
+                    m.SetFloat("_BumpScale", 1f);
                     break;
                 case "Floor":
                     Lit(m, Color.white, 0f, 0.6f);
@@ -693,6 +689,11 @@ namespace Surgeo.Editor.Rendering
             {
                 TissueTextureRecipes.Drape(TextureSize, out albedo, out normal);
                 Write("Drape", albedo, normal, null, written);
+            }
+            if (Missing("Gauze", false))
+            {
+                TissueTextureRecipes.Gauze(TextureSize, out albedo, out normal);
+                Write("Gauze", albedo, normal, null, written);
             }
             if (Missing("Floor", true))
             {

@@ -1958,8 +1958,8 @@ namespace Surgeo.Editor.BodyParts3D
                 // u, v in [-1, 1]; rounded to the rim, a ridge where it is folded (thirds), a little lumpy.
                 float edge = Mathf.Clamp01((1f - Mathf.Max(Mathf.Abs(u), Mathf.Abs(v))) / 0.18f);
                 edge = Mathf.Sqrt(edge);
-                float folds = 1f + 0.12f * Mathf.Cos(u * Mathf.PI * 1.5f) * Mathf.Cos(v * Mathf.PI * 1.5f);
-                float lump = 1f + 0.06f * Mathf.Sin(u * 11.3f + 1.7f) * Mathf.Sin(v * 9.1f + 0.4f);
+                float folds = 1f + 0.18f * Mathf.Cos(u * Mathf.PI * 1.5f) * Mathf.Cos(v * Mathf.PI * 1.5f) + 0.1f * Mathf.Abs(Mathf.Sin(v * Mathf.PI * 2f));
+                float lump = 1f + 0.12f * Mathf.Sin(u * 11.3f + 1.7f) * Mathf.Sin(v * 9.1f + 0.4f) + 0.06f * Mathf.Sin(u * 23.1f - v * 17.3f);
                 return top ? thickness * edge * folds * lump : -0.15f * thickness * edge;
             }
             for (int side = 0; side < 2; side++)

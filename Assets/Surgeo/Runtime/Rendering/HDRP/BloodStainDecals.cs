@@ -31,8 +31,31 @@ namespace Surgeo.Runtime
         private int _version = int.MinValue;
         private float _last;
 
+        private int _warm;
+        private readonly List<GameObject> _warmers = new List<GameObject>();
+
+        /// <summary>
+        /// A projector of each material for the first frames, small and far below the room: the decal shaders are ready
+        /// before the first stain (otherwise the first one stalls a frame for seconds).
+        /// </summary>
+        private void Start()
+        {
+            foreach (Material m in new[] { Film, Cloth })
+            {
+                if (m == null) continue;
+                var go = new GameObject("Blood stain warm up");
+                go.transform.SetParent(transform, false);
+                go.transform.position = new Vector3(0f, -50f, 0f);
+                var d = go.AddComponent<DecalProjector>();
+                d.material = m;
+                d.size = new Vector3(0.01f, 0.01f, 0.01f);
+                _warmers.Add(go);
+            }
+        }
+
         private void LateUpdate()
         {
+            if (_warm < 10 && ++_warm == 10) foreach (GameObject go in _warmers) if (go != null) go.SetActive(false);
             if (_stains == null) _stains = GetComponent<BloodStains>();
             if (_stains == null) return;
             BloodStainField f = _stains.Field;

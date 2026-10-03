@@ -90,8 +90,14 @@ namespace Surgeo.Runtime
             public Vector3 Normal;
             /// <summary>Blood (film units).</summary>
             public float Amount;
-            /// <summary>True when it left from the top surface (skin, serosa: it runs on over it), false from a wound wall (it falls).</summary>
+            /// <summary>True when it left from the top surface (skin, serosa: it runs on over it).</summary>
             public bool FromTop;
+            /// <summary>
+            /// True when it left a wound wall at the tissue's bottom surface (the underside of a wall cut through): it falls
+            /// free. A drop from a wound wall anywhere else (the bottom of a cut that does not go through) stays in the
+            /// wound.
+            /// </summary>
+            public bool Falls;
         }
 
         /// <summary>
@@ -253,7 +259,8 @@ namespace Surgeo.Runtime
                     Point = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(state.Positions[i])),
                     Normal = nw.sqrMagnitude > 1e-12f ? nw.normalized : Vector3.zero,
                     Amount = amount,
-                    FromTop = i < _kind.Length && _kind[i] == 1
+                    FromTop = i < _kind.Length && _kind[i] == 1,
+                    Falls = i < _kind.Length && _kind[i] == 2 && _model != null && _model.NodeLevel(i) == _model.LevelCount - 1
                 });
                 added++;
             }

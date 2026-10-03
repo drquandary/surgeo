@@ -21,7 +21,7 @@ namespace Surgeo.Runtime
         [Tooltip("How close (m) blood must be to a point of the face to be soaked up.")]
         public float Reach = 0.004f;
         [Tooltip("Most blood (film units) the whole face soaks up per second.")]
-        public float SoakRate = 6f;
+        public float SoakRate = 60f;
         [Tooltip("Points across the face, per side.")]
         public int Grid = 5;
         public BloodStains Stains;
