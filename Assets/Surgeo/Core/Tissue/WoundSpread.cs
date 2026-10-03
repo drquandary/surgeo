@@ -8,7 +8,7 @@ namespace Surgeo.Core.Tissue
     /// How far a retractor blade's push on one wound edge reaches into the tissue behind it, driven by where the blade
     /// is. The XPBD tissue cannot carry a push from the wound wall into the tissue behind it fast enough: with contact
     /// alone (WoundBladeContact) the tissue next to the blade is crushed flat against the steel (Docs/FullBodySurgery.md,
-    /// "Retraction"). So the tissue of the edge's side near the blade (LayeredTissueModel.WoundSpreadField: a lens
+    /// "Retraction by the blades"). So the tissue of the edge's side near the blade (LayeredTissueModel.WoundSpreadField: a lens
     /// along the incision, an even compression across it) is held by attachments whose targets follow the blade: each
     /// particle moves by its share of how far the blade's face has gone beyond where the wound wall was when the blade
     /// took it (<see cref="FaceStart"/>). Nothing moves before the blade's face reaches the wall, and no further than the

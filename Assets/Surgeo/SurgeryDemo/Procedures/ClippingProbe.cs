@@ -685,6 +685,7 @@ namespace Surgeo.Demo
             public readonly Dictionary<string, int> Layers = new Dictionary<string, int>();
             public float MaxStretch;
             public Vector3 Root, Forward, Up; // the instrument's origin (wound frame, mm) and its z and y axes (wound frame)
+            public string Tet; // the first point in the part's own frame and the particles of the tetrahedron that holds it
         }
         private readonly Dictionary<string, WallStats> _wallNow = new Dictionary<string, WallStats>();
         private readonly Dictionary<string, (int count, string line)> _wallWorst = new Dictionary<string, (int, string)>();
@@ -714,6 +715,7 @@ namespace Surgeo.Demo
             if (tet < 0) return;
             SoftBodyState st = body.Object.State;
             VolumeConstraintData t = st.Volume.Items[tet];
+            if (ws.Tet == null) ws.Tet = TetNote(part, p, body, t);
             string layer = st.LayerMaterials != null && t.Layer >= 0 && t.Layer < st.LayerMaterials.Length && st.LayerMaterials[t.Layer] != null ? st.LayerMaterials[t.Layer].Name : "layer " + t.Layer;
             Add(ws.Layers, layer);
             int[] q = { t.A, t.B, t.C, t.D };
@@ -728,6 +730,28 @@ namespace Surgeo.Demo
             if (worst > 1.5f) ws.Stretched++;
         }
 
+        /// <summary>
+        /// For the log: a point in the instrument part's own frame (mm: x across its width, y up its height, z through
+        /// its thickness, from its centre) and the four particles of the tetrahedron that holds it, each in the same frame
+        /// with the attachments on it (owner:mode, weight), so a report shows which particle lags behind the steel.
+        /// </summary>
+        private static string TetNote(ToolPart part, Vector3 p, Body body, VolumeConstraintData t)
+        {
+            Vector3 s = part.Transform.lossyScale;
+            Vector3 Local(Vector3 w) { Vector3 u = part.Transform.InverseTransformPoint(w); return new Vector3(u.x * s.x, u.y * s.y, u.z * s.z) * 1000f; }
+            SoftBodyState st = body.Object.State;
+            var sb = new StringBuilder("point " + Local(p).ToString("F1") + " mm in the part; tetrahedron");
+            foreach (int q in new[] { t.A, t.B, t.C, t.D })
+            {
+                sb.Append(" [").Append(q).Append(' ').Append(Local(body.World[q]).ToString("F1"));
+                var items = st.Attachments.Items;
+                for (int i = 0; i < st.Attachments.Count; i++)
+                    if (items[i].Particle == q) sb.Append(' ').Append(items[i].Owner).Append(':').Append(items[i].Mode).Append('(').Append(items[i].Weight.ToString("0.#")).Append(')');
+                sb.Append(']');
+            }
+            return sb.ToString();
+        }
+
         private void FlushWallHits(string phase)
         {
             foreach (var kv in _wallNow)
@@ -740,7 +764,8 @@ namespace Surgeo.Demo
                 _wallWorst[key] = (ws.Count, "step " + phase + ", " + kv.Key + ": " + ws.Count + " points inside; along " + ws.Min.x.ToString("0") + ".." + ws.Max.x.ToString("0") +
                     " mm, across " + ws.Min.y.ToString("0") + ".." + ws.Max.y.ToString("0") + " mm, depth " + ws.Min.z.ToString("0") + ".." + ws.Max.z.ToString("0") + " mm; layers " + string.Join(", ", layers) +
                     "; stretched over 1.5 x: " + ws.Stretched + " (largest " + ws.MaxStretch.ToString("0.0") + " x); instrument origin " + ws.Root.ToString("F0") +
-                    " mm, its z " + ws.Forward.ToString("F2") + ", y " + ws.Up.ToString("F2") + " (along, across, depth); surgeon at " + Surgeon.Phase + " t " + Time.time.ToString("0.0") + " s");
+                    " mm, its z " + ws.Forward.ToString("F2") + ", y " + ws.Up.ToString("F2") + " (along, across, depth); surgeon at " + Surgeon.Phase + " t " + Time.time.ToString("0.0") + " s" +
+                    (ws.Tet != null ? "; " + ws.Tet : ""));
             }
             _wallNow.Clear();
         }

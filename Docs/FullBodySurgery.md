@@ -32,13 +32,12 @@ Simulated (soft bodies):
 
 Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
-retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
-blade (`LayeredTissueBody.GripWoundEdge` with a flat part 14 mm either side of the middle along the incision,
-`RetractorFlat`; the blade is 20 mm wide). Each blade follows the edges it moves:
-its centre stays `RetractorContact` (2.5 mm) inside the mean position of the skin edge particles it moves fully (half
-the 2 mm blade, the wall's 1 mm collision margin and a little more) and `DeepContact` (4.5 mm) inside that of the
-deeper layers once the wall is split (their cut faces bulge towards the line beyond that mean), so the steel touches
-the edge, and an edge moves only while a blade is in contact with it. The
+retractors move the wound edges of the wall themselves (`BladeDrivenRetraction`, see "Retraction by the blades"
+below): each blade's face holds the wound wall in front of it (`WoundBladeContact`: no tissue goes into the steel)
+and its push spreads into the tissue behind the wall (`WoundSpread`), driven by where the blade is. Nothing moves
+before a blade touches it, and no edge moves further than its blade has gone. (With `BladeDrivenRetraction` off, the
+earlier way: a field of attachments moves each whole edge, `LayeredTissueBody.GripWoundEdge`, and each blade follows
+its edge, `RetractorContact` and `DeepContact` inside it.) The
 Deaver retractor moves the ileum aside: the ileum in front of its blade face (as wide as the blade plus 15 mm each
 side, from 8 mm behind the face to 25 mm in front of it and from 12 mm under the blade's lower end up) moves with the
 blade, the rest follows through the tissue. The forceps hold appendix particles with
@@ -83,28 +82,28 @@ The plan is computed from the anatomy when the scene is built:
 
 The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the full run is about 50 s:
 
-1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm. The blade tip goes to the bottom of the
-   skin layer (the skin share of the median wall thickness under the line, plus 1.5 mm).
-2. The two Langenbeck retractor blades come down over the cut back to back (their centres 1.6 mm either side of the
+1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm, through the whole skin into the fat:
+   8.7 mm deep (deep enough to reach level 2 of the wall model in the thickest column under the line), and the model's
+   cut level limit (`SkinCutLevel` 2, `LayeredTissueModel.CutLevelLimit`) separates only the skin's two levels, so the
+   fat under the skin stays joined. (With `BladeDrivenRetraction` off: to the bottom of the skin layer, the skin share
+   of the median wall thickness under the line plus 1.5 mm.)
+2. The two Langenbeck retractor blades come down over the cut back to back (their centres 1.05 mm either side of the
    line, `BladeEntryHalf`; both come down along the skin normal, so the second does not cross the first) and go
-   straight into it from 12 mm above (`BladeEntryHeight`) until their lowest steel is 0.3 mm under the skin plane (the
-   cut skin edges slope down to the bottom of the cut at the line). The skin edges are held (a field that moves each
-   whole edge in front of a blade) and open in front of the blades' lower ends as they go in (in the first 45 % of
-   the way down), to `RetractorContact` outside the blades, as a blade pushed into a cut opens it. Then edges and
-   blades go out together to 12 mm from the line, each blade following its edge. The handles rise out of the wound at
-   45 degrees (`RetractorHandleAngle`).
-3. Abdominal wall split, with the blades in the wound holding the skin edges 12 mm from the line
-   (`SplitSkinHalfOpening`, negative: keep `SkinHalfOpening`): two strokes along 80 % of the line between the blades,
-   the first to 55 % of the full depth and the second to the full depth (the thickest column under the line plus
-   5 mm), cut through the wall (the model takes the depth along both edges' normals together, so the strokes deepen
-   the whole line with the skin held open). Then the skin edges come back to 5 mm from the line with the blades
-   (`DeepEntryHalf`), the deeper layers are held the same way as the skin (their own grip, in the rest shape so a held
-   edge still moves by the whole amount), the blades go straight down to 1.5 mm under the wall while the deep edges
-   open in front of the blades' lower ends (to `DeepContact` outside the blades, in the first 30 % of the way down,
-   `DeepWedgeLead`), and skin edges, deep edges and blades go out together to 18 mm plus `DeepContact` from the
-   line. Until 2 October 2026 the edges were drawn apart before the blades went in, the blades left the wound for the
-   split (the skin edges came back over the line by themselves) and each blade stayed 3 mm inside its edge, so the
-   skin moved with nothing touching it.
+   straight into it from 12 mm above (`BladeEntryHeight`) until their lower edges are 0.2 mm above the bottom of the
+   skin (`SkinTipAbove`). Each blade opens its own side of the cut as it goes in: the skin in front of it moves with it
+   down to 3 mm under its lower edge (`OpenLead`), fading out over 3 mm more (`OpenRamp`), as a blade pushed into a
+   closed cut opens it. Then the blades go out until each face is 12 mm from the line (`SkinHalfOpening`), the skin
+   edges with them. The handles rise out of the wound at 45 degrees (`RetractorHandleAngle`).
+3. Abdominal wall split, with the blades in the wound holding the skin edges 12 mm from the line: two strokes along
+   80 % of the line between the blades, the first to 55 % of the full depth and the second to the full depth (the
+   thickest column under the line plus 5 mm), cut through the wall (the model takes the depth along both edges'
+   normals together, so the strokes deepen the whole line with the skin held open). Then the blades come back to the
+   line (the skin edges with them), take the split layers under the skin too, go straight down until their lower edges
+   are 1.5 mm under the wall (`RetractorLipUnder`), each opening its side of the split as it goes in, and out until
+   each face is 22.5 mm from the line (`WoundHalfOpening` 18 mm plus `DeepContact` 4.5 mm), every layer with them.
+   Until 2 October 2026 the edges were drawn apart before the blades went in, the blades left the wound for the split
+   (the skin edges came back over the line by themselves) and each blade stayed 3 mm inside its edge, so the skin
+   moved with nothing touching it; until 3 October a field moved the edges and the blades followed them.
 4. A Deaver retractor comes down lateral of the ileum (clear of every part of it its blade would meet), holds the
    ileum in front of its blade (see above) and moves it 20 mm towards the midline.
 5. Babcock forceps grasp the appendix particles within 7 mm of the grasp point and lift them 12 mm.
@@ -133,6 +132,48 @@ labels). It does not listen to the script. The steps must complete in order:
 
 Each condition is checked on its own. A step shows as done when it and all steps before it are done, so "wound
 opened" (true while the retractors hold the skin edges apart) shows together with "muscle split".
+
+## Retraction by the blades
+
+A real retractor moves the wound edge by pushing on it: the steel touches the cut face and the tissue behind follows.
+The two Langenbeck retractors do the same here (`ScriptedSurgeon.BladeDrivenRetraction`, on by default). Nothing in
+it is specific to the appendectomy: it works on any incision of a layered tissue (`LayeredTissueModel`) and any flat
+blade (`BladeShape`, taken from the plate's transform every physics step).
+
+Contact alone does not work in this solver. With only a one sided contact on the blade's face, the tissue next to the
+blade is crushed flat against the steel: several millimetres of the edge collapse onto the face, hundreds of
+tetrahedra turn inside out, and the tissue behind barely moves. The XPBD tissue does not carry a push from the wound
+wall into the tissue behind it within a step; more solver passes, a sliding rest support, a soft layer under the fat,
+friction, shape matching clusters and volume weighted link stiffness did not change that
+(`WoundBladeContactTests.ContactAloneCrushesTheTissueNextToTheBlade`, run by hand). So each blade has two parts:
+
+* The contact (`WoundBladeContact`). Every particle of the blade's own side of the incision within 45 mm
+  (`RetractRadius`) carries a one sided plane contact (`AttachmentMode.PlaneContact`, solved after all other
+  attachments, so nothing pulls a particle back into the steel), set every physics step from the blade's pose: the
+  plane of the face 0.5 mm in front of the steel (`BladeGap`), or, for a particle inside the plate near an end, the
+  plane of that end. A particle up to 1.5 mm behind the plate (`BladeInside`) is still pushed out in front of it (a
+  blade goes into a closed cut on the line between the two faces), and up to 1.5 mm past each end (`BladeEndReach`) a
+  particle is kept in front of the face's plane: tissue just past the end of a blade goes with the edge it holds.
+  Without that, a corner of the plate showed through the tissue that wraps round its end for half a second while the
+  blades went out (14 instrument points in the wall in the scene). The particles the other side's contact also has
+  (the uncut tissue under the incision) are left out. The contact only pushes: a particle in front of the face is
+  free.
+* The spread (`WoundSpread`). The tissue of the blade's side near it is held by attachments whose targets follow the
+  blade. The share each particle takes is a lens along the incision and even across it
+  (`LayeredTissueModel.WoundSpreadField`): 1 within 12 mm of the blade's centre along the incision
+  (`SpreadHalfWidth`, the blade's 10 mm half width plus its gap plus `BladeEndReach`), falling linearly to 0 at the
+  ends of the incision; across, 1 minus the distance from the line over 45 mm; only the levels the cut separated.
+  Each particle moves by its share of how far the blade's face has gone past where the wound wall was when the blade
+  took it, so nothing moves before the face reaches the wall and nothing further than the face has gone; when the
+  blade goes back towards the line, the tissue comes back with it. Particles more than 3 mm under the blade's lower
+  edge (`OpenLead`) do not move yet, fading out over 3 mm (`OpenRamp`): the cut opens where the blade has gone into
+  it.
+
+The wall does not collide with the two plates through the ordinary collision (`SoftBodyObject.IgnoredColliders`): its
+particles rest a particle radius (3 mm here) from a collider, so the edge could not touch the steel. The blades' own
+contact holds the walls 0.5 mm from it instead. The ileum still collides with them. The skin is held by its own pair
+of spreads from step 2, the deeper layers by a second pair from step 3; the wall's rest support lets go of what the
+spreads hold (two attachments on one particle fight).
 
 ## Blood
 
