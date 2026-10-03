@@ -21,8 +21,12 @@ namespace Surgeo.Runtime
         public Material Film;
         [Tooltip("Decal material for blood soaked into cloth (HDRP/Decal with the cloth splat atlas).")]
         public Material Cloth;
-        [Tooltip("Depth (m) of each projection box.")]
-        public float Depth = 0.008f;
+        [Tooltip("Decal material for blood soaked into a swab (a moving surface: HDRP/Decal with the gauze splat atlas; Cloth when empty).")]
+        public Material Swab;
+        [Tooltip("Depth (m) of each projection box on a smooth surface: thin, so a soft body lying near (the appendix, 2.5 mm off the static parts) is not painted.")]
+        public float Depth = 0.003f;
+        [Tooltip("Depth (m) of each projection box on cloth (the drape over the skin).")]
+        public float ClothDepth = 0.005f;
         [Tooltip("Seconds between updates of the decals when no blood landed (cloth stains wick out slowly).")]
         public float Refresh = 0.25f;
 
@@ -40,7 +44,7 @@ namespace Surgeo.Runtime
         /// </summary>
         private void Start()
         {
-            foreach (Material m in new[] { Film, Cloth })
+            foreach (Material m in new[] { Film, Cloth, Swab })
             {
                 if (m == null) continue;
                 var go = new GameObject("Blood stain warm up");
@@ -66,12 +70,12 @@ namespace Surgeo.Runtime
             for (int i = 0; i < n; i++)
             {
                 BloodStainField.Stain s = f.Stains[i];
-                Material m = s.Kind == BloodStainField.Kind.Cloth ? Cloth : Film;
+                // Static surfaces: world space; a moving one (a swab): its own frame, the projector its child.
+                bool framed = _stains.FrameOf(s.Surface, out Transform frame, out float depth);
+                Material m = s.Kind == BloodStainField.Kind.Cloth ? (framed && Swab != null ? Swab : Cloth) : Film;
                 if (i >= _pool.Count) _pool.Add(NewProjector(i));
                 DecalProjector d = _pool[i];
                 if (m == null) { d.gameObject.SetActive(false); continue; }
-                // Static surfaces: world space; a moving one (a swab): its own frame, the projector its child.
-                bool framed = _stains.FrameOf(s.Surface, out Transform frame, out float depth);
                 Transform parent = framed ? frame : transform;
                 if (d.transform.parent != parent) d.transform.SetParent(parent, false);
                 Vector3 c = CoreConvert.ToVector3(s.Centre), nrm = CoreConvert.ToVector3(s.Normal);
@@ -81,7 +85,7 @@ namespace Surgeo.Runtime
                 if (framed) d.transform.SetLocalPositionAndRotation(c - nrm * (0.5f * depth), rot);
                 else d.transform.SetPositionAndRotation(c, rot);
                 float half = s.Radius / BloodSplatTextures.Radius;
-                d.size = new Vector3(2f * half, 2f * half, framed ? depth * 1.2f : Depth);
+                d.size = new Vector3(2f * half, 2f * half, framed ? depth * 1.2f : s.Kind == BloodStainField.Kind.Cloth ? ClothDepth : Depth);
                 d.pivot = Vector3.zero;
                 int v = (s.Seed >> 4) & 3;
                 d.uvScale = new Vector2(0.5f, 0.5f);

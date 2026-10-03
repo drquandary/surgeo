@@ -294,6 +294,39 @@ namespace Surgeo.Runtime
 
         private readonly List<int> _takeNear = new List<int>(64);
 
+        /// <summary>
+        /// The film point a drop falling from a world point along down meets first: the nearest surface particle within
+        /// lateral (m) of the line, between minDown and maxDown (m) along it. False when there is none.
+        /// </summary>
+        public bool FirstBelow(Vector3 worldPoint, Vector3 down, float lateral, float minDown, float maxDown, out int particle, out float distance)
+        {
+            particle = -1;
+            distance = float.MaxValue;
+            if (Tissue == null || Tissue.Body == null || Tissue.Body.State == null || Film.Count == 0) return false;
+            SoftBodyState state = Tissue.Body.State;
+            float k = Tissue.Body.WorldToSimScale;
+            Vec3 p = CoreConvert.ToVec3(Tissue.Body.WorldToSim.MultiplyPoint3x4(worldPoint));
+            Vec3 d = CoreConvert.ToVec3(Tissue.Body.WorldToSim.MultiplyVector(down).normalized);
+            float lat2 = lateral * k * lateral * k, lo = minDown * k, hi = maxDown * k;
+            int n = Math.Min(Film.Count, state.ParticleCount);
+            for (int i = 0; i < n; i++)
+            {
+                if (!Film.IsSurface(i)) continue;
+                Vec3 r = state.Positions[i] - p;
+                float along = Vec3.Dot(r, d);
+                if (along < lo || along > hi || along >= distance) continue;
+                if (r.LengthSq - along * along > lat2) continue;
+                distance = along;
+                particle = i;
+            }
+            if (particle < 0) return false;
+            distance /= Math.Max(1e-6f, k);
+            return true;
+        }
+
+        /// <summary>Blood that lands on the film at a particle (a drop from above).</summary>
+        public void Catch(int particle, float amount) => Film.Add(particle, amount);
+
         /// <summary>Blood gathered from drips and not yet taken as drops.</summary>
         public float PendingDrips()
         {

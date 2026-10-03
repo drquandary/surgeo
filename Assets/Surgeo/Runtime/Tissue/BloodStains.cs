@@ -12,7 +12,7 @@ namespace Surgeo.Runtime
     /// a <see cref="BloodStainField"/>; drawn by a pipeline's own component, BloodStainDecals on HDRP).
     ///
     /// A drop from a wound wall at the tissue's underside (the bottom of a wound cut through the wall) falls straight
-    /// down onto the first collider
+    /// down: onto bleeding tissue in its way (it joins that film and moves with it), else onto the first collider
     /// of <see cref="LandOn"/> (the static parts in the operative field) within <see cref="FallReach"/>: a glossy pool
     /// on an organ under the wound. A drop from the edge of the skin band the film draws runs on downhill over the skin
     /// (the plane of the skin where it left, gravity along it) until it reaches cloth (<see cref="Cloth"/>, the drape:
@@ -31,6 +31,9 @@ namespace Surgeo.Runtime
         public LayerMask LandOn = 0;
         [Tooltip("Farthest (m) a drop falls.")]
         public float FallReach = 0.3f;
+        [Tooltip("A falling drop lands on bleeding tissue (its film) whose surface comes within this (m) of its line, and at least CatchBelow under where it left.")]
+        public float CatchWidth = 0.002f;
+        public float CatchBelow = 0.003f;
         /// <summary>A static cloth surface: its mesh (the asset, readable; not a statically batched copy) and where it is.</summary>
         [Serializable]
         public struct ClothSurface
@@ -65,6 +68,8 @@ namespace Surgeo.Runtime
         public int Soaked { get; private set; }
         public int Lost { get; private set; }
         public double LostAmount { get; private set; }
+        /// <summary>Drops that fell onto bleeding tissue (its film took them).</summary>
+        public int OnTissue { get; private set; }
         /// <summary>Drops from a cut that does not go through: they stay in the wound (counted, not drawn).</summary>
         public int Held { get; private set; }
         public double HeldAmount { get; private set; }
@@ -100,6 +105,7 @@ namespace Surgeo.Runtime
         /// <summary>Where one drop goes (see the class).</summary>
         public void Land(TissueBleeding.Drop d)
         {
+            if (!_clothBuilt) BuildCloth();
             Vector3 g = Physics.gravity.sqrMagnitude > 1e-8f ? Physics.gravity.normalized : Vector3.down;
             if (d.FromTop && d.Normal.sqrMagnitude > 0.5f && Vector3.Dot(d.Normal, -g) > 0.1f)
             {
@@ -126,7 +132,21 @@ namespace Surgeo.Runtime
                 HeldAmount += d.Amount;
                 return;
             }
-            if (LandOn.value != 0 && Physics.Raycast(d.Point + g * 0.0005f, g, out RaycastHit rh, FallReach, LandOn, QueryTriggerInteraction.Ignore))
+            bool hitStatic = LandOn.value != 0 && Physics.Raycast(d.Point + g * 0.0005f, g, out RaycastHit rh, FallReach, LandOn, QueryTriggerInteraction.Ignore);
+            // Bleeding tissue in the way (the appendix under the wound): the drop joins its film and moves with it.
+            float reach = hitStatic ? rh.distance : FallReach;
+            TissueBleeding onto = null;
+            int at = -1;
+            float best = reach;
+            foreach (TissueBleeding b in TissueBleeding.All)
+                if (b.FirstBelow(d.Point, g, CatchWidth, CatchBelow, best, out int i, out float dist) && dist < best) { best = dist; onto = b; at = i; }
+            if (onto != null)
+            {
+                onto.Catch(at, d.Amount);
+                OnTissue++;
+                return;
+            }
+            if (hitStatic)
             {
                 Field.Land(CoreConvert.ToVec3(rh.point), CoreConvert.ToVec3(rh.normal), rh.collider.GetInstanceID(), BloodStainField.Kind.Film, d.Amount);
                 Fell++;
@@ -189,7 +209,7 @@ namespace Surgeo.Runtime
 
         /// <summary>For the log.</summary>
         public string Summary() =>
-            Field.Count + " stains (" + Field.Landed.ToString("0.0") + " units), drops fell " + Fell + ", soaked " + Soaked + ", lost " + Lost + " (" + LostAmount.ToString("0.0") + " units), held in the wound " + Held + " (" + HeldAmount.ToString("0.0") + " units)";
+            Field.Count + " stains (" + Field.Landed.ToString("0.0") + " units), drops fell " + Fell + ", onto bleeding tissue " + OnTissue + ", soaked " + Soaked + ", lost " + Lost + " (" + LostAmount.ToString("0.0") + " units), held in the wound " + Held + " (" + HeldAmount.ToString("0.0") + " units)";
 
         // ------------------------------------------------------------------ cloth: static meshes, rays along gravity
 

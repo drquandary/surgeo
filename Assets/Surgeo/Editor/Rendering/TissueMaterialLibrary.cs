@@ -456,7 +456,7 @@ namespace Surgeo.Editor.Rendering
                 case "Gauze":
                     // Folded cotton gauze: white threads in an open weave over the darker layers under them, matte.
                     Lit(m, Color.white, 0f, 0.06f);
-                    Maps(m, "Gauze", true, false, new Vector2(5f, 5f));
+                    Maps(m, "GauzeWeave", true, false, new Vector2(5f, 5f));
                     m.SetFloat("_BumpScale", 1f);
                     break;
                 case "Floor":
@@ -690,10 +690,10 @@ namespace Surgeo.Editor.Rendering
                 TissueTextureRecipes.Drape(TextureSize, out albedo, out normal);
                 Write("Drape", albedo, normal, null, written);
             }
-            if (Missing("Gauze", false))
+            if (Missing("GauzeWeave", false))
             {
                 TissueTextureRecipes.Gauze(TextureSize, out albedo, out normal);
-                Write("Gauze", albedo, normal, null, written);
+                Write("GauzeWeave", albedo, normal, null, written);
             }
             if (Missing("Floor", true))
             {

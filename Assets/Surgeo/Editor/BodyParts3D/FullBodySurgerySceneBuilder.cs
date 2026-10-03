@@ -246,7 +246,8 @@ namespace Surgeo.Editor.BodyParts3D
             LayeredTissueBody appendixTissue = CreateLayered("Appendix (hollow organ wall)", SaveMesh(appendixWall, "AppendixWall_Mesh"), bowelSpec, Group(appendixEntry.Look), bowelMats, true);
             var appendixSupport = appendixTissue.gameObject.AddComponent<SoftBodyRestSupport>();
             appendixSupport.Compliance = 0.05f;
-            appendixTissue.gameObject.AddComponent<TissueBleeding>();
+            // Blood may lie anywhere on the appendix's serosa (its triangles are small): drops from the wound land on it.
+            appendixTissue.gameObject.AddComponent<TissueBleeding>().SkinReach = 0.2f;
             float lineLength = 0f;
             for (int i = 1; i < appendixLine.Length; i++) lineLength += Vec3.Distance(appendixLine[i - 1], appendixLine[i]);
             Debug.Log("Surgeo: appendix wall: " + appendixWall.VertexCount + " surface vertices, centre line " + (lineLength * 1000f).ToString("0") + " mm, radius " +
@@ -426,10 +427,11 @@ namespace Surgeo.Editor.BodyParts3D
             }
             if (SurgeoHdrpSetup.IsActive)
             {
-                var (filmDecal, clothDecal) = BloodStainMaterials.Ensure(AssetFolder + "/Blood");
+                var (filmDecal, clothDecal, swabDecal) = BloodStainMaterials.Ensure(AssetFolder + "/Blood");
                 var decals = stainsGo.AddComponent<BloodStainDecals>();
                 decals.Film = filmDecal;
                 decals.Cloth = clothDecal;
+                decals.Swab = swabDecal;
             }
             surgeon.Stains = stains;
             if (tools.Gauze != null && tools.Gauze.GetComponent<Swab>() != null) tools.Gauze.GetComponent<Swab>().Stains = stains;
@@ -1780,6 +1782,8 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>Voxel (m), the radius (m) of the ball whose closing fills the gaps (gaps up to about twice it close), and the half size (m) of the box round the operative field that is filled.</summary>
         public const float GapVoxel = 0.0025f, GapRadius = 0.007f, GapHalfSize = 0.065f;
+        /// <summary>How far (m) the fill keeps from the soft bodies at rest (the appendix, the ileum; they move).</summary>
+        public const float GapClearance = 0.004f;
 
         /// <summary>
         /// Fills the narrow gaps between the parts near the operative field (the box GapHalfSize round the middle of the
@@ -1788,7 +1792,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// under the skin window, each column as deep as the wall there plus 4 mm) are closed with a ball of GapRadius
         /// (Surgeo.Core.Processing.GapFill.Closing); what the closing adds, minus the wall's slab and the operative sweep grown by PackMargin
         /// (the space the operation uses), minus pieces under 40 voxels, is the fill. Its surface (surface nets over the
-        /// set blurred once) becomes a static part with the fat look. Null when nothing is filled.
+        /// set blurred once) becomes a static part with the fat look; it keeps GapClearance from the soft bodies at rest.
+        /// Null when nothing is filled.
         /// </summary>
         private static GameObject BuildGapFill(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData skinPatch, float[] wallScale, float wallThickness, Vector3 incision, Vector3 appendixBase, List<MeshData> softRest, Material material, Transform parent, out string note)
         {
@@ -1860,6 +1865,8 @@ namespace Surgeo.Editor.BodyParts3D
                 MarkMesh(vs, mesh.triangles);
                 partsIn++;
             }
+            // The soft bodies at rest, marked apart too: the fill keeps GapClearance from them (they move).
+            var staticOcc = (bool[])occ.Clone();
             foreach (MeshData m in softRest)
             {
                 if (m == null) continue;
@@ -1869,6 +1876,10 @@ namespace Surgeo.Editor.BodyParts3D
                 MarkMesh(vs, m.Triangles);
                 partsIn++;
             }
+            var softOcc = new bool[occ.Length];
+            for (int i = 0; i < occ.Length; i++) softOcc[i] = occ[i] && !staticOcc[i];
+            float[] softDist = Surgeo.Core.Processing.GapFill.DistanceSquared(softOcc, nx, ny, nz);
+            float clear = GapClearance / v;
             // The wall's slab: every skin window column from the skin to its depth plus 4 mm, 3 mm round.
             var wall = new bool[occ.Length];
             Vec3[] normals = VertexNormals(skinPatch);
@@ -1895,13 +1906,14 @@ namespace Surgeo.Editor.BodyParts3D
             if (System.IO.File.Exists(SweepAsset)) sweep = OperativeSweep.FromBytes(System.IO.File.ReadAllBytes(SweepAsset));
             OperativeSweep space = sweep != null ? sweep.Dilated(Mathf.CeilToInt(PackMargin / sweep.Voxel)) : null;
             var fillSet = new bool[occ.Length];
-            int filled = 0, inSweep = 0;
+            int filled = 0, inSweep = 0, nearSoft = 0;
             for (int x = 0; x < nx; x++)
                 for (int y = 0; y < ny; y++)
                     for (int z = 0; z < nz; z++)
                     {
                         int i = Surgeo.Core.Processing.GapFill.Index(x, y, z, ny, nz);
                         if (!closed[i] || occAll[i]) continue;
+                        if (softDist[i] <= clear * clear) { nearSoft++; continue; }
                         // The surface nets need the border outside.
                         if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) continue;
                         Vector3 cpos = origin + new Vector3((x + 0.5f) * v, (y + 0.5f) * v, (z + 0.5f) * v);
@@ -1912,7 +1924,7 @@ namespace Surgeo.Editor.BodyParts3D
             int small = Surgeo.Core.Processing.GapFill.RemoveSmall(fillSet, nx, ny, nz, 40);
             int kept = 0;
             foreach (bool b in fillSet) if (b) kept++;
-            note = partsIn + " parts in a " + (2f * GapHalfSize * 1000f).ToString("0") + " mm box (" + nx + " voxels of " + (v * 1000f).ToString("0.0") + " mm a side), " + marked + " voxels inside them (" + odd + " columns with an odd crossing count left out), closing radius " + (GapRadius * 1000f).ToString("0.0") + " mm: " + filled + " voxels to fill, " + inSweep + " left out in the operative sweep" + (sweep == null ? " (no sweep recorded)" : "") + ", " + small + " small pieces removed, " + kept + " kept (" + (kept * v * v * v * 1e6f).ToString("0.0") + " cm3)";
+            note = partsIn + " parts in a " + (2f * GapHalfSize * 1000f).ToString("0") + " mm box (" + nx + " voxels of " + (v * 1000f).ToString("0.0") + " mm a side), " + marked + " voxels inside them (" + odd + " columns with an odd crossing count left out), closing radius " + (GapRadius * 1000f).ToString("0.0") + " mm: " + filled + " voxels to fill, " + inSweep + " left out in the operative sweep, " + nearSoft + " within " + (GapClearance * 1000f).ToString("0.0") + " mm of a soft body" + (sweep == null ? " (no sweep recorded)" : "") + ", " + small + " small pieces removed, " + kept + " kept (" + (kept * v * v * v * 1e6f).ToString("0.0") + " cm3)";
             if (kept == 0) { note += "; nothing to fill."; return null; }
             float[] field = Surgeo.Core.Processing.GapFill.Blur(fillSet, nx, ny, nz, 1);
             MeshData surface = Surgeo.Core.Processing.GapFill.SurfaceNets(field, nx, ny, nz, 0.5f, CoreConvert.ToVec3(origin), v, 3);

@@ -17,12 +17,19 @@ namespace Surgeo.Runtime
         /// <summary>Radius of a splat's body as a share of its cell's half size.</summary>
         public const float Radius = 0.72f;
 
-        public static Texture2D Make(bool cloth, int size = 512, int seed = 7)
+        /// <summary>What the blood lies on: a pool on a smooth surface, soaked into a coloured drape (it reads dark), or into white gauze (fresh red).</summary>
+        public enum Look { Pool, Drape, Gauze }
+
+        public static Texture2D Make(bool cloth, int size = 512, int seed = 7) => Make(cloth ? Look.Gauze : Look.Pool, size, seed);
+
+        public static Texture2D Make(Look look, int size = 512, int seed = 7)
         {
+            bool cloth = look != Look.Pool;
+            bool dark = look == Look.Drape;
             size = Mathf.Max(64, Mathf.NextPowerOfTwo(size));
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, true, false)
             {
-                name = cloth ? "BloodStainCloth" : "BloodStainFilm",
+                name = "BloodStain" + look,
                 wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 4
@@ -31,13 +38,13 @@ namespace Surgeo.Runtime
             int cell = size / 2;
             for (int cy = 0; cy < 2; cy++)
                 for (int cx = 0; cx < 2; cx++)
-                    Splat(px, size, cx * cell, cy * cell, cell, cloth, seed * 31 + cy * 2 + cx);
+                    Splat(px, size, cx * cell, cy * cell, cell, cloth, dark, seed * 31 + cy * 2 + cx);
             tex.SetPixels32(px);
             tex.Apply(true, false);
             return tex;
         }
 
-        private static void Splat(Color32[] px, int size, int ox, int oy, int cell, bool cloth, int seed)
+        private static void Splat(Color32[] px, int size, int ox, int oy, int cell, bool cloth, bool dark, int seed)
         {
             var rnd = new System.Random(seed);
             // Edge: radius over the angle, a sum of a few waves.
@@ -82,7 +89,9 @@ namespace Surgeo.Runtime
                     {
                         // Soaked: dark red, mottled by the weave, a darker rim (the edge dries first).
                         float rim = Mathf.SmoothStep(0.25f, 0f, inner);
-                        c = Color.Lerp(new Color(0.48f, 0.04f, 0.05f), new Color(0.27f, 0.02f, 0.025f), 0.55f * rim + 0.3f * n1);
+                        // On a blue green drape blood reads dark (maroon to brown); on white gauze fresh red.
+                        c = dark ? Color.Lerp(new Color(0.26f, 0.03f, 0.04f), new Color(0.13f, 0.02f, 0.025f), 0.55f * rim + 0.3f * n1)
+                                 : Color.Lerp(new Color(0.48f, 0.04f, 0.05f), new Color(0.27f, 0.02f, 0.025f), 0.55f * rim + 0.3f * n1);
                         c *= 0.85f + 0.3f * n2;
                         a = cover * (0.82f + 0.18f * n2);
                     }

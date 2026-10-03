@@ -8,22 +8,24 @@ namespace Surgeo.Editor.Rendering
 {
     /// <summary>
     /// The HDRP decal materials that draw blood stains (BloodStainDecals): the splat atlases of BloodSplatTextures saved
-    /// as textures, a pool material (glossy, smooths the surface under it) and a soaked cloth material (matte, keeps the
-    /// weave's relief).
+    /// as textures, a pool material (glossy, smooths the surface under it), a soaked drape material and a soaked gauze
+    /// material (matte, keep the weave's relief).
     /// </summary>
     public static class BloodStainMaterials
     {
         public const string DecalShader = "HDRP/Decal";
 
-        public static (Material film, Material cloth) Ensure(string folder)
+        public static (Material film, Material cloth, Material swab) Ensure(string folder)
         {
             SurgeoEditorUtil.EnsureFolder(folder);
-            Texture2D filmTex = SaveTexture(BloodSplatTextures.Make(false), folder + "/BloodStainFilm.png");
-            Texture2D clothTex = SaveTexture(BloodSplatTextures.Make(true), folder + "/BloodStainCloth.png");
+            Texture2D filmTex = SaveTexture(BloodSplatTextures.Make(BloodSplatTextures.Look.Pool), folder + "/BloodStainFilm.png");
+            Texture2D clothTex = SaveTexture(BloodSplatTextures.Make(BloodSplatTextures.Look.Drape), folder + "/BloodStainCloth.png");
+            Texture2D swabTex = SaveTexture(BloodSplatTextures.Make(BloodSplatTextures.Look.Gauze), folder + "/BloodStainSwab.png");
             Material film = Decal(folder + "/BloodStainFilm.mat", filmTex, 0.9f, true);
-            Material cloth = Decal(folder + "/BloodStainCloth.mat", clothTex, 0.22f, false);
+            Material cloth = Decal(folder + "/BloodStainCloth.mat", clothTex, 0.3f, false);
+            Material swab = Decal(folder + "/BloodStainSwab.mat", swabTex, 0.35f, false);
             AssetDatabase.SaveAssets();
-            return (film, cloth);
+            return (film, cloth, swab);
         }
 
         private static Texture2D SaveTexture(Texture2D t, string path)
