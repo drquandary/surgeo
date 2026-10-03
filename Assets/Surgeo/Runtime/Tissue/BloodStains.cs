@@ -132,7 +132,8 @@ namespace Surgeo.Runtime
                 HeldAmount += d.Amount;
                 return;
             }
-            bool hitStatic = LandOn.value != 0 && Physics.Raycast(d.Point + g * 0.0005f, g, out RaycastHit rh, FallReach, LandOn, QueryTriggerInteraction.Ignore);
+            RaycastHit rh = default;
+            bool hitStatic = LandOn.value != 0 && Physics.Raycast(d.Point + g * 0.0005f, g, out rh, FallReach, LandOn, QueryTriggerInteraction.Ignore);
             // Bleeding tissue in the way (the appendix under the wound): the drop joins its film and moves with it.
             float reach = hitStatic ? rh.distance : FallReach;
             TissueBleeding onto = null;
