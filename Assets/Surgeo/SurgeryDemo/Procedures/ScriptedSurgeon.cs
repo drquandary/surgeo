@@ -1355,8 +1355,8 @@ namespace Surgeo.Demo
             // stays there.
             if (BlotIncision && Gauze != null && GaugeFace != null)
             {
-                Vector3 lateral = Ortho(-D(IleumPushDirection), n);
-                if (Vector3.Dot(lateral, perp) < 0f) lateral = -perp; else lateral = perp;
+                // The side of the line away from where the ileum is pushed (the Deaver's side).
+                Vector3 gauzeSide = Vector3.Dot(-D(IleumPushDirection), perp) < 0f ? -perp : perp;
                 Quaternion blotRot = Quaternion.LookRotation(dir, n);
                 Vector3 first = Vector3.Lerp(start, end, 0.25f) + n * (WallTopAbove(Vector3.Lerp(start, end, 0.25f), n, 0.03f) + 0.0003f);
                 yield return Approach(Gauze, GaugeFace, first + n * 0.012f, blotRot, 1.6f, 0f, -n);
@@ -1370,7 +1370,7 @@ namespace Surgeo.Demo
                     yield return Wait(0.35f);
                     yield return Move(Gauze, GaugeFace, at + n * 0.006f, blotRot, 0.2f);
                 }
-                Vector3 restAt = mid + lateral * GauzeRest;
+                Vector3 restAt = mid + gauzeSide * GauzeRest;
                 Vector3 restN = n;
                 if (Stains != null && Stains.ClothBelow(restAt + n * 0.02f, 0.08f, out Vector3 onDrape, out Vector3 drapeN)) { restAt = onDrape; restN = drapeN; }
                 Quaternion restRot = Quaternion.LookRotation(Ortho(dir, restN), restN);
