@@ -77,6 +77,8 @@ Room materials become HDRP Lit with the same colours, maps, metallic and smoothn
 
 The scenes were tuned with URP light intensities. On HDRP, point and spot lights use candela and the ceiling light uses lux, with the same numbers. HDRP puts its own defaults on a light that gets HDRP light data for the first time (600 lumen for point and spot lights, 100,000 lux for a directional light), so the scene builders keep each intensity in `SurgeoHdrpLight`, which sets it again when the light wakes up. Without it the first HDRP build was white (the ceiling light at 100,000 lux). A fixed exposure of EV100 = -1.91 gives about the URP brightness. URP has no 1/pi in its diffuse term; an exposure multiplier of pi means 1 / (1.2 x 2^EV100) = pi. This is not measured operating room photometry.
 
+The full body scene uses the surgical field lighting (`OperatingRoomBuilder.Build` with `surgicalField`, 3 October 2026): a main lamp almost straight above the field at 12 candela and a fill lamp at 5 (spot 28 and 30 degrees, HDRP inner cone 35 and 30 %, lamp head radius 0.25 m for very soft ray traced shadows; HDRP ignores `Light.innerSpotAngle`, so `SurgeoHdrpLight.InnerSpotPercent` and `ShapeRadius` carry these into the HDRP light data), the ceiling and panel lights at 0.6, and a global volume over the Surgeo HDRP volume (priority 20) with EV100 0.5 and the gradient sky 0.8 EV darker (`SurgeoHdrpSetup.EnsureSurgicalFieldProfile`). The field is bright and the room dim, as on a camera set for the field. `-surgeo-light-set`, `-surgeo-exposure`, `-surgeo-sky-exposure` and `-surgeo-material-set` change these in a build for comparisons (`SurgeoLookOverrides`).
+
 ## DLSS and command line
 
 `SurgeoHdrpCamera` is on every camera.

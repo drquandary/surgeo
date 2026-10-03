@@ -34,7 +34,9 @@ Files: `Assets/Surgeo/Rendering/Shaders/SurgeoTissue.shader`, `SurgeoTissueInput
   derivatives (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"). This needs no tangents and follows
   the deformed surface.
 * **Wet film.** A clear coat layer on the geometric normal (URP's clear coat model) stands for the fluid film that
-  makes living tissue glossy. `_Wetness` sets how much; skin is almost dry, organs are wet.
+  makes living tissue glossy. `_Wetness` sets how much; skin is almost dry, organs are wet. (The PC HDRP path has no
+  coat since 3 October 2026: HDRP's coat is fixed at a very smooth 0.9 and looked like plastic wrap; there the film
+  is patches with fine ripples, see `Docs/RayTracingHDRP.md`.)
 * **Light under the surface.** A per channel wrapped diffuse term (red wraps furthest) and a little light bleeding
   into shadow edges stand in for subsurface scattering; thin parts get back light transmission. These are real time
   approximations, not a physical scattering model.

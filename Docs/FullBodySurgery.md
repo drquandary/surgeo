@@ -449,10 +449,10 @@ looked at step picture by step picture (close view, 1280 x 720), with variants r
 | Measure | Round 11 | Round 12 |
 | --- | --- | --- |
 | Small white highlight spots on the skin left of the wound (step pictures; connected bright, colourless areas up to 300 pixels) | 81 to 256 per picture (0.12 to 0.49 % of the area) | 0 |
-| Small highlight spots around the wound, steps 3 to 6 | 51 to 88 | 3 to 6 |
+| Small highlight spots around the wound, steps 3 to 6 | 51 to 88 | 1 to 5 |
 | Wall split strokes through the wall (of 61 incision points) | 54 | 60 |
-| Clipping probe, whole run | every count 0 except 1 wall particle in a static vein | every count 0 |
-| Mean frame time without the probe (1280 x 720) | 29.0 to 31.9 ms | 31.3 and 31.9 ms |
+| Clipping probe, whole run | every count 0 except 1 wall particle in a static vein | every count 0 (the vein particle too) |
+| Mean frame time without the probe (1280 x 720) | 29.0 to 31.9 ms | 30.3 to 31.9 ms (three builds) |
 
 What was compared and chosen:
 

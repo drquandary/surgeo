@@ -61,6 +61,11 @@ What is verified, and how:
   tissue shader); the blood runs down the wound walls, pools at the lower lip and drips off the bottom of the wall,
   and the instruments that touched it are bloody. Same clipping counts; mean frame 29.0 to 31.9 ms in three runs
   (28.7 to 29.7 ms before); the blood step takes 0.3 to 0.55 ms per body per frame.
+  Realism (round 12): no clear coat on the tissue (wet film patches with fine ripples instead), skin pores, furrows
+  and colour variation, iodine prepped skin, a fenestrated drape with an anaesthesia screen, surgical field lamps,
+  and retractor blades that move only the wound edges they touch (they go into the cut, stay in for the wall split
+  and follow the edges). White highlight spots on the skin 0 (81 to 256 per picture before); clipping probe 0 in
+  every count; mean frame 30.3 to 31.9 ms.
 * Burst and managed backends: besides the Unity test, a stand in harness runs the Burst job code outside Unity in
   three job orders over 12 scenarios (drops, grabs off a floor, a rolling stiff ball, squeezing, tearing,
   attachments, cutting cloth and solids while simulating); both backends give bitwise identical particles.
@@ -136,7 +141,8 @@ right kidney and a liver segment are cuttable volumetric organs; the cuts, grasp
 simulated; the instrument paths are scripted (the instruments are solid: the tissue is pushed by them); the other
 parts are static and are moved out of the space the operation uses when the scene is built. The cut tissue bleeds
 for the picture (blood runs down the wound walls, pools and drips; the instruments that touched it are bloody; a film
-model, not fluid dynamics). A step panel shows what the simulation
+model, not fluid dynamics). The patient is draped up to an anaesthesia screen, the skin of the field is painted with
+iodine and two surgical lamps light it. A step panel shows what the simulation
 recognised. Desktop only (HDRP ray tracing by default). Details, keys, command line options and limits:
 `Docs/FullBodySurgery.md`.
 
