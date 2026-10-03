@@ -181,18 +181,19 @@ The cut tissue bleeds, for the picture only (it does not change the simulation).
 
 * **Where blood is and how it moves** (`BloodFilm`, Core, and `TissueBleeding` on the abdominal wall and the appendix).
   Every particle has an amount of blood (about the film depth in millimetres: 0.1 a red film, 1 a pool, at most 2).
-  Every particle on a wound wall bleeds from the moment it is cut: `BleedRate` (0.15 per second) times its layer's
+  Every particle on a wound wall bleeds from the moment it is cut: `BleedRate` (0.22 per second) times its layer's
   share (muscle 1, skin 0.8, mucosa 0.6, fat 0.4, bowel serosa 0.4, fascia 0.1), times a variation over the tissue
   (patches of 4 mm from 0.35 to 1, and 4 % of the points small vessels that bleed 5 times more), falling over 12 s to
   0.2 of it (a fresh cut bleeds, then oozes). The blood moves on the wound walls and on the skin (or serosa) within
   3 mm of them, with the particles' current positions and gravity: what is more than a particle holds runs to its
   lower neighbours, most of it down the steepest way (shares in proportion to slope cubed), so it runs in streaks; a
   pool widens slowly on the flat; at the lowest point of an open edge (the bottom of the wall, cut through) more than
-  0.6 drips off. A wound wall holds a coat of 0.18 and the skin 0.15 (each 0.3 to 1.7 times that in 3 mm patches, so
-  the cut tissue and the skin edge show through in places); blood that runs past the 3 mm band leaves. Blood is not drawn on the skin
+  0.6 drips off. A wound wall holds a coat of 0.3 and the skin 0.15 (each 0.3 to 1.7 times that in 3 mm patches, so
+  the cut tissue and the skin edge show through in places); blood that runs past the 3 mm band leaves it (and
+  runs on to the drape, see below). Blood is not drawn on the skin
   farther away (its triangles are large there, and a run across them showed their straight edges; in an operation
   that skin is swabbed or under drapes), under the wall or in the lumen of the appendix. Flow and spreading only move
-  blood: blood comes only from the cut surfaces and leaves only by drips.
+  blood: blood comes only from the cut surfaces and leaves only by drips and by a swab.
 * **How it looks** (`Surgeo/TissueHDRP`, `SurgeoBlood.hlsl`). The amount per particle goes to the vertex colours
   (`LayeredTissueRenderer.ApplyBlood`; red = 1 - amount / 2, the other channels a fixed signature, so a mesh without
   vertex colours shows no blood). The shader treats blood as a film on the tissue: it scatters back its own dark red
@@ -204,12 +205,28 @@ The cut tissue bleeds, for the picture only (it does not change the simulation).
   and in the raster passes the film edge has a small relief, so a pool shows its rim in the highlights. Every pass,
   the ray traced ones included, draws it.
 * **Blood on the instruments** (`InstrumentBlood`). The scalpel blade, the forceps jaws and the retractor blades
-  use the same steel on `Surgeo/TissueHDRP`. Each gets a thin film (0.12) from its tip back to the farthest point of
+  use the same steel on `Surgeo/TissueHDRP`. Each gets a film (up to 0.3) from its tip back to the farthest point of
   it that came within 3 mm (the wound retractors 5.5 mm: the edge they hold lies about 2.5 mm from the blade's centre
   plane) of bloody tissue (amount over 0.05); it stays (nothing wipes it).
+* **Where the blood that leaves goes** (`BloodStains`, `BloodStainField` in Core, drawn by `BloodStainDecals` with
+  HDRP decal projectors). The film's drips (`BloodFilm.Drips`) gather per point until they make a drop (0.25
+  units). A drop from the underside of a wall cut through falls straight down onto the first static part of the
+  operative field under it (its collider) and makes a glossy pool there (one unit covers 45 mm2); a drop from the
+  edge of the skin band runs on downhill over the skin (the skin's plane where it left) until it reaches the drape
+  (looked for straight down under the run, up to 20 cm) and soaks in there (90 mm2 a unit, wicking out from half of
+  that over 15 s): the dark spots on a drape at the edge of its window below a wound. A drop from a cut that does
+  not go through stays in the wound (counted, not drawn). A landing within 4 mm of a stain of the same surface joins
+  it. The stains are round splats (a 2 by 2 atlas made in code, `BloodSplatTextures`): a pool is dark where it is
+  thick and brighter at its thin edge, with a few satellite drops, and smooths the surface it covers; a soaked stain
+  is fresh red with a ragged, darker rim and keeps the cloth's weave.
+* **A gauze swab** (`Swab`). After the skin incision the surgeon blots the incision with a folded cotton gauze pad
+  (60 mm, 6 mm thick, an open weave texture made in code) in three dabs along it and lays it on the drape beside
+  the window, on the side away from the ileum retractor, where it stays. Points over its face take the blood within
+  6 mm off the film (`TissueBleeding.TakeNear`, `BloodFilm.Take`, at most 60 units a second over the face) and the
+  blood stays in the gauze as stains in its own frame, soaked through it.
 
 `-surgeo-blood-set Name=value,...` sets fields of every `TissueBleeding` (for example `BleedRate=0.3,WallHold=0.2`),
-`-surgeo-instrument-blood-set` those of every `InstrumentBlood`, and `-surgeo-blood-look Name=value,...` the blood
+`-surgeo-instrument-blood-set` those of every `InstrumentBlood`, `-surgeo-stains-set` those of `BloodStains`, and `-surgeo-blood-look Name=value,...` the blood
 look of every tissue material (`Color=r:g:b` in sRGB, `Absorb=r:g:b:scatter`, `Smoothness`, `Bump`, `EdgeNoise`,
 `Noise=coarse:fine:weight`, `Cover=start:full`). The surgeon logs the blood after every step
 (`Scripted surgeon blood after ...`). The values were chosen by comparing step pictures of runs with different
@@ -217,9 +234,13 @@ settings (for example `WallHold` 0.12 and 0.18, blood colour 0.44 and 0.36). Und
 (3 October 2026) the blood at 0.44 looked bright and jelly like; it is 0.36, 0.03, 0.04 (sRGB) since then
 (`HdrpMaterials.BloodColor`, set by `ResetBloodLook` over the shader's default).
 
-This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction or
-swabs. Blood that drips off the bottom of the wall is gone (it is not drawn on the bowel), and the static anatomy and
-the ileum do not bleed or carry blood. The colours and rates are chosen by eye, not measured.
+This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction.
+A stain on a static part stays where it landed (the ileum carries none: a drop falls through it to the static parts
+under it), the static anatomy does not bleed, and the colours and rates are chosen by eye, not measured. Since 3
+October 2026 (round 13) the wound bleeds more (`BleedRate` 0.22 instead of 0.15, `WallHold` 0.3 instead of 0.18,
+instruments up to 0.3 instead of 0.12), chosen from step pictures of both settings after the comparison with photos
+of open appendectomies (blood on the wound walls, the instruments, the swabs and in spots on the drape; the skin
+around the wound mostly clean).
 
 ## The look of the operating field
 
@@ -327,7 +348,7 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   is a sheet across the table from 40 cm under the table top to 45 cm over it. Until 3 October 2026 a sheet covered
   only the legs and the pelvis, and the whole abdomen and chest were bare skin.
 * Instruments: a Mayo tray over the legs with a scalpel, Babcock forceps, two Langenbeck retractors, a Deaver
-  retractor and a kidney dish. The retractor blades are built at the handle angle the script holds them at (45 degrees
+  retractor, a folded gauze swab and a kidney dish. The retractor blades are built at the handle angle the script holds them at (45 degrees
   for the Langenbecks, 60 for the Deaver), so they hang straight down into the wound; the Langenbecks have plain blades
   (a lip would have to go into tissue that is not cut). Colliders as in "Solid instruments" above.
 * Operative field: every static part within 70 mm of the line from the incision to the appendix tip (127 parts) gets

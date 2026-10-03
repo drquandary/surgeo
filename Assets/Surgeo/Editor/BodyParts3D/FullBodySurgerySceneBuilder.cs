@@ -1871,7 +1871,7 @@ namespace Surgeo.Editor.BodyParts3D
             }
             // The wall's slab: every skin window column from the skin to its depth plus 4 mm, 3 mm round.
             var wall = new bool[occ.Length];
-            Vector3[] normals = VertexNormals(skinPatch);
+            Vec3[] normals = VertexNormals(skinPatch);
             int rv = Mathf.CeilToInt(0.003f / v);
             for (int i = 0; i < skinPatch.VertexCount; i++)
             {
@@ -1879,7 +1879,7 @@ namespace Surgeo.Editor.BodyParts3D
                 float depth = (wallScale != null && i < wallScale.Length ? wallScale[i] : 1f) * wallThickness + 0.004f;
                 for (float s = -0.002f; s <= depth; s += 0.5f * v)
                 {
-                    Vector3 q = p - normals[i] * s;
+                    Vector3 q = p - CoreConvert.ToVector3(normals[i]) * s;
                     int ci = Mathf.FloorToInt((q.x - origin.x) / v), cj = Mathf.FloorToInt((q.y - origin.y) / v), ck = Mathf.FloorToInt((q.z - origin.z) / v);
                     for (int a = ci - rv; a <= ci + rv; a++)
                         for (int b = cj - rv; b <= cj + rv; b++)
@@ -1920,20 +1920,6 @@ namespace Surgeo.Editor.BodyParts3D
             GameObject go2 = StaticMesh(surface, "GapFill_Mesh", "Fat and connective tissue between the organs (filled)", parent, material);
             note += ", surface " + surface.TriangleCount + " triangles, in " + clock.ElapsedMilliseconds + " ms.";
             return go2;
-        }
-
-        /// <summary>Area weighted vertex normals of a mesh (catalog frame, outward as its triangles wind).</summary>
-        private static Vector3[] VertexNormals(MeshData m)
-        {
-            var nrm = new Vector3[m.VertexCount];
-            for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
-            {
-                int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
-                Vector3 f = Vector3.Cross(CoreConvert.ToVector3(m.Positions[b] - m.Positions[a]), CoreConvert.ToVector3(m.Positions[c] - m.Positions[a]));
-                nrm[a] += f; nrm[b] += f; nrm[c] += f;
-            }
-            for (int i = 0; i < nrm.Length; i++) nrm[i] = nrm[i].sqrMagnitude > 1e-20f ? nrm[i].normalized : Vector3.up;
-            return nrm;
         }
 
         /// <summary>Side (m) of the folded gauze swab and its thickness in the middle.</summary>
