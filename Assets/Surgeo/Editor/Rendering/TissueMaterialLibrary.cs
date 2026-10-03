@@ -453,6 +453,16 @@ namespace Surgeo.Editor.Rendering
                     m.SetFloat("_BumpScale", 0.35f);
                     DoubleSided(m); // the drape's cut edge at the opening and cloth seen from below
                     break;
+                case "Gauze":
+                    // Folded cotton gauze: near white, matte, the coarse open weave as relief (the drape's weave, larger).
+                    Lit(m, new Color(0.9f, 0.9f, 0.88f), 0f, 0.08f);
+                    {
+                        Texture2D weave = LoadTexture(TextureFolder + "/Drape_Normal.png");
+                        if (weave != null && m.HasProperty("_BumpMap")) { m.SetTexture("_BumpMap", weave); m.EnableKeyword("_NORMALMAP"); }
+                        if (m.HasProperty("_BaseMap")) m.SetTextureScale("_BaseMap", new Vector2(5f, 5f));
+                        if (m.HasProperty("_BumpScale")) m.SetFloat("_BumpScale", 1.2f);
+                    }
+                    break;
                 case "Floor":
                     Lit(m, Color.white, 0f, 0.6f);
                     Maps(m, "Floor", true, true, new Vector2(12f, 12f));

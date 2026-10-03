@@ -382,6 +382,7 @@ namespace Surgeo.Editor.BodyParts3D
             surgeon.RetractorHandleAngle = RetractorHandleAngle;
             surgeon.IleumRetractorHandleAngle = DeaverHandleAngle;
             surgeon.DishDrop = tools.DishDrop;
+            surgeon.Gauze = tools.Gauze; surgeon.GaugeFace = tools.GauzeFace;
             surgeon.IncisionStart = plan.IncisionStart;
             surgeon.IncisionEnd = plan.IncisionEnd;
             surgeon.SkinNormal = plan.SkinNormal;
@@ -397,6 +398,28 @@ namespace Surgeo.Editor.BodyParts3D
             var layers = root.AddComponent<AnatomyLayers>();
             layers.Patient = rootT;
             layers.Drape = drapeRenderers.ToArray();
+
+            // ---- where the blood that leaves the wound goes: drops from the bottom of the wound fall on the organs under
+            // it (the operative field colliders), blood that runs off the skin band soaks into the drape (BloodStains).
+            var stainsGo = new GameObject("Blood Stains");
+            var stains = stainsGo.AddComponent<BloodStains>();
+            stains.LandOn = fieldMask;
+            foreach (Renderer dr in drapeRenderers)
+            {
+                var mf = dr != null ? dr.GetComponent<MeshFilter>() : null;
+                if (mf != null && mf.sharedMesh != null && (mf.sharedMesh.name == "FenestratedBodyDrape" || mf.sharedMesh.name == "DrapeWindowHem"))
+                    stains.Cloth.Add(new BloodStains.ClothSurface { Mesh = mf.sharedMesh, Transform = dr.transform });
+            }
+            if (SurgeoHdrpSetup.IsActive)
+            {
+                var (filmDecal, clothDecal) = BloodStainMaterials.Ensure(AssetFolder + "/Blood");
+                var decals = stainsGo.AddComponent<BloodStainDecals>();
+                decals.Film = filmDecal;
+                decals.Cloth = clothDecal;
+            }
+            surgeon.Stains = stains;
+            if (tools.Gauze != null && tools.Gauze.GetComponent<Swab>() != null) tools.Gauze.GetComponent<Swab>().Stains = stains;
+            Debug.Log("Surgeo: blood stains: " + stains.Cloth.Count + " cloth meshes, landing on layer mask " + fieldMask + (SurgeoHdrpSetup.IsActive ? ", drawn with HDRP decals" : ", not drawn (no HDRP)") + ".");
             var hud = surgeonGo.AddComponent<ProcedureHud>();
             hud.Procedure = procedure;
             hud.Surgeon = surgeon;
@@ -1152,7 +1175,7 @@ namespace Surgeo.Editor.BodyParts3D
 
         private sealed class Instruments
         {
-            public Transform Scalpel, ScalpelTip, Forceps, ForcepsJaws, JawA, JawB, RetractorA, RetractorABlade, RetractorB, RetractorBBlade, Deaver, DeaverBlade, DishDrop;
+            public Transform Scalpel, ScalpelTip, Forceps, ForcepsJaws, JawA, JawB, RetractorA, RetractorABlade, RetractorB, RetractorBBlade, Deaver, DeaverBlade, DishDrop, Gauze, GauzeFace;
         }
 
         /// <summary>A Mayo tray with the scripted instruments (visual only) and a kidney dish with colliders, centred at trayTop.</summary>
@@ -1221,6 +1244,10 @@ namespace Surgeo.Editor.BodyParts3D
             tools.RetractorA.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, 0.0f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.RetractorB.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.05f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
             tools.Deaver.SetPositionAndRotation(trayTop + new Vector3(-0.14f, 0.004f, -0.1f), Quaternion.LookRotation(Vector3.right, Vector3.forward));
+
+            // A folded gauze swab (no collider: it blots the skin and lies on the drape; Swab soaks up the blood it touches).
+            tools.Gauze = GauzePad(TissueMaterialLibrary.Room("Gauze"), GauzeSize, GauzeThickness, out tools.GauzeFace);
+            tools.Gauze.SetPositionAndRotation(trayTop + new Vector3(0.12f, 0.0005f, -0.11f), Quaternion.identity);
 
             // Solid instruments: colliders on the SurgicalTool layer, so the soft tissue that collides with that layer (the
             // abdominal wall) is pushed aside instead of passed through. The scalpel blade stays without a collider (it
@@ -1734,6 +1761,75 @@ namespace Surgeo.Editor.BodyParts3D
             if (lipLength > 0f)
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
             bladePoint = Child(mount, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0f));
+            return root;
+        }
+
+        /// <summary>Side (m) of the folded gauze swab and its thickness in the middle.</summary>
+        public const float GauzeSize = 0.06f, GauzeThickness = 0.006f;
+
+        /// <summary>
+        /// A folded gauze swab: a soft pad (a grid top and bottom, thickest in the middle and rounded to a thin rim, with
+        /// the low ridges of the folds), its contact face child "Face" at the middle of the bottom, forward pointing out
+        /// of it (down), and a Swab that soaks up blood with it. Local y up, the pad centred on the origin's x and z, its
+        /// bottom at y 0.
+        /// </summary>
+        private static Transform GauzePad(Material gauze, float size, float thickness, out Transform face)
+        {
+            var root = new GameObject("Gauze Swab (scripted)").transform;
+            const int n = 24;
+            var vertices = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var triangles = new List<int>();
+            float half = 0.5f * size;
+            float Height(float u, float v, bool top)
+            {
+                // u, v in [-1, 1]; rounded to the rim, a ridge where it is folded (thirds), a little lumpy.
+                float edge = Mathf.Clamp01((1f - Mathf.Max(Mathf.Abs(u), Mathf.Abs(v))) / 0.18f);
+                edge = Mathf.Sqrt(edge);
+                float folds = 1f + 0.12f * Mathf.Cos(u * Mathf.PI * 1.5f) * Mathf.Cos(v * Mathf.PI * 1.5f);
+                float lump = 1f + 0.06f * Mathf.Sin(u * 11.3f + 1.7f) * Mathf.Sin(v * 9.1f + 0.4f);
+                return top ? thickness * edge * folds * lump : -0.15f * thickness * edge;
+            }
+            for (int side = 0; side < 2; side++)
+            {
+                bool top = side == 0;
+                int b0 = vertices.Count;
+                for (int j = 0; j <= n; j++)
+                    for (int i = 0; i <= n; i++)
+                    {
+                        float u = 2f * i / n - 1f, v = 2f * j / n - 1f;
+                        // Both lifted by 0.15 thickness: the bottom middle at y 0, top and bottom meet at the rim.
+                        vertices.Add(new Vector3(u * half, Height(u, v, top) + 0.15f * thickness, v * half));
+                        uvs.Add(new Vector2((u + 1f) * 0.5f, (v + 1f) * 0.5f));
+                    }
+                for (int j = 0; j < n; j++)
+                    for (int i = 0; i < n; i++)
+                    {
+                        int a = b0 + j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+                        if (top) { triangles.Add(a); triangles.Add(c); triangles.Add(b); triangles.Add(b); triangles.Add(c); triangles.Add(d); }
+                        else { triangles.Add(a); triangles.Add(b); triangles.Add(c); triangles.Add(b); triangles.Add(d); triangles.Add(c); }
+                    }
+            }
+            var mesh = new Mesh { name = "GauzePad" };
+            mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
+            mesh.RecalculateBounds();
+            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "GauzePad");
+            var pad = new GameObject("Pad");
+            pad.transform.SetParent(root, false);
+            pad.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = pad.AddComponent<MeshRenderer>();
+            r.sharedMaterial = gauze;
+            face = Child(root, "Face", Vector3.zero);
+            face.localRotation = Quaternion.LookRotation(Vector3.down, Vector3.forward);
+            var swab = root.gameObject.AddComponent<Swab>();
+            swab.Face = face;
+            swab.HalfSize = new Vector2(0.4f * size, 0.4f * size);
+            swab.Thickness = thickness;
+            swab.Reach = 0.006f;
             return root;
         }
 

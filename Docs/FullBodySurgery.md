@@ -518,6 +518,37 @@ What was compared and chosen:
   140 (other blade and instrument positions later in the run), so the zero holds for this scripted run, not for any
   path, as the packing does.
 
+### Retraction by the blades (3 October 2026)
+
+Request: "we need to get the skin so its actually moved by the tools", option A (contact plus spread). Builds r17
+to r20, each run with the clipping probe (1280 x 720, close view).
+
+Core test of a wall like the patient's (`BladesOpenTheSkinThenEveryLayer`: 17 mm, rest supported, rim pinned; plain
+.NET): the skin edges at 12.0 mm from the line with the blades' faces, the bottom of the skin too (12.0 mm); the gap
+between the edges 24.0 mm in front of the blades and 12 mm along, 14.5 mm at 18 mm and 3.6 mm at 24 mm (a lens); 15
+tetrahedra inside out. After the split and the deep spread: every level at 22.5 mm on both sides, gaps 45.0, 44.2,
+27.3 and 6.8 mm at 0, 12, 18 and 24 mm along, 44 tetrahedra inside out, no blade point in tissue and no particle in a
+plate at the end. Checked every 4 steps while the blades moved: 0 blade points in tissue with the opening 3 mm under
+the lower edge (`OpenLead`), 42 with 1.5 mm (34 at the lower edge, 8 at the ends, at the bottom of the descent).
+
+In the scene (final build r20): all 8 steps recognised; skin held open with the faces 12.0 and 12.0 mm from the line
+(29 wall tetrahedra inside out); wound held open with the faces 22.5 and 22.5 mm from the line, the skin edges 22.5
+and 22.5 mm and the deep edges 22.4 and 22.6 mm, 730 and 707 live contacts, none pushing at rest, the walls 1.3 mm
+from the steel on average (the 0.5 mm gap plus the drawn surface), 201 wall tetrahedra inside out, wound median 45.0
+mm. Clipping probe, whole run: every count 0. On the way there: 14 instrument points in the wall at step 3 (at 30.6
+s, for half a second, at one end of each blade while the blades went out); `OpenLead` 3 and 5 mm and a 14 mm spread
+did not change it. The probe's new note on the tetrahedron that held the point showed why: its particles lay up to
+0.6 mm inside the face's plane, about one step of the plate. The instrument paths place the instruments after the
+physics step, so the tissue was solved against where the plate had been, and the plate was drawn one step
+on. The contacts and spreads now use where the plate will be at the end of the step (its last step
+repeated, `BladeLookAhead`): 0 (8 without it in the same build; 14 without it and without `BladeEndReach`).
+
+Frame time without the probe: 61.4 and 61.6 s of real time for the 62 s of the operation, mean frame 36.4 and 37.1 ms
+(worst 184 and 719 ms; the long frame at 30.3 s, while the blades took the deeper layers). In the same session the
+earlier grips (`BladeDrivenRetraction` off) gave 40.7 and 36.5 ms and the blades before the look ahead 38.9 and 43.9
+ms: the blades cost no more than the grips. The median frame was 33.4 ms in every run of this day (8.3 ms in most runs
+of round 12): the PC paced frames at 30 per second this day, so these means are not comparable with round 12's.
+
 ## DLSS 5 preview
 
 This section is about the earlier URP desktop build of this scene (before the layered wall, the hollow appendix and
@@ -621,6 +652,11 @@ and `Surgeo_DLSS5_testview.mp4`.
   drawn only (see "Blood"); there is no suturing.
 * The wall is cut through to the bottom of its muscle layer; there is no peritoneum, so the wound opens straight onto
   the static bowel.
+* The retractor blades move the wound edges by contact plus a prescribed spread (see "Retraction by the blades"): how
+  far the tissue behind the wound wall moves is a set share (a lens along the incision, falling linearly across),
+  not the outcome of the tissue's own mechanics, which in this solver crush the tissue next to the steel instead.
+  Each blade's contact is solved last, so the wall never goes into the steel, but the spread is held hard (no
+  compliance): the edge does not slip on the steel or tear.
 * Instrument contact is one way: the soft tissue is pushed by the instruments, the instruments (kinematic, scripted)
   do not feel it. The scalpel blade has no collider (it cuts). Particles collide with instrument shapes, but a thin
   plate can still lie inside the tissue's tetrahedra where the tissue wraps round its edge; the clipping probe counts

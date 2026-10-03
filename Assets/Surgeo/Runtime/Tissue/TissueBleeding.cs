@@ -19,7 +19,9 @@ namespace Surgeo.Runtime
     /// vertex colours, which the Surgeo/TissueHDRP shader draws as blood (SurgeoBlood.hlsl).
     ///
     /// A drawing model: it does not change the simulation, and nothing removes the blood (no suction or swabs).
-    /// Instruments (<see cref="InstrumentBlood"/>) ask <see cref="AmountNear"/> where they touch blood.
+    /// Instruments (<see cref="InstrumentBlood"/>) ask <see cref="AmountNear"/> where they touch blood; the blood
+    /// that drips off (the bottom of a wound cut through, the edge of the skin band) can land elsewhere
+    /// (<see cref="CollectDrips"/>, <see cref="TakeDrops"/>, BloodStains).
     /// </summary>
     [DisallowMultipleComponent]
     [RequireComponent(typeof(LayeredTissueBody))]
@@ -78,6 +80,25 @@ namespace Surgeo.Runtime
         /// <summary>Particles with more than WetThreshold of blood (instruments pick up blood from these).</summary>
         public int WetCount => _wet.Count;
         public double LastStepMilliseconds { get; private set; }
+
+        /// <summary>Blood that left the film at one point (see <see cref="TakeDrops"/>).</summary>
+        public struct Drop
+        {
+            /// <summary>Where it left (world).</summary>
+            public Vector3 Point;
+            /// <summary>The surface normal there (world, unit; zero when unknown).</summary>
+            public Vector3 Normal;
+            /// <summary>Blood (film units).</summary>
+            public float Amount;
+            /// <summary>True when it left from the top surface (skin, serosa: it runs on over it), false from a wound wall (it falls).</summary>
+            public bool FromTop;
+        }
+
+        /// <summary>
+        /// Set by whoever takes the blood that leaves (BloodStains): the film's drips gather per particle until
+        /// <see cref="TakeDrops"/> takes them. Off: drips are only counted (BloodFilm.Dripped).
+        /// </summary>
+        [NonSerialized] public bool CollectDrips;
         /// <summary>Every active TissueBleeding (for instruments).</summary>
         public static IReadOnlyList<TissueBleeding> All => _all;
 
@@ -176,6 +197,7 @@ namespace Surgeo.Runtime
                 // Built (again): start dry.
                 _model = Tissue.Model;
                 Film.Clear();
+                _pendingDrips.Clear();
                 _topologyVersion = int.MinValue;
             }
             ApplySettings();
@@ -193,10 +215,84 @@ namespace Surgeo.Runtime
             Vector3 g = Tissue.Body.WorldToSim.MultiplyVector(Physics.gravity);
             Vec3 up = g.sqrMagnitude > 1e-12f ? CoreConvert.ToVec3(-g.normalized) : new Vec3(0f, 1f, 0f);
             if (!Bleed) Film.ClearSources();
+            Film.RecordDrips = CollectDrips;
             Film.Step(Time.deltaTime, state.Positions, up);
+            if (CollectDrips)
+                foreach (var (particle, amount) in Film.Drips)
+                    _pendingDrips[particle] = (_pendingDrips.TryGetValue(particle, out float had) ? had : 0f) + amount;
             FindWet(state.Positions);
             _renderer.ApplyBlood(Film.Amount, Film.Count);
             LastStepMilliseconds = _clock.Elapsed.TotalMilliseconds;
+        }
+
+        private readonly Dictionary<int, float> _pendingDrips = new Dictionary<int, float>();
+        private readonly List<int> _dropKeys = new List<int>();
+
+        /// <summary>
+        /// The points whose gathered drips (since <see cref="CollectDrips"/> went on) reached dropAmount, as drops (world
+        /// point, the surface normal there, the amount, top surface or wound wall); their gathered blood is taken.
+        /// Returns how many were added to result.
+        /// </summary>
+        public int TakeDrops(float dropAmount, List<Drop> result)
+        {
+            if (_pendingDrips.Count == 0 || Tissue == null || Tissue.Body == null || Tissue.Body.State == null) return 0;
+            SoftBodyState state = Tissue.Body.State;
+            Matrix4x4 toWorld = Tissue.Body.SimToWorld;
+            _dropKeys.Clear();
+            foreach (var kv in _pendingDrips) if (kv.Value >= dropAmount) _dropKeys.Add(kv.Key);
+            int added = 0;
+            foreach (int i in _dropKeys)
+            {
+                float amount = _pendingDrips[i];
+                _pendingDrips.Remove(i);
+                if (i < 0 || i >= state.ParticleCount) continue;
+                Vec3 n = Film.NormalAt(i, state.Positions);
+                Vector3 nw = toWorld.MultiplyVector(CoreConvert.ToVector3(n));
+                result.Add(new Drop
+                {
+                    Point = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(state.Positions[i])),
+                    Normal = nw.sqrMagnitude > 1e-12f ? nw.normalized : Vector3.zero,
+                    Amount = amount,
+                    FromTop = i < _kind.Length && _kind[i] == 1
+                });
+                added++;
+            }
+            return added;
+        }
+
+        /// <summary>
+        /// Takes blood off the film within radius (world) of a point, up to most in all, from the wettest points first
+        /// (a swab pressed there soaks it up). Returns how much it took.
+        /// </summary>
+        public float TakeNear(Vector3 worldPoint, float worldRadius, float most)
+        {
+            if (!(most > 0f) || Tissue == null || Tissue.Body == null || Tissue.Body.State == null || _wet.Count == 0) return 0f;
+            SoftBodyState state = Tissue.Body.State;
+            float k = Tissue.Body.WorldToSimScale;
+            Vec3 p = CoreConvert.ToVec3(Tissue.Body.WorldToSim.MultiplyPoint3x4(worldPoint));
+            float r2 = worldRadius * k * worldRadius * k;
+            float sum = 0f;
+            _takeNear.Clear();
+            foreach (int i in _wet)
+            {
+                if (i >= state.ParticleCount || Vec3.DistanceSq(state.Positions[i], p) > r2) continue;
+                _takeNear.Add(i);
+                sum += Film.Amount[i];
+            }
+            if (sum <= 0f) return 0f;
+            float share = Math.Min(1f, most / sum), taken = 0f;
+            foreach (int i in _takeNear) taken += Film.Take(i, Film.Amount[i] * share);
+            return taken;
+        }
+
+        private readonly List<int> _takeNear = new List<int>(64);
+
+        /// <summary>Blood gathered from drips and not yet taken as drops.</summary>
+        public float PendingDrips()
+        {
+            float s = 0f;
+            foreach (var kv in _pendingDrips) s += kv.Value;
+            return s;
         }
 
         private void ApplySettings()

@@ -17,7 +17,8 @@ namespace Surgeo.Core.Tissue
     /// also spreads to drier neighbours on the flat (<see cref="SpreadRate"/>), so a pool widens. A low point on the
     /// open boundary of the surface that a slope runs down to (the bottom of a wound cut through the wall) keeps at most
     /// <see cref="DripLimit"/> (per particle with SetDripLimit): the rest drips off.
-    /// Nothing else is lost: flow and spreading move blood, they do not make or remove it.
+    /// Nothing else is lost: flow and spreading move blood, they do not make or remove it (only <see cref="Take"/>, a
+    /// swab, takes blood off).
     ///
     /// This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing. It gives the patterns a
     /// surgeon sees in a wound: a rim of blood along a cut, streaks down the wound walls, a pool at the bottom.
@@ -55,6 +56,13 @@ namespace Surgeo.Core.Tissue
         public double Dripped { get; private set; }
         /// <summary>Blood the sources made so far.</summary>
         public double Bled { get; private set; }
+        /// <summary>
+        /// When true, every <see cref="Step"/> lists in <see cref="Drips"/> where blood left the surface and how much (the
+        /// drips off the open boundary and what a full particle could not keep), so it can land somewhere else.
+        /// </summary>
+        public bool RecordDrips;
+        /// <summary>The drips of the last step (particle, amount), when <see cref="RecordDrips"/> is on; their sum is the step's increase of Dripped.</summary>
+        public readonly List<(int particle, float amount)> Drips = new List<(int, float)>();
 
         private float[] _a = new float[0];
         private float[] _next = new float[0];
@@ -74,6 +82,7 @@ namespace Surgeo.Core.Tissue
             Resize(0);
             Bled = 0;
             Dripped = 0;
+            Taken = 0;
         }
 
         /// <summary>Largest amount on any particle.</summary>
@@ -120,6 +129,7 @@ namespace Surgeo.Core.Tissue
             int m = triangles.Count - triangles.Count % 3;
             if (_tri.Length < m) _tri = new int[Math.Max(m, _tri.Length * 2)];
             triangles.CopyTo(_tri, 0);
+            _triCount = m;
             // Every triangle edge in both directions, rows per particle (a shared edge appears twice in a row).
             if (_rowCount.Length < n + 1) { _rowCount = new int[n + 1]; _rawStart = new int[n + 1]; }
             Array.Clear(_rowCount, 0, n + 1);
@@ -169,7 +179,34 @@ namespace Surgeo.Core.Tissue
             _start[n] = fill;
         }
 
+        private void Drip(int i, float amount)
+        {
+            Dripped += amount;
+            if (RecordDrips && amount > 0f) Drips.Add((i, amount));
+        }
+
+        /// <summary>
+        /// The surface normal at particle i (unit; zero when it is on no triangle): the area weighted mean of its
+        /// triangles' normals, from the particles' positions and the triangles' winding (SetTopology).
+        /// </summary>
+        public Vec3 NormalAt(int i, Vec3[] positions)
+        {
+            if ((uint)i >= (uint)Count || positions == null) return Vec3.Zero;
+            Vec3 sum = Vec3.Zero;
+            int m = _triCount;
+            for (int t = 0; t < m; t += 3)
+            {
+                int a = _tri[t], b = _tri[t + 1], c = _tri[t + 2];
+                if (a != i && b != i && c != i) continue;
+                if ((uint)a >= (uint)positions.Length || (uint)b >= (uint)positions.Length || (uint)c >= (uint)positions.Length) continue;
+                sum += Vec3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
+            }
+            float len = sum.Length;
+            return len > 1e-12f ? sum * (1f / len) : Vec3.Zero;
+        }
+
         private int[] _tri = new int[0];
+        private int _triCount;
         private int[] _rowCount = new int[1];
         private int[] _rawStart = new int[1];
         private int[] _raw = new int[0];
@@ -204,6 +241,20 @@ namespace Surgeo.Core.Tissue
         public bool IsBoundary(int i) => (uint)i < (uint)Count && _boundary[i];
         public float Rate(int i) => (uint)i < (uint)Count ? _rate[i] : 0f;
 
+        /// <summary>Blood taken off the surface so far (<see cref="Take"/>: a swab).</summary>
+        public double Taken { get; private set; }
+
+        /// <summary>Takes up to amount of blood off particle i (a swab soaking it up); returns what it took.</summary>
+        public float Take(int i, float amount)
+        {
+            if ((uint)i >= (uint)Count || !(amount > 0f)) return 0f;
+            float t = Math.Min(amount, _a[i]);
+            if (t <= 0f) return 0f;
+            _a[i] -= t;
+            Taken += t;
+            return t;
+        }
+
         /// <summary>Adds blood to a particle (for example blood brought by an instrument).</summary>
         public void Add(int i, float amount)
         {
@@ -225,6 +276,7 @@ namespace Surgeo.Core.Tissue
         /// </summary>
         public void Step(float dt, Vec3[] positions, Vec3 up)
         {
+            Drips.Clear();
             int n = Count;
             if (n == 0 || !(dt > 0f) || positions == null) return;
             if (positions.Length < n) n = positions.Length;
@@ -312,9 +364,9 @@ namespace Surgeo.Core.Tissue
                         if (dh < 0f) { lowest = false; break; }
                         if (dh > FlatSlope * Vec3.Distance(positions[i], positions[j])) slopeAbove = true;
                     }
-                    if (lowest && slopeAbove) { Dripped += _a[i] - limit; _a[i] = limit; }
+                    if (lowest && slopeAbove) { Drip(i, _a[i] - limit); _a[i] = limit; }
                 }
-                if (_a[i] > MaxAmount) { Dripped += _a[i] - MaxAmount; _a[i] = MaxAmount; }
+                if (_a[i] > MaxAmount) { Drip(i, _a[i] - MaxAmount); _a[i] = MaxAmount; }
                 if (_a[i] < 0f) _a[i] = 0f;
             }
         }

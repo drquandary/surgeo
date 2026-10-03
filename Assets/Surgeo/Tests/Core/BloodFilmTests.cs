@@ -93,6 +93,113 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void DripsAreRecordedWhereTheBloodLeaves()
+        {
+            var tris = new List<int>();
+            Vec3[] p = Grid(10, 2, 0.002f, 2f, tris);
+            var film = new BloodFilm { RecordDrips = true };
+            film.SetTopology(p.Length, tris);
+            film.SetSource(0, 2f);
+            film.SetSource(1, 2f);
+            double recorded = 0;
+            var where = new HashSet<int>();
+            for (float t = 0f; t < 10f; t += 1f / 60f)
+            {
+                film.Step(1f / 60f, p, Up);
+                foreach (var (particle, amount) in film.Drips) { recorded += amount; where.Add(particle); Assert.Greater(amount, 0f); }
+            }
+            TestContext.WriteLine("dripped " + film.Dripped.ToString("0.000") + ", recorded " + recorded.ToString("0.000") + " at particles " + string.Join(",", where));
+            Assert.Greater(film.Dripped, 0.5);
+            Assert.AreEqual(film.Dripped, recorded, 1e-4, "every drip is recorded with its amount");
+            foreach (int i in where) Assert.GreaterOrEqual(i, 9 * 2, "only the lowest row drips");
+            film.RecordDrips = false;
+            film.Step(1f / 60f, p, Up);
+            Assert.AreEqual(0, film.Drips.Count, "nothing recorded when off");
+        }
+
+        [Test]
+        public void TakeSoaksBloodUpAndKeepsTheBooks()
+        {
+            var tris = new List<int>();
+            Vec3[] p = Grid(4, 4, 0.002f, 0f, tris);
+            var film = new BloodFilm();
+            film.SetTopology(p.Length, tris);
+            film.Add(5, 1f);
+            Assert.AreEqual(0.4f, film.Take(5, 0.4f), 1e-6f);
+            Assert.AreEqual(0.6f, film.Take(5, 5f), 1e-6f, "no more than there is");
+            Assert.AreEqual(0f, film.Take(5, 1f), 1e-6f);
+            Assert.AreEqual(0f, film.Take(99, 1f), 1e-6f, "no such particle");
+            film.SetSource(0, 1f);
+            Run(film, p, 2f);
+            film.Take(0, 0.3f);
+            Assert.AreEqual(1.0 + 0.3, film.Taken, 1e-5);
+            Assert.AreEqual(film.Bled + 1.0 - film.Dripped - film.Taken, film.Total(), 1e-4, "made (and added) minus dripped minus taken");
+        }
+
+        [Test]
+        public void NormalAtFollowsTheWindingAndTheSlope()
+        {
+            var tris = new List<int>();
+            Vec3[] p = Grid(4, 4, 0.002f, 1f, tris); // 45 degrees, falling along x
+            var film = new BloodFilm();
+            film.SetTopology(p.Length, tris);
+            Vec3 n = film.NormalAt(5, p);
+            // Perpendicular to the slope; which side follows the triangles' winding (this grid's faces down).
+            Vec3 expected = new Vec3(-1f, -1f, 0f).Normalized;
+            TestContext.WriteLine("normal " + n);
+            Assert.AreEqual(1f, n.Length, 1e-4f);
+            Assert.AreEqual(0f, Vec3.Distance(n, expected), 1e-3f);
+            Assert.AreEqual(0f, film.NormalAt(999, p).Length, 1e-6f, "no such particle");
+        }
+
+        [Test]
+        public void StainsGatherWhatLandsAndGrowWithIt()
+        {
+            var f = new BloodStainField { FilmArea = 4e-5f, ClothArea = 1e-4f, JoinDistance = 0.004f, WickTime = 10f };
+            var up = new Vec3(0f, 1f, 0f);
+            int a = f.Land(new Vec3(0f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 1f);
+            float r1 = f.Stains[a].Radius;
+            Assert.AreEqual(MathF.Sqrt(4e-5f / MathF.PI), r1, 1e-5f, "area = amount x area per unit");
+            int b = f.Land(new Vec3(0.004f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 3f);
+            Assert.AreEqual(a, b, "a landing near the edge joins the stain");
+            Assert.AreEqual(2f * r1, f.Stains[a].Radius, 1e-5f, "four times the blood, twice the radius");
+            Assert.AreEqual(0.003f, f.Stains[a].Centre.x, 1e-6f, "the centre moves towards the landing by amount");
+            int c = f.Land(new Vec3(0.004f, 0f, 0f), up, 2, BloodStainField.Kind.Film, 1f);
+            Assert.AreNotEqual(a, c, "another surface: its own stain");
+            int d = f.Land(new Vec3(0.05f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 1f);
+            Assert.AreNotEqual(a, d, "far away: a new stain");
+            int e = f.Land(new Vec3(0f, 0f, 0f), up, 1, BloodStainField.Kind.Cloth, 1f);
+            Assert.AreNotEqual(a, e, "cloth and film stains stay apart");
+            float wet = f.Stains[e].Radius;
+            int version = f.Version;
+            f.Step(30f);
+            Assert.Greater(f.Stains[e].Radius, wet * 1.3f, "cloth wicks out (to twice the area)");
+            Assert.AreEqual(MathF.Sqrt(1e-4f * (1f - 0.5f * MathF.Exp(-3f)) / MathF.PI), f.Stains[e].Radius, 1e-5f);
+            Assert.AreEqual(2f * r1, f.Stains[a].Radius, 1e-5f, "a film does not wick");
+            Assert.Less(f.Stains[a].Wetness(60f), 0.65f, "drying");
+            Assert.AreEqual(version, f.Version, "ageing alone does not change the version");
+            Assert.AreEqual(f.Landed, f.Total(), 1e-6, "stains only gather blood");
+        }
+
+        [Test]
+        public void StainsPastTheLimitJoinTheNearestOrReplaceTheSmallest()
+        {
+            var f = new BloodStainField { MaxStains = 3, JoinDistance = 0.001f };
+            var up = new Vec3(0f, 1f, 0f);
+            f.Land(new Vec3(0f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 1f);
+            f.Land(new Vec3(0.1f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 2f);
+            f.Land(new Vec3(0.2f, 0f, 0f), up, 2, BloodStainField.Kind.Film, 0.5f);
+            int i = f.Land(new Vec3(0.09f, 0f, 0f), up, 1, BloodStainField.Kind.Film, 1f);
+            Assert.AreEqual(3, f.Count);
+            Assert.AreEqual(3f, f.Stains[i].Amount, 1e-6f, "full: joins the nearest stain of its surface");
+            int j = f.Land(new Vec3(0.3f, 0f, 0f), up, 3, BloodStainField.Kind.Film, 1f);
+            Assert.AreEqual(3, f.Count);
+            Assert.AreEqual(2, j, "a new surface replaces the smallest stain");
+            Assert.AreEqual(0.5, f.Lost, 1e-6);
+            Assert.AreEqual(f.Landed - f.Lost, f.Total(), 1e-6);
+        }
+
+        [Test]
         public void SourceBleedsThenOozes()
         {
             var tris = new List<int>();

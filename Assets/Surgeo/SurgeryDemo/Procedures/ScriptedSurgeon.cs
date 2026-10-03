@@ -50,6 +50,14 @@ namespace Surgeo.Demo
         public Transform IleumRetractor, IleumRetractorBlade;
         [Tooltip("Point above the kidney dish where the appendix is let go.")]
         public Transform DishDrop;
+        [Tooltip("A gauze swab (Swab) and its contact face child: it blots the skin incision and is laid on the drape beside the window, where it stays.")]
+        public Transform Gauze, GaugeFace;
+        [Tooltip("Where the blood that leaves the wound lands (the gauze is laid on its cloth).")]
+        public BloodStains Stains;
+        [Tooltip("Blot the skin incision with the gauze after it is made.")]
+        public bool BlotIncision = true;
+        [Tooltip("How far (m) from the incision line, on the lateral side, the gauze is laid on the drape.")]
+        public float GauzeRest = 0.085f;
 
         [Header("Plan (patient local space, metres)")]
         public Vector3 IncisionStart;
@@ -912,6 +920,26 @@ namespace Surgeo.Demo
             return BladeLookAhead && step.magnitude <= BladeLookAheadMax ? step : Vector3.zero;
         }
 
+        /// <summary>
+        /// How far (world m, along n) the highest particle of the wall within radius of a point (across n) lies above it:
+        /// where a flat swab pressed on the skin there touches it.
+        /// </summary>
+        private float WallTopAbove(Vector3 at, Vector3 n, float radius)
+        {
+            if (Wall == null || Wall.Body == null || Wall.Body.State == null) return 0f;
+            SoftBodyState st = Wall.Body.State;
+            Matrix4x4 s2w = Wall.Body.SimToWorld;
+            float best = float.MinValue, r2 = radius * radius;
+            for (int i = 0; i < st.ParticleCount; i++)
+            {
+                Vector3 d = s2w.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[i])) - at;
+                float up = Vector3.Dot(d, n);
+                if ((d - n * up).sqrMagnitude > r2) continue;
+                if (up > best) best = up;
+            }
+            return best > float.MinValue ? best : 0f;
+        }
+
         private void LetGoBlades()
         {
             _bladesDrive = false;
@@ -1196,6 +1224,8 @@ namespace Surgeo.Demo
             var sb = new System.Text.StringBuilder();
             foreach (TissueBleeding b in TissueBleeding.All) sb.Append(b.Summary()).Append("; ");
             foreach (InstrumentBlood ib in FindObjectsByType<InstrumentBlood>(FindObjectsSortMode.None)) sb.Append(ib.Summary()).Append(' ');
+            foreach (BloodStains st in FindObjectsByType<BloodStains>(FindObjectsSortMode.None)) sb.Append("; stains: ").Append(st.Summary());
+            foreach (Swab sw in FindObjectsByType<Swab>(FindObjectsSortMode.None)) sb.Append("; ").Append(sw.Summary());
             return sb.ToString().Trim();
         }
 
@@ -1320,6 +1350,33 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Scripted surgeon: skin incision " + cutSteps + " cuts in " + skinSteps + " blade steps, " + (Vector3.Distance(start, end) * 1000f).ToString("0") + " mm line; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Move(Scalpel, ScalpelTip, end + n * 0.06f, scalpelRot, 0.5f);
             yield return Home(Scalpel, 1.0f);
+            // The incision is blotted with a gauze swab in three dabs along it (the swab soaks up the blood it touches),
+            // which is then laid on the drape beside the window, on the lateral side (away from the ileum retractor), and
+            // stays there.
+            if (BlotIncision && Gauze != null && GaugeFace != null)
+            {
+                Vector3 lateral = Ortho(-D(IleumPushDirection), n);
+                if (Vector3.Dot(lateral, perp) < 0f) lateral = -perp; else lateral = perp;
+                Quaternion blotRot = Quaternion.LookRotation(dir, n);
+                Vector3 first = Vector3.Lerp(start, end, 0.25f) + n * (WallTopAbove(Vector3.Lerp(start, end, 0.25f), n, 0.03f) + 0.0003f);
+                yield return Approach(Gauze, GaugeFace, first + n * 0.012f, blotRot, 1.6f, 0f, -n);
+                foreach (float u in new[] { 0.25f, 0.5f, 0.75f })
+                {
+                    // On the highest point of the skin under the swab (a flat pad on a curved belly).
+                    Vector3 on = Vector3.Lerp(start, end, u);
+                    Vector3 at = on + n * (WallTopAbove(on, n, 0.03f) + 0.0003f);
+                    yield return Move(Gauze, GaugeFace, at + n * 0.006f, blotRot, 0.25f);
+                    yield return Move(Gauze, GaugeFace, at, blotRot, 0.2f);
+                    yield return Wait(0.35f);
+                    yield return Move(Gauze, GaugeFace, at + n * 0.006f, blotRot, 0.2f);
+                }
+                Vector3 restAt = mid + lateral * GauzeRest;
+                Vector3 restN = n;
+                if (Stains != null && Stains.ClothBelow(restAt + n * 0.02f, 0.08f, out Vector3 onDrape, out Vector3 drapeN)) { restAt = onDrape; restN = drapeN; }
+                Quaternion restRot = Quaternion.LookRotation(Ortho(dir, restN), restN);
+                yield return Approach(Gauze, GaugeFace, restAt + restN * 0.0008f, restRot, 1.4f, 0f, -restN);
+                Debug.Log("[Surgeo] Scripted surgeon: incision blotted, gauze on the drape " + (Vector3.Distance(restAt, mid) * 1000f).ToString("0") + " mm from the middle of the incision" + (restN != n ? "" : " (no drape found under it: on the skin plane)") + ".");
+            }
             Done("01_skin_incision");
 
             // 2. Retractors hold the skin edges apart (cranial side = +perp).
