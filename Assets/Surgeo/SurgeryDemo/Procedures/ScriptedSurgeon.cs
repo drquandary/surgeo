@@ -163,6 +163,10 @@ namespace Surgeo.Demo
         public float BladeInside = 0.0015f;
         [Tooltip("How far (m) past each end of a blade the tissue of its own side is still kept in front of the face's plane (the tissue past the end of a blade goes with the edge it holds, so the plate's corners do not show through it while the blade moves). Keep the blade's half width plus BladeGap plus this within SpreadHalfWidth: past that the spread moves the tissue less than the blade and the two fight.")]
         public float BladeEndReach = 0.0015f;
+        [Tooltip("The blades' contacts and spreads use where each plate will be at the end of the physics step (its last step repeated): the paths place the instruments after the step, so without this the drawn plate is one step ahead of the tissue that touches it.")]
+        public bool BladeLookAhead = true;
+        [Tooltip("Largest step (m) of a plate that is looked ahead by (a larger one is a jump).")]
+        public float BladeLookAheadMax = 0.002f;
 
         [Header("Playback")]
         [Tooltip("1 = real time plan (about 50 s).")]
@@ -868,7 +872,12 @@ namespace Surgeo.Demo
                       (a.FaceStart / k * 1000f).ToString("0.0") + " and " + (b.FaceStart / k * 1000f).ToString("0.0") + " mm from the line), contacts " + _contactA.Count + " and " + _contactB.Count + " particles.");
         }
 
-        /// <summary>Every physics step: the blades' contacts and spreads from where the blades are now.</summary>
+        /// <summary>
+        /// Every physics step: the blades' contacts and spreads from where the blades will be at the end of the step.
+        /// The paths (coroutines) place the instruments after the physics step, so a plate is drawn one step further
+        /// than it was when the tissue was solved; the contacts and spreads therefore use each plate's position moved
+        /// on by its last step (no look ahead after a jump of more than BladeLookAheadMax).
+        /// </summary>
         private void DriveBlades()
         {
             if (Wall == null || Wall.Body == null || Wall.Body.State == null) return;
@@ -876,10 +885,14 @@ namespace Surgeo.Demo
             if (pa == null || pb == null) return;
             SoftBodyState st = Wall.Body.State;
             float k = Wall.Body.WorldToSimScale;
+            Vector3 aheadA = LookAhead(pa.position, ref _lastPlateA), aheadB = LookAhead(pb.position, ref _lastPlateB);
             BladeShape sa = ShapeOf(pa, _sideA), sb = ShapeOf(pb, -_sideA);
+            Matrix4x4 w2s = Wall.Body.WorldToSim;
+            sa.Centre += CoreConvert.ToVec3(w2s.MultiplyVector(aheadA));
+            sb.Centre += CoreConvert.ToVec3(w2s.MultiplyVector(aheadB));
             _contactA.Shape = sa;
             _contactB.Shape = sb;
-            float fa = FaceAcross(pa, _sideA) * k, fb = FaceAcross(pb, -_sideA) * k;
+            float fa = (FaceAcross(pa, _sideA) + Vector3.Dot(aheadA, _sideA)) * k, fb = (FaceAcross(pb, -_sideA) - Vector3.Dot(aheadB, _sideA)) * k;
             Vec3 tipA = sa.Centre - sa.Up * sa.HalfHeight, tipB = sb.Centre - sb.Up * sb.HalfHeight;
             _skinA.Drive(st, fa, tipA, sa.Up);
             _deepA.Drive(st, fa, tipA, sa.Up);
@@ -889,9 +902,20 @@ namespace Surgeo.Demo
             _contactB.Update(st);
         }
 
+        private Vector3? _lastPlateA, _lastPlateB;
+
+        /// <summary>How far (world) a plate will move in this step: as far as in the last one (none after a jump).</summary>
+        private Vector3 LookAhead(Vector3 now, ref Vector3? last)
+        {
+            Vector3 step = last.HasValue ? now - last.Value : Vector3.zero;
+            last = now;
+            return BladeLookAhead && step.magnitude <= BladeLookAheadMax ? step : Vector3.zero;
+        }
+
         private void LetGoBlades()
         {
             _bladesDrive = false;
+            _lastPlateA = _lastPlateB = null;
             SoftBodyState st = Wall != null && Wall.Body != null ? Wall.Body.State : null;
             foreach (WoundSpread sp in new[] { _skinA, _skinB, _deepA, _deepB }) sp?.Release(st);
             _contactA?.Release(st);
