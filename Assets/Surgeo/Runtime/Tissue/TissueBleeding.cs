@@ -31,7 +31,7 @@ namespace Surgeo.Runtime
         [Tooltip("Bleed at all (off: the tissue stays dry).")]
         public bool Bleed = true;
         [Tooltip("Full rate of a fresh cut surface point of a layer that bleeds fully (muscle), in blood units per second (1 unit is about a millimetre of film).")]
-        public float BleedRate = 0.15f;
+        public float BleedRate = 0.22f;
         [Tooltip("Seconds over which a fresh cut falls from full bleeding towards oozing.")]
         public float FadeTime = 12f;
         [Tooltip("Share of the full rate a cut keeps after a long time (oozing).")]
@@ -51,7 +51,7 @@ namespace Surgeo.Runtime
         [Tooltip("Film that stays on a slope (units) where nothing else is set.")]
         public float Hold = 0.05f;
         [Tooltip("Film a wound wall keeps (units): the cut surface stays coated.")]
-        public float WallHold = 0.18f;
+        public float WallHold = 0.3f;
         [Tooltip("Size (m) of the patches over which the coat of the walls and the skin varies.")]
         public float HoldPatch = 0.003f;
         [Tooltip("How much the coat varies (0: WallHold and SkinHold everywhere, 0.7: from 0.3 to 1.7 times them).")]
