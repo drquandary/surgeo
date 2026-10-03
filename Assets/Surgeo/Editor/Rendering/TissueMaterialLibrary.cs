@@ -358,6 +358,26 @@ namespace Surgeo.Editor.Rendering
             return material;
         }
 
+        /// <summary>
+        /// The skin of the operating field, painted with povidone iodine before the incision (HDRP only): a copy of the
+        /// skin material (Tissue_SkinPrepped) with the prep stain of SurgeoSurface.hlsl, orange brown, uneven in sponge
+        /// streaks, the dried film a little smoother. Without HDRP, the plain skin.
+        /// </summary>
+        public static Material PreppedSkin()
+        {
+            Material skin = ForTissue("Skin");
+            if (!SurgeoHdrpSetup.IsActive || skin == null || skin.shader == null || !skin.HasProperty("_SurgeoPrep")) return skin;
+            Material m = LoadOrCreate(MaterialFolder + "/Tissue_SkinPrepped.mat", skin.shader, "Tissue_SkinPrepped");
+            if (m.shader != skin.shader) m.shader = skin.shader;
+            m.CopyPropertiesFromMaterial(skin);
+            m.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0.9f));
+            m.SetVector("_SurgeoPrepNoise", new Vector4(60f, 0.5f, 0.48f, 0f));
+            HdrpMaterials.Validate(m);
+            m.enableInstancing = true;
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
         /// <summary>The render material for a physics preset: a tissue material, or rubber, foam or cloth.</summary>
         public static Material ForPreset(string preset)
         {

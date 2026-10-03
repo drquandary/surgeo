@@ -1,0 +1,173 @@
+// Surgeo: the fine surface of Surgeo/TissueHDRP (included by SurgeoTissueLitData.hlsl, after SurgeoBlood.hlsl).
+//
+// Three material controlled parts, each off when its strength is 0 (instruments and room materials keep them off):
+//   Wet film (_SurgeoWet): a moist organ surface is not one smooth layer. Patches of the surface carry a thin film
+//           (smoothness _SurgeoWet.y, the share _SurgeoWet.x of the surface, patches of about 1 / _SurgeoWet.z), with a
+//           fine ripple relief (_SurgeoWet.w): the highlights break into many small bright spots, as on real tissue.
+//   Skin (_SurgeoSkin): pores (small dull dips, _SurgeoSkin.y per metre, _SurgeoSkin.x deep), the fine furrows of the
+//           skin surface (a network of lines about 2 mm across, stretched along the body's x axis, _SurgeoSkin.z deep)
+//           and colour variation over a few centimetres and millimetres (_SurgeoSkin.w: redder and darker spots).
+//   Prep stain (_SurgeoPrep, _SurgeoPrepNoise): povidone iodine painted on the skin before the incision. The colour
+//           is multiplied by _SurgeoPrep.rgb (linear) with strength _SurgeoPrep.w, uneven in sponge streaks
+//           (_SurgeoPrepNoise.x features per metre, .y how uneven), and the dried film is a little smoother (.z).
+//
+// The patterns are value noise in the rest frame (they stay on the tissue when it moves). The relief is applied as a
+// bump from the analytic gradient of the height, through the screen space derivatives of the rest position
+// (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), and fades out where a feature is smaller than
+// about two pixels (no shimmer). Ray tracing passes get the colour and smoothness, not the relief.
+
+#ifndef SURGEO_SURFACE_INCLUDED
+#define SURGEO_SURFACE_INCLUDED
+
+// Value noise (x: 0..1) and its gradient (yzw, per unit of p), cubic fade (Quilez, "value noise derivatives").
+float4 SurgeoNoiseD(float3 p)
+{
+    float3 i = floor(p);
+    float3 w = frac(p);
+    float3 u = w * w * (3.0 - 2.0 * w);
+    float3 du = 6.0 * w * (1.0 - w);
+    float a = SurgeoBloodHash(i);
+    float b = SurgeoBloodHash(i + float3(1, 0, 0));
+    float c = SurgeoBloodHash(i + float3(0, 1, 0));
+    float d = SurgeoBloodHash(i + float3(1, 1, 0));
+    float e = SurgeoBloodHash(i + float3(0, 0, 1));
+    float f = SurgeoBloodHash(i + float3(1, 0, 1));
+    float g = SurgeoBloodHash(i + float3(0, 1, 1));
+    float h = SurgeoBloodHash(i + float3(1, 1, 1));
+    float k0 = a, k1 = b - a, k2 = c - a, k3 = e - a;
+    float k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + f, k7 = -a + b + c - d + e - f - g + h;
+    float v = k0 + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    float3 grad = du * float3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+                              k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+                              k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return float4(v, grad);
+}
+
+// Visibility of a feature of size (m) at a pixel footprint (m): 0 below about one pixel, 1 from about three.
+float SurgeoFeatureFade(float size, float footprint)
+{
+    return saturate((size / max(footprint, 1e-7) - 1.0) * 0.5);
+}
+
+// The rest frame position (m) as SurgeoBloodSample and GetLayerTexCoord take it; the object space position when the
+// mesh carries no rest frame (static meshes).
+float3 SurgeoSurfacePositionM(FragInputs input)
+{
+    float3 restNormalOS = float3(input.texCoord3.xy, input.texCoord1.y);
+    bool hasRest = dot(restNormalOS, restNormalOS) > 0.25;
+    float4x4 o2w = GetObjectToWorldMatrix();
+    float3 objectScale = float3(length(o2w._m00_m10_m20), length(o2w._m01_m11_m21), length(o2w._m02_m12_m22));
+    float3 positionOS = hasRest ? float3(input.texCoord2.xy, input.texCoord1.x) : TransformWorldToObject(input.positionRWS);
+    return positionOS * objectScale;
+}
+
+// Blends the wet film, the skin detail and the prep stain into surfaceData. Call after the normal is set (GetNormalWS)
+// and before the blood (SurgeoApplyBlood), so blood covers them. No derivative inside a branch.
+void SurgeoApplySurface(FragInputs input, inout SurfaceData surfaceData)
+{
+    float3 positionM = SurgeoSurfacePositionM(input);
+#if !defined(SHADER_STAGE_RAY_TRACING)
+    float3 dqdx = ddx(positionM);
+    float3 dqdy = ddy(positionM);
+    float3 dpdx = ddx(input.positionRWS);
+    float3 dpdy = ddy(input.positionRWS);
+    float footprint = max(length(dqdx), length(dqdy));
+#else
+    float footprint = 1e-4;
+#endif
+    float3 gradM = 0.0; // gradient of the relief height (m per m) in the rest frame
+
+    // ---- wet film
+    if (_SurgeoWet.x > 0.0)
+    {
+        float patchFreq = max(_SurgeoWet.z, 1.0);
+        float n = lerp(SurgeoNoiseD(positionM * patchFreq + 3.1).x, SurgeoNoiseD(positionM * patchFreq * 2.7 + 9.7).x, 0.35);
+        float edge = 1.0 - _SurgeoWet.x;
+        float wet = _SurgeoWet.x >= 0.999 ? 1.0 : smoothstep(edge - 0.12, edge + 0.12, n);
+        surfaceData.perceptualSmoothness = lerp(surfaceData.perceptualSmoothness, _SurgeoWet.y, wet);
+        // Ripples: two octaves, finer than the patches.
+        float rf1 = patchFreq * 3.3, rf2 = patchFreq * 7.9;
+        float4 r1 = SurgeoNoiseD(positionM * rf1 + 17.3);
+        float4 r2 = SurgeoNoiseD(positionM * rf2 + 41.9);
+        float a1 = _SurgeoWet.w * wet * SurgeoFeatureFade(1.0 / rf1, footprint);
+        float a2 = 0.5 * _SurgeoWet.w * wet * SurgeoFeatureFade(1.0 / rf2, footprint);
+        gradM += a1 * r1.yzw * rf1 + a2 * r2.yzw * rf2;
+    }
+
+    // ---- skin
+    if (_SurgeoSkin.x > 0.0 || _SurgeoSkin.z > 0.0 || _SurgeoSkin.w > 0.0)
+    {
+        // Pores: at most one per cell, inside its cell (so only the cell of the point is looked at), some cells without.
+        float poreFreq = max(_SurgeoSkin.y, 1.0);
+        float3 q = positionM * poreFreq;
+        float3 cell = floor(q);
+        float3 jitter = float3(SurgeoBloodHash(cell + 0.37), SurgeoBloodHash(cell + 5.11), SurgeoBloodHash(cell + 9.73));
+        float3 centre = cell + 0.3 + 0.4 * jitter;
+        float size = SurgeoBloodHash(cell + 13.7);
+        float radius = 0.2 + 0.1 * size; // in cells
+        float3 dq = q - centre;
+        float d2 = dot(dq, dq) / (radius * radius);
+        float present = step(0.3, size);
+        float fall = saturate(1.0 - d2);
+        float poreDepth = _SurgeoSkin.x * present * (0.5 + 0.5 * size) * SurgeoFeatureFade(2.0 * radius / poreFreq, footprint);
+        float pore = fall * fall; // 1 at the centre, 0 at the rim
+        // height = -poreDepth * pore; d(pore)/dq = 2 fall * (-2 dq / r^2)
+        gradM += poreDepth * 4.0 * fall * dq / (radius * radius) * poreFreq;
+        surfaceData.perceptualSmoothness *= 1.0 - 0.35 * pore * present;
+        surfaceData.ambientOcclusion *= 1.0 - 0.25 * pore * present;
+
+        // Furrows: the lines where a stretched value noise crosses 0.5, a few millimetres apart, longer along x (the
+        // skin's tension lines run across the lower abdomen). About 0.4 mm wide where the noise changes fastest.
+        const float lineFreq = 400.0;
+        const float lineWidth = 0.1;
+        float3 lineScale = float3(0.45, 1.0, 1.0) * lineFreq;
+        float4 ln = SurgeoNoiseD(positionM * lineScale + 23.3);
+        float4 ln2 = SurgeoNoiseD(positionM * lineScale * 2.3 + 51.1);
+        float lv = lerp(ln.x, ln2.x, 0.4);
+        float3 lg = lerp(ln.yzw * lineScale, ln2.yzw * lineScale * 2.3, 0.4);
+        float x = abs(lv - 0.5) / lineWidth;
+        float t = saturate(x);
+        float furrow = 1.0 - t * t * (3.0 - 2.0 * t);      // 1 on the line
+        float dFurrow = x < 1.0 ? -6.0 * t * (1.0 - t) / lineWidth * sign(lv - 0.5) : 0.0;
+        float lineDepth = _SurgeoSkin.z * SurgeoFeatureFade(2.0 * lineWidth / lineFreq, footprint);
+        // height = -lineDepth * furrow
+        gradM += -lineDepth * dFurrow * lg;
+        surfaceData.ambientOcclusion *= 1.0 - 0.15 * furrow * saturate(_SurgeoSkin.z / 0.00002);
+
+        // Colour: redder and darker spots over centimetres and millimetres.
+        float m1 = SurgeoNoiseD(positionM * 35.0 + 61.7).x;
+        float m2 = SurgeoNoiseD(positionM * 160.0 + 77.3).x;
+        float v = ((m1 - 0.5) * 1.4 + (m2 - 0.5) * 0.6) * _SurgeoSkin.w;
+        surfaceData.baseColor *= saturate(float3(1.0 + 0.06 * v, 1.0 - 0.10 * v, 1.0 - 0.12 * v));
+    }
+
+    // ---- prep stain
+    if (_SurgeoPrep.w > 0.0)
+    {
+        float3 streak = float3(1.0, 0.4, 1.0) * _SurgeoPrepNoise.x;
+        float s1 = SurgeoNoiseD(positionM * streak + 83.9).x;
+        float s2 = SurgeoNoiseD(positionM * streak * 3.1 + 97.1).x;
+        float uneven = saturate(1.0 - _SurgeoPrepNoise.y * (1.0 - lerp(s1, s2, 0.35)) * 1.6);
+        float k = _SurgeoPrep.w * uneven;
+        surfaceData.baseColor *= lerp(1.0, _SurgeoPrep.rgb, k);
+        surfaceData.perceptualSmoothness = lerp(surfaceData.perceptualSmoothness, max(surfaceData.perceptualSmoothness, _SurgeoPrepNoise.z), k);
+    }
+
+#if !defined(SHADER_STAGE_RAY_TRACING)
+    // Bump: dh/dx and dh/dy from the gradient and the derivatives of the rest position; the tilt is limited to 1.
+    float dhdx = dot(gradM, dqdx);
+    float dhdy = dot(gradM, dqdy);
+    float3 nrm = surfaceData.normalWS;
+    float3 r1 = cross(dpdy, nrm);
+    float3 r2 = cross(nrm, dpdx);
+    float det = dot(dpdx, r1);
+    float3 grad = (det < 0.0 ? -1.0 : 1.0) * (dhdx * r1 + dhdy * r2);
+    float lim = abs(det);
+    float gl = length(grad);
+    grad *= gl > lim && gl > 0.0 ? lim / gl : 1.0;
+    float3 bumped = abs(det) * nrm - grad;
+    surfaceData.normalWS = dot(bumped, bumped) > 1e-36 ? normalize(bumped) : nrm;
+#endif
+}
+
+#endif // SURGEO_SURFACE_INCLUDED

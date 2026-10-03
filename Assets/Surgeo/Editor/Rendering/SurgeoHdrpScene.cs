@@ -90,9 +90,10 @@ namespace Surgeo.Editor.Rendering
                 hd.numRayTracingSamples = 2; // with 4 samples, turning the ray traced shadows off saved about 8 ms of GPU time per frame (RTX 4090, 1600 x 900, Docs/RayTracingHDRP.md)
                 hd.filterTracedShadow = true;
                 if (l.type == LightType.Directional) hd.angularDiameter = CeilingAngle;
-                else hd.shapeRadius = LampRadius;
+                else hd.shapeRadius = keep.ShapeRadius > 0f ? keep.ShapeRadius : LampRadius;
                 rtShadows++;
             }
+            if (l.type == LightType.Spot && keep.InnerSpotPercent >= 0f) hd.SetSpotAngle(l.spotAngle, keep.InnerSpotPercent);
             EditorUtility.SetDirty(hd);
             EditorUtility.SetDirty(l);
         }

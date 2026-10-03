@@ -286,6 +286,33 @@ namespace Surgeo.Editor.Rendering
             return profile;
         }
 
+        /// <summary>Exposure for the surgical field lighting (OperatingRoomBuilder.Build with surgicalField): the field about as bright as before, the room darker.</summary>
+        public const float SurgicalFieldExposureEv100 = 0.0f;
+        /// <summary>Gradient sky exposure (EV) with the surgical field lighting: less light from the sky in the room.</summary>
+        public const float SurgicalFieldSkyExposure = -0.8f;
+
+        /// <summary>
+        /// A volume profile at path that sets only the exposure (fixed, SurgicalFieldExposureEv100) and the gradient sky's
+        /// exposure (SurgicalFieldSkyExposure), for a scene lit by the surgical field lamps: put on a global volume above
+        /// the Surgeo HDRP volume, so everything else comes from it.
+        /// </summary>
+        public static VolumeProfile EnsureSurgicalFieldProfile(string path)
+        {
+            var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
+            if (profile == null)
+            {
+                profile = ScriptableObject.CreateInstance<VolumeProfile>();
+                AssetDatabase.CreateAsset(profile, path);
+            }
+            var exposure = GetOrAdd<Exposure>(profile);
+            exposure.mode.Override(ExposureMode.Fixed);
+            exposure.fixedExposure.Override(SurgicalFieldExposureEv100);
+            var sky = GetOrAdd<GradientSky>(profile);
+            sky.exposure.Override(SurgicalFieldSkyExposure);
+            EditorUtility.SetDirty(profile);
+            return profile;
+        }
+
         static T GetOrAdd<T>(VolumeProfile profile) where T : VolumeComponent
         {
             if (profile.TryGet(out T existing)) return existing;

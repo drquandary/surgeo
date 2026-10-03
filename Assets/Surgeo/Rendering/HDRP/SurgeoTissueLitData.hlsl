@@ -1,6 +1,7 @@
 // Surgeo: copy of HDRP 17.0.4 Runtime/Material/Lit/LitData.hlsl for Surgeo/TissueHDRP. Two changes:
 // GetLayerTexCoord(FragInputs): planar and triplanar mapping read the rest frame (UV2, UV3) of soft bodies;
-// GetSurfaceAndBuiltinData: blood on top of the surface (SurgeoApplyBlood, SurgeoBlood.hlsl).
+// GetSurfaceAndBuiltinData: the fine surface (SurgeoApplySurface, SurgeoSurface.hlsl) and blood on top of it
+// (SurgeoApplyBlood, SurgeoBlood.hlsl).
 //-------------------------------------------------------------------------------------
 // Defines
 //-------------------------------------------------------------------------------------
@@ -217,6 +218,7 @@ void GetLayerTexCoord(FragInputs input, inout LayerTexCoord layerTexCoord)
 
 #include "Packages/com.unity.render-pipelines.high-definition/Runtime/Material/Lit/LitBuiltinData.hlsl"
 #include "Assets/Surgeo/Rendering/HDRP/SurgeoBlood.hlsl"
+#include "Assets/Surgeo/Rendering/HDRP/SurgeoSurface.hlsl"
 
 void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs posInput, out SurfaceData surfaceData, out BuiltinData builtinData RAY_TRACING_OPTIONAL_PARAMETERS)
 {
@@ -308,8 +310,10 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     #endif
 #endif
 
-    // Surgeo: blood on top of the surface (SurgeoBlood.hlsl): colour, smoothness, metallic, occlusion, scattering
-    // and the normal, before the bent normal and the built in data read them.
+    // Surgeo: the fine surface (SurgeoSurface.hlsl: wet film, skin detail, prep stain), then blood on top of it
+    // (SurgeoBlood.hlsl): colour, smoothness, metallic, occlusion, scattering and the normal, before the bent normal
+    // and the built in data read them.
+    SurgeoApplySurface(input, surfaceData);
     SurgeoApplyBlood(input, surfaceData);
 
     // Use bent normal to sample GI if available

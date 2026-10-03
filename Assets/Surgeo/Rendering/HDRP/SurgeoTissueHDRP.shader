@@ -4,7 +4,8 @@
 // Meshes without a rest frame (zero UV3: static anatomy, props) use their object space. Everything else, including
 // subsurface scattering, the coat (wet film) and every ray tracing and path tracing pass, is HDRP's own Lit code.
 // Blood: SurgeoBlood.hlsl adds blood on top of the surface (amount per vertex in the vertex colour, or a band of an
-// instrument), with its properties in SurgeoTissueLitProperties.hlsl.
+// instrument), with its properties in SurgeoTissueLitProperties.hlsl. SurgeoSurface.hlsl adds the fine surface under
+// it (wet film patches, skin detail, prep stain).
 // See SurgeoTissueLitData.hlsl. Copy of HDRP Lit.shader; keep in step with the HDRP version in Packages/manifest.json.
 Shader "Surgeo/TissueHDRP"
 {
@@ -241,6 +242,14 @@ Shader "Surgeo/TissueHDRP"
         _SurgeoBloodAxis("Instrument blood axis (object xyz, start w)", Vector) = (0, 0, 1, 1000)
         _SurgeoBloodFeather("Instrument blood feather (object units)", Float) = 0.05
         _SurgeoBloodAmount("Instrument blood amount", Float) = 0
+
+        // Surgeo: the fine surface (SurgeoSurface.hlsl): wet film patches with ripples, skin pores, furrows and colour
+        // variation, and the skin prep stain. Each part is off at strength 0 (the defaults).
+        [Header(Surgeo surface)]
+        _SurgeoWet("Wet film: cover share, smoothness, patches per m, ripple relief (m)", Vector) = (0, 0.86, 450, 0.00002)
+        _SurgeoSkin("Skin: pore depth (m), pores per m, furrow depth (m), colour variation", Vector) = (0, 1400, 0, 0)
+        _SurgeoPrep("Prep stain: colour multiplier (linear RGB), strength", Vector) = (0.75, 0.38, 0.14, 0)
+        _SurgeoPrepNoise("Prep stain: streaks per m, unevenness, dried film smoothness", Vector) = (60, 0.5, 0.48, 0)
     }
 
     HLSLINCLUDE

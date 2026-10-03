@@ -301,6 +301,11 @@ float4 _SurgeoBloodCover;
 float4 _SurgeoBloodAxis;
 float _SurgeoBloodFeather;
 float _SurgeoBloodAmount;
+// Surgeo: the fine surface (SurgeoSurface.hlsl).
+float4 _SurgeoWet;
+float4 _SurgeoSkin;
+float4 _SurgeoPrep;
+float4 _SurgeoPrepNoise;
 
 // Mipmap Streaming Debug
 UNITY_TEXTURE_STREAMING_DEBUG_VARS;

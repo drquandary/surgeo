@@ -11,7 +11,8 @@ namespace Surgeo.Editor.Rendering
     /// <summary>
     /// The HDRP versions of the Surgeo materials (SurgeoHdrpSetup). Tissue looks use Surgeo/TissueHDRP (HDRP Lit with
     /// rest frame triplanar mapping): subsurface scattering with the look's diffusion profile (SurgeoHdrpSetup.FamilyFor),
-    /// the wet film as Lit's coat, and the Surgeo/Tissue textures baked into HDRP's layout:
+    /// the wet film as patches with ripples (SurgeoSurface.hlsl, no clear coat; <see cref="SurfaceFor"/>), skin pores,
+    /// furrows and colour variation, and the Surgeo/Tissue textures baked into HDRP's layout:
     ///   base colour: the albedo with the vessels of the mask (alpha) blended in, as Surgeo/Tissue does;
     ///   mask map: R metallic 0, G ambient occlusion (the cavity channel), B detail mask 0, A smoothness (the
     ///             smoothness variation channel; the look's smoothness and variation become the remap range);
@@ -50,8 +51,9 @@ namespace Surgeo.Editor.Rendering
             material.SetFloat("_Metallic", 0f);
             material.SetFloat("_MetallicRemapMin", 0f);
             material.SetFloat("_MetallicRemapMax", 0f);
-            material.SetFloat("_SmoothnessRemapMin", Mathf.Clamp01(l.Smoothness - 0.5f * l.SmoothnessVariation));
-            material.SetFloat("_SmoothnessRemapMax", Mathf.Clamp01(l.Smoothness + 0.5f * l.SmoothnessVariation));
+            SurfaceLook surface = SurfaceFor(look, l);
+            material.SetFloat("_SmoothnessRemapMin", Mathf.Clamp01(surface.Smoothness - 0.5f * l.SmoothnessVariation));
+            material.SetFloat("_SmoothnessRemapMax", Mathf.Clamp01(surface.Smoothness + 0.5f * l.SmoothnessVariation));
             material.SetFloat("_AORemapMin", Mathf.Clamp01(1f - l.CavityStrength));
             material.SetFloat("_AORemapMax", 1f);
             material.SetTexture("_NormalMap", normal);
@@ -65,7 +67,14 @@ namespace Surgeo.Editor.Rendering
             material.SetFloat("_TexWorldScale", 1f);
 
             ScatterFamily(material, look, l);
-            material.SetFloat("_CoatMask", Mathf.Clamp01(l.Wetness));
+            // No clear coat: HDRP's coat is a fixed, very smooth layer (perceptual smoothness 0.9, Lit.hlsl) over the
+            // whole surface, which made wet organs look wrapped in plastic and put white sparkles on the skin. The wet
+            // look is the film patches with ripples of SurgeoSurface.hlsl instead.
+            material.SetFloat("_CoatMask", 0f);
+            material.SetVector("_SurgeoWet", surface.Wet);
+            material.SetVector("_SurgeoSkin", surface.Skin);
+            material.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0f));
+            material.SetVector("_SurgeoPrepNoise", new Vector4(60f, 0.5f, 0.48f, 0f));
             material.SetFloat("_DoubleSidedEnable", 1f);
             material.SetFloat("_DoubleSidedNormalMode", 0f); // Flip: the inside of an opened shell is lit from inside
             material.SetFloat("_ReceivesSSR", 1f);
@@ -74,6 +83,47 @@ namespace Surgeo.Editor.Rendering
             Validate(material);
             material.enableInstancing = true;
             EditorUtility.SetDirty(material);
+        }
+
+        /// <summary>The HDRP surface of a look: base smoothness, wet film (SurgeoSurface.hlsl _SurgeoWet) and skin detail (_SurgeoSkin).</summary>
+        public struct SurfaceLook
+        {
+            public float Smoothness;
+            public Vector4 Wet, Skin;
+        }
+
+        /// <summary>
+        /// HDRP surface values of a look. Moist tissue: the base a little less smooth than the look's (the coat is gone)
+        /// and wet film patches (smoothness 0.86) over a share of the surface that grows with the look's wetness (70 % of
+        /// it, at most 90 %; blood, fluid and the eye are wet all over). Skin: dry (no film), with pores 40 micrometres
+        /// deep, furrows 25 micrometres deep and colour variation. Hair and teeth: no film. Values tuned by eye.
+        /// </summary>
+        public static SurfaceLook SurfaceFor(string look, TissueMaterialLibrary.TissueLook l)
+        {
+            const float wetSmoothness = 0.86f, patchesPerMetre = 450f, ripple = 0.00002f;
+            var s = new SurfaceLook { Smoothness = Mathf.Max(0.25f, l.Smoothness - 0.12f), Skin = new Vector4(0f, 1400f, 0f, 0f) };
+            float cover = Mathf.Clamp(l.Wetness * 0.7f, 0f, 0.9f);
+            switch (look)
+            {
+                case "Skin":
+                    s.Smoothness = 0.36f;
+                    cover = 0f;
+                    s.Skin = new Vector4(0.00004f, 1400f, 0.000025f, 1f);
+                    break;
+                case "Hair":
+                case "Tooth":
+                    s.Smoothness = l.Smoothness;
+                    cover = 0f;
+                    break;
+                case "Blood":
+                case "Fluid":
+                case "Eye":
+                    s.Smoothness = l.Smoothness;
+                    cover = 1f;
+                    break;
+            }
+            s.Wet = new Vector4(cover, wetSmoothness, patchesPerMetre, cover > 0f ? ripple : 0f);
+            return s;
         }
 
         static void ScatterFamily(Material material, string look, TissueMaterialLibrary.TissueLook l)
@@ -144,6 +194,9 @@ namespace Surgeo.Editor.Rendering
             target.SetFloat("_DoubleSidedEnable", 0f);
             target.SetFloat("_EnableGeometricSpecularAA", 1f);
             target.SetFloat("_SurgeoBloodAmount", 0f);
+            target.SetVector("_SurgeoWet", Vector4.zero);
+            target.SetVector("_SurgeoSkin", new Vector4(0f, 1400f, 0f, 0f));
+            target.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0f));
             ResetBloodLook(target);
             Validate(target);
             target.enableInstancing = false; // every bloody part gets its own copy at run time

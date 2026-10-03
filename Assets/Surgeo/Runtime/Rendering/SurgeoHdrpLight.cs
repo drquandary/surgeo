@@ -17,6 +17,10 @@ namespace Surgeo.Runtime
     public sealed class SurgeoHdrpLight : MonoBehaviour
     {
         public float Intensity = 1f;
+        [Tooltip("HDRP only: the light's shape radius (m) for soft shadows; 0 keeps the scene default (SurgeoHdrpScene).")]
+        public float ShapeRadius = 0f;
+        [Tooltip("HDRP only: the inner cone of a spot light, percent of its angle (HDRP does not use Light.innerSpotAngle); negative keeps HDRP's value.")]
+        public float InnerSpotPercent = -1f;
 
         void Awake() => Apply();
 

@@ -216,7 +216,8 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- soft bodies
             EditorUtility.DisplayProgressBar("Surgeo", "The abdominal wall", 0.35f);
             var wallMats = new Material[wallSpec.Layers.Count + 2];
-            wallMats[0] = skinMat;
+            // The skin of the operating field is painted with povidone iodine (the drape window shows only this skin).
+            wallMats[0] = TissueMaterialLibrary.PreppedSkin();
             for (int i = 0; i < wallSpec.Layers.Count; i++) wallMats[1 + i] = TissueMaterialLibrary.ForTissue(wallSpec.Layers[i].Look);
             wallMats[wallMats.Length - 1] = TissueMaterialLibrary.ForTissue("Muscle");
             ResetBloodLook(wallMats);
@@ -313,12 +314,13 @@ namespace Surgeo.Editor.BodyParts3D
             procedure.Appendix = appendixTissue;
             procedure.Ileum = ileumBodies.ToArray();
 
-            // ---- drape over the legs and pelvis, below the operating window
+            // ---- drape: the patient covered up to the anaesthesia screen, a window over the prepped skin of the incision
             EditorUtility.DisplayProgressBar("Surgeo", "Draping", 0.7f);
             Transform rootT = root.transform;
             Vector3 site = rootT.TransformPoint(plan.IncisionCentre);
-            float drapeEdgeX = rootT.TransformPoint(Mm(0f, 0f, WindowMm.z - 6f)).x;
-            var drapeRenderers = BuildLowerDrape(tableTop + Vector3.up * PadThickness, TableSize, drapeEdgeX, new[] { skinRest, skinPatch }, rootT.localToWorldMatrix);
+            Rect drapeWindow = DrapeWindow(rootT.TransformPoint(plan.IncisionStart), rootT.TransformPoint(plan.IncisionEnd), skinPatch, rootT.localToWorldMatrix, out string windowNote);
+            Debug.Log("Surgeo: drape window " + windowNote + ".");
+            var drapeRenderers = BuildFenestratedDrape(tableTop + Vector3.up * PadThickness, TableSize, drapeWindow, site.x + ScreenFromSite, new[] { skinRest, skinPatch }, rootT.localToWorldMatrix);
 
             // ---- instruments, tray, dish
             EditorUtility.DisplayProgressBar("Surgeo", "Instruments", 0.75f);
@@ -336,7 +338,15 @@ namespace Surgeo.Editor.BodyParts3D
             Camera camera = rig.GetComponentInChildren<Camera>();
             string sceneName = System.IO.Path.GetFileNameWithoutExtension(scenePath);
             string roomFolder = OperatingRoomBuilder.AssetFolderFor(sceneName);
-            OperatingRoomBuilder.Build(tableTop, TableSize, camera, false, null, roomFolder, site);
+            OperatingRoomBuilder.Build(tableTop, TableSize, camera, false, null, roomFolder, site, true);
+            if (SurgeoHdrpSetup.IsActive)
+            {
+                // The exposure for the surgical field lighting, over the Surgeo HDRP volume (priority 10).
+                var fieldVolume = new GameObject("Surgical Field Exposure").AddComponent<UnityEngine.Rendering.Volume>();
+                fieldVolume.isGlobal = true;
+                fieldVolume.priority = 20f;
+                fieldVolume.sharedProfile = SurgeoHdrpSetup.EnsureSurgicalFieldProfile(AssetFolder + "/SurgicalField_Volume.asset");
+            }
             var view = camera.GetComponent<DesktopViewController>();
             Vector3 bodyCentre = rootT.TransformPoint(new Vector3((body.Min.x + body.Max.x) * 0.5f, (body.Min.y + body.Max.y) * 0.5f, (body.Min.z + body.Max.z) * 0.5f));
             view.Views = new[]
@@ -882,21 +892,60 @@ namespace Surgeo.Editor.BodyParts3D
 
         // ------------------------------------------------------------------ drape
 
+        /// <summary>How far (m) towards the head from the incision the anaesthesia screen stands (about the lower chest).</summary>
+        public const float ScreenFromSite = 0.36f;
+        /// <summary>Drape window margins (m): beyond each end of the incision, and either side of it.</summary>
+        public const float WindowEndMargin = 0.017f, WindowSideMargin = 0.03f;
+        /// <summary>Cell size (m) of the drape sheet; the window edges lie on cell lines.</summary>
+        public const float DrapeCell = 0.01f;
+
         /// <summary>
-        /// A drape over the pelvis and legs: a sheet over the table from the foot end to edgeX that lies on the body
-        /// (height field of the body meshes, lifted a few millimetres, spread like cloth), with skirts down the table
-        /// sides. The top edge crosses the lower abdomen below the operating window.
+        /// The drape window (world xz, axis aligned: the incision runs along world z on the supine patient) around the
+        /// incision: WindowEndMargin beyond its ends and WindowSideMargin either side, in whole cells, and kept inside
+        /// the skin patch (the simulated wall) so the drape hides the patch's pinned rim.
         /// </summary>
-        private static List<Renderer> BuildLowerDrape(Vector3 tableTop, Vector3 tableSize, float edgeX, IList<MeshData> bodyMeshes, Matrix4x4 toWorld)
+        public static Rect DrapeWindow(Vector3 incisionStart, Vector3 incisionEnd, MeshData patch, Matrix4x4 toWorld, out string note)
+        {
+            float minX = Mathf.Min(incisionStart.x, incisionEnd.x) - WindowSideMargin, maxX = Mathf.Max(incisionStart.x, incisionEnd.x) + WindowSideMargin;
+            float minZ = Mathf.Min(incisionStart.z, incisionEnd.z) - WindowEndMargin, maxZ = Mathf.Max(incisionStart.z, incisionEnd.z) + WindowEndMargin;
+            // Whole cells, centred.
+            float cx = (minX + maxX) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+            float w = Mathf.Max(1, Mathf.RoundToInt((maxX - minX) / DrapeCell)) * DrapeCell, h = Mathf.Max(1, Mathf.RoundToInt((maxZ - minZ) / DrapeCell)) * DrapeCell;
+            var window = new Rect(cx - w * 0.5f, cz - h * 0.5f, w, h);
+            // The patch's extent (world xz) for the log: the window must lie inside it.
+            float pMinX = float.MaxValue, pMaxX = float.MinValue, pMinZ = float.MaxValue, pMaxZ = float.MinValue;
+            foreach (Vec3 v in patch.Positions)
+            {
+                Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(v));
+                pMinX = Mathf.Min(pMinX, p.x); pMaxX = Mathf.Max(pMaxX, p.x); pMinZ = Mathf.Min(pMinZ, p.z); pMaxZ = Mathf.Max(pMaxZ, p.z);
+            }
+            float inside = Mathf.Min(Mathf.Min(window.xMin - pMinX, pMaxX - window.xMax), Mathf.Min(window.yMin - pMinZ, pMaxZ - window.yMax));
+            note = (window.width * 1000f).ToString("0") + " x " + (window.height * 1000f).ToString("0") + " mm (world x by z) at (" + window.center.x.ToString("0.000") + ", " + window.center.y.ToString("0.000") +
+                   "); the skin patch spans " + ((pMaxX - pMinX) * 1000f).ToString("0") + " x " + ((pMaxZ - pMinZ) * 1000f).ToString("0") + " mm, the window lies " + (inside * 1000f).ToString("0") + " mm inside its bounding box at the nearest side";
+            return window;
+        }
+
+        /// <summary>
+        /// The drape: one sheet over the table from the foot end to the anaesthesia screen (screenX) that lies on the
+        /// body (height field of the body meshes, lifted a few millimetres, spread like cloth so it tents over edges),
+        /// open over the window (world xz) around the incision, with skirts down the table sides and the foot end, and
+        /// the anaesthesia screen across the table (a sheet standing from the table to 45 cm above it). The grid lines
+        /// pass through the window edges, so the opening has straight edges.
+        /// </summary>
+        private static List<Renderer> BuildFenestratedDrape(Vector3 tableTop, Vector3 tableSize, Rect window, float screenX, IList<MeshData> bodyMeshes, Matrix4x4 toWorld)
         {
             var renderers = new List<Renderer>();
             Material drape = TissueMaterialLibrary.Room("Drape");
             var root = new GameObject("Drape");
-            const float cell = 0.01f, clearance = 0.005f, slope = 1.0f, hang = 0.4f, t = 0.003f;
-            float x0 = tableTop.x - tableSize.x * 0.5f - 0.06f, x1 = edgeX;
-            float sizeZ = tableSize.z + 0.12f, z0 = tableTop.z - sizeZ * 0.5f;
-            int nx = Mathf.CeilToInt((x1 - x0) / cell) + 1, nz = Mathf.CeilToInt(sizeZ / cell) + 1;
-            float dx = (x1 - x0) / (nx - 1), dz = sizeZ / (nz - 1);
+            const float clearance = 0.004f, slope = 1.0f, hang = 0.4f, t = 0.003f, screenHeight = 0.45f;
+            float cell = DrapeCell;
+            float xFoot = tableTop.x - tableSize.x * 0.5f - 0.06f, x1 = screenX;
+            float sizeZ = tableSize.z + 0.12f, zMin = tableTop.z - sizeZ * 0.5f, zMax = zMin + sizeZ;
+            // Grid lines through the window edges, covering the table.
+            float x0 = window.xMin - Mathf.Ceil((window.xMin - xFoot) / cell) * cell;
+            float z0 = window.yMin - Mathf.Ceil((window.yMin - zMin) / cell) * cell;
+            int nx = Mathf.CeilToInt((x1 - x0) / cell) + 1, nz = Mathf.CeilToInt((zMax - z0) / cell) + 1;
+            float dx = cell, dz = cell;
             var bodyH = new float[nx * nz];
             for (int i = 0; i < bodyH.Length; i++) bodyH[i] = float.NegativeInfinity;
             foreach (MeshData m in bodyMeshes)
@@ -953,29 +1002,32 @@ namespace Surgeo.Editor.BodyParts3D
                     }
                 Array.Copy(tmp, h, h.Length);
             }
-            // The sides and the foot end meet the skirts on the table; the top edge stays on the body.
-            for (int j = 0; j < nz; j++)
-                for (int i = 0; i < nx; i++)
-                    if (i == 0 || j == 0 || j == nz - 1) h[j * nx + i] = Mathf.Min(h[j * nx + i], floorY);
 
+            // Vertices: grid points beyond the sheet's outline are pulled onto it (their cells collapse onto the edge).
+            // The sides and the foot end meet the skirts on the table; the head end stays on the body under the screen.
             var vertices = new Vector3[nx * nz];
             var uvs = new Vector2[nx * nz];
             for (int j = 0; j < nz; j++)
                 for (int i = 0; i < nx; i++)
                 {
                     int idx = j * nx + i;
-                    vertices[idx] = new Vector3(x0 + i * dx, h[idx], z0 + j * dz);
-                    uvs[idx] = new Vector2(i * dx, j * dz);
+                    float x = Mathf.Clamp(x0 + i * dx, xFoot, x1), z = Mathf.Clamp(z0 + j * dz, zMin, zMax);
+                    bool rim = x <= xFoot + 1e-5f || z <= zMin + 1e-5f || z >= zMax - 1e-5f;
+                    vertices[idx] = new Vector3(x, rim ? Mathf.Min(h[idx], floorY) : h[idx], z);
+                    uvs[idx] = new Vector2(x - xFoot, z - zMin);
                 }
             var triangles = new List<int>((nx - 1) * (nz - 1) * 6);
+            int open = 0;
             for (int j = 0; j < nz - 1; j++)
                 for (int i = 0; i < nx - 1; i++)
                 {
+                    float cx = x0 + (i + 0.5f) * dx, cz = z0 + (j + 0.5f) * dz;
+                    if (window.Contains(new Vector2(cx, cz))) { open++; continue; }
                     int a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
                     triangles.Add(a); triangles.Add(c); triangles.Add(b);
                     triangles.Add(b); triangles.Add(c); triangles.Add(d);
                 }
-            var mesh = new Mesh { name = "LowerBodyDrape" };
+            var mesh = new Mesh { name = "FenestratedBodyDrape" };
             if (vertices.Length > 65000) mesh.indexFormat = IndexFormat.UInt32;
             mesh.vertices = vertices;
             mesh.uv = uvs;
@@ -983,7 +1035,7 @@ namespace Surgeo.Editor.BodyParts3D
             mesh.RecalculateNormals();
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
-            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "LowerBodyDrape");
+            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "FenestratedBodyDrape");
             var sheet = new GameObject("Sheet");
             sheet.transform.SetParent(root.transform, false);
             sheet.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -992,10 +1044,14 @@ namespace Surgeo.Editor.BodyParts3D
             r.shadowCastingMode = ShadowCastingMode.TwoSided;
             sheet.isStatic = true;
             renderers.Add(r);
-            float len = x1 - x0, cx = (x0 + x1) * 0.5f;
-            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt North", new Vector3(cx, tableTop.y - hang * 0.5f, z0 + sizeZ), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
-            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt South", new Vector3(cx, tableTop.y - hang * 0.5f, z0), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
-            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt Foot", new Vector3(x0, tableTop.y - hang * 0.5f, z0 + sizeZ * 0.5f), Quaternion.identity, new Vector3(t, hang, sizeZ), drape, false, true).GetComponent<Renderer>());
+            Debug.Log("Surgeo: drape sheet " + nx + " x " + nz + " points, " + open + " cells open over the window.");
+            float len = x1 - xFoot, cxs = (xFoot + x1) * 0.5f;
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt North", new Vector3(cxs, tableTop.y - hang * 0.5f, zMax), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt South", new Vector3(cxs, tableTop.y - hang * 0.5f, zMin), Quaternion.identity, new Vector3(len, hang, t), drape, false, true).GetComponent<Renderer>());
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Skirt Foot", new Vector3(xFoot, tableTop.y - hang * 0.5f, (zMin + zMax) * 0.5f), Quaternion.identity, new Vector3(t, hang, sizeZ), drape, false, true).GetComponent<Renderer>());
+            // The anaesthesia screen: from below the table edge to screenHeight above the table, across the table.
+            float screenBottom = tableTop.y - hang, screenTop = tableTop.y + screenHeight;
+            renderers.Add(OperatingRoomBuilder.Primitive(PrimitiveType.Cube, root.transform, "Anaesthesia Screen", new Vector3(x1, (screenBottom + screenTop) * 0.5f, (zMin + zMax) * 0.5f), Quaternion.identity, new Vector3(t, screenTop - screenBottom, sizeZ), drape, false, true).GetComponent<Renderer>());
             return renderers;
         }
 
@@ -1087,7 +1143,8 @@ namespace Surgeo.Editor.BodyParts3D
             MakeSolid(tools.Deaver, toolSurface, toolLayer, "Handle", "Blade");
 
             // Blood on the parts that go into the wound: from the tip back as far as they touched bloody tissue.
-            // The wound retractors hold their edge 3 mm in front of the blade (the grip field), so they reach further.
+            // The wound edge a retractor holds lies about 2.5 mm from its blade's centre plane (collider and margin), so
+            // the retractors reach further.
             AddInstrumentBlood(tools.Scalpel, "Blade", Vector3.forward, new Vector3(0f, 0.35f, 0f), 0.003f);
             AddInstrumentBlood(tools.Forceps, "Jaw", Vector3.down, new Vector3(0f, 0f, 0.35f), 0.003f);
             AddInstrumentBlood(tools.RetractorA, "Blade", Vector3.down, new Vector3(0.35f, 0f, 0f), 0.0055f);
@@ -1579,7 +1636,8 @@ namespace Surgeo.Editor.BodyParts3D
             Part(PrimitiveType.Cube, root, "Handle", new Vector3(0f, 0f, 0.055f), Quaternion.identity, new Vector3(0.007f, 0.0025f, 0.11f), steel);
             Transform mount = Child(root, "Blade Mount", new Vector3(0f, 0f, 0.11f));
             mount.localRotation = Quaternion.Euler(-handleAngle, 0f, 0f);
-            Part(PrimitiveType.Cube, mount, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, 0.0015f), bladeSteel);
+            // 2 mm steel: as thick as its collider (MinSolidThickness), so the wound edge the blade holds lies on the steel.
+            Part(PrimitiveType.Cube, mount, "Blade", new Vector3(0f, -bladeDepth * 0.5f, 0f), Quaternion.identity, new Vector3(bladeWidth, bladeDepth, MinSolidThickness), bladeSteel);
             if (lipLength > 0f)
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
             bladePoint = Child(mount, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0f));

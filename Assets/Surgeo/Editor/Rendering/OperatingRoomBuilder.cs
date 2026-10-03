@@ -25,6 +25,11 @@ namespace Surgeo.Editor.Rendering
         public const float LampIntensity = 1.6f;
         public const float CeilingLightIntensity = 1.0f;
         public const float PanelLightIntensity = 0.9f;
+        // The surgical field lighting (Build with surgicalField): Unity light units as above, tuned by eye with the
+        // exposure of SurgeoHdrpSetup.SurgicalFieldExposureEv100; the spot angles in degrees, the inner cone in percent
+        // of the angle (HDRP), the lamp head radius in metres.
+        public const float MainLampIntensity = 12f, FillLampIntensity = 5f, SurgicalCeilingIntensity = 0.6f, SurgicalPanelIntensity = 0.6f;
+        public const float MainLampAngle = 28f, MainLampInner = 35f, FillLampAngle = 30f, FillLampInner = 30f, SurgicalLampRadius = 0.25f;
 
         [MenuItem("Surgeo/Rendering/Add Operating Room to Open Scene", priority = 62)]
         public static void AddToOpenSceneMenu()
@@ -71,7 +76,7 @@ namespace Surgeo.Editor.Rendering
         /// site (saved in assetFolder when given); without, a flat sheet. An older room made by this builder is
         /// replaced. siteOverride aims the lamps and the camera at a given operating site instead. Returns the room root.
         /// </summary>
-        public static GameObject Build(Vector3 tableTop, Vector3 tableSize, Camera camera, bool drape, IList<Renderer> patient = null, string assetFolder = null, Vector3? siteOverride = null)
+        public static GameObject Build(Vector3 tableTop, Vector3 tableSize, Camera camera, bool drape, IList<Renderer> patient = null, string assetFolder = null, Vector3? siteOverride = null, bool surgicalField = false)
         {
             var old = GameObject.Find(RootName);
             if (old != null) Object.DestroyImmediate(old);
@@ -82,10 +87,24 @@ namespace Surgeo.Editor.Rendering
             if (siteOverride.HasValue) site = siteOverride.Value;
 
             BuildShell(root.transform);
-            BuildLamp(root.transform, "Surgical Lamp A", site + new Vector3(-0.45f, 1.1f, -0.3f), site);
-            BuildLamp(root.transform, "Surgical Lamp B", site + new Vector3(0.4f, 1.05f, 0.3f), site);
-            BuildPanelLights(root.transform);
-            SetupCeilingLight();
+            if (surgicalField)
+            {
+                // The light of a real operation: one strong lamp almost straight above the field (a little towards the
+                // head and the surgeon's side), a weaker one from the other side, both with large heads (very soft
+                // shadows) and a defined light field about 20 cm across; the room much dimmer than the field (the scene
+                // sets the exposure for the field, SurgeoHdrpSetup.EnsureSurgicalFieldProfile).
+                BuildLamp(root.transform, "Surgical Lamp A", site + new Vector3(0.12f, 1.1f, 0.22f), site, MainLampIntensity, MainLampAngle, MainLampInner, SurgicalLampRadius);
+                BuildLamp(root.transform, "Surgical Lamp B", site + new Vector3(-0.35f, 1.0f, -0.3f), site, FillLampIntensity, FillLampAngle, FillLampInner, SurgicalLampRadius);
+                BuildPanelLights(root.transform, SurgicalPanelIntensity);
+                SetupCeilingLight(SurgicalCeilingIntensity);
+            }
+            else
+            {
+                BuildLamp(root.transform, "Surgical Lamp A", site + new Vector3(-0.45f, 1.1f, -0.3f), site);
+                BuildLamp(root.transform, "Surgical Lamp B", site + new Vector3(0.4f, 1.05f, 0.3f), site);
+                BuildPanelLights(root.transform);
+                SetupCeilingLight();
+            }
             SetupAmbient();
             BuildReflectionProbe(root.transform);
             BuildVolume(root.transform);
@@ -130,7 +149,7 @@ namespace Surgeo.Editor.Rendering
         }
 
         /// <summary>A lamp head (housing, glowing glass) on an arm from the ceiling, with a spot light aimed at the site.</summary>
-        static void BuildLamp(Transform root, string name, Vector3 position, Vector3 target)
+        static void BuildLamp(Transform root, string name, Vector3 position, Vector3 target, float intensity = LampIntensity, float spotAngle = 34f, float innerPercent = -1f, float shapeRadius = 0f)
         {
             position.y = Mathf.Min(position.y, RoomHeight - 0.5f);
             Material housing = TissueMaterialLibrary.Room("LampHousing");
@@ -157,11 +176,13 @@ namespace Surgeo.Editor.Rendering
             lightGo.transform.rotation = Quaternion.LookRotation(aim, Vector3.forward);
             var light = lightGo.AddComponent<Light>();
             light.type = LightType.Spot;
-            light.spotAngle = 34f;
-            light.innerSpotAngle = 14f;
+            light.spotAngle = spotAngle;
+            light.innerSpotAngle = innerPercent >= 0f ? spotAngle * innerPercent * 0.01f : 14f;
             light.range = 4f;
-            light.intensity = LampIntensity;
-            Surgeo.Runtime.SurgeoHdrpLight.Keep(light, LampIntensity);
+            light.intensity = intensity;
+            Surgeo.Runtime.SurgeoHdrpLight keep = Surgeo.Runtime.SurgeoHdrpLight.Keep(light, intensity);
+            keep.ShapeRadius = shapeRadius;
+            keep.InnerSpotPercent = innerPercent;
             light.useColorTemperature = true;
             light.colorTemperature = 4800f;
             light.color = Color.white;
@@ -400,7 +421,7 @@ namespace Surgeo.Editor.Rendering
         /// Point lights under the outer ceiling panels (no shadows): they light the walls and the floor the way the
         /// panel field does in a real operating room, which the steep directional light alone does not.
         /// </summary>
-        static void BuildPanelLights(Transform root)
+        static void BuildPanelLights(Transform root, float intensity = PanelLightIntensity)
         {
             for (int k = 0; k < 4; k++)
             {
@@ -411,8 +432,8 @@ namespace Surgeo.Editor.Rendering
                 var light = go.AddComponent<Light>();
                 light.type = LightType.Point;
                 light.range = 5f;
-                light.intensity = PanelLightIntensity;
-                Surgeo.Runtime.SurgeoHdrpLight.Keep(light, PanelLightIntensity);
+                light.intensity = intensity;
+                Surgeo.Runtime.SurgeoHdrpLight.Keep(light, intensity);
                 light.useColorTemperature = true;
                 light.colorTemperature = 4500f;
                 light.color = Color.white;
@@ -421,7 +442,7 @@ namespace Surgeo.Editor.Rendering
             }
         }
 
-        static void SetupCeilingLight()
+        static void SetupCeilingLight(float intensity = CeilingLightIntensity)
         {
             Light sun = RenderSettings.sun;
             if (sun == null)
@@ -437,8 +458,8 @@ namespace Surgeo.Editor.Rendering
             sun.gameObject.name = "Ceiling Light";
             // Large ceiling panels: light from high above, soft and slightly weaker shadows than the lamps.
             sun.transform.rotation = Quaternion.Euler(72f, 25f, 0f);
-            sun.intensity = CeilingLightIntensity;
-            Surgeo.Runtime.SurgeoHdrpLight.Keep(sun, CeilingLightIntensity);
+            sun.intensity = intensity;
+            Surgeo.Runtime.SurgeoHdrpLight.Keep(sun, intensity);
             sun.useColorTemperature = true;
             sun.colorTemperature = 4500f;
             sun.color = Color.white;
