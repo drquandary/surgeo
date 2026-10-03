@@ -209,6 +209,10 @@ namespace Surgeo.Editor.BodyParts3D
             EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.3f);
             ConformToSkin(skin, staticParts, muscleRest);
             Material skinMat = catalog.MaterialFor(skinEntry.Look), muscleMat = catalog.MaterialFor(muscleEntry.Look), bowelMat = catalog.MaterialFor(appendixEntry.Look);
+            // The skin around the incision is painted with povidone iodine (PrepRadius around it; the static skin and the
+            // wall share the catalog frame, so the stain runs on across the wall's pinned rim without a seam).
+            Material preppedSkin = TissueMaterialLibrary.PreppedSkin(new Vector4(plan.IncisionCentre.x, plan.IncisionCentre.y, plan.IncisionCentre.z, PrepRadius));
+            if (preppedSkin != null) skinMat = preppedSkin;
             StaticMesh(skinRest, "Skin_WithWindow", skinEntry.Id + " " + skinEntry.Name, Group(skinEntry.Look), skinMat);
             StaticMesh(muscleRest, "ExternalOblique_WithWindow", muscleEntry.Id + " " + muscleEntry.Name, Group(muscleEntry.Look), muscleMat);
             placed += 2;
@@ -216,8 +220,7 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- soft bodies
             EditorUtility.DisplayProgressBar("Surgeo", "The abdominal wall", 0.35f);
             var wallMats = new Material[wallSpec.Layers.Count + 2];
-            // The skin of the operating field is painted with povidone iodine (the drape window shows only this skin).
-            wallMats[0] = TissueMaterialLibrary.PreppedSkin();
+            wallMats[0] = skinMat;
             for (int i = 0; i < wallSpec.Layers.Count; i++) wallMats[1 + i] = TissueMaterialLibrary.ForTissue(wallSpec.Layers[i].Look);
             wallMats[wallMats.Length - 1] = TissueMaterialLibrary.ForTissue("Muscle");
             ResetBloodLook(wallMats);
@@ -892,6 +895,8 @@ namespace Surgeo.Editor.BodyParts3D
 
         // ------------------------------------------------------------------ drape
 
+        /// <summary>Radius (m) of the skin painted with povidone iodine around the incision (under the drape beyond the window).</summary>
+        public const float PrepRadius = 0.15f;
         /// <summary>How far (m) towards the head from the incision the anaesthesia screen stands (about the lower chest).</summary>
         public const float ScreenFromSite = 0.36f;
         /// <summary>Drape window margins (m): beyond each end of the incision, and either side of it.</summary>

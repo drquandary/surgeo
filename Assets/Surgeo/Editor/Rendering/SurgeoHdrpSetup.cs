@@ -286,8 +286,8 @@ namespace Surgeo.Editor.Rendering
             return profile;
         }
 
-        /// <summary>Exposure for the surgical field lighting (OperatingRoomBuilder.Build with surgicalField): the field about as bright as before, the room darker.</summary>
-        public const float SurgicalFieldExposureEv100 = 0.0f;
+        /// <summary>Exposure for the surgical field lighting (OperatingRoomBuilder.Build with surgicalField): the field a little darker than before (EV100 0 washed the skin and the iodine out under ACES), the room much darker.</summary>
+        public const float SurgicalFieldExposureEv100 = 0.5f;
         /// <summary>Gradient sky exposure (EV) with the surgical field lighting: less light from the sky in the room.</summary>
         public const float SurgicalFieldSkyExposure = -0.8f;
 

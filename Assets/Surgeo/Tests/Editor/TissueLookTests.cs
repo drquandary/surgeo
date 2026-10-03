@@ -61,6 +61,8 @@ namespace Surgeo.Tests
             Assert.Greater(prep.x, prep.y, "orange brown: red passes most");
             Assert.Greater(prep.y, prep.z, "and blue least");
             Assert.AreEqual(skin.GetVector("_SurgeoSkin"), prepped.GetVector("_SurgeoSkin"), "the same skin detail under the stain");
+            Assert.Greater(prepped.GetVector("_SurgeoPrepArea").w, 0.05f, "the stain is limited to the operating field");
+            Assert.AreEqual(0f, skin.GetVector("_SurgeoPrepArea").w, "plain skin: no area");
         }
 
         [Test]

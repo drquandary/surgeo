@@ -250,6 +250,7 @@ Shader "Surgeo/TissueHDRP"
         _SurgeoSkin("Skin: pore depth (m), pores per m, furrow depth (m), colour variation", Vector) = (0, 1400, 0, 0)
         _SurgeoPrep("Prep stain: colour multiplier (linear RGB), strength", Vector) = (0.75, 0.38, 0.14, 0)
         _SurgeoPrepNoise("Prep stain: streaks per m, unevenness, dried film smoothness", Vector) = (60, 0.5, 0.48, 0)
+        _SurgeoPrepArea("Prep stain area: centre (rest frame, m), radius (m; 0 everywhere)", Vector) = (0, 0, 0, 0)
     }
 
     HLSLINCLUDE

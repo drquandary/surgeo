@@ -33,7 +33,10 @@ Simulated (soft bodies):
 Scripted: the paths of the instruments, like a recording of a surgeon's hands. The instruments act on the tissue only
 through the simulation. The scalpel cuts with blade sweeps (`BladeSweep`, `CuttableObject.TryCut`). The two Langenbeck
 retractors hold the wound edges of the wall with a field of attachments that moves the whole edge in front of each
-blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision); the blade stays 3 mm inside its edge. The
+blade (`LayeredTissueBody.GripWoundEdge` with a flat part along the incision). Each blade follows the edge it moves:
+its centre stays `RetractorContact` (2.5 mm) inside the mean position of the edge particles it moves fully (half the
+2 mm blade, the wall's 1 mm collision margin and a little more), so the steel touches the edge, and an edge moves only
+while a blade is in contact with it. The
 Deaver retractor moves the ileum aside: the ileum in front of its blade face (as wide as the blade plus 15 mm each
 side, from 8 mm behind the face to 25 mm in front of it and from 12 mm under the blade's lower end up) moves with the
 blade, the rest follows through the tissue. The forceps hold appendix particles with
@@ -80,19 +83,26 @@ The scripted surgeon (`ScriptedSurgeon`) plays these steps. At `Speed = 1` the f
 
 1. Skin incision: one stroke along the line, in blade steps of about 1.5 mm. The blade tip goes to the bottom of the
    skin layer (the skin share of the median wall thickness under the line, plus 1.5 mm).
-2. The two skin edges are held (a field that moves each whole edge in front of a blade) and drawn 6 mm apart, the two
-   Langenbeck retractor blades go down between them with their lowest steel 0.3 mm under the skin plane (the cut
-   skin edges slope down to the bottom of the cut at the line), and edges and blades go out together to 12 mm from
-   the line, each edge 3 mm outside its blade. The handles rise out of the wound at 45 degrees
-   (`RetractorHandleAngle`).
-3. Abdominal wall split: the blades go straight up out of the wound and the skin edges come back over the line
-   (`SplitSkinHalfOpening`; with the skin held open the edge columns' surface turns towards the other edge, which
-   made the strokes deepen only the ends of the line before the model took the depth along both edges' normals
-   together). Two strokes along 80 % of the line, the first to 55 % of the full depth and the second to the full
-   depth (the thickest column under the line plus 5 mm), cut through the wall. The deeper layers are then held the
-   same way as the skin (their own grip, in the rest shape so a held edge still moves by the whole amount), skin
-   and deep edges are drawn 12 mm from the line, the blades go straight down between them to 1.5 mm under the wall,
-   and edges and blades go out together to 21 mm.
+2. The two Langenbeck retractor blades come down over the cut back to back (their centres 1.6 mm either side of the
+   line, `BladeEntryHalf`; both come down along the skin normal, so the second does not cross the first) and go
+   straight into it from 12 mm above (`BladeEntryHeight`) until their lowest steel is 0.3 mm under the skin plane (the
+   cut skin edges slope down to the bottom of the cut at the line). The skin edges are held (a field that moves each
+   whole edge in front of a blade) and open in front of the blades' lower ends as they go in (in the first 45 % of
+   the way down), to `RetractorContact` outside the blades, as a blade pushed into a cut opens it. Then edges and
+   blades go out together to 12 mm from the line, each blade following its edge. The handles rise out of the wound at
+   45 degrees (`RetractorHandleAngle`).
+3. Abdominal wall split, with the blades in the wound holding the skin edges 12 mm from the line
+   (`SplitSkinHalfOpening`, negative: keep `SkinHalfOpening`): two strokes along 80 % of the line between the blades,
+   the first to 55 % of the full depth and the second to the full depth (the thickest column under the line plus
+   5 mm), cut through the wall (the model takes the depth along both edges' normals together, so the strokes deepen
+   the whole line with the skin held open). Then the skin edges come back to 5 mm from the line with the blades
+   (`DeepEntryHalf`), the deeper layers are held the same way as the skin (their own grip, in the rest shape so a held
+   edge still moves by the whole amount), the blades go straight down to 1.5 mm under the wall while the deep edges
+   open 1.5 mm beyond the blades as the blades start down (in the first 15 % of the way down, `DeepWedgeLead`,
+   `DeepWedgeMargin`), and skin edges, deep edges and blades go out
+   together to 18 mm plus `RetractorContact` (the blades about 19 mm from the line). Until 2 October 2026 the edges
+   were drawn apart before the blades went in, the blades left the wound for the split (the skin edges came back over
+   the line by themselves) and each blade stayed 3 mm inside its edge, so the skin moved with nothing touching it.
 4. A Deaver retractor comes down lateral of the ileum (clear of every part of it its blade would meet), holds the
    ileum in front of its blade (see above) and moves it 20 mm towards the midline.
 5. Babcock forceps grasp the appendix particles within 7 mm of the grasp point and lift them 12 mm.
@@ -152,8 +162,8 @@ The cut tissue bleeds, for the picture only (it does not change the simulation).
   the ray traced ones included, draws it.
 * **Blood on the instruments** (`InstrumentBlood`). The scalpel blade, the forceps jaws and the retractor blades
   use the same steel on `Surgeo/TissueHDRP`. Each gets a thin film (0.12) from its tip back to the farthest point of
-  it that came within 3 mm (the wound retractors 5.5 mm: they hold their edge 3 mm in front of the blade) of bloody
-  tissue (amount over 0.05); it stays (nothing wipes it).
+  it that came within 3 mm (the wound retractors 5.5 mm: the edge they hold lies about 2.5 mm from the blade's centre
+  plane) of bloody tissue (amount over 0.05); it stays (nothing wipes it).
 
 `-surgeo-blood-set Name=value,...` sets fields of every `TissueBleeding` (for example `BleedRate=0.3,WallHold=0.2`),
 `-surgeo-instrument-blood-set` those of every `InstrumentBlood`, and `-surgeo-blood-look Name=value,...` the blood
@@ -165,6 +175,33 @@ settings (for example `WallHold` 0.12 and 0.18, blood colour 0.44 and 0.36).
 This is a drawing model, not fluid dynamics: no inertia, no surface tension, no mixing, no clotting, no suction or
 swabs. Blood that drips off the bottom of the wall is gone (it is not drawn on the bowel), and the static anatomy and
 the ileum do not bleed or carry blood. The colours and rates are chosen by eye, not measured.
+
+## The look of the operating field
+
+Four parts make the operating field look like a real one (3 October 2026). All values are chosen by eye; none is a
+measured optical property.
+
+* **Shine** (`HdrpMaterials.SurfaceFor`, `SurgeoSurface.hlsl`). The tissue materials have no clear coat: HDRP's coat
+  is a fixed, very smooth layer (perceptual smoothness 0.9) over the whole surface, and with it the organs looked
+  wrapped in plastic and the skin had white sparkles. A moist surface is wet in patches with fine ripples instead:
+  film patches about 2 mm across (smoothness 0.86) over a share of the surface (70 % of the look's wetness, at most
+  90 %: bowel 63 %, muscle 53 %, fat 42 %), each with a ripple relief of 20 micrometres, on a base 0.12 less smooth
+  than before. The highlights break into small spots, as on real tissue. Blood keeps its own smooth film on top.
+* **Skin.** Dry (no film): pores (small dull dips, 40 micrometres deep, in a 0.7 mm grid), furrows (lines about
+  0.4 mm wide in two crossing families a few millimetres apart, 12 micrometres deep) and colour variation over
+  centimetres and millimetres (redder and darker spots). The skin of the operating field (the simulated wall) is
+  painted with povidone iodine within 15 cm of the incision (`Tissue_SkinPrepped` on the wall and on the static skin,
+  which share the catalog frame, so the stain runs on across the wall's pinned rim): orange brown, uneven in streaks,
+  with a ragged edge, the dried film a little smoother. The relief fades out where a feature is under about two
+  pixels, so it does not shimmer.
+* **Drape.** The patient is covered from the feet to the anaesthesia screen; only a window of 60 x 90 mm around the
+  incision shows the prepped skin (see How the scene is made).
+* **Light** (`OperatingRoomBuilder.Build` with `surgicalField`). One strong lamp almost straight above the field (a
+  little towards the head and the surgeon's side, 12 units), a weaker one from the other side (5), both with lamp heads
+  of 25 cm radius (very soft shadows, ray traced) and a light field about 20 cm across (spot angle 28 and 30 degrees,
+  inner cone 35 and 30 %); the ceiling light and the panel lights at 0.6, the sky 0.8 EV darker, and the exposure set
+  for the field (EV100 0.5, from -1.91; `SurgeoHdrpSetup.EnsureSurgicalFieldProfile`, a volume over the Surgeo HDRP
+  volume). The field is bright and the room is dim, as in an operating room.
 
 ## Controls
 
@@ -196,7 +233,11 @@ the ileum do not bleed or carry blood. The colours and rates are chosen by eye, 
   plane, in mm), the layers of the tetrahedra that hold them and how many of those are stretched (a tetrahedron the
   cut did not separate stretches across the opening).
 * `-surgeo-surgeon-set Name=value,Name=value`: set public fields of the scripted surgeon (float, int, bool) for a
-  check of the choreography, for example `SplitSkinHalfOpening=0`. Each setting is logged.
+  check of the choreography, for example `RetractorContact=0.0022`. Each setting is logged.
+* `-surgeo-light-set "Name:I=12,R=0.25,O=28,P=35;Name2:I=0.6"`, `-surgeo-exposure EV100`,
+  `-surgeo-sky-exposure EV`, `-surgeo-material-set "Name:_Prop=a/b/c/d|_Prop2=x;Name2:..."`: variants of the lights
+  (intensity, shape radius, spot angle, inner spot percent), the exposure, the sky and material properties, for
+  comparisons without a rebuild (`SurgeoLookOverrides`, HDRP). Each change is logged.
 * `-surgeo-sweep-out FILE`: record the operative sweep of the run (see Packing).
 * `-surgeo-no-tool-colliders`, `-surgeo-no-soft-contact`: turn the instrument colliders or the appendix's surface
   contact off, for comparisons.
@@ -232,7 +273,14 @@ Assets/Surgeo/Scenes/FullBodyAppendectomy.unity -surgeo-build-path DIR`.
   `SkinConformer` pushes their vertices 1.5 mm under the outer skin sheet. The head (above 1.43 m) and parts that
   stand out more than 12 mm (they lie in a body opening such as the orbit or the nose) are left alone. The build log
   lists every part it moved.
-* Drape: a sheet over the pelvis and legs up to 6 mm below the window, made from a height field over the skin.
+* Drape (`BuildFenestratedDrape`): one sheet over the table from the foot end to the anaesthesia screen 36 cm towards
+  the head from the incision, lying on the body (a height field of the skin, 1 cm cells, lifted 4 mm, spread like
+  cloth so it tents over edges, smoothed), open over a window around the incision (`DrapeWindow`: 17 mm beyond each
+  end of the incision and 30 mm either side of it, in whole cells, with the grid lines through its edges so the
+  opening has straight edges; 60 x 90 mm). The window lies inside the skin patch, so the drape hides the patch's pinned
+  rim, and only the prepped skin shows. Skirts hang down the table sides and the foot end, and the anaesthesia screen
+  is a sheet across the table from 40 cm under the table top to 45 cm over it. Until 3 October 2026 a sheet covered
+  only the legs and the pelvis, and the whole abdomen and chest were bare skin.
 * Instruments: a Mayo tray over the legs with a scalpel, Babcock forceps, two Langenbeck retractors, a Deaver
   retractor and a kidney dish. The retractor blades are built at the handle angle the script holds them at (45 degrees
   for the Langenbecks, 60 for the Deaver), so they hang straight down into the wound; the Langenbecks have plain blades

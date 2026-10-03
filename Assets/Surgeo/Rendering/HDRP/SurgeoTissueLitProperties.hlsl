@@ -306,6 +306,7 @@ float4 _SurgeoWet;
 float4 _SurgeoSkin;
 float4 _SurgeoPrep;
 float4 _SurgeoPrepNoise;
+float4 _SurgeoPrepArea;
 
 // Mipmap Streaming Debug
 UNITY_TEXTURE_STREAMING_DEBUG_VARS;

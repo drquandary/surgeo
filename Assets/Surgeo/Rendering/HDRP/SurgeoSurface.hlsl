@@ -5,11 +5,12 @@
 //           (smoothness _SurgeoWet.y, the share _SurgeoWet.x of the surface, patches of about 1 / _SurgeoWet.z), with a
 //           fine ripple relief (_SurgeoWet.w): the highlights break into many small bright spots, as on real tissue.
 //   Skin (_SurgeoSkin): pores (small dull dips, _SurgeoSkin.y per metre, _SurgeoSkin.x deep), the fine furrows of the
-//           skin surface (a network of lines about 2 mm across, stretched along the body's x axis, _SurgeoSkin.z deep)
+//           skin surface (two crossing families of lines a few millimetres apart, _SurgeoSkin.z deep)
 //           and colour variation over a few centimetres and millimetres (_SurgeoSkin.w: redder and darker spots).
-//   Prep stain (_SurgeoPrep, _SurgeoPrepNoise): povidone iodine painted on the skin before the incision. The colour
-//           is multiplied by _SurgeoPrep.rgb (linear) with strength _SurgeoPrep.w, uneven in sponge streaks
-//           (_SurgeoPrepNoise.x features per metre, .y how uneven), and the dried film is a little smoother (.z).
+//   Prep stain (_SurgeoPrep, _SurgeoPrepNoise, _SurgeoPrepArea): povidone iodine painted on the skin before the
+//           incision. The colour is multiplied by _SurgeoPrep.rgb (linear) with strength _SurgeoPrep.w, uneven in
+//           sponge streaks (_SurgeoPrepNoise.x features per metre, .y how uneven), and the dried film is a little
+//           smoother (.z), within _SurgeoPrepArea.w metres of _SurgeoPrepArea.xyz (rest frame; radius 0: everywhere).
 //
 // The patterns are value noise in the rest frame (they stay on the tissue when it moves). The relief is applied as a
 // bump from the analytic gradient of the height, through the screen space derivatives of the rest position
@@ -116,23 +117,34 @@ void SurgeoApplySurface(FragInputs input, inout SurfaceData surfaceData)
         surfaceData.perceptualSmoothness *= 1.0 - 0.35 * pore * present;
         surfaceData.ambientOcclusion *= 1.0 - 0.25 * pore * present;
 
-        // Furrows: the lines where a stretched value noise crosses 0.5, a few millimetres apart, longer along x (the
-        // skin's tension lines run across the lower abdomen). About 0.4 mm wide where the noise changes fastest.
+        // Furrows: the network of fine lines on skin. Two families of lines (where a stretched value noise crosses
+        // 0.5), one longer along the body's x axis (the tension lines of the lower abdomen run across it), one turned
+        // 55 degrees about the body's front to back axis; where they cross they make the small rhombi of real skin.
+        // Lines about 0.4 mm wide where the noise changes fastest, a few millimetres apart.
         const float lineFreq = 400.0;
         const float lineWidth = 0.1;
         float3 lineScale = float3(0.45, 1.0, 1.0) * lineFreq;
-        float4 ln = SurgeoNoiseD(positionM * lineScale + 23.3);
-        float4 ln2 = SurgeoNoiseD(positionM * lineScale * 2.3 + 51.1);
-        float lv = lerp(ln.x, ln2.x, 0.4);
-        float3 lg = lerp(ln.yzw * lineScale, ln2.yzw * lineScale * 2.3, 0.4);
-        float x = abs(lv - 0.5) / lineWidth;
-        float t = saturate(x);
-        float furrow = 1.0 - t * t * (3.0 - 2.0 * t);      // 1 on the line
-        float dFurrow = x < 1.0 ? -6.0 * t * (1.0 - t) / lineWidth * sign(lv - 0.5) : 0.0;
+        const float ca = 0.5736, sa = 0.8192; // cos and sin of 55 degrees
+        float3 pr = float3(ca * positionM.x - sa * positionM.y, sa * positionM.x + ca * positionM.y, positionM.z);
+        float4 la = SurgeoNoiseD(positionM * lineScale + 23.3);
+        float4 la2 = SurgeoNoiseD(positionM * lineScale * 2.3 + 51.1);
+        float4 lb = SurgeoNoiseD(pr * lineScale + 67.9);
+        float lva = lerp(la.x, la2.x, 0.4);
+        float3 lga = lerp(la.yzw * lineScale, la2.yzw * lineScale * 2.3, 0.4);
+        float lvb = lb.x;
+        float3 lgbr = lb.yzw * lineScale; // gradient in the turned frame; back to the body frame below
+        float3 lgb = float3(ca * lgbr.x + sa * lgbr.y, -sa * lgbr.x + ca * lgbr.y, lgbr.z);
+        float xa = abs(lva - 0.5) / lineWidth, xb = abs(lvb - 0.5) / lineWidth;
+        float ta = saturate(xa), tb = saturate(xb);
+        float fa = 1.0 - ta * ta * (3.0 - 2.0 * ta), fb = 1.0 - tb * tb * (3.0 - 2.0 * tb); // 1 on a line
+        float3 dfa = xa < 1.0 ? (-6.0 * ta * (1.0 - ta) / lineWidth * sign(lva - 0.5)) * lga : 0.0;
+        float3 dfb = xb < 1.0 ? (-6.0 * tb * (1.0 - tb) / lineWidth * sign(lvb - 0.5)) * lgb : 0.0;
+        float furrow = fa + fb - fa * fb; // either line
+        float3 dFurrow = dfa * (1.0 - fb) + dfb * (1.0 - fa);
         float lineDepth = _SurgeoSkin.z * SurgeoFeatureFade(2.0 * lineWidth / lineFreq, footprint);
         // height = -lineDepth * furrow
-        gradM += -lineDepth * dFurrow * lg;
-        surfaceData.ambientOcclusion *= 1.0 - 0.15 * furrow * saturate(_SurgeoSkin.z / 0.00002);
+        gradM += -lineDepth * dFurrow;
+        surfaceData.ambientOcclusion *= 1.0 - 0.1 * furrow * saturate(_SurgeoSkin.z / 0.00002);
 
         // Colour: redder and darker spots over centimetres and millimetres.
         float m1 = SurgeoNoiseD(positionM * 35.0 + 61.7).x;
@@ -148,7 +160,16 @@ void SurgeoApplySurface(FragInputs input, inout SurfaceData surfaceData)
         float s1 = SurgeoNoiseD(positionM * streak + 83.9).x;
         float s2 = SurgeoNoiseD(positionM * streak * 3.1 + 97.1).x;
         float uneven = saturate(1.0 - _SurgeoPrepNoise.y * (1.0 - lerp(s1, s2, 0.35)) * 1.6);
-        float k = _SurgeoPrep.w * uneven;
+        // The painted area: within _SurgeoPrepArea.w of its centre (rest frame, m), with a ragged edge; all of the
+        // surface when the radius is 0.
+        float area = 1.0;
+        if (_SurgeoPrepArea.w > 0.0)
+        {
+            float r = _SurgeoPrepArea.w;
+            float d = length(positionM - _SurgeoPrepArea.xyz) + (s1 - 0.5) * 0.25 * r;
+            area = 1.0 - smoothstep(0.9 * r, r, d);
+        }
+        float k = _SurgeoPrep.w * uneven * area;
         surfaceData.baseColor *= lerp(1.0, _SurgeoPrep.rgb, k);
         surfaceData.perceptualSmoothness = lerp(surfaceData.perceptualSmoothness, max(surfaceData.perceptualSmoothness, _SurgeoPrepNoise.z), k);
     }

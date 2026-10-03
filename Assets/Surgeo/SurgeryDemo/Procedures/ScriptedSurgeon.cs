@@ -102,6 +102,12 @@ namespace Surgeo.Demo
         public float RetractorFollow = 0.05f;
         [Tooltip("How far (m) each skin edge comes back towards the line, the blades with it, before the blades go down between the split deeper layers.")]
         public float DeepEntryHalf = 0.005f;
+        [Tooltip("Share of the way down into the skin cut over which the skin edges open in front of the blades.")]
+        public float SkinWedgeLead = 0.45f;
+        [Tooltip("Share of the way down through the split wall over which the deeper edges open in front of the blades (small: they open as the blades start down, so no tissue gets between a blade and the line).")]
+        public float DeepWedgeLead = 0.15f;
+        [Tooltip("How far (m) beyond RetractorContact the deeper edges open while the blades go down between them; the blades then take them the rest of the way.")]
+        public float DeepWedgeMargin = 0.0015f;
         [Tooltip("Lateral offset (m, towards the lateral end of the wound) at the skin of the forceps' line into the wound.")]
         public float ForcepsSkinOffset = -0.003f;
         [Tooltip("Lateral offset (m) at the skin of the scalpel's line into the wound when it divides the appendix.")]
@@ -620,10 +626,10 @@ namespace Surgeo.Demo
         /// <summary>
         /// The two retractor blades go straight down their lines (from fromA, fromB to toA, toB; across the incision they
         /// stay where they are, _bladeA and _bladeB) while the held edges of grips ([towards side, other side]) open to
-        /// RetractorContact outside the blades: the edges open in front of the blades' lower ends (in the first lead share
-        /// of the way down), so the blades go down between them and touch them, as a blade pushed into a cut does.
+        /// RetractorContact (plus margin) outside the blades: the edges open in front of the blades' lower ends (in the
+        /// first lead share of the way down), so the blades go down between them, as a blade pushed into a cut opens it.
         /// </summary>
-        private IEnumerator WedgeIn(List<LayeredTissueBody.WoundRetraction> grips, Vector3 towards, Vector3 fromA, Vector3 toA, Vector3 fromB, Vector3 toB, Quaternion rotA, Quaternion rotB, float seconds, float lead)
+        private IEnumerator WedgeIn(List<LayeredTissueBody.WoundRetraction> grips, Vector3 towards, Vector3 fromA, Vector3 toA, Vector3 fromB, Vector3 toB, Quaternion rotA, Quaternion rotB, float seconds, float lead, float margin = 0f)
         {
             float duration = Mathf.Max(0.02f, seconds / Mathf.Max(0.05f, Speed));
             float edgeFromA = 0f, edgeFromB = 0f;
@@ -632,7 +638,7 @@ namespace Surgeo.Demo
                 edgeFromA = _edgeOffsets.TryGetValue(grips[0], out Vector3 o0) ? Vector3.Dot(o0, towards) : 0f;
                 edgeFromB = _edgeOffsets.TryGetValue(grips[1], out Vector3 o1) ? -Vector3.Dot(o1, towards) : 0f;
             }
-            float edgeToA = _bladeA + RetractorContact, edgeToB = _bladeB + RetractorContact;
+            float edgeToA = _bladeA + RetractorContact + margin, edgeToB = _bladeB + RetractorContact + margin;
             float t = 0f;
             while (t < duration)
             {
@@ -1105,7 +1111,7 @@ namespace Surgeo.Demo
             yield return Approach(RetractorCranial, RetractorCranialBlade, aboveA + perp * _bladeA, RetractorRot(1f), 1.4f, 0f, -n);
             yield return Approach(RetractorCaudal, RetractorCaudalBlade, aboveB - perp * _bladeB, RetractorRot(-1f), 1.4f, 0.04f, -n);
             (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, null);
-            yield return WedgeIn(_edgesSkin, perp, aboveA, lineA, aboveB, lineB, RetractorRot(1f), RetractorRot(-1f), 0.7f, 0.6f);
+            yield return WedgeIn(_edgesSkin, perp, aboveA, lineA, aboveB, lineB, RetractorRot(1f), RetractorRot(-1f), 0.7f, SkinWedgeLead);
             yield return Retract(_edgesSkin, null, perp, SkinHalfOpening, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.0f);
             Debug.Log("[Surgeo] Scripted surgeon: skin edge grips: " + EdgeReport(_edgesSkin, mid, perp) + "; blades " + (_bladeA * 1000f).ToString("0.0") + " and " + (_bladeB * 1000f).ToString("0.0") + " mm from the line");
             Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
@@ -1162,7 +1168,7 @@ namespace Surgeo.Demo
             rec = Wall != null ? Wall.NearestIncision(mid) : null;
             (int mA, int mB) = GripEdges(_edgesDeep, rec, mid, perp, dir, _ownerCranialDeep, _ownerCaudalDeep, _edgesSkin);
             Vector3 deepLineA = mid + n * (lipA - bottom - RetractorLipUnder), deepLineB = mid + n * (lipB - bottom - RetractorLipUnder);
-            yield return WedgeIn(_edgesDeep, perp, lineA, deepLineA, lineB, deepLineB, RetractorRot(1f), RetractorRot(-1f), 0.9f, 0.4f);
+            yield return WedgeIn(_edgesDeep, perp, lineA, deepLineA, lineB, deepLineB, RetractorRot(1f), RetractorRot(-1f), 0.9f, DeepWedgeLead, DeepWedgeMargin);
             yield return Retract(_edgesSkin, _edgesDeep, perp, WoundHalfOpening + RetractorContact, true, deepLineA, deepLineB, RetractorRot(1f), RetractorRot(-1f), 1.2f);
             Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottom * 1000f).ToString("0.0") + " mm under the incision; lips " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
             Debug.Log("[Surgeo] Scripted surgeon: edge grips at the end of the split: skin " + EdgeReport(_edgesSkin, mid, perp) + "; deep " + EdgeReport(_edgesDeep, mid, perp) + "; blades " + (_bladeA * 1000f).ToString("0.0") + " and " + (_bladeB * 1000f).ToString("0.0") + " mm from the line");

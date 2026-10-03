@@ -73,8 +73,9 @@ namespace Surgeo.Editor.Rendering
             material.SetFloat("_CoatMask", 0f);
             material.SetVector("_SurgeoWet", surface.Wet);
             material.SetVector("_SurgeoSkin", surface.Skin);
-            material.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0f));
+            material.SetVector("_SurgeoPrep", new Vector4(TissueMaterialLibrary.PrepStain.x, TissueMaterialLibrary.PrepStain.y, TissueMaterialLibrary.PrepStain.z, 0f));
             material.SetVector("_SurgeoPrepNoise", new Vector4(60f, 0.5f, 0.48f, 0f));
+            material.SetVector("_SurgeoPrepArea", Vector4.zero);
             material.SetFloat("_DoubleSidedEnable", 1f);
             material.SetFloat("_DoubleSidedNormalMode", 0f); // Flip: the inside of an opened shell is lit from inside
             material.SetFloat("_ReceivesSSR", 1f);
@@ -96,7 +97,7 @@ namespace Surgeo.Editor.Rendering
         /// HDRP surface values of a look. Moist tissue: the base a little less smooth than the look's (the coat is gone)
         /// and wet film patches (smoothness 0.86) over a share of the surface that grows with the look's wetness (70 % of
         /// it, at most 90 %; blood, fluid and the eye are wet all over). Skin: dry (no film), with pores 40 micrometres
-        /// deep, furrows 25 micrometres deep and colour variation. Hair and teeth: no film. Values tuned by eye.
+        /// deep, furrows 12 micrometres deep and colour variation. Hair and teeth: no film. Values tuned by eye.
         /// </summary>
         public static SurfaceLook SurfaceFor(string look, TissueMaterialLibrary.TissueLook l)
         {
@@ -108,7 +109,7 @@ namespace Surgeo.Editor.Rendering
                 case "Skin":
                     s.Smoothness = 0.36f;
                     cover = 0f;
-                    s.Skin = new Vector4(0.00004f, 1400f, 0.000025f, 1f);
+                    s.Skin = new Vector4(0.00004f, 1400f, 0.000012f, 1f);
                     break;
                 case "Hair":
                 case "Tooth":
@@ -196,7 +197,7 @@ namespace Surgeo.Editor.Rendering
             target.SetFloat("_SurgeoBloodAmount", 0f);
             target.SetVector("_SurgeoWet", Vector4.zero);
             target.SetVector("_SurgeoSkin", new Vector4(0f, 1400f, 0f, 0f));
-            target.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0f));
+            target.SetVector("_SurgeoPrep", new Vector4(TissueMaterialLibrary.PrepStain.x, TissueMaterialLibrary.PrepStain.y, TissueMaterialLibrary.PrepStain.z, 0f));
             ResetBloodLook(target);
             Validate(target);
             target.enableInstancing = false; // every bloody part gets its own copy at run time

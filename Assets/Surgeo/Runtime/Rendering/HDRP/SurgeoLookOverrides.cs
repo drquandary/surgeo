@@ -7,7 +7,8 @@ namespace Surgeo.Runtime
 {
     /// <summary>
     /// Player flags to check variants of the look without a rebuild (PC, HDRP). Each change is logged.
-    ///   -surgeo-light-set "Name:I=12.8,R=0.25,O=26,P=40;Name2:I=0.6"  per light whose game object is called Name:
+    ///   -surgeo-light-set "Name:I=12.8,R=0.25,O=26,P=40;Name2:I=0.6"  per light whose game object (or its parent) is
+    ///       called Name (an underscore stands for a space):
     ///       intensity I (the light's unit: candela, lux for a directional light), shape radius R (m; soft shadows),
     ///       spot angle O (degrees) and inner spot percent P (HDRP's inner cone, a share of the spot angle).
     ///   -surgeo-exposure EV100  fixed exposure on every volume in the scene;
@@ -37,7 +38,8 @@ namespace Surgeo.Runtime
             {
                 int c = entry.IndexOf(':');
                 if (c <= 0) continue;
-                string name = entry.Substring(0, c).Trim();
+                // Player arguments have no spaces: an underscore stands for a space in the name.
+                string name = entry.Substring(0, c).Trim().Replace('_', ' ');
                 int found = 0;
                 foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                 {

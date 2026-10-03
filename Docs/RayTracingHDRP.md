@@ -39,6 +39,17 @@ Soft bodies are marked as dynamic geometry for the ray tracing acceleration stru
 * The triplanar texture mapping reads the body's rest frame: UV2 is the rest position and UV3 the rest normal. The Surgeo soft body renderers write these. HDRP passes UV2 and UV3 on to its shaders with two components only, so the renderers also write UV1 = (rest position z, rest normal z) and the shader takes the z from there. (Elsewhere the shader then fell back to the current position, so the texture slid over deforming tissue.)
 * HDRP's Lit sets UV1 to zero when no texture map uses it; the Surgeo copy keeps it. The first HDRP builds lost the z of the rest frame twice (2D UV2/UV3, then UV1 set to zero): where the tissue faces sideways (the side of the abdomen), the texture was mapped with z = 0 and showed as stripes.
 * Static anatomy has no rest frame and uses its object space.
+* The fine surface (`SurgeoSurface.hlsl`, called just before the blood): a moist surface is not one smooth layer, so
+  wet film patches (smoothness 0.86, about 2 mm across, over 70 % of the look's wetness share of the surface, at most
+  90 %; blood, fluid and the eye all over) carry a fine ripple relief (20 micrometres, two octaves), and the
+  highlights break into small spots. The skin has no film; it has pores (in 70 % of the cells of a 0.7 mm
+  grid, where the surface passes them; 40 micrometres deep, duller), furrows (two crossing families of lines about 0.4 mm wide where a value noise crosses one
+  half, a few millimetres apart, 12 micrometres deep) and colour variation over centimetres and millimetres. The
+  prepped skin of the operating field (`Tissue_SkinPrepped`, `TissueMaterialLibrary.PreppedSkin`) is multiplied by
+  an orange brown (linear 0.62, 0.27, 0.09), uneven in streaks, the dried film a little smoother, within a radius of
+  a centre (`_SurgeoPrepArea`, rest frame) with a ragged edge. The relief is a bump from the analytic gradient of the height through the screen space
+  derivatives of the rest position (Mikkelsen 2010), and fades out where a feature is under about two pixels. The
+  ray traced passes get the colour and smoothness, not the relief.
 * Blood (`SurgeoBlood.hlsl`, called in `GetSurfaceAndBuiltinData` after the normal is set): an amount of blood per
   vertex in the vertex colour (layered tissue), or a band of an instrument part (material properties), changes the
   colour, smoothness, metallic, occlusion, scattering and normal. Its properties are added at the end of Lit's
@@ -53,7 +64,11 @@ Everything else is HDRP's own Lit code, including every ray tracing and path tra
 * **Base colour**: the albedo, with the vessels baked in.
 * **Mask map**: the cavity becomes ambient occlusion, and the smoothness variation becomes the smoothness.
 * **Normal map**: made from the height channel.
-* **Coat**: the wet film becomes Lit's coat.
+* **No coat**: HDRP's clear coat is a fixed, very smooth layer (perceptual smoothness 0.9, `Lit.hlsl`) over the whole
+  surface. With the wet film as that coat (strength 0.6 to 0.9 on the organs, 0.12 on the skin) the organs looked
+  wrapped in plastic and the skin had white sparkles, so the coat is off (since 3 October 2026; `_CoatMask` 0, the
+  keyword goes off with it). The base smoothness is the look's minus 0.12 (`HdrpMaterials.SurfaceFor`).
+* **Wet film and skin** (`SurgeoSurface.hlsl`): see below.
 * **Subsurface scattering**: uses the look's diffusion profile.
 
 Room materials become HDRP Lit with the same colours, maps, metallic and smoothness. The values are artistic and tuned by eye. They are not measured tissue optics, and the diffusion profile distances are also artistic, in the range of HDRP's skin preset.

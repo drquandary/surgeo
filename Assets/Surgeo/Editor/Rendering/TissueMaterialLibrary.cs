@@ -358,20 +358,25 @@ namespace Surgeo.Editor.Rendering
             return material;
         }
 
+        /// <summary>Colour multiplier (linear RGB) and strength of the povidone iodine stain (SurgeoSurface.hlsl _SurgeoPrep).</summary>
+        public static readonly Vector4 PrepStain = new Vector4(0.62f, 0.27f, 0.09f, 1f);
+
         /// <summary>
         /// The skin of the operating field, painted with povidone iodine before the incision (HDRP only): a copy of the
-        /// skin material (Tissue_SkinPrepped) with the prep stain of SurgeoSurface.hlsl, orange brown, uneven in sponge
-        /// streaks, the dried film a little smoother. Without HDRP, the plain skin.
+        /// skin material (Tissue_SkinPrepped) with the prep stain of SurgeoSurface.hlsl (PrepStain: orange brown, uneven
+        /// in sponge streaks, the dried film a little smoother) within area.w metres of area.xyz (the object or rest
+        /// frame of the meshes that use it; radius 0: all of the skin). Without HDRP, the plain skin.
         /// </summary>
-        public static Material PreppedSkin()
+        public static Material PreppedSkin(Vector4 area = default)
         {
             Material skin = ForTissue("Skin");
             if (!SurgeoHdrpSetup.IsActive || skin == null || skin.shader == null || !skin.HasProperty("_SurgeoPrep")) return skin;
             Material m = LoadOrCreate(MaterialFolder + "/Tissue_SkinPrepped.mat", skin.shader, "Tissue_SkinPrepped");
             if (m.shader != skin.shader) m.shader = skin.shader;
             m.CopyPropertiesFromMaterial(skin);
-            m.SetVector("_SurgeoPrep", new Vector4(0.75f, 0.38f, 0.14f, 0.9f));
+            m.SetVector("_SurgeoPrep", PrepStain);
             m.SetVector("_SurgeoPrepNoise", new Vector4(60f, 0.5f, 0.48f, 0f));
+            m.SetVector("_SurgeoPrepArea", area);
             HdrpMaterials.Validate(m);
             m.enableInstancing = true;
             EditorUtility.SetDirty(m);
