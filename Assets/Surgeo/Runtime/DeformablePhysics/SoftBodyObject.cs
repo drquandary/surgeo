@@ -79,6 +79,12 @@ namespace Surgeo.Runtime
         [Tooltip("Particle versus particle repulsion (costly). Forces the managed solver path.")]
         public bool SelfCollision = false;
         public LayerMask CollisionLayers = ~0;
+        /// <summary>
+        /// Colliders this body does not collide with although their layer is in CollisionLayers (an instrument whose
+        /// contact with this body is handled another way, for example a retractor blade in a wound, WoundBladeContact).
+        /// Runtime only.
+        /// </summary>
+        [NonSerialized] public readonly HashSet<Collider> IgnoredColliders = new HashSet<Collider>();
         [Tooltip("Rest gap between particles and colliders (metres).")]
         public float CollisionMargin = 0.001f;
         [Tooltip("Speed clamp (m/s).")]

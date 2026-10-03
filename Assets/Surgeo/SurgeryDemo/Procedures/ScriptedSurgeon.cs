@@ -14,8 +14,10 @@ namespace Surgeo.Demo
     /// wound held open by two retractors, the abdominal wall split, the terminal ileum moved aside, the appendix
     /// grasped, divided at its base and put in a kidney dish. Everything the tissue does is the soft body simulation:
     /// the cuts are blade sweeps through the layered abdominal wall and the appendix wall (<see cref="LayeredTissueBody"/>),
-    /// the retractors grip the wound edges (LayeredTissueBody.GripWoundEdge) and the forceps hold particles with
-    /// attachment constraints that move with the instrument, and the divided appendix falls into the dish under gravity.
+    /// the wound retractors move the wound edges themselves (each blade's face holds its wound wall, WoundBladeContact,
+    /// and its push spreads into the tissue behind, WoundSpread, driven by where the blade is), the forceps hold
+    /// particles with attachment constraints that move with the instrument, and the divided appendix falls into the
+    /// dish under gravity.
     /// What is scripted is the path of the instruments, like a recording of a surgeon's hands.
     /// The other organs are static meshes: they do not move and the appendix does not collide with them.
     ///
@@ -90,8 +92,8 @@ namespace Surgeo.Demo
         public float RetractorHandleAngle = 45f;
         [Tooltip("Angle of the ileum retractor's handle above the skin (degrees); it is held from the far side and pulls towards it.")]
         public float IleumRetractorHandleAngle = 45f;
-        [Tooltip("Half distance (m) between the two retractor blade centres when they go down into the closed skin cut together, back to back.")]
-        public float BladeEntryHalf = 0.0016f;
+        [Tooltip("Half distance (m) between the two retractor blade centres when they go down into the closed skin cut together, back to back (a little over half the steel's thickness: the plates almost touch).")]
+        public float BladeEntryHalf = 0.00105f;
         [Tooltip("Height (m) above their lines from which the retractor blades go straight down into the cut while the edges open in front of them.")]
         public float BladeEntryHeight = 0.012f;
         [Tooltip("Half width (m) of the wound edge in front of each retractor blade that moves with the blade (the field fades beyond it).")]
@@ -142,6 +144,23 @@ namespace Surgeo.Demo
         public float ApproachDistance = 0.12f;
         [Tooltip("Blade steps of the stroke across the appendix.")]
         public int AppendixCutSteps = 40;
+
+        [Header("Retraction by the blades")]
+        [Tooltip("The two wound retractors move the wound edges themselves: each blade's face holds its wound wall (WoundBladeContact: no tissue inside the steel) and the push spreads into the tissue behind it (WoundSpread: a lens along the incision, even across), driven by where the blade is, so nothing moves before a blade reaches it and nothing further than the blade has gone. Off: the earlier grips (a field opens the edges, the blades follow them).")]
+        public bool BladeDrivenRetraction = true;
+        [Tooltip("The skin incision separates the levels of the wall above this one: 2 cuts through the skin (both of its levels) into the fat, whose next level stays joined. 0 or less leaves the depth to the blade alone.")]
+        public int SkinCutLevel = 2;
+        [Tooltip("How far (m) in front of a blade's steel the wound wall it holds lies (the drawn surface goes through the particles).")]
+        public float BladeGap = 0.0005f;
+        [Tooltip("Half width (m) along the incision of the wound edge that moves with a blade fully (a little more than the blade's half width, so the edge runs on straight past the blade's ends); from there the share falls to 0 at the ends of the incision.")]
+        public float SpreadHalfWidth = 0.012f;
+        [Tooltip("How far (m) above the bottom of the skin the blades' lower edges stay while only the skin is open (the fat under the cut is not cut).")]
+        public float SkinTipAbove = 0.0002f;
+        [Tooltip("Tissue up to this far (m) under a blade's lower edge opens with the blade; further down the opening fades out over OpenRamp (the cut opens where the blade has gone into it).")]
+        public float OpenLead = 0.0015f;
+        public float OpenRamp = 0.003f;
+        [Tooltip("How far (m) behind a blade's plate the tissue of its own side is still pushed out in front of it (the blade goes into a closed cut on the line between the faces).")]
+        public float BladeInside = 0.0015f;
 
         [Header("Playback")]
         [Tooltip("1 = real time plan (about 50 s).")]
@@ -212,6 +231,10 @@ namespace Surgeo.Demo
         private Coroutine _run;
         private bool _running;
         private int _ownerCranial, _ownerCaudal, _ownerIleum, _ownerForceps, _ownerCranialDeep, _ownerCaudalDeep;
+        private WoundBladeContact _contactA, _contactB;
+        private WoundSpread _skinA, _skinB, _deepA, _deepB;
+        private bool _bladesDrive;
+        private Vector3 _sideA;
         private Quaternion _jawARest, _jawBRest;
 
         private void Awake()
@@ -225,6 +248,12 @@ namespace Surgeo.Demo
             _ownerForceps = GrabOwnerIds.Next();
             _ownerCranialDeep = GrabOwnerIds.Next();
             _ownerCaudalDeep = GrabOwnerIds.Next();
+            _contactA = new WoundBladeContact(GrabOwnerIds.Next());
+            _contactB = new WoundBladeContact(GrabOwnerIds.Next());
+            _skinA = new WoundSpread(GrabOwnerIds.Next());
+            _skinB = new WoundSpread(GrabOwnerIds.Next());
+            _deepA = new WoundSpread(GrabOwnerIds.Next());
+            _deepB = new WoundSpread(GrabOwnerIds.Next());
         }
 
         [Tooltip("Longest frame (s) the physics catches up on (Time.maximumDeltaTime); 0 keeps the project setting. When a fixed step costs more than its own length, the default 1/3 s lets the steps per frame grow until frames take 1/3 s; with a short limit the simulation runs slower for a moment instead.")]
@@ -238,7 +267,27 @@ namespace Surgeo.Demo
             string set = SurgeoCommandLine.RawValue("-surgeo-surgeon-set");
             if (!string.IsNullOrEmpty(set)) ApplySettings(set);
             if (MaxFrameTime > 0f) Time.maximumDeltaTime = MaxFrameTime;
+            IgnoreRetractorPlates();
             if (AutoStart) BeginScriptedRun();
+        }
+
+        /// <summary>
+        /// With BladeDrivenRetraction the wall does not collide with the wound retractors' plates through the ordinary
+        /// collision (its particles rest a particle radius away from a collider, 3 mm here); the blades' own contact
+        /// (WoundBladeContact) holds the wound walls against the steel instead. The ileum still collides with them.
+        /// </summary>
+        private void IgnoreRetractorPlates()
+        {
+            SoftBodyObject body = Wall != null ? Wall.GetComponent<SoftBodyObject>() : null;
+            if (body == null) return;
+            foreach (Transform point in new[] { RetractorCranialBlade, RetractorCaudalBlade })
+            {
+                Transform plate = Plate(point);
+                Collider c = plate != null ? plate.GetComponent<Collider>() : null;
+                if (c == null) continue;
+                if (BladeDrivenRetraction) body.IgnoredColliders.Add(c);
+                else body.IgnoredColliders.Remove(c);
+            }
         }
 
         /// <summary>Sets public float, int and bool fields from "Name=value,Name=value" (invariant culture) and logs each.</summary>
@@ -303,6 +352,7 @@ namespace Surgeo.Demo
 
         private void ReleaseAll()
         {
+            LetGoBlades();
             LetGoEdges();
             foreach (Hold h in _holds) if (h.Body != null) h.Body.RemoveAttachments(h.Owner);
             _holds.Clear();
@@ -520,6 +570,8 @@ namespace Surgeo.Demo
         private void FixedUpdate()
         {
             if (Wall != null) foreach (var kv in _edgeOffsets) Wall.SetRetraction(kv.Key, kv.Value);
+            // The blades move the wound edges: every physics step, before the soft bodies step (SoftBodyManager runs late).
+            if (_bladesDrive) DriveBlades();
         }
         private readonly List<LayeredTissueBody.WoundRetraction> _edgesDeep = new List<LayeredTissueBody.WoundRetraction>();
 
@@ -735,6 +787,146 @@ namespace Surgeo.Demo
         {
             ReleaseEdges(_edgesDeep);
             ReleaseEdges(_edgesSkin);
+        }
+
+        // ------------------------------------------------------------------ retraction by the blades
+
+        /// <summary>The plate (the "Blade" part) of a retractor, found from its blade point.</summary>
+        private static Transform Plate(Transform bladePoint) => bladePoint != null && bladePoint.parent != null ? bladePoint.parent.Find("Blade") : null;
+
+        /// <summary>A retractor plate in the wall's simulation space (a unit cube scaled to the plate), its face towards outWorld.</summary>
+        private BladeShape ShapeOf(Transform plate, Vector3 outWorld)
+        {
+            Matrix4x4 w2s = Wall.Body.WorldToSim;
+            float k = Wall.Body.WorldToSimScale;
+            Vector3 up = Vector3.Dot(plate.up, _n) < 0f ? -plate.up : plate.up;
+            Vector3 thick = Vector3.Dot(plate.forward, outWorld) < 0f ? -plate.forward : plate.forward;
+            Vector3 sc = plate.lossyScale;
+            return new BladeShape
+            {
+                Centre = CoreConvert.ToVec3(w2s.MultiplyPoint3x4(plate.position)),
+                Along = CoreConvert.ToVec3(w2s.MultiplyVector(plate.right).normalized),
+                Up = CoreConvert.ToVec3(w2s.MultiplyVector(up).normalized),
+                Out = CoreConvert.ToVec3(w2s.MultiplyVector(thick).normalized),
+                HalfWidth = 0.5f * Mathf.Abs(sc.x) * k,
+                HalfHeight = 0.5f * Mathf.Abs(sc.y) * k,
+                HalfThickness = 0.5f * Mathf.Abs(sc.z) * k,
+                Gap = BladeGap * k,
+                Bevel = 0f,
+                Inside = BladeInside * k
+            };
+        }
+
+        /// <summary>Half the thickness (m) of a retractor's plate.</summary>
+        private static float PlateHalf(Transform bladePoint)
+        {
+            Transform plate = Plate(bladePoint);
+            return plate != null ? 0.5f * Mathf.Abs(plate.lossyScale.z) : 0.001f;
+        }
+
+        /// <summary>How far (world m) across the incision, from its line towards outWorld, a blade's face (the plate plus BladeGap) lies.</summary>
+        private float FaceAcross(Transform plate, Vector3 outWorld) => Vector3.Dot(plate.position - _mid, outWorld) + 0.5f * Mathf.Abs(plate.lossyScale.z) + BladeGap;
+
+        /// <summary>
+        /// The blades take the tissue in front of them: a spread for each side of the incision (cranial blade: the side
+        /// towards perp), leaving out what the other spreads hold already; the wall's rest support lets go of it (two
+        /// attachments on one particle fight); the blades' contacts on both sides (taken again: a cut changed them).
+        /// </summary>
+        private void TakeEdges(WoundSpread a, WoundSpread b, IncisionRecord rec, Vector3 mid, Vector3 perp, Vector3 dir)
+        {
+            if (Wall == null || Wall.Model == null || Wall.Body == null || Wall.Body.State == null || rec == null) return;
+            SoftBodyState st = Wall.Body.State;
+            Matrix4x4 w2s = Wall.Body.WorldToSim;
+            float k = Wall.Body.WorldToSimScale;
+            Vec3 c = CoreConvert.ToVec3(w2s.MultiplyPoint3x4(mid));
+            Vec3 along = CoreConvert.ToVec3(w2s.MultiplyVector(dir).normalized);
+            int sideA = SideToward(rec, mid, perp), sideB = 1 - sideA;
+            Func<int, bool> held = q => _skinA.Holds(q) || _skinB.Holds(q) || _deepA.Holds(q) || _deepB.Holds(q);
+            a.OpenLead = b.OpenLead = OpenLead * k;
+            a.OpenRamp = b.OpenRamp = OpenRamp * k;
+            a.Take(Wall.Model, st, rec, sideA, c, along, CoreConvert.ToVec3(w2s.MultiplyVector(perp).normalized), SpreadHalfWidth * k, RetractRadius * k, held);
+            b.Take(Wall.Model, st, rec, sideB, c, along, CoreConvert.ToVec3(w2s.MultiplyVector(-perp).normalized), SpreadHalfWidth * k, RetractRadius * k, held);
+            var support = Wall.GetComponent<SoftBodyRestSupport>();
+            if (support != null)
+            {
+                var ids = new List<int>(a.Count + b.Count);
+                foreach (var h in a.Held) ids.Add(h.particle);
+                foreach (var h in b.Held) ids.Add(h.particle);
+                support.Release(ids);
+            }
+            _sideA = perp;
+            Transform pa = Plate(RetractorCranialBlade), pb = Plate(RetractorCaudalBlade);
+            if (pa != null) _contactA.Shape = ShapeOf(pa, perp);
+            if (pb != null) _contactB.Shape = ShapeOf(pb, -perp);
+            _contactA.Engage(Wall.Model, st, rec, sideA, c, RetractRadius * k);
+            _contactB.Engage(Wall.Model, st, rec, sideB, c, RetractRadius * k);
+            _bladesDrive = true;
+            Debug.Log("[Surgeo] Scripted surgeon: blades take the wound edges: spreads " + a.Count + " and " + b.Count + " particles (wall in front of the blades " +
+                      (a.FaceStart / k * 1000f).ToString("0.0") + " and " + (b.FaceStart / k * 1000f).ToString("0.0") + " mm from the line), contacts " + _contactA.Count + " and " + _contactB.Count + " particles.");
+        }
+
+        /// <summary>Every physics step: the blades' contacts and spreads from where the blades are now.</summary>
+        private void DriveBlades()
+        {
+            if (Wall == null || Wall.Body == null || Wall.Body.State == null) return;
+            Transform pa = Plate(RetractorCranialBlade), pb = Plate(RetractorCaudalBlade);
+            if (pa == null || pb == null) return;
+            SoftBodyState st = Wall.Body.State;
+            float k = Wall.Body.WorldToSimScale;
+            BladeShape sa = ShapeOf(pa, _sideA), sb = ShapeOf(pb, -_sideA);
+            _contactA.Shape = sa;
+            _contactB.Shape = sb;
+            float fa = FaceAcross(pa, _sideA) * k, fb = FaceAcross(pb, -_sideA) * k;
+            Vec3 tipA = sa.Centre - sa.Up * sa.HalfHeight, tipB = sb.Centre - sb.Up * sb.HalfHeight;
+            _skinA.Drive(st, fa, tipA, sa.Up);
+            _deepA.Drive(st, fa, tipA, sa.Up);
+            _skinB.Drive(st, fb, tipB, sb.Up);
+            _deepB.Drive(st, fb, tipB, sb.Up);
+            _contactA.Update(st);
+            _contactB.Update(st);
+        }
+
+        private void LetGoBlades()
+        {
+            _bladesDrive = false;
+            SoftBodyState st = Wall != null && Wall.Body != null ? Wall.Body.State : null;
+            foreach (WoundSpread sp in new[] { _skinA, _skinB, _deepA, _deepB }) sp?.Release(st);
+            _contactA?.Release(st);
+            _contactB?.Release(st);
+        }
+
+        /// <summary>
+        /// Moves both wound retractors: their lines from (lineA0, lineB0) to (lineA1, lineB1) and their plates' centres
+        /// across the incision from half0 to half1 (each towards its own side), over seconds. The tissue goes with them
+        /// (DriveBlades every physics step).
+        /// </summary>
+        private IEnumerator BladesTo(Vector3 lineA0, Vector3 lineA1, Vector3 lineB0, Vector3 lineB1, float half0, float half1, Vector3 towards, Quaternion rotA, Quaternion rotB, float seconds)
+        {
+            float duration = Mathf.Max(0.02f, seconds / Mathf.Max(0.05f, Speed));
+            for (float t = 0f; t < duration; )
+            {
+                while (Paused) yield return _wait;
+                t += Time.fixedDeltaTime;
+                float s = Smooth(Mathf.Clamp01(t / duration));
+                _bladeA = _bladeB = Mathf.Lerp(half0, half1, s);
+                PlaceBlades(Vector3.Lerp(lineA0, lineA1, s), Vector3.Lerp(lineB0, lineB1, s), towards, rotA, rotB);
+                FollowHolds();
+                yield return _wait;
+            }
+        }
+
+        /// <summary>For the log: where the wound walls in front of the blades are, the blades' pushes, contacts, and inside out tetrahedra of the wall.</summary>
+        private string BladeReport()
+        {
+            if (Wall == null || Wall.Body == null || Wall.Body.State == null) return "no wall";
+            float k = Wall.Body.WorldToSimScale;
+            Transform pa = Plate(RetractorCranialBlade), pb = Plate(RetractorCaudalBlade);
+            string faces = pa != null && pb != null ? "faces " + (FaceAcross(pa, _sideA) * 1000f).ToString("0.0") + " and " + (FaceAcross(pb, -_sideA) * 1000f).ToString("0.0") + " mm from the line" : "no plates";
+            float wa = _contactA.FaceSide(Wall.Body.State, out int na), wb = _contactB.FaceSide(Wall.Body.State, out int nb);
+            return faces + "; pushes skin " + (_skinA.Push / k * 1000f).ToString("0.0") + "/" + (_skinB.Push / k * 1000f).ToString("0.0") + " mm, deep " + (_deepA.Push / k * 1000f).ToString("0.0") + "/" + (_deepB.Push / k * 1000f).ToString("0.0") +
+                   " mm; contacts live " + _contactA.Live + "/" + _contactB.Live + ", pushing " + _contactA.Pushed + "/" + _contactB.Pushed + ", behind a plate " + _contactA.Behind + "/" + _contactB.Behind +
+                   ", tissue in front of the plates " + na + "/" + nb + " particles, mean " + (float.IsNaN(wa) ? "-" : ((wa - _contactA.Shape.HalfThickness) / k * 1000f).ToString("0.0")) + "/" + (float.IsNaN(wb) ? "-" : ((wb - _contactB.Shape.HalfThickness) / k * 1000f).ToString("0.0")) +
+                   " mm from the steel; wall " + Wall.Model.CountInvertedTets() + " tetrahedra inside out";
         }
 
         /// <summary>
@@ -1064,16 +1256,21 @@ namespace Surgeo.Demo
 
             // Depths from the wall itself: the skin layer's share of the median column under the line, and the thickest
             // column under it for the strokes through the wall.
-            float skinDepth = 0.004f, wallDepth = WallDepth;
+            float skinDepth = 0.004f, wallDepth = WallDepth, skinLayer = 0.0015f;
+            bool cutToLevel = BladeDrivenRetraction && SkinCutLevel >= 1;
             if (WallThicknessAlong(start, end, 0.006f, out float medianThickness, out float maxThickness))
             {
                 LayeredTissueModel m = Wall.Model;
                 float full = m.LevelDepth[m.LevelCount - 1];
                 float skinShare = full > 0f ? m.LevelDepth[AppendectomyProcedure.LayerBottomLevel(m, 0)] / full : 0.08f;
-                skinDepth = medianThickness * skinShare + SkinMargin;
+                skinLayer = medianThickness * skinShare;
+                skinDepth = skinLayer + SkinMargin;
+                // Through the skin into the fat: deep enough to reach SkinCutLevel in the thickest column under the line;
+                // the model's level limit keeps the thinner columns from being cut deeper.
+                if (cutToLevel && full > 0f) skinDepth = maxThickness * m.LevelDepth[Mathf.Min(SkinCutLevel, m.LevelCount - 1)] / full + SkinMargin;
                 wallDepth = maxThickness + DeepenMargin;
             }
-            Debug.Log("[Surgeo] Scripted surgeon: skin incision " + (skinDepth * 1000f).ToString("0.0") + " mm deep, wall split " + (wallDepth * 1000f).ToString("0.0") + " mm deep.");
+            Debug.Log("[Surgeo] Scripted surgeon: skin incision " + (skinDepth * 1000f).ToString("0.0") + " mm deep" + (cutToLevel ? " (to level " + SkinCutLevel + " at most)" : "") + ", skin " + (skinLayer * 1000f).ToString("0.0") + " mm, wall split " + (wallDepth * 1000f).ToString("0.0") + " mm deep.");
 
             // Scalpel held like a pen: blade forward along the cut, tip down into the tissue.
             Vector3 scalpelForward = (dir * 0.55f - n * 0.85f).normalized;
@@ -1089,7 +1286,9 @@ namespace Surgeo.Demo
             yield return Move(Scalpel, ScalpelTip, start - n * 0.003f, scalpelRot, 0.6f);
             int skinSteps = StrokeSteps(start, end), cutSteps = 0;
             if (Wall != null) Wall.ResetBlade();
-            yield return Slice(wallCut, Scalpel, ScalpelTip, scalpelRot, start, end, n * 0.01f, -n * skinDepth, perp, skinSteps, 3.2f, (did, r) => { if (did) cutSteps++; }, -n * Mathf.Min(skinDepth, 0.003f));
+            if (cutToLevel && Wall != null && Wall.Model != null) Wall.Model.CutLevelLimit = SkinCutLevel;
+            yield return Slice(wallCut, Scalpel, ScalpelTip, scalpelRot, start, end, n * 0.01f, -n * skinDepth, perp, skinSteps, 3.2f, (did, r) => { if (did) cutSteps++; }, -n * Mathf.Min(skinDepth, cutToLevel ? 0.005f : 0.003f));
+            if (Wall != null && Wall.Model != null) Wall.Model.CutLevelLimit = -1;
             if (Wall != null) Wall.ResetBlade();
             Debug.Log("[Surgeo] Scripted surgeon: skin incision " + cutSteps + " cuts in " + skinSteps + " blade steps, " + (Vector3.Distance(start, end) * 1000f).ToString("0") + " mm line; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Move(Scalpel, ScalpelTip, end + n * 0.06f, scalpelRot, 0.5f);
@@ -1109,7 +1308,9 @@ namespace Surgeo.Demo
             // pushed into a cut opens it; then edges and blades go out together, each blade following its edge
             // (RetractorContact inside it), so the steel touches the edge it moves.
             float lipA = LipDrop(RetractorCranialBlade), lipB = LipDrop(RetractorCaudalBlade);
-            Vector3 lineA = mid + n * (lipA - SkinBladeDepth), lineB = mid + n * (lipB - SkinBladeDepth);
+            // Blade driven: the blades' lower edges just above the bottom of the skin (the skin's whole thickness is cut).
+            float skinBlade = BladeDrivenRetraction ? Mathf.Max(0.0003f, skinLayer - SkinTipAbove) : SkinBladeDepth;
+            Vector3 lineA = mid + n * (lipA - skinBlade), lineB = mid + n * (lipB - skinBlade);
             IncisionRecord rec = Wall != null ? Wall.NearestIncision(mid) : null;
             _bladeA = _bladeB = BladeEntryHalf;
             Vector3 aboveA = lineA + n * BladeEntryHeight, aboveB = lineB + n * BladeEntryHeight;
@@ -1117,6 +1318,21 @@ namespace Surgeo.Demo
             // cross the first one's blade, a few millimetres away.
             yield return Approach(RetractorCranial, RetractorCranialBlade, aboveA + perp * _bladeA, RetractorRot(1f), 1.4f, 0f, -n);
             yield return Approach(RetractorCaudal, RetractorCaudalBlade, aboveB - perp * _bladeB, RetractorRot(-1f), 1.4f, 0.04f, -n);
+            float plateHalf = PlateHalf(RetractorCranialBlade);
+            if (BladeDrivenRetraction)
+            {
+                // The blades take the skin's edges, go down into the cut back to back (each opens its side of the cut
+                // as it goes in) and out until each face is SkinHalfOpening from the line, the skin with them.
+                TakeEdges(_skinA, _skinB, rec, mid, perp, dir);
+                yield return BladesTo(aboveA, lineA, aboveB, lineB, BladeEntryHalf, BladeEntryHalf, perp, RetractorRot(1f), RetractorRot(-1f), 0.8f);
+                Debug.Log("[Surgeo] Scripted surgeon: blades in the skin cut: " + BladeReport());
+                yield return BladesTo(lineA, lineA, lineB, lineB, BladeEntryHalf, SkinHalfOpening - plateHalf - BladeGap, perp, RetractorRot(1f), RetractorRot(-1f), 1.4f);
+                Debug.Log("[Surgeo] Scripted surgeon: skin held open by the blades: " + BladeReport() + "; " + (Procedure != null ? Procedure.WoundReport() : ""));
+                yield return Wait(0.4f);
+                Done("02_skin_open");
+            }
+            else
+            {
             (int heldA, int heldB) = GripEdges(_edgesSkin, rec, mid, perp, dir, _ownerCranial, _ownerCaudal, null);
             yield return WedgeIn(_edgesSkin, perp, aboveA, lineA, aboveB, lineB, RetractorRot(1f), RetractorRot(-1f), 0.7f, SkinWedgeLead);
             yield return Retract(_edgesSkin, null, perp, SkinHalfOpening, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 1.0f);
@@ -1124,6 +1340,7 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Scripted surgeon: skin edges held by the retractors: " + heldA + " and " + heldB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("02_skin_open");
+            }
 
             // 3. Split the wall along the same line (starting and ending inside the skin incision, so the strokes only
             // deepen it): a first stroke to about the middle of the wall, a second through it, between the retractor
@@ -1137,7 +1354,7 @@ namespace Surgeo.Demo
             int splitSteps = StrokeSteps(mStart, mEnd), splitCuts = 0;
             float[] depths = { Mathf.Max(skinDepth, wallDepth * 0.55f), wallDepth };
             float splitHalf = SplitSkinHalfOpening >= 0f ? Mathf.Min(SplitSkinHalfOpening, SkinHalfOpening) : SkinHalfOpening;
-            if (splitHalf < SkinHalfOpening - 1e-4f)
+            if (!BladeDrivenRetraction && splitHalf < SkinHalfOpening - 1e-4f)
                 yield return Retract(_edgesSkin, null, perp, splitHalf, true, lineA, lineB, RetractorRot(1f), RetractorRot(-1f), 0.6f);
             // Diagnostics for the log: per open incision point, the deepest the blade got below it and the level reached.
             var trace = new SortedDictionary<int, (float depth, float cos, int level, int cutBefore)>();
@@ -1162,9 +1379,32 @@ namespace Surgeo.Demo
                 yield return Move(Scalpel, ScalpelTip, mEnd + n * 0.05f, scalpelRot, 0.5f);
             }
             LayeredTissueModel.DeepenTrace = null;
-            Debug.Log("[Surgeo] Scripted surgeon: skin edge grips after the split: " + EdgeReport(_edgesSkin, mid, perp));
+            if (BladeDrivenRetraction) Debug.Log("[Surgeo] Scripted surgeon: blades after the split: " + BladeReport());
+            else Debug.Log("[Surgeo] Scripted surgeon: skin edge grips after the split: " + EdgeReport(_edgesSkin, mid, perp));
             Debug.Log("[Surgeo] Scripted surgeon: wall split " + splitCuts + " cuts in " + (splitSteps * depths.Length) + " blade steps; " + (Procedure != null ? Procedure.WoundReport() : "") + "; " + PieceReport(Wall != null ? Wall.Body : null));
             yield return Home(Scalpel, 1.0f);
+            if (BladeDrivenRetraction)
+            {
+                // The blades come back to the line (the skin with them), take the split layers under the skin too, go down
+                // between them to RetractorLipUnder under the wall (each opening its side of the split as it goes in) and
+                // out until each face is WoundHalfOpening + DeepContact from the line, every layer with them.
+                yield return BladesTo(lineA, lineA, lineB, lineB, SkinHalfOpening - plateHalf - BladeGap, BladeEntryHalf, perp, RetractorRot(1f), RetractorRot(-1f), 0.9f);
+                ReleaseWall();
+                float bottomB = WallBottomBelow(mid, n, 0.012f, wallDepth);
+                rec = Wall != null ? Wall.NearestIncision(mid) : null;
+                TakeEdges(_deepA, _deepB, rec, mid, perp, dir);
+                yield return Wait(0.3f);
+                Vector3 deepA = mid + n * (lipA - bottomB - RetractorLipUnder), deepB = mid + n * (lipB - bottomB - RetractorLipUnder);
+                yield return BladesTo(lineA, deepA, lineB, deepB, BladeEntryHalf, BladeEntryHalf, perp, RetractorRot(1f), RetractorRot(-1f), 1.2f);
+                Debug.Log("[Surgeo] Scripted surgeon: blades down through the split wall: " + BladeReport());
+                yield return BladesTo(deepA, deepA, deepB, deepB, BladeEntryHalf, WoundHalfOpening + DeepContact - plateHalf - BladeGap, perp, RetractorRot(1f), RetractorRot(-1f), 1.6f);
+                Debug.Log("[Surgeo] Scripted surgeon: wall bottom " + (bottomB * 1000f).ToString("0.0") + " mm under the incision; blades' lower edges " + (RetractorLipUnder * 1000f).ToString("0.0") + " mm under it.");
+                Debug.Log("[Surgeo] Scripted surgeon: wound held open by the blades: " + BladeReport() + "; " + (Procedure != null ? Procedure.WoundReport() : ""));
+                yield return Wait(0.4f);
+                Done("03_muscle_split");
+            }
+            else
+            {
             // The skin edges come back to DeepEntryHalf from the line, the blades following them. The layers under the
             // skin cut are held the same way (their own grip), the blades go straight down between them until they are
             // just under the wall (the deep edges opening in front of the blades' lower ends), then skin, deep edges and
@@ -1182,6 +1422,7 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Scripted surgeon: wound edges held through the wall: " + mA + " and " + mB + " particles; " + (Procedure != null ? Procedure.WoundReport() : ""));
             yield return Wait(0.4f);
             Done("03_muscle_split");
+            }
 
             // 4. Move the terminal ileum aside with a third retractor.
             Enter(4);

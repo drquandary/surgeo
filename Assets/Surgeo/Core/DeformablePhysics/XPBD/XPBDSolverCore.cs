@@ -229,11 +229,23 @@ namespace Surgeo.Core.Deformable
             {
                 var items = att.Items;
                 var lam = _lambdaAttachment;
+                bool contacts = false;
                 for (int i = 0; i < attCount; i++)
                 {
                     ref AttachmentConstraintData a = ref items[i];
-                    ConstraintKernels.SolveAttachment(ref pos[a.Particle], wTrue[a.Particle], a.Target, a.Compliance, a.Weight, invH2, ref lam[i], out _);
+                    if (a.Mode == AttachmentMode.PlaneContact) { contacts = true; continue; }
+                    if (a.Mode == AttachmentMode.PlaneHold) ConstraintKernels.SolvePlaneHold(ref pos[a.Particle], wTrue[a.Particle], a.Target, a.Normal, a.Compliance, a.Weight, invH2, ref lam[i]);
+                    else ConstraintKernels.SolveAttachment(ref pos[a.Particle], wTrue[a.Particle], a.Target, a.Compliance, a.Weight, invH2, ref lam[i], out _);
                 }
+                // One sided plane contacts (instrument faces) last: a soft attachment on the same particle (a rest
+                // support) must not pull it back through the face after the contact pushed it out.
+                if (contacts)
+                    for (int i = 0; i < attCount; i++)
+                    {
+                        ref AttachmentConstraintData a = ref items[i];
+                        if (!a.IsPlaneContact) continue;
+                        ConstraintKernels.SolvePlaneContact(ref pos[a.Particle], wTrue[a.Particle], a.Target, a.Normal, a.Compliance, a.Weight, invH2, ref lam[i]);
+                    }
             }
         }
 

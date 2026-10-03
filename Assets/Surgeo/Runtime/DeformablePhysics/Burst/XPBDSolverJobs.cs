@@ -103,6 +103,33 @@ namespace Surgeo.Runtime
             force = math.abs(lambda) * invH2;
         }
 
+        /// <summary>Copy of ConstraintKernels.SolvePlaneHold.</summary>
+        public static void SolvePlaneHold(ref Vec3 p, float w, Vec3 target, Vec3 normal, float compliance, float weight, float invH2, ref float lambda)
+        {
+            if (w < MinDenominator || weight <= 0f) return;
+            float c = (p.x - target.x) * normal.x + (p.y - target.y) * normal.y + (p.z - target.z) * normal.z;
+            if (!math.isfinite(c)) return;
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (w + alpha);
+            lambda += dLambda;
+            float s = dLambda * w * weight;
+            p.x += normal.x * s; p.y += normal.y * s; p.z += normal.z * s;
+        }
+
+        /// <summary>Copy of ConstraintKernels.SolvePlaneContact.</summary>
+        public static void SolvePlaneContact(ref Vec3 p, float w, Vec3 target, Vec3 normal, float compliance, float weight, float invH2, ref float lambda)
+        {
+            if (w < MinDenominator || weight <= 0f) return;
+            float c = (p.x - target.x) * normal.x + (p.y - target.y) * normal.y + (p.z - target.z) * normal.z;
+            if (!(c < 0f)) return; // in front of the plane (or not finite): no contact
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (w + alpha);
+            if (lambda + dLambda < 0f) dLambda = -lambda; // a contact cannot pull
+            lambda += dLambda;
+            float s = dLambda * w * weight;
+            p.x += normal.x * s; p.y += normal.y * s; p.z += normal.z * s;
+        }
+
         // ------------------------------------------------------------------ collision queries (copies of ShapeQueries)
 
         public static bool Penetrates(in CollisionShape s, Vec3 p, float radius, out Vec3 normal, out float depth)
@@ -539,15 +566,30 @@ namespace Surgeo.Runtime
                 BurstKernels.SolveCluster(Positions, RestPositions, InvMass, ParticleCount, ClusterIndices, cl.Start, end, cl.Stiffness, cl.MassCompliance * InvH2, Iterations);
             }
 
+            bool contacts = false;
             for (int i = 0; i < AttachmentCount; i++)
             {
                 AttachmentConstraintData a = Attachments[i];
+                if (a.Mode == AttachmentMode.PlaneContact) { contacts = true; continue; }
                 Vec3 p = Positions[a.Particle];
                 float lam = LambdaAttachment[i];
-                BurstKernels.SolveAttachment(ref p, InvMass[a.Particle], a.Target, a.Compliance, a.Weight, InvH2, ref lam, out _);
+                if (a.Mode == AttachmentMode.PlaneHold) BurstKernels.SolvePlaneHold(ref p, InvMass[a.Particle], a.Target, a.Normal, a.Compliance, a.Weight, InvH2, ref lam);
+                else BurstKernels.SolveAttachment(ref p, InvMass[a.Particle], a.Target, a.Compliance, a.Weight, InvH2, ref lam, out _);
                 Positions[a.Particle] = p;
                 LambdaAttachment[i] = lam;
             }
+            // One sided plane contacts last (as XPBDSolverCore).
+            if (contacts)
+                for (int i = 0; i < AttachmentCount; i++)
+                {
+                    AttachmentConstraintData a = Attachments[i];
+                    if (!a.IsPlaneContact) continue;
+                    Vec3 p = Positions[a.Particle];
+                    float lam = LambdaAttachment[i];
+                    BurstKernels.SolvePlaneContact(ref p, InvMass[a.Particle], a.Target, a.Normal, a.Compliance, a.Weight, InvH2, ref lam);
+                    Positions[a.Particle] = p;
+                    LambdaAttachment[i] = lam;
+                }
         }
 
         /// <summary>Same passes as ConstraintKernels.SolveGlobalVolume, built from its two element kernels.</summary>

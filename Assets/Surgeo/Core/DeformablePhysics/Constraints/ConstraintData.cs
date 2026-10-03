@@ -76,6 +76,7 @@ namespace Surgeo.Core.Deformable
     /// <summary>
     /// Pulls a particle toward a target point. Created at runtime by grabbing (hands, forceps) and by
     /// hybrid skinning (animation pose targets). Owner groups constraints so a release removes them all.
+    /// See <see cref="AttachmentMode"/> for the plane kinds (an instrument face, a bed the tissue slides on).
     /// </summary>
     [Serializable]
     public struct AttachmentConstraintData
@@ -88,11 +89,37 @@ namespace Surgeo.Core.Deformable
         public int Owner;
         /// <summary>Maximum force (N) before the attachment breaks (slips). 0 = unbreakable.</summary>
         public float BreakForce;
+        /// <summary>Unit normal of the plane for <see cref="AttachmentMode.PlaneContact"/> and <see cref="AttachmentMode.PlaneHold"/>.</summary>
+        public Vec3 Normal;
+        /// <summary>What the attachment does (see <see cref="AttachmentMode"/>).</summary>
+        public AttachmentMode Mode;
 
         public AttachmentConstraintData(int particle, Vec3 target, float compliance, float weight, int owner, float breakForce = 0f)
         {
-            Particle = particle; Target = target; Compliance = compliance; Weight = weight; Owner = owner; BreakForce = breakForce;
+            Particle = particle; Target = target; Compliance = compliance; Weight = weight; Owner = owner; BreakForce = breakForce; Normal = default; Mode = AttachmentMode.Point;
         }
+
+        /// <summary>True for a one sided plane contact (see <see cref="AttachmentMode.PlaneContact"/>).</summary>
+        public bool IsPlaneContact => Mode == AttachmentMode.PlaneContact;
+    }
+
+    /// <summary>What an <see cref="AttachmentConstraintData"/> does.</summary>
+    public enum AttachmentMode : byte
+    {
+        /// <summary>Pulls the particle towards Target, C = |p - Target|.</summary>
+        Point = 0,
+        /// <summary>
+        /// One sided plane contact: the particle is kept on the side of the plane through Target that Normal points to,
+        /// C = dot(p - Target, Normal) &gt;= 0. It only pushes, never pulls, and acts along Normal only (no friction).
+        /// The solver solves these after every other attachment, so a soft attachment on the same particle (a rest
+        /// support) cannot pull it back through the plane.
+        /// </summary>
+        PlaneContact = 1,
+        /// <summary>
+        /// Holds the particle on the plane through Target with normal Normal, both ways, C = dot(p - Target, Normal);
+        /// it is free to move in the plane (a tissue that slides on its bed but is carried by it).
+        /// </summary>
+        PlaneHold = 2
     }
 
     /// <summary>Shape matching cluster: a group of particles pulled toward their rigidly transformed rest shape.</summary>

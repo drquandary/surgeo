@@ -152,6 +152,40 @@ namespace Surgeo.Core.Deformable
             force = MathF.Abs(lambda) * invH2;
         }
 
+        /// <summary>
+        /// One sided plane contact C = dot(p - target, normal) &gt;= 0 (normal unit), scaled by weight (0..1): when the
+        /// particle lies behind the plane it is moved along the normal towards it (all the way with compliance 0);
+        /// in front of it nothing happens. lambda only grows while the contact pushes (it never pulls).
+        /// </summary>
+        public static void SolvePlaneContact(ref Vec3 p, float w, Vec3 target, Vec3 normal, float compliance, float weight, float invH2, ref float lambda)
+        {
+            if (w < MinDenominator || weight <= 0f) return;
+            float c = (p.x - target.x) * normal.x + (p.y - target.y) * normal.y + (p.z - target.z) * normal.z;
+            if (!(c < 0f)) return; // in front of the plane (or not finite): no contact
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (w + alpha);
+            if (lambda + dLambda < 0f) dLambda = -lambda; // a contact cannot pull
+            lambda += dLambda;
+            float s = dLambda * w * weight;
+            p.x += normal.x * s; p.y += normal.y * s; p.z += normal.z * s;
+        }
+
+        /// <summary>
+        /// Two sided plane hold C = dot(p - target, normal) (normal unit), scaled by weight: moves the particle along the
+        /// normal only, towards the plane; motion in the plane is free.
+        /// </summary>
+        public static void SolvePlaneHold(ref Vec3 p, float w, Vec3 target, Vec3 normal, float compliance, float weight, float invH2, ref float lambda)
+        {
+            if (w < MinDenominator || weight <= 0f) return;
+            float c = (p.x - target.x) * normal.x + (p.y - target.y) * normal.y + (p.z - target.z) * normal.z;
+            if (!float.IsFinite(c)) return;
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (w + alpha);
+            lambda += dLambda;
+            float s = dLambda * w * weight;
+            p.x += normal.x * s; p.y += normal.y * s; p.z += normal.z * s;
+        }
+
         // ------------------------------------------------------------------ global (closed surface) volume
 
         /// <summary>

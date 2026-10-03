@@ -850,8 +850,23 @@ namespace Surgeo.Core.Tissue
         /// </summary>
         public static Action<int, int, float, float, int, int> DeepenTrace;
 
-        private int MaxCutLevel => Spec.Shell || Spec.AllowThroughCut ? LevelCount :
-            (Spec.MaxCutLevel >= 1 ? Math.Min(Spec.MaxCutLevel, LevelCount - 1) : Math.Max(1, LevelCount - 2));
+        /// <summary>
+        /// When 1 or more, no cut goes deeper than this level, whatever the blade reaches (a surgeon who cuts down to a
+        /// layer and stops there: through the skin and fat to the aponeurosis, say). A cut to level L separates the
+        /// node levels above L; the level L nodes stay joined (the bottom of the wound). -1 (the default) leaves the
+        /// depth to the blade and the spec.
+        /// </summary>
+        public int CutLevelLimit = -1;
+
+        private int MaxCutLevel
+        {
+            get
+            {
+                int max = Spec.Shell || Spec.AllowThroughCut ? LevelCount :
+                    (Spec.MaxCutLevel >= 1 ? Math.Min(Spec.MaxCutLevel, LevelCount - 1) : Math.Max(1, LevelCount - 2));
+                return CutLevelLimit >= 1 ? Math.Min(max, CutLevelLimit) : max;
+            }
+        }
 
         private void Deepen(int a, int b, int level)
         {
@@ -3178,6 +3193,61 @@ namespace Surgeo.Core.Tissue
                     if (_nodePinned[p]) continue;
                     if (skip != null && skip(p)) continue;
                     result.Add((p, scale));
+                }
+            }
+        }
+
+        /// <summary>
+        /// How a retractor blade's push on one wound edge spreads into the tissue behind it: every column on that side
+        /// within radius of the centre (CollectSideColumns), each taking a share of the blade's displacement, and in each
+        /// column the levels the incision separated there (path columns) or the incision's depth near the centre (the
+        /// tissue behind the wound wall). The share is the product of two parts, both from rest positions:
+        ///   along the incision (a, from the centre along along): 1 within halfWidth of the centre (the edge in front of
+        ///     the blade), then falling linearly to 0 at the end of the incision on that side (the edge between the blade
+        ///     and the closed end of the wound stays a straight, taut line: a retracted wound is a lens, widest at the
+        ///     blades);
+        ///   across (p, from the line through the centre along along): 1 - p / radius, the displacement of an elastic band
+        ///     held at radius (the tissue between the wound edge and the rim takes an even share of the compression).
+        /// Pinned particles and those skip says are left out. Unlike <see cref="RetractionField"/> the share falls to 0 at
+        /// the ends of the wound, so the edge does not move where no blade is near it.
+        /// </summary>
+        public void WoundSpreadField(IncisionRecord rec, int side, Vec3 center, Vec3 along, float halfWidth, float radius, List<(int particle, float scale)> result, Func<int, bool> skip = null)
+        {
+            result.Clear();
+            if (rec == null || !(radius > 0f) || along.LengthSq < 1e-12f) return;
+            along = along.Normalized;
+            var cols = new List<int>(256);
+            CollectSideColumns(rec, side, center, radius, cols);
+            // The incision's ends on either side of the centre (open points, rest top positions) and its depth near the centre.
+            float endPlus = 0f, endMinus = 0f;
+            int depth = 1;
+            for (int i = 0; i < rec.Count; i++)
+            {
+                if (!rec.IsOpen(i)) continue;
+                float a = Vec3.Dot(_topRest[rec.SideA[i]] - center, along);
+                endPlus = Math.Max(endPlus, a);
+                endMinus = Math.Min(endMinus, a);
+                if (Math.Abs(a) <= halfWidth + 1e-4f) depth = Math.Max(depth, rec.Levels[i]);
+            }
+            foreach (int col in cols)
+            {
+                Vec3 d = _topRest[col] - center;
+                float a = Vec3.Dot(d, along);
+                float p = (d - along * a).Length;
+                float end = a >= 0f ? endPlus : -endMinus;
+                float absA = Math.Abs(a);
+                float sa = absA <= halfWidth ? 1f : (end > halfWidth ? Math.Max(0f, 1f - (absA - halfWidth) / (end - halfWidth)) : 0f);
+                float sp = Math.Max(0f, 1f - p / radius);
+                float scale = sa * sp;
+                if (!(scale > 1e-4f)) continue;
+                int levels = _colCut[col] > 0 ? _colCut[col] : depth;
+                int[] nodes = _colNodes[col];
+                for (int l = 0; l < levels && l < LevelCount; l++)
+                {
+                    int q = nodes[l];
+                    if (_nodePinned[q]) continue;
+                    if (skip != null && skip(q)) continue;
+                    result.Add((q, scale));
                 }
             }
         }

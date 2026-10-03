@@ -101,6 +101,7 @@ namespace Surgeo.Runtime
                 Collider c = scratch[i];
                 scratch[i] = null;
                 if (c == null || !c.enabled) continue;
+                if (_body.IgnoredColliders.Count > 0 && _body.IgnoredColliders.Contains(c)) continue;
                 Transform ct = c.transform;
                 if (ct == bodyTransform || ct.IsChildOf(bodyTransform)) continue;
                 AppendShapes(c, shapes, sources, worldToSim, worldToSimRotation, worldToSimScale, world);
