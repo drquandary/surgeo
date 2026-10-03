@@ -306,6 +306,20 @@ namespace Surgeo.Editor.BodyParts3D
             // look for surfaces (the solver's cost grows with the triangles it gets).
             appendixContact.ActiveDistance = 0.0015f;
 
+            // ---- the tissue between the organs: the BodyParts3D organs float in empty space, where a patient has fat,
+            // omentum and mesentery; the narrow gaps between them near the operative field are filled (GapFill), out of
+            // the space the operation uses.
+            EditorUtility.DisplayProgressBar("Surgeo", "Filling the gaps between the organs", 0.65f);
+            {
+                var softRest = new List<MeshData> { appendixWall };
+                foreach (string id in IleumIds) { BodyPartEntry e = catalog.Find(id); if (e?.Mesh != null) softRest.Add(CoreConvert.ToMeshData(e.Mesh, e.Id)); }
+                if (kidneyEntry?.Mesh != null) softRest.Add(CoreConvert.ToMeshData(kidneyEntry.Mesh, kidneyEntry.Id));
+                if (liverEntry?.Mesh != null) softRest.Add(CoreConvert.ToMeshData(liverEntry.Mesh, liverEntry.Id));
+                GameObject fill = BuildGapFill(root.transform, staticParts, skinPatch, wallScale, wallSpec.TotalThickness, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), softRest, catalog.MaterialFor("Fat") ?? TissueMaterialLibrary.ForTissue("Fat"), Group("Fat"), out string fillNote);
+                Debug.Log("Surgeo: gap fill: " + fillNote);
+                if (fill != null) staticParts.Add((new BodyPartEntry { Id = "GapFill", Name = "Fat and connective tissue between the organs (filled)", Look = "Fat" }, fill));
+            }
+
             EditorUtility.DisplayProgressBar("Surgeo", "Operative field colliders", 0.66f);
             int fieldParts = BuildFieldColliders(root.transform, staticParts, plan.IncisionCentre, CoreConvert.ToVector3(appendixLine[0]), CoreConvert.ToVector3(appendixLine[appendixLine.Length - 1]), fieldLayer);
             Debug.Log("Surgeo: operative field: " + fieldParts + " static parts within " + (FieldRadius * 1000f).ToString("0") + " mm of the way from the incision to the appendix tip have a collider on the " + SurgeoLayerSetup.OperativeFieldLayer + " layer.");
@@ -1762,6 +1776,164 @@ namespace Surgeo.Editor.BodyParts3D
                 Part(PrimitiveType.Cube, mount, "Lip", new Vector3(0f, -bladeDepth + 0.00075f, -lipLength * 0.5f), Quaternion.identity, new Vector3(bladeWidth, 0.0015f, lipLength), steel);
             bladePoint = Child(mount, "Blade Point", new Vector3(0f, -bladeDepth * 0.8f, 0f));
             return root;
+        }
+
+        /// <summary>Voxel (m), the radius (m) of the ball whose closing fills the gaps (gaps up to about twice it close), and the half size (m) of the box round the operative field that is filled.</summary>
+        public const float GapVoxel = 0.0025f, GapRadius = 0.007f, GapHalfSize = 0.065f;
+
+        /// <summary>
+        /// Fills the narrow gaps between the parts near the operative field (the box GapHalfSize round the middle of the
+        /// way from the incision to the appendix base): the voxels inside a part (static parts except skin and hair, by
+        /// ray parity along y, columns with an odd count left out; the soft bodies at rest; the abdominal wall's slab
+        /// under the skin window, each column as deep as the wall there plus 4 mm) are closed with a ball of GapRadius
+        /// (Surgeo.Core.Processing.GapFill.Closing); what the closing adds, minus the wall's slab and the operative sweep grown by PackMargin
+        /// (the space the operation uses), minus pieces under 40 voxels, is the fill. Its surface (surface nets over the
+        /// set blurred once) becomes a static part with the fat look. Null when nothing is filled.
+        /// </summary>
+        private static GameObject BuildGapFill(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshData skinPatch, float[] wallScale, float wallThickness, Vector3 incision, Vector3 appendixBase, List<MeshData> softRest, Material material, Transform parent, out string note)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            float v = GapVoxel;
+            int n = Mathf.CeilToInt(2f * GapHalfSize / v);
+            Vector3 centre = 0.5f * (incision + appendixBase);
+            Vector3 origin = centre - Vector3.one * (0.5f * n * v);
+            int nx = n, ny = n, nz = n;
+            var occ = new bool[nx * ny * nz];
+            Vector3 lo = origin, hi = origin + Vector3.one * (n * v);
+            int marked = 0, odd = 0;
+            void MarkMesh(Vector3[] verts, int[] tris)
+            {
+                var columns = new Dictionary<int, List<float>>();
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    Vector3 a = verts[tris[t]], b = verts[tris[t + 1]], c = verts[tris[t + 2]];
+                    float x0 = Mathf.Min(a.x, Mathf.Min(b.x, c.x)), x1 = Mathf.Max(a.x, Mathf.Max(b.x, c.x));
+                    float z0 = Mathf.Min(a.z, Mathf.Min(b.z, c.z)), z1 = Mathf.Max(a.z, Mathf.Max(b.z, c.z));
+                    int i0 = Mathf.Max(0, Mathf.CeilToInt((x0 - origin.x) / v - 0.5f - 0.013f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt((x1 - origin.x) / v - 0.5f - 0.013f));
+                    int k0 = Mathf.Max(0, Mathf.CeilToInt((z0 - origin.z) / v - 0.5f - 0.017f)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt((z1 - origin.z) / v - 0.5f - 0.017f));
+                    for (int i = i0; i <= i1; i++)
+                        for (int k = k0; k <= k1; k++)
+                        {
+                            // Column centres a little off the grid, so a ray does not pass exactly through mesh vertices.
+                            float px = origin.x + (i + 0.5f + 0.013f) * v, pz = origin.z + (k + 0.5f + 0.017f) * v;
+                            float d = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+                            if (Mathf.Abs(d) < 1e-14f) continue;
+                            float w0 = ((b.z - c.z) * (px - c.x) + (c.x - b.x) * (pz - c.z)) / d;
+                            float w1 = ((c.z - a.z) * (px - c.x) + (a.x - c.x) * (pz - c.z)) / d;
+                            float w2 = 1f - w0 - w1;
+                            if (w0 < 0f || w1 < 0f || w2 < 0f) continue;
+                            float y = w0 * a.y + w1 * b.y + w2 * c.y;
+                            int key = i * nz + k;
+                            if (!columns.TryGetValue(key, out List<float> list)) { list = new List<float>(4); columns[key] = list; }
+                            list.Add(y);
+                        }
+                }
+                foreach (var kv in columns)
+                {
+                    List<float> ys = kv.Value;
+                    if ((ys.Count & 1) != 0) { odd++; continue; }
+                    ys.Sort();
+                    int i = kv.Key / nz, k = kv.Key % nz;
+                    for (int q = 0; q + 1 < ys.Count; q += 2)
+                    {
+                        int j0 = Mathf.Max(0, Mathf.CeilToInt((ys[q] - origin.y) / v - 0.5f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt((ys[q + 1] - origin.y) / v - 0.5f));
+                        for (int j = j0; j <= j1; j++) { int idx = Surgeo.Core.Processing.GapFill.Index(i, j, k, ny, nz); if (!occ[idx]) { occ[idx] = true; marked++; } }
+                    }
+                }
+            }
+            bool Overlaps(Vector3[] verts)
+            {
+                foreach (Vector3 p in verts) if (p.x >= lo.x && p.y >= lo.y && p.z >= lo.z && p.x <= hi.x && p.y <= hi.y && p.z <= hi.z) return true;
+                return false;
+            }
+            int partsIn = 0;
+            foreach (var (part, go) in parts)
+            {
+                if (part.Look == "Skin" || part.Look == "Hair") continue;
+                var filter = go.GetComponent<MeshFilter>();
+                Mesh mesh = filter != null ? filter.sharedMesh : null;
+                if (mesh == null) continue;
+                Matrix4x4 toCat = root.worldToLocalMatrix * go.transform.localToWorldMatrix;
+                Vector3[] vs = mesh.vertices;
+                for (int i = 0; i < vs.Length; i++) vs[i] = toCat.MultiplyPoint3x4(vs[i]);
+                if (!Overlaps(vs)) continue;
+                MarkMesh(vs, mesh.triangles);
+                partsIn++;
+            }
+            foreach (MeshData m in softRest)
+            {
+                if (m == null) continue;
+                var vs = new Vector3[m.VertexCount];
+                for (int i = 0; i < vs.Length; i++) vs[i] = CoreConvert.ToVector3(m.Positions[i]);
+                if (!Overlaps(vs)) continue;
+                MarkMesh(vs, m.Triangles);
+                partsIn++;
+            }
+            // The wall's slab: every skin window column from the skin to its depth plus 4 mm, 3 mm round.
+            var wall = new bool[occ.Length];
+            Vector3[] normals = VertexNormals(skinPatch);
+            int rv = Mathf.CeilToInt(0.003f / v);
+            for (int i = 0; i < skinPatch.VertexCount; i++)
+            {
+                Vector3 p = CoreConvert.ToVector3(skinPatch.Positions[i]);
+                float depth = (wallScale != null && i < wallScale.Length ? wallScale[i] : 1f) * wallThickness + 0.004f;
+                for (float s = -0.002f; s <= depth; s += 0.5f * v)
+                {
+                    Vector3 q = p - normals[i] * s;
+                    int ci = Mathf.FloorToInt((q.x - origin.x) / v), cj = Mathf.FloorToInt((q.y - origin.y) / v), ck = Mathf.FloorToInt((q.z - origin.z) / v);
+                    for (int a = ci - rv; a <= ci + rv; a++)
+                        for (int b = cj - rv; b <= cj + rv; b++)
+                            for (int c = ck - rv; c <= ck + rv; c++)
+                                if (a >= 0 && b >= 0 && c >= 0 && a < nx && b < ny && c < nz) wall[Surgeo.Core.Processing.GapFill.Index(a, b, c, ny, nz)] = true;
+                }
+            }
+            var occAll = new bool[occ.Length];
+            for (int i = 0; i < occ.Length; i++) occAll[i] = occ[i] || wall[i];
+            bool[] closed = Surgeo.Core.Processing.GapFill.Closing(occAll, nx, ny, nz, GapRadius / v);
+            // The space the operation uses.
+            OperativeSweep sweep = null;
+            if (System.IO.File.Exists(SweepAsset)) sweep = OperativeSweep.FromBytes(System.IO.File.ReadAllBytes(SweepAsset));
+            OperativeSweep space = sweep != null ? sweep.Dilated(Mathf.CeilToInt(PackMargin / sweep.Voxel)) : null;
+            var fillSet = new bool[occ.Length];
+            int filled = 0, inSweep = 0;
+            for (int x = 0; x < nx; x++)
+                for (int y = 0; y < ny; y++)
+                    for (int z = 0; z < nz; z++)
+                    {
+                        int i = Surgeo.Core.Processing.GapFill.Index(x, y, z, ny, nz);
+                        if (!closed[i] || occAll[i]) continue;
+                        // The surface nets need the border outside.
+                        if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) continue;
+                        Vector3 cpos = origin + new Vector3((x + 0.5f) * v, (y + 0.5f) * v, (z + 0.5f) * v);
+                        if (space != null && space.Contains(cpos)) { inSweep++; continue; }
+                        fillSet[i] = true;
+                        filled++;
+                    }
+            int small = Surgeo.Core.Processing.GapFill.RemoveSmall(fillSet, nx, ny, nz, 40);
+            int kept = 0;
+            foreach (bool b in fillSet) if (b) kept++;
+            note = partsIn + " parts in a " + (2f * GapHalfSize * 1000f).ToString("0") + " mm box (" + nx + " voxels of " + (v * 1000f).ToString("0.0") + " mm a side), " + marked + " voxels inside them (" + odd + " columns with an odd crossing count left out), closing radius " + (GapRadius * 1000f).ToString("0.0") + " mm: " + filled + " voxels to fill, " + inSweep + " left out in the operative sweep" + (sweep == null ? " (no sweep recorded)" : "") + ", " + small + " small pieces removed, " + kept + " kept (" + (kept * v * v * v * 1e6f).ToString("0.0") + " cm3)";
+            if (kept == 0) { note += "; nothing to fill."; return null; }
+            float[] field = Surgeo.Core.Processing.GapFill.Blur(fillSet, nx, ny, nz, 1);
+            MeshData surface = Surgeo.Core.Processing.GapFill.SurfaceNets(field, nx, ny, nz, 0.5f, CoreConvert.ToVec3(origin), v, 3);
+            surface.Name = "GapFill";
+            GameObject go2 = StaticMesh(surface, "GapFill_Mesh", "Fat and connective tissue between the organs (filled)", parent, material);
+            note += ", surface " + surface.TriangleCount + " triangles, in " + clock.ElapsedMilliseconds + " ms.";
+            return go2;
+        }
+
+        /// <summary>Area weighted vertex normals of a mesh (catalog frame, outward as its triangles wind).</summary>
+        private static Vector3[] VertexNormals(MeshData m)
+        {
+            var nrm = new Vector3[m.VertexCount];
+            for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
+            {
+                int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
+                Vector3 f = Vector3.Cross(CoreConvert.ToVector3(m.Positions[b] - m.Positions[a]), CoreConvert.ToVector3(m.Positions[c] - m.Positions[a]));
+                nrm[a] += f; nrm[b] += f; nrm[c] += f;
+            }
+            for (int i = 0; i < nrm.Length; i++) nrm[i] = nrm[i].sqrMagnitude > 1e-20f ? nrm[i].normalized : Vector3.up;
+            return nrm;
         }
 
         /// <summary>Side (m) of the folded gauze swab and its thickness in the middle.</summary>
