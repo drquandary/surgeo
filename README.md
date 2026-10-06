@@ -24,19 +24,21 @@ the Skin preset in surface mode, a rib is a mesh in rigid mode.
 
 What is verified, and how:
 
-* Core (`Assets/Surgeo/Core`, pure C#): 299 NUnit tests pass with plain .NET 8
+* Core (`Assets/Surgeo/Core`, pure C#): 313 NUnit tests pass with plain .NET 8
   (`Tools/DotnetTests/Tests`). They cover analysis, repair, simplification, mesh subdivision, surface and volume generation,
   render binding, the XPBD solver (hanging cloth, ground contact, friction, volume retention, tearing,
   attachments, shape matching, self collision, determinism, momentum and energy, presets that differ) and cutting
   (plane, sphere, torus, blob, organ like shape, a BodyParts3D gallbladder, render mesh cutting, tearing) and the
   layered tissue (build, exact incision paths, depth, continued strokes, deepening, gaping, retraction), the hollow
   organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests), the blood film and its stains (14
-  tests), the retraction by the blades (8 tests) and the gap fill between the organs (5 tests).
+  tests), the retraction by the blades (8 tests), the gap fill between the organs (5 tests) and the laparoscopy geometry
+  (the gas filled dome, the bowel slide, the lining of the cavity and its bridges over closed gaps, the umbilicus,
+  folds, instrument shapes, the gall bladder and duct line: 14 tests).
 * Unity: the project was opened in Unity 6000.0.80f1 (batch mode, Windows) and compiles with 0 errors. The Unity
-  Test Runner (3 October 2026) passes 16 of 16 EditMode tests (editor tools) and 349 of 352 PlayMode tests (3 skipped,
+  Test Runner (6 October 2026) passes 23 of 23 EditMode tests (editor tools) and 371 of 374 PlayMode tests (3 skipped,
   0 failed: the Core tests plus the Runtime tests: drop, cut, grabbing, rigid mode, runtime loader, the parts of the
   full body appendectomy, the layered tissue body, the surface contact and operative sweep of the clipping work, the
-  drawn bleeding and where it lands, and
+  drawn bleeding and where it lands, the laparoscopy clips, loops, tissue bed and mesh blend, and
   the Burst job backend, which matched the managed solver to 0.16 micrometres after 40 steps). It
   has NOT yet been run with a headset in Play mode or built for a Quest.
 * Layered tissue cutting (`Docs/LayeredTissueCutting.md`): a patch of skin, fat, fascia and muscle that a scalpel

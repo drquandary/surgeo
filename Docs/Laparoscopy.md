@@ -146,3 +146,51 @@ wet highlights (0 to 2.3 %, median 0.17 %), the share in blobs of 4 pixels or mo
 `Tools/LapScore/lapscore.py` (`python3 lapscore.py tissue_real.json frame.png ...`; the real measurements
 `tissue_real.json` are in the instasurg project, `out/tissue_real.json`). The tissue shader draws the fine net of
 small serosal vessels on fat, peritoneum, serosa and fascia (`_SurgeoVessels`), as on every real frame.
+
+## Verified (6 October 2026)
+
+Desktop builds (HDRP, Direct3D 12, ray tracing, 1280 x 720 window, RTX 4090), the scripted operations played with a
+picture per step and per mid step moment, the logs read and the pictures looked at one by one; the views checked
+offline against the BodyParts3D parts and the lining (see "Checking a view offline").
+
+* Appendectomy: all 17 steps recognised, in 176 s of real time (6,629 frames, mean 26.5 ms, median 16.7 ms, worst
+  884 ms; before the mesh blend fix 232 s and a worst frame of 1,768 ms). Three endoloops tied on 224 to 236 particles
+  each (5.3 to 5.5 mm radius to 1.6 mm); the appendix divided by 7 scissor cuts into 2 pieces; the free piece (3,720
+  particles) in the bag and out.
+* Cholecystectomy: all 19 steps recognised, in 215 s (6,698 frames, mean 32.1 ms, median 33.4 ms, worst 767 ms; before
+  273 s and 2,335 ms). Gall bladder bed: 1,410 particles in 12 bands, all released from the neck up. Fundus held at
+  595 particles, Hartmann's pouch at 106. Calot's peritoneum: 10 incisions (30 hook cuts). Cystic artery: 3 clips (36
+  particles each, 2.1 to 2.2 mm closed flat), divided by 3 scissor cuts. Cystic duct: 3 clips (89 to 117 particles,
+  3.6 to 3.9 mm closed flat), divided by 10 scissor cuts (3 pieces; the stump on the gall bladder's side 540
+  particles; in the round's first run, as one tube with the gall bladder, 10 cuts left it whole). 5,673 particles of
+  the gall bladder in the bag.
+* Views: in the preset view of Calot's triangle the lens is 66 mm from it (it stayed 127 mm away, near the port,
+  until the search took the clear pose nearest the wanted distance). Real frame scoring (`Tools/LapScore`) of 11 operative step
+  pictures (6 cholecystectomy, 5 appendectomy): 5 to 9 of the 8 or 9 criteria inside the bands of the real frames;
+  outside them: brightness (4 cholecystectomy pictures darker than the darkest real frame, 1 appendectomy close up
+  brighter), saturation a little high (3 to 5 pictures), hue (3), and the share of small white wet highlights, 0.00 to
+  0.10 % in every step picture against a 0.17 % median in the real frames.
+* Videos (recorded from the build, 1280 x 720, 30 frames per second, a caption per step): appendectomy 175.7 s with
+  17 step captions, cholecystectomy 214.8 s with 19 step captions; frames looked at every 10 to 15 s, every step in
+  order, nothing outside the operating room. When the laparoscope first enters, the lens is close to the tissue for
+  a moment (a blurred bright field). The scope logged "no clear pose" 5 times in the cholecystectomy video run (all
+  in steps 4 to 7: survey, port and tilt views; lens 11 to 15 mm from the tissue, sight open), 3 times in the
+  cholecystectomy step run and 5 times in the appendectomy step run.
+* Tests: Core .NET 8 313 of 313 (14 laparoscopy geometry and biliary line tests); Unity EditMode 23 of 23 and
+  PlayMode 371 of 374 (3 skipped, 0 failed) on git 3aa0bb9 (PlayMode includes the clip, loop, tissue bed and mesh blend tests: a clip took a 6.0 x 6.0 mm
+  band of a 3 mm tube to 0.3 x 8.0 mm, a loop to a 1.18 mm waist).
+
+## Limits
+
+* The instrument paths are scripted (the tissue they act on is simulated); the camera assistant is a search over
+  poses, not a person: some survey and preset views still find no clear pose (logged).
+* BodyParts3D has no omentum and no fat round the hepatoduodenal ligament or the colon's vessels; the lining stands
+  in for the peritoneum over them. The gall bladder is the model's (small) gall bladder. Small pale fins of lining can
+  show where two organs meet near the wall.
+* The bowel round the soft terminal ileum slides with the table tilt while the soft ileum does not, so the end of the
+  soft part can show for a moment.
+* The look is checked against statistics of real frames of another operation (a nephrectomy), not of these two.
+* A few frames per run still take 0.4 to 0.9 s. The measured parts (scope aim, clearance grid, wall dents, blends)
+  explain only a few milliseconds of them; the rest is not located yet.
+* The step pictures are darker (cholecystectomy) and have fewer small white wet highlights than the real frames; the
+  instruments are simple shapes.
