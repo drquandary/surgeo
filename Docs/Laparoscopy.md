@@ -30,13 +30,13 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
 * The lining of the gas filled cavity (parietal peritoneum, `CavityLining`): voxels of the domed wall and the tilted
   organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
   closed cavity instead of the gaps and muscles of the model. Where an organ lies within the closing radius of the
-  wall, the lining reaches over the closed gap to within `OrganContact` (4.5 mm) of the organ (`BridgeReach` 12 mm
+  wall, the lining reaches over the closed gap to within `OrganContact` (4.5 mm) of the organ (`BridgeReach` 20 mm
   from the wall), so the gap does not open onto the wall's muscles. The vessels and ducts of the hepatoduodenal
   ligament and the hilum count as wall here (`LapCovered`), as under a real peritoneum. The editor writes the lining
   as an OBJ (catalog frame) to the project's `Logs` folder (`<scene>_lining.obj`).
 * What the model has bare and a laparoscope does not see bare is left out inside the abdomen (`BehindPeritoneum`):
-  nerves, ureters, deferent ducts, and the omental, gastric, colic and marginal vessels (they run in fat BodyParts3D
-  does not have). The taeniae of the colon are drawn with the serosa's material.
+  nerves, ureters, deferent ducts, the colon's taeniae (bands standing off the colon in BodyParts3D), and the omental,
+  gastric, colic and marginal vessels (they run in fat BodyParts3D does not have).
 * The laparoscope (30 degrees, 10 mm) on the main camera (`Endoscope`): round field, its own lamp, room lights off,
   its own volume (automatic exposure, +1 EV, bloom, vignette, grain). The round mask is drawn over everything.
 * The director (`LapDirector`): command line states (`-surgeo-lap-state flat|insufflated|ready`), scope views
@@ -46,8 +46,9 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   field does not know), and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of
   sight to the target 4 mm clear of the static surfaces (the organs, the lining; the soft bodies round the target are
   what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
-  every side of the line to the target (the light post turns the oblique view any way round), turned back towards
-  the port's axis and drawn back, in that order.
+  every side of the line to the target (the light post turns the oblique view any way round), 30, 20 and 10 degrees
+  off that line (nearer the line the lens can come closer, the target a little off the middle of the picture), turned
+  back towards the port's axis and drawn back, in that order.
 * The laparoscopic set: a tray of instruments by the table (scalpel, Veress needle, scope, the case's instruments),
   the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
   needle or trocar (`WallDent`), port incision and closure decals that ride on the rising wall, the gas tubing, the
@@ -94,8 +95,8 @@ the neck following the gall bladder; the cystic artery (from the top of the hepa
 following the gall bladder); the peritoneum over Calot's triangle (a sheet of peritoneum and fat from the duct up to
 the hilum, its edge following the duct).
 
-The table tilt moves what would cover the gall bladder: the small bowel, the transverse colon with its mesocolon and its
-taeniae, the hepatic flexure (the top of the ascending colon), the duodenum and the stomach. The vessels and ducts of
+The table tilt moves what would cover the gall bladder: the small bowel, the transverse colon with its mesocolon, the
+hepatic flexure (the top of the ascending colon), the duodenum and the stomach. The vessels and ducts of
 the hepatoduodenal ligament and the hilum (portal vein, common hepatic artery, hepatic artery proper, hepatic ducts,
 gastroduodenal and pancreaticoduodenal vessels; `LapCovered`) lie under the lining, as under a real peritoneum, and the
 omental, gastric, colic and marginal vessels, bare tubes in BodyParts3D, are left out.

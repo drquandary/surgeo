@@ -28,9 +28,10 @@ namespace Surgeo.Core.Processing
         /// <summary>
         /// Boundary over a closed gap between the wall and an organ (no part under it, nearer the organ than the wall)
         /// is kept while the wall is within this distance (m): the lining reaches over the gap to the organ, so the gap
-        /// does not show the wall's raw parts behind it.
+        /// does not show the wall's raw parts behind it. About the widest closed gap (2 CloseRadius) and the cover: the
+        /// gap between the ascending colon and the iliac fossa lay 13 to 17 mm from the wall.
         /// </summary>
-        public float BridgeReach = 0.012f;
+        public float BridgeReach = 0.02f;
     }
 
     /// <summary>What <see cref="CavityLining.Build"/> made.</summary>

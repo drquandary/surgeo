@@ -60,7 +60,7 @@ namespace Surgeo.Editor.BodyParts3D
             public override OrganSlide Tilt => new OrganSlide { Direction = new Vec3(0.3f, -0.9f, 0.25f).Normalized, Distance = 0.045f, RightFull = 0.02f, RightNone = 0.10f, LowFull = 1.02f, LowNone = 0.94f };
 
             /// <summary>
-            /// The small bowel, the transverse colon with its mesocolon and its taeniae, the hepatic flexure (the top of the
+            /// The small bowel, the transverse colon with its mesocolon, the hepatic flexure (the top of the
             /// ascending colon, the slide fading out below it), the duodenum and the stomach: what lies under the liver on
             /// the right and would cover the gall bladder.
             /// </summary>
@@ -68,7 +68,7 @@ namespace Surgeo.Editor.BodyParts3D
             {
                 string n = (p.Name ?? "").ToLowerInvariant();
                 return LapIsSmallBowel(p) || n.Contains("transverse colon") || n.Contains("colic flexure") || n.Contains("ascending colon") || n.Contains("mesocolon")
-                    || n.Contains("taenia") || n.Contains("duodenum") || n.Contains("stomach") || n.Contains("pylor");
+                    || n.Contains("duodenum") || n.Contains("stomach") || n.Contains("pylor");
             }
 
             /// <summary>The lift of the liver's lower edge when the fundus is pushed up over it (catalog frame).</summary>

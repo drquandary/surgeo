@@ -130,7 +130,8 @@ namespace Surgeo.Demo
                 // The terminal ileum lies in front of the appendix's medial half: it goes up and in, out of the way.
                 yield return MoveTip(GrasperLeft, PortLeftLower, ileum + PatientLeft * 0.02f + Cranial * 0.035f + Anterior * 0.015f, 2.6f);
             }
-            Scope(appCentre + Anterior * 0.01f, 0.08f);
+            // The camera on the appendix where it lies now (the ileum moved off it).
+            Scope(CurrentAxisPoint(0.5f) + Anterior * 0.008f, 0.07f);
             yield return Wait(1.2f);
             Done("08_appendix_found");
 
@@ -145,9 +146,10 @@ namespace Surgeo.Demo
                 yield return Jaws(GrasperRight, 0.15f, 0.4f);
                 int held = Appendix != null ? Grab(Appendix.Body, GrasperRight.Tip.position, AppendixGrabRadius, _ownerRight, GrasperRight.Tip) : 0;
                 Debug.Log("[Surgeo] Lap surgeon: appendix held at " + held + " particles.");
-                yield return MoveTip(GrasperRight, PortSuprapubic, grasp + Anterior * 0.025f - PatientLeft * 0.01f, 2.4f);
+                yield return MoveTip(GrasperRight, PortSuprapubic, grasp + Anterior * 0.03f - PatientLeft * 0.01f, 2.4f);
             }
-            Scope(Vector3.Lerp(appBase, appTip, 0.5f) + Anterior * 0.015f, 0.08f);
+            // The lifted appendix with its fold fanned out under it.
+            Scope(CurrentAxisPoint(0.55f) + Anterior * 0.006f, 0.065f);
             yield return Wait(1.2f);
             Done("09_appendix_lifted");
 

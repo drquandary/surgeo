@@ -237,7 +237,10 @@ namespace Surgeo.Demo
                 // they move), so the search does not run every frame and the picture does not flick between poses.
                 bool same = _hasPose && (target - _poseTarget).sqrMagnitude < 0.003f * 0.003f && (pivot - _posePivot).sqrMagnitude < 0.002f * 0.002f;
                 bool fresh = _hasPose && Time.unscaledTime - _poseTime < 0.25f;
-                if ((same || fresh) && Clearance.Distance(pivot + _poseShaft * _poseInside, LensClearance) >= 0.6f * LensClearance)
+                // A pose the search could not make clear (the best it found) holds on the same terms, measured against
+                // the clearance it had: else the search, which is not cheap, would run on every frame.
+                float keep = Mathf.Min(0.6f * LensClearance, 0.8f * _poseClear);
+                if ((same || fresh) && Clearance.Distance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
                 {
                     shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
                 }
@@ -245,6 +248,7 @@ namespace Surgeo.Demo
                 {
                     ClearPose(pivot, target, inward, distance, Mathf.Max(0.015f, distance * 0.35f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
+                    _poseClear = Clearance.Distance(lens, LensClearance);
                 }
             }
             LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
@@ -263,7 +267,7 @@ namespace Surgeo.Demo
         public float SightMargin = 0.004f;
         bool _hasPose;
         Vector3 _poseTarget, _posePivot, _poseShaft;
-        float _poseInside, _poseTime;
+        float _poseInside, _poseTime, _poseClear;
 
         /// <summary>Forgets the last clear pose (the next AimScope searches again).</summary>
         public void ResetPose() => _hasPose = false;
@@ -274,9 +278,10 @@ namespace Surgeo.Demo
         /// <summary>
         /// The pose's lens too near the tissue or its view of the target blocked: the nearest pose that is clear. The
         /// light post may turn the 30 degree view any way round the shaft, so the shaft may lie on any side of the line
-        /// to the target (above it first, as the assistant holds it, then at the sides, then below); each of those is
-        /// tried turned back towards the port's inward direction (to 40 % of its tilt) and with the lens drawn back
-        /// towards the pivot, in that order of preference. None clear: the pose that sees the target with the lens the
+        /// to the target (above it first, as the assistant holds it, then at the sides, then below), at the full 30
+        /// degrees and then nearer the line (two thirds, one third: the target off the middle of the picture); each of
+        /// those is tried turned back towards the port's inward direction (to 40 % of its tilt) and with the lens drawn
+        /// back towards the pivot, in that order of preference. None clear: the pose that sees the target with the lens the
         /// farthest from the tissue, else the lens the farthest from the tissue.
         /// </summary>
         void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
@@ -287,7 +292,7 @@ namespace Surgeo.Demo
             bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false);
             if (Clearance.Distance(lens, LensClearance) >= LensClearance && Sees(lens)) return;
             Vector3 bestShaft = shaft, bestLens = lens;
-            float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);
+            float bestInside = inside, bestClear = Clearance.Distance(lens, LensClearance);
             // A pose that sees the target counts as such for the fallback only with the lens at least half the
             // clearance from the tissue.
             bool bestSees = bestClear >= 0.5f * LensClearance && Sees(lens);
@@ -300,11 +305,15 @@ namespace Surgeo.Demo
             // Round the line to the target: above, the two upper diagonals, the sides, the lower diagonals, below.
             float[] turns = { 0f, 45f, -45f, 90f, -90f, 135f, -135f, 180f };
             float[] tilts = { 1f, 0.8f, 0.6f, 0.4f };
+            // The full oblique first (the target in the middle of the picture); then the shaft nearer the line to the
+            // target (the lens nearer that line when it comes close; the target off the middle of the picture by the
+            // rest of the 30 degrees, still well inside it).
+            foreach (float share in new[] { 1f, 0.66f, 0.33f })
             foreach (float turn in turns)
             {
                 float t = turn * Mathf.Deg2Rad;
                 Vector3 r = up * Mathf.Cos(t) + side * Mathf.Sin(t);
-                Vector3 sh0 = (v0 * Mathf.Cos(angle) + r * Mathf.Sin(angle)).normalized;
+                Vector3 sh0 = (v0 * Mathf.Cos(angle * share) + r * Mathf.Sin(angle * share)).normalized;
                 float off = Vector3.Angle(sh0, inward);
                 if (off > MaxShaftAngle) sh0 = Vector3.Slerp(inward, sh0, MaxShaftAngle / off).normalized;
                 foreach (float a in tilts)
@@ -315,10 +324,11 @@ namespace Surgeo.Demo
                     for (float ins = ideal; ins >= least - 1e-4f; ins -= 0.015f)
                     {
                         Vector3 l = pivot + sh * ins;
-                        float c = Clearance.Distance(l, 0.03f);
-                        bool sees = Sees(l);
-                        if (c >= LensClearance && sees) { shaft = sh; lens = l; inside = ins; return; }
-                        bool usable = sees && c >= 0.5f * LensClearance;
+                        // Clearance up to LensClearance only (the soft bodies' grid is searched that far: cheap), and
+                        // the line of sight only for a lens far enough from the tissue to be of use.
+                        float c = Clearance.Distance(l, LensClearance);
+                        bool usable = c >= 0.5f * LensClearance && Sees(l);
+                        if (c >= LensClearance && usable) { shaft = sh; lens = l; inside = ins; return; }
                         if ((usable && !bestSees) || (usable == bestSees && c > bestClear)) { bestSees = usable; bestClear = c; bestShaft = sh; bestLens = l; bestInside = ins; }
                     }
                 }

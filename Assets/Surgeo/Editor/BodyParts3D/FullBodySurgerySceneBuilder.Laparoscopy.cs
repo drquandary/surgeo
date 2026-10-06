@@ -244,14 +244,17 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>
         /// What a laparoscope does not see as such inside the abdomen: the white cords behind the parietal peritoneum
-        /// (nerves, the ureters, the deferent ducts) and the vessels that run inside the omentum and the mesocolon
-        /// (gastroepiploic, omental, gastric, colic vessels), which BodyParts3D has without the fat around them, so they
-        /// lay bare on the organs as thick red and purple tubes.
+        /// (nerves, the ureters, the deferent ducts), the colon's taeniae as separate bands, and the vessels that run
+        /// inside the omentum and the mesocolon (gastroepiploic, omental, gastric, colic, marginal vessels), which
+        /// BodyParts3D has without the fat around them, so they lay bare on the organs as thick red and purple tubes.
         /// </summary>
         static bool BehindPeritoneum(BodyPartEntry p)
         {
             string n = (p.Name ?? "").ToLowerInvariant();
             if (p.Look == "Nerve" || n.Contains("nerve") || n.Contains("ureter") || n.Contains("deferent") || n.Contains("plexus") || n.Contains("ganglion")) return true;
+            // The taeniae: BodyParts3D has them as bands standing off the colon (pale striped ribbons in the picture);
+            // on a real colon they are part of its surface.
+            if (n.Contains("taenia")) return true;
             return (p.Look == "Artery" || p.Look == "Vein") && (n.Contains("epiploic") || n.Contains("omental") || n.Contains("gastric") || n.Contains("colic") || n.Contains("marginal"));
         }
 
@@ -366,14 +369,6 @@ namespace Surgeo.Editor.BodyParts3D
                 GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
                 if (go == null) continue;
                 go.isStatic = true;
-                // The taeniae of the colon are bands of its muscle under the serosa: they look like the serosa, a
-                // little paler, not like red muscle.
-                if ((part.Name ?? "").ToLowerInvariant().Contains("taenia"))
-                {
-                    Material serosa = catalog.MaterialFor("Bowel") ?? TissueMaterialLibrary.ForTissue("Bowel");
-                    var mr = go.GetComponent<MeshRenderer>();
-                    if (mr != null && serosa != null) mr.sharedMaterial = serosa;
-                }
                 staticParts.Add((part, go));
             }
             x.StaticParts = staticParts;
