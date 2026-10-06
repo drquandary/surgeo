@@ -169,13 +169,24 @@ namespace Surgeo.Demo
             ScopeShot shot = Shots[index];
             ResetPose();
             AimScope(Pivot(CameraPortSite), W(shot.Target), shot.Distance);
-            Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "', lens " + (LastLensClearance >= 0f ? (LastLensClearance * 1000f).ToString("F0") + " mm from the tissue" : "clearance not checked") + ".");
+            string pose = "";
+            if (Patient != null && Endoscope != null && Endoscope.Tip != null)
+            {
+                Vector3 lens = Patient.InverseTransformPoint(Endoscope.Tip.position);
+                pose = "; lens at (" + lens.x.ToString("F4") + ", " + lens.y.ToString("F4") + ", " + lens.z.ToString("F4") + ") looking at (" + shot.Target.x.ToString("F4") + ", " + shot.Target.y.ToString("F4") + ", " + shot.Target.z.ToString("F4") + "), catalog";
+            }
+            Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "', lens " + (LastLensClearance >= 0f ? (LastLensClearance * 1000f).ToString("F0") + " mm from the tissue" : "clearance not checked") + pose + ".");
         }
 
         [Tooltip("The scope's shaft stays within this angle (degrees) of the port's inward direction: it can lie under the domed wall to look up at a port site, not along it.")]
-        public float MaxShaftAngle = 78f;
+        public float MaxShaftAngle = 70f;
         [Tooltip("How far the lens goes past the pivot (m): at least past the wall, at most most of the shaft.")]
         public float MinInside = 0.035f, MaxInside = 0.2f;
+        [Tooltip("The lens stays at least this deep (m) past the pivot along the port's inward direction: in the cavity, never in the wall (the clearance field knows only the lining and the organs, so a lens inside the wall looked clear).")]
+        public float MinDepth = 0.025f;
+
+        /// <summary>The least the lens goes in along a shaft direction to be MinDepth deep (and MinInside along the shaft).</summary>
+        float MinInsideFor(Vector3 shaft, Vector3 inward) => Mathf.Max(MinInside, MinDepth / Mathf.Max(0.15f, Vector3.Dot(shaft, inward)));
 
         /// <summary>The port's inward direction (world): from the skin point towards the middle of the abdomen at its height.</summary>
         public Vector3 Inward(Vector3 portLocal)
@@ -192,6 +203,13 @@ namespace Surgeo.Demo
         /// shaft could point where it wanted, near it otherwise). The camera head keeps the horizon (Endoscope).
         /// </summary>
         public void AimScope(Vector3 pivot, Vector3 target, float distance)
+        {
+            long cost = FrameCost.Begin();
+            Aim(pivot, target, distance);
+            FrameCost.End("AimScope", cost);
+        }
+
+        void Aim(Vector3 pivot, Vector3 target, float distance)
         {
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
             float angle = Endoscope.ViewAngle * Mathf.Deg2Rad;
@@ -210,7 +228,7 @@ namespace Surgeo.Demo
             }
             float off = Vector3.Angle(shaft, inward);
             if (off > MaxShaftAngle) shaft = Vector3.Slerp(inward, shaft, MaxShaftAngle / off).normalized;
-            float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInside, MaxInside);
+            float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInsideFor(shaft, inward), MaxInside);
             Vector3 lens = pivot + shaft * inside;
             if (Clearance != null)
             {
@@ -261,7 +279,9 @@ namespace Surgeo.Demo
         void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
-            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, near);
+            // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
+            // target are what the work is on, so the camera may come close past them.
+            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, near, false);
             if (Ok(lens)) return;
             Vector3 bestShaft = shaft, bestLens = lens;
             float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);
@@ -269,8 +289,9 @@ namespace Surgeo.Demo
             foreach (float a in tilts)
             {
                 Vector3 sh = Vector3.Slerp(inward, shaft, a).normalized;
-                float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - 0.03f, MinInside, MaxInside);
-                for (float ins = ideal; ins >= MinInside - 1e-4f; ins -= 0.015f)
+                float least = MinInsideFor(sh, inward);
+                float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - 0.03f, least, MaxInside);
+                for (float ins = ideal; ins >= least - 1e-4f; ins -= 0.015f)
                 {
                     Vector3 l = pivot + sh * ins;
                     if (Ok(l)) { shaft = sh; lens = l; inside = ins; return; }

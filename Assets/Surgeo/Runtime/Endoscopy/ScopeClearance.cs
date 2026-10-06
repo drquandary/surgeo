@@ -152,8 +152,18 @@ namespace Surgeo.Runtime
 
         void Ensure()
         {
-            if (_field == null || (_stale && Time.realtimeSinceStartup - _builtAt >= RebuildInterval)) BuildStatic();
-            if (_softFrame != Time.frameCount) BuildSoft();
+            if (_field == null || (_stale && Time.realtimeSinceStartup - _builtAt >= RebuildInterval))
+            {
+                long cost = FrameCost.Begin();
+                BuildStatic();
+                FrameCost.End("ScopeClearance field", cost);
+            }
+            if (_softFrame != Time.frameCount)
+            {
+                long cost = FrameCost.Begin();
+                BuildSoft();
+                FrameCost.End("ScopeClearance soft grid", cost);
+            }
         }
 
         float StaticDistance(Vector3 p, float max)
@@ -195,17 +205,24 @@ namespace Surgeo.Runtime
 
         /// <summary>
         /// True when the segment from the lens to the target keeps at least margin (m) from every surface, except within
-        /// near (m) of the target (the target itself is a surface).
+        /// near (m) of the target (the target itself is a surface). With soft false only the static surfaces count: the
+        /// soft bodies are what the work is on (the gall bladder, a duct, a fold), round the target and moving, and
+        /// the camera goes in close to them.
         /// </summary>
-        public bool Sees(Vector3 lens, Vector3 target, float margin, float near)
+        public bool Sees(Vector3 lens, Vector3 target, float margin, float near, bool soft = true)
         {
             Vector3 d = target - lens;
             float length = d.magnitude;
             if (length <= near) return true;
             Vector3 dir = d / length;
             float step = Mathf.Max(0.004f, margin);
+            Ensure();
             for (float s = 0f; s < length - near; s += step)
-                if (Distance(lens + dir * s, margin) < margin) return false;
+            {
+                Vector3 p = lens + dir * s;
+                float c = soft ? Distance(p, margin) : StaticDistance(p, margin);
+                if (c < margin) return false;
+            }
             return true;
         }
     }

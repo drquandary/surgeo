@@ -258,6 +258,8 @@ namespace Surgeo.Runtime
             var cpuMain = new List<float>(8192); var cpuRender = new List<float>(8192); var gpu = new List<float>(8192);
             var timing = new FrameTiming[1];
             bool timings = FrameTimingManager.IsFeatureEnabled();
+            FrameCostProbe.Ensure();
+            FrameCost.Clear();
             int hitches = 0, gcLast = System.GC.CollectionCount(0);
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
@@ -295,8 +297,9 @@ namespace Surgeo.Runtime
                     var top = new List<string>();
                     for (int k = 0; k < Mathf.Min(3, bodies.Count); k++) top.Add(bodies[k].line);
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run (garbage collections since the last frame " +
-                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + ".");
+                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report() + ".");
                 }
+                FrameCost.Clear();
                 gcLast = gcNow;
                 while (pending.Count > 0)
                 {

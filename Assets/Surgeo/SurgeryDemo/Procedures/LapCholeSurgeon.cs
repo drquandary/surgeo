@@ -322,9 +322,12 @@ namespace Surgeo.Demo
                 CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
                 if (sheetCut != null && Scissors != null)
                 {
-                    Vector3 at = DuctNow(0.60f, out Vector3 ductAxis);
-                    Vector3 up = Vector3.ProjectOnPlane(D(new Vector3(0.15f, 1f, 0.35f)), ductAxis).normalized;
-                    Vector3 q0 = at + up * 0.001f, q1 = at + up * 0.016f;
+                    // Across the sheet from its edge on the duct towards its root, where the duct was divided: the
+                    // points found from the sheet's rest shape, so the line follows the sheet wherever it lies now.
+                    Vector3 restAt = RestAt(DuctLine, 0.60f, out Vector3 restDir);
+                    Vector3 upRest = Vector3.ProjectOnPlane(new Vector3(0.15f, 1f, 0.35f), restDir).normalized;
+                    Vector3 q0 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0015f), 0.003f);
+                    Vector3 q1 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0085f), 0.003f);
                     Vector3 normal = SheetNormal(Calot.Body, (q0 + q1) * 0.5f);
                     yield return InsertInto(Scissors, PortEpigastric, 0.05f, 1.6f);
                     yield return Jaws(Scissors, 1f, 0.25f);

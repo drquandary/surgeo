@@ -194,15 +194,30 @@ namespace Surgeo.Demo
         /// <summary>A picture of the moment (with -surgeo-step-shots) without ending the step.</summary>
         protected void Moment(string name)
         {
-            Debug.Log("[Surgeo] Lap surgeon moment: " + name);
+            Debug.Log("[Surgeo] Lap surgeon moment: " + name + ViewPose());
             Milestone?.Invoke(name);
         }
 
         protected void Done(string milestone)
         {
             if (Recogniser != null) Recogniser.Measure();
-            Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : ""));
+            Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
             Milestone?.Invoke(milestone);
+        }
+
+        /// <summary>
+        /// Where the picture is taken from, in the patient's catalog frame (to look at the same view offline: what lies
+        /// in it, what blocks it): the scope camera's position and view direction while the scope is in.
+        /// </summary>
+        string ViewPose()
+        {
+            if (!_scopeOn || Director == null || Director.Endoscope == null || Patient == null) return "";
+            Camera cam = Director.Endoscope.Camera;
+            Transform t = cam != null ? cam.transform : Director.Endoscope.Tip;
+            if (t == null) return "";
+            Vector3 p = Patient.InverseTransformPoint(t.position), f = Patient.InverseTransformDirection(t.forward), u = Patient.InverseTransformDirection(t.up);
+            return "; view from (" + p.x.ToString("F4") + ", " + p.y.ToString("F4") + ", " + p.z.ToString("F4") + ") along (" + f.x.ToString("F3") + ", " + f.y.ToString("F3") + ", " + f.z.ToString("F3") +
+                   ") up (" + u.x.ToString("F3") + ", " + u.y.ToString("F3") + ", " + u.z.ToString("F3") + "), catalog";
         }
 
         /// <summary>Step file name: two digits and the name.</summary>

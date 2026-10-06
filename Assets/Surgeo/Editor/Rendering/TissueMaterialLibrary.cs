@@ -194,10 +194,11 @@ namespace Surgeo.Editor.Rendering
                         new Color(0.6f, 0.15f, 0.15f), 1f, vessel: 0.5f, bump: 0.0005f);
                 case "Bile":
                 {
-                    // Gallbladder and bile ducts: the green of bile shows through the thin wall.
-                    TissueLook l = Look(new Color(0.8f, 1f, 0.6f), 0.6f, new Color(0.3f, 0.5f, 0.1f), 0.4f, 0.65f, 0.9f,
+                    // Gallbladder and bile ducts: the green of bile shows through the thin, pale grey wall (seen through
+                    // a laparoscope a grey blue green, not olive).
+                    TissueLook l = Look(new Color(0.85f, 1f, 0.85f), 0.6f, new Color(0.25f, 0.45f, 0.35f), 0.4f, 0.65f, 0.9f,
                         new Color(0.3f, 0.4f, 0.12f), 1f, vessel: 0.3f, bump: 0.0003f);
-                    l.Tint = new Color(0.55f, 0.75f, 0.5f);
+                    l.Tint = new Color(0.66f, 0.80f, 0.72f);
                     return l;
                 }
                 case "Airway":

@@ -34,6 +34,7 @@ namespace Surgeo.Runtime
         public bool Animating => _animation != null;
 
         float _applied = -1f;
+        string _costName;
         Mesh[] _work;
         Vector3[][] _fromV, _toV, _fromN, _toN;
         Vector3[] _bufV, _bufN;
@@ -80,6 +81,7 @@ namespace Surgeo.Runtime
         void Apply(bool force)
         {
             if (!force && Mathf.Approximately(Weight, _applied)) return;
+            long cost = FrameCost.Begin();
             _applied = Weight;
             foreach (Renderer r in ShowFrom) if (r != null) r.enabled = Weight >= ShowFromWeight;
             for (int i = 0; i < Entries.Count; i++)
@@ -90,6 +92,7 @@ namespace Surgeo.Runtime
                 if (Weight >= 1f) { e.Filter.sharedMesh = e.To; continue; }
                 Blend(i, e);
             }
+            FrameCost.End(_costName ??= "MeshBlend " + Label, cost);
         }
 
         void Blend(int i, Entry e)

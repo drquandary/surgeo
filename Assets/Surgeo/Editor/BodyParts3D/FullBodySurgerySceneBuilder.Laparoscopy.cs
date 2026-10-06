@@ -363,6 +363,14 @@ namespace Surgeo.Editor.BodyParts3D
                 GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
                 if (go == null) continue;
                 go.isStatic = true;
+                // The taeniae of the colon are bands of its muscle under the serosa: they look like the serosa, a
+                // little paler, not like red muscle.
+                if ((part.Name ?? "").ToLowerInvariant().Contains("taenia"))
+                {
+                    Material serosa = catalog.MaterialFor("Bowel") ?? TissueMaterialLibrary.ForTissue("Bowel");
+                    var mr = go.GetComponent<MeshRenderer>();
+                    if (mr != null && serosa != null) mr.sharedMaterial = serosa;
+                }
                 staticParts.Add((part, go));
             }
             x.StaticParts = staticParts;
@@ -472,7 +480,9 @@ namespace Surgeo.Editor.BodyParts3D
             EditorUtility.DisplayProgressBar("Surgeo", "The lining of the cavity", 0.45f);
             var seeds = new List<Vector3> { x.UmbilicusDomed + new Vector3(0f, 0f, 0.035f) };
             seeds.AddRange(c.CavitySeeds(x));
-            GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), out string liningNote);
+            // The lining is also written as an OBJ (catalog frame) next to the editor's logs, to look at views offline.
+            string liningObj = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs", System.IO.Path.GetFileNameWithoutExtension(c.ScenePath) + "_lining.obj"));
+            GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
             x.Lining = lining;
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);
 
@@ -837,7 +847,7 @@ namespace Surgeo.Editor.BodyParts3D
         /// keeps LapMinWall under the skin and stays out of the thighs (below the inguinal line). Added to the
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
-        static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, out string note)
+        static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             Mesh FinalMesh(GameObject go)
@@ -903,6 +913,20 @@ namespace Surgeo.Editor.BodyParts3D
 
             // Vertex colours: what lies under the lining (the look of the nearest wall part), for the shader's tint.
             MeshData lm = res.Mesh;
+            if (!string.IsNullOrEmpty(exportObj))
+            {
+                try
+                {
+                    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(exportObj));
+                    var sb = new System.Text.StringBuilder(lm.VertexCount * 40);
+                    var ci = System.Globalization.CultureInfo.InvariantCulture;
+                    foreach (Vec3 p in lm.Positions) sb.Append("v ").Append(p.x.ToString("F5", ci)).Append(' ').Append(p.y.ToString("F5", ci)).Append(' ').Append(p.z.ToString("F5", ci)).Append('\n');
+                    for (int t = 0; t + 2 < lm.Triangles.Length; t += 3) sb.Append("f ").Append(lm.Triangles[t] + 1).Append(' ').Append(lm.Triangles[t + 1] + 1).Append(' ').Append(lm.Triangles[t + 2] + 1).Append('\n');
+                    System.IO.File.WriteAllText(exportObj, sb.ToString());
+                    note += ", written to " + exportObj;
+                }
+                catch (Exception e) { Debug.LogWarning("Surgeo: the lining OBJ could not be written: " + e.Message); }
+            }
             var colors = new Color32[lm.VertexCount];
             for (int i = 0; i < colors.Length; i++)
             {

@@ -52,6 +52,13 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
+            long cost = FrameCost.Begin();
+            Step();
+            FrameCost.End("WallDent", cost);
+        }
+
+        void Step()
+        {
             // A mesh blend may have put another mesh on a filter: work on that one.
             foreach (MeshFilter f in Targets)
             {
