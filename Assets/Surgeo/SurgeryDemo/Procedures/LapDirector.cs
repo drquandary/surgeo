@@ -246,9 +246,9 @@ namespace Surgeo.Demo
                 }
                 else
                 {
-                    // near: the last half of the line of sight (at least 20 mm) is the target's own surroundings (the
-                    // fold, the duct, the peritoneum behind them).
-                    ClearPose(pivot, target, inward, distance, Mathf.Max(0.02f, distance * 0.5f), ref shaft, ref lens, ref inside);
+                    // near: the last third of the line of sight (at least 20 mm) is the target's own surroundings (the
+                    // fold, the duct, the peritoneum behind them); a loop of bowel farther out hides the target.
+                    ClearPose(pivot, target, inward, distance, Mathf.Max(0.02f, distance * 0.35f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
                     _poseClear = Clearance.Distance(lens, LensClearance);
                 }

@@ -26,8 +26,7 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   skin), blended by the "Insufflation" `MeshBlend` from 0 (flat) to 1 (12 mmHg).
 * The table tilt: the case's organs that slide when the table is tilted for the operation (`OrganSlide`: a direction,
   a distance and a region), blended by the "Table tilt" `MeshBlend`. A case may add other organ moves (the
-  cholecystectomy's "Liver lift"). A bowel part that runs on into one of the case's soft bodies (within 3 mm of it)
-  stays, as the soft body does, so the bowel does not come apart there.
+  cholecystectomy's "Liver lift").
 * The lining of the gas filled cavity (parietal peritoneum, `CavityLining`): voxels of the domed wall and the tilted
   organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
   closed cavity instead of the gaps and muscles of the model. Where an organ lies within the closing radius of the
@@ -45,8 +44,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   port's pivot, its 30 degree view turned towards the target, the shaft kept within 70 degrees of the port's axis and
   the lens at least 25 mm past the pivot along it (`MinDepth`: in the cavity, never in the wall, which the clearance
   field does not know), and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of
-  sight to the target 3 mm clear of the static surfaces (but for its last half, the target's surroundings) (the organs, the lining; the soft bodies round the target are
-  what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
+  sight to the target, but for its last third (the target's surroundings), 3 mm clear of the static surfaces (the
+  organs, the lining; the soft bodies round the target are what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
   every side of the line to the target (the light post turns the oblique view any way round), 30, 20 and 10 degrees
   off that line (nearer the line the lens can come closer, the target a little off the middle of the picture), turned
   back towards the port's axis and drawn back, in that order. The scope moves to a new pose smoothly (`PoseSmoothing`,
