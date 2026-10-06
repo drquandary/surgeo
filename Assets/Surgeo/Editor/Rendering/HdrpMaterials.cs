@@ -156,6 +156,14 @@ namespace Surgeo.Editor.Rendering
                     s.Smoothness = l.Smoothness;
                     cover = 1f;
                     break;
+                case "Liver":
+                case "Spleen":
+                case "Bile":
+                    // A smooth capsule (Glisson's, the spleen's) or a thin smooth serosa (the gall bladder) under the
+                    // film: through a laparoscope they shine more than the bowel's serosa.
+                    s.Smoothness = Mathf.Max(s.Smoothness, l.Smoothness - 0.03f);
+                    cover = Mathf.Max(cover, 0.85f);
+                    break;
             }
             s.Wet = new Vector4(cover, wetSmoothness, patchesPerMetre, cover > 0f ? ripple : 0f);
             return s;

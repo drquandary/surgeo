@@ -73,6 +73,7 @@ namespace Surgeo.Demo
         int _ownerFundus, _ownerPouch, _ownerBag;
         float _neckShare;
         DecalProjectorFade _bedFade;
+        Vector3[] _calotLinked;
 
         /// <summary>The bed decal's fade (set without a dependency on HDRP here: the decal is any component with a fadeFactor).</summary>
         sealed class DecalProjectorFade
@@ -99,6 +100,8 @@ namespace Surgeo.Demo
             _ownerBag = GrabOwnerIds.Next();
             _neckShare = ShareOf(BiliaryLine, NeckIndex);
             _bedFade = new DecalProjectorFade(BedDecal);
+            SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
+            if (a != null) _calotLinked = (Vector3[])a.Linked.Clone();
         }
 
         protected override void ResetCase()
@@ -115,6 +118,8 @@ namespace Surgeo.Demo
             if (Bed != null) Bed.Restore();
             if (GallbladderSupport != null) GallbladderSupport.enabled = true;
             _bedFade?.Set(0f);
+            SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
+            if (a != null && _calotLinked != null && a.Linked.Length != _calotLinked.Length) { a.Linked = (Vector3[])_calotLinked.Clone(); if (a.Sheet != null && a.Sheet.State != null) a.Setup(); }
         }
 
         // ------------------------------------------------------------------ geometry of the tubes
@@ -337,7 +342,18 @@ namespace Surgeo.Demo
                     yield return SealCut(sheetCut, Calot, q0, q1, normal, 10, n => cuts = n);
                     yield return Jaws(Scissors, 0f, 0.25f);
                     yield return Withdraw(Scissors, 1.4f);
-                    Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts).");
+                    Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts, from " + (Vector3.Distance(q0, q1) * 1000f).ToString("0") + " mm of line).");
+                }
+                // What is left of the peritoneum on the gall bladder's side of the division no longer holds to the duct's
+                // stump: its edge there lets go (it stays on its root at the hilum), so the gall bladder comes away free.
+                SheetAnchors calotAnchors = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
+                if (calotAnchors != null && DuctLine.Length >= 2)
+                {
+                    Vector3 j = DuctLine[0], along = DuctLine[DuctLine.Length - 1] - j;
+                    int before = calotAnchors.Linked.Length;
+                    calotAnchors.Linked = System.Array.FindAll(calotAnchors.Linked, q => Vector3.Dot(q - j, along) / Mathf.Max(1e-9f, along.sqrMagnitude) < 0.6f);
+                    calotAnchors.Setup();
+                    Debug.Log("[Surgeo] Lap surgeon: the peritoneum's edge lets go of the duct's stump (" + (before - calotAnchors.Linked.Length) + " of " + before + " points).");
                 }
             }
             Done("13_duct_divided");

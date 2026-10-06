@@ -110,6 +110,61 @@ namespace Surgeo.Tests
             Assert.Greater(checkedCeiling, 10);
         }
 
+        /// <summary>
+        /// A ball (an organ) 12 mm over the floor of a box room, the gap closed (CloseRadius 10 mm): the lining
+        /// reaches over the closed gap up to the ball (its free edges within 5 mm of the ball), so the gap does not open
+        /// onto the wall's raw parts behind it.
+        /// </summary>
+        [Test]
+        public void LiningReachesOverAClosedGapToTheOrgan()
+        {
+            float v = 0.003f;
+            var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
+            var wall = new bool[s.Count];
+            var organ = new bool[s.Count];
+            const float inner = 0.09f, ball = 0.03f;
+            var settings = new CavityLiningSettings { CoverRadius = 0.004f, CloseRadius = 0.01f, MinPieceTriangles = 20 };
+            // The grown floor's top is at -inner + cover; the ball's bottom 12 mm over it.
+            var ballCentre = new Vec3(0f, -inner + settings.CoverRadius + 0.012f + ball, 0f);
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                if (m >= inner && m <= inner + 0.02f) wall[i] = true;
+                if (Vec3.Distance(p, ballCentre) <= ball) organ[i] = true;
+            }
+            CavityLiningResult r = CavityLining.Build(s, wall, null, organ, new List<Vec3> { new Vec3(-0.05f, 0.05f, 0.05f) }, settings);
+            Assert.IsNotNull(r.Mesh, r.Note);
+            // The free edges of the lining (edges of one triangle) near the ball.
+            var use = new Dictionary<long, int>();
+            int[] t = r.Mesh.Triangles;
+            for (int k = 0; k + 2 < t.Length; k += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = t[k + e], b = t[k + (e + 1) % 3];
+                    long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                    use[key] = use.TryGetValue(key, out int c) ? c + 1 : 1;
+                }
+            float worst = 0f, closest = float.MaxValue;
+            int near = 0, free = 0;
+            foreach (var kv in use)
+            {
+                if (kv.Value != 1) continue;
+                free++;
+                closest = Math.Min(closest, Vec3.Distance(r.Mesh.Positions[(int)(kv.Key >> 32)], ballCentre) - ball);
+                foreach (int vi in new[] { (int)(kv.Key >> 32), (int)(kv.Key & 0xffffffff) })
+                {
+                    float d = Vec3.Distance(r.Mesh.Positions[vi], ballCentre) - ball;
+                    if (d > 0.02f) continue;
+                    near++;
+                    worst = Math.Max(worst, d);
+                }
+            }
+            Assert.Greater(near, 10, "the lining has free edges round the ball (" + free + " free edges, the closest " + (closest * 1000f).ToString("0.0") + " mm from the ball)");
+            // 3.9 mm here; 7.0 mm when the boundary over the gap nearer the ball than the floor was left out.
+            Assert.Less(worst, 0.005f, "the free edges reach up to the ball (" + (worst * 1000f).ToString("0.0") + " mm)");
+        }
+
         [Test]
         public void LiningStaysWhereItIsAllowed()
         {

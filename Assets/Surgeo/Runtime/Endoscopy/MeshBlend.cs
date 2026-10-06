@@ -36,8 +36,8 @@ namespace Surgeo.Runtime
         float _applied = -1f;
         string _costName;
         Mesh[] _work;
-        Vector3[][] _fromV, _toV, _fromN, _toN;
-        Vector3[] _bufV, _bufN;
+        Vector3[][] _fromV, _toV, _fromN, _toN, _curV, _curN;
+        int[][] _moved;
         Coroutine _animation;
 
         void OnEnable() => Apply(true);
@@ -47,12 +47,15 @@ namespace Surgeo.Runtime
             if (!Mathf.Approximately(Weight, _applied)) Apply(false);
         }
 
-        /// <summary>Sets the weight now.</summary>
+        /// <summary>
+        /// Sets the weight: applied now, or, during a physics step, in the next Update (a coroutine that steps with the
+        /// physics runs many times in one slow frame, and blending the wall each time made the frame slower still).
+        /// </summary>
         public void SetWeight(float weight)
         {
             if (_animation != null) { StopCoroutine(_animation); _animation = null; }
             Weight = Mathf.Clamp01(weight);
-            Apply(false);
+            if (!Time.inFixedTimeStep) Apply(false);
         }
 
         /// <summary>Changes the weight to the target over seconds (smooth start and end).</summary>
@@ -88,8 +91,8 @@ namespace Surgeo.Runtime
             {
                 Entry e = Entries[i];
                 if (e.Filter == null || e.From == null || e.To == null) continue;
-                if (Weight <= 0f) { e.Filter.sharedMesh = e.From; continue; }
-                if (Weight >= 1f) { e.Filter.sharedMesh = e.To; continue; }
+                if (Weight <= 0f) { if (e.Filter.sharedMesh != e.From) e.Filter.sharedMesh = e.From; continue; }
+                if (Weight >= 1f) { if (e.Filter.sharedMesh != e.To) e.Filter.sharedMesh = e.To; continue; }
                 Blend(i, e);
             }
             FrameCost.End(_costName ??= "MeshBlend " + Label, cost);
@@ -102,6 +105,7 @@ namespace Surgeo.Runtime
             {
                 _work = new Mesh[n];
                 _fromV = new Vector3[n][]; _toV = new Vector3[n][]; _fromN = new Vector3[n][]; _toN = new Vector3[n][];
+                _curV = new Vector3[n][]; _curN = new Vector3[n][]; _moved = new int[n][];
             }
             if (_work[i] == null)
             {
@@ -111,20 +115,33 @@ namespace Surgeo.Runtime
                 _work[i] = Instantiate(e.From);
                 _work[i].name = e.From.name + " (blend)";
                 _work[i].MarkDynamic();
+                // Only the vertices that move are blended (a wall part moves only near the dome; the rest stay).
+                var moved = new List<int>();
+                for (int k = 0; k < _fromV[i].Length; k++)
+                {
+                    bool m = (_toV[i][k] - _fromV[i][k]).sqrMagnitude > 1e-14f;
+                    if (!m && _fromN[i] != null && _toN[i] != null && k < _fromN[i].Length && k < _toN[i].Length) m = (_toN[i][k] - _fromN[i][k]).sqrMagnitude > 1e-10f;
+                    if (m) moved.Add(k);
+                }
+                _moved[i] = moved.ToArray();
+                _curV[i] = (Vector3[])_fromV[i].Clone();
+                bool normals = _fromN[i] != null && _toN[i] != null && _fromN[i].Length == _fromV[i].Length && _toN[i].Length == _fromV[i].Length;
+                _curN[i] = normals ? (Vector3[])_fromN[i].Clone() : null;
             }
-            Vector3[] a = _fromV[i], b = _toV[i];
-            if (_bufV == null || _bufV.Length < a.Length) { _bufV = new Vector3[a.Length]; _bufN = new Vector3[a.Length]; }
+            Vector3[] a = _fromV[i], b = _toV[i], v = _curV[i];
             float w = Weight;
-            for (int k = 0; k < a.Length; k++) _bufV[k] = a[k] + (b[k] - a[k]) * w;
-            _work[i].SetVertices(_bufV, 0, a.Length);
-            Vector3[] na = _fromN[i], nb = _toN[i];
-            if (na != null && nb != null && na.Length == a.Length && nb.Length == a.Length)
+            int[] idx = _moved[i];
+            for (int j = 0; j < idx.Length; j++) { int k = idx[j]; v[k] = a[k] + (b[k] - a[k]) * w; }
+            _work[i].SetVertices(v);
+            Vector3[] na = _fromN[i], nb = _toN[i], nn = _curN[i];
+            if (nn != null)
             {
-                for (int k = 0; k < a.Length; k++) _bufN[k] = (na[k] + (nb[k] - na[k]) * w).normalized;
-                _work[i].SetNormals(_bufN, 0, a.Length);
+                for (int j = 0; j < idx.Length; j++) { int k = idx[j]; nn[k] = (na[k] + (nb[k] - na[k]) * w).normalized; }
+                _work[i].SetNormals(nn);
             }
             _work[i].bounds = Encapsulate(e.From.bounds, e.To.bounds);
-            e.Filter.sharedMesh = _work[i];
+            // The same working mesh stays on the filter (assigning it again costs the renderer an update).
+            if (e.Filter.sharedMesh != _work[i]) e.Filter.sharedMesh = _work[i];
         }
 
         static Bounds Encapsulate(Bounds a, Bounds b) { a.Encapsulate(b); return a; }

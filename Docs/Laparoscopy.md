@@ -29,14 +29,25 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   cholecystectomy's "Liver lift").
 * The lining of the gas filled cavity (parietal peritoneum, `CavityLining`): voxels of the domed wall and the tilted
   organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
-  closed cavity instead of the gaps and muscles of the model.
+  closed cavity instead of the gaps and muscles of the model. Where an organ lies within the closing radius of the
+  wall, the lining reaches over the closed gap to within `OrganContact` (4.5 mm) of the organ (`BridgeReach` 12 mm
+  from the wall), so the gap does not open onto the wall's muscles. The vessels and ducts of the hepatoduodenal
+  ligament and the hilum count as wall here (`LapCovered`), as under a real peritoneum. The editor writes the lining
+  as an OBJ (catalog frame) to the project's `Logs` folder (`<scene>_lining.obj`).
+* What the model has bare and a laparoscope does not see bare is left out inside the abdomen (`BehindPeritoneum`):
+  nerves, ureters, deferent ducts, and the omental, gastric, colic and marginal vessels (they run in fat BodyParts3D
+  does not have). The taeniae of the colon are drawn with the serosa's material.
 * The laparoscope (30 degrees, 10 mm) on the main camera (`Endoscope`): round field, its own lamp, room lights off,
   its own volume (automatic exposure, +1 EV, bloom, vignette, grain). The round mask is drawn over everything.
 * The director (`LapDirector`): command line states (`-surgeo-lap-state flat|insufflated|ready`), scope views
   (`-surgeo-scope N`, `-surgeo-lap-shots folder`) and the scope's aim (`AimScope`): the shaft through the camera
-  port's pivot, its 30 degree view turned towards the target, the shaft kept within 65 degrees of the port's axis,
-  and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of sight to the target
-  4 mm clear of it (the shaft turned back towards the port's axis and drawn back until it is).
+  port's pivot, its 30 degree view turned towards the target, the shaft kept within 70 degrees of the port's axis and
+  the lens at least 25 mm past the pivot along it (`MinDepth`: in the cavity, never in the wall, which the clearance
+  field does not know), and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of
+  sight to the target 4 mm clear of the static surfaces (the organs, the lining; the soft bodies round the target are
+  what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
+  every side of the line to the target (the light post turns the oblique view any way round), turned back towards
+  the port's axis and drawn back, in that order.
 * The laparoscopic set: a tray of instruments by the table (scalpel, Veress needle, scope, the case's instruments),
   the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
   needle or trocar (`WallDent`), port incision and closure decals that ride on the rising wall, the gas tubing, the
@@ -55,7 +66,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
 Ports: umbilicus 12 mm (scope), left lower quadrant 12 mm, suprapubic 5 mm. Table head down, left side down: the small
 bowel slides 50 mm out of the right lower quadrant. Soft bodies: the appendix wall (hollow organ, swept along the
 BodyParts3D appendix's centre line), the mesoappendix (a fold of fat pinned at its root, its free edge following the
-appendix), the terminal ileum (volume bodies on a soft rest support).
+appendix; the BodyParts3D appendicular artery, bare over the fat, goes with it), the terminal ileum (volume bodies on
+a soft rest support).
 
 Steps: 1 to 4 opening; 5 left lower port and 6 suprapubic port under vision; 7 table tilted; 8 the terminal ileum
 lifted out of the way; 9 the appendix grasped near its tip and lifted; 10 the mesoappendix divided with the vessel
@@ -93,9 +105,24 @@ grasped and pushed up over the liver (the liver's edge lifts); 9 Hartmann's pouc
 opens); 10 the peritoneum over the triangle divided with the hook in short strokes (it whitens and smokes); 11 the
 critical view of safety; 12 the cystic artery clipped twice on the patient's side and once on the gall bladder's and
 divided; 13 the cystic duct clipped and divided the same way, close to the gall bladder (each clip squeezes the tube flat,
-`Ligature.TieClip`; the stump on the gall bladder's side goes with it);
+`Ligature.TieClip`; the stump on the gall bladder's side goes with it, and the peritoneum's edge lets go of it);
 14 the gall bladder dissected off its bed from the neck up (the bed released band by band, the liver's raw bed shown);
 15 into the bag and out through the epigastric port; 16 the bed checked, irrigation and suction; 17 to 19 closing.
+
+## Checking a view offline
+
+Every step picture's log line ends with the scope camera's pose in the catalog frame (`view from (x, y, z) along (dx,
+dy, dz) up (...)`; the preset views log `lens at ... looking at ...`). With the lining OBJ and the BodyParts3D parts
+the same view can be drawn outside Unity with each part's share of the picture and what the central ray crosses
+(the cloud session's census tool did this for this round: it found the transverse mesocolon and the colon's taeniae
+over the gall bladder, the open gaps between the lining and the colon, and the appendicular artery as the pale cord
+on the mesentery).
+
+The player's long frame log (over 250 ms) lists the slowest soft body steps and the main thread costs that
+components measured (`FrameCost`: mesh blends, wall dents, the clearance field, the scope's aim; "Update to
+LateUpdate" for the span of the scripts). It showed the insufflation blend applied 13 to 17 times in a slow frame
+(once per physics step of a coroutine that followed the physics, about 90 ms each): `MeshBlend.SetWeight` now
+applies at once only outside a physics step, otherwise in the next Update, and blends only the vertices that move.
 
 ## Adding an operation
 

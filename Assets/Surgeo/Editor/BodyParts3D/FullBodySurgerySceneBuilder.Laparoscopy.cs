@@ -300,6 +300,9 @@ namespace Surgeo.Editor.BodyParts3D
             if (catalog == null || catalog.Count == 0 || catalog.Parts.Any(p => p.Mesh == null))
                 catalog = BodyParts3DCatalogBuilder.BuildCatalog(BodyParts3DCatalogBuilder.RootOf(catalog), true);
             if (catalog == null || catalog.Count == 0) { Debug.LogError("Surgeo: no BodyParts3D catalog; see SampleModels/BodyParts3D/BP3D_4.0/README.md."); return null; }
+            // The tissue materials follow their looks (the catalog keeps the material assets; their values are set
+            // again here, so a changed look shows without rebuilding the catalog).
+            foreach (string look in TissueMaterialLibrary.LookNames) TissueMaterialLibrary.ForTissue(look);
             BodyPartEntry skinEntry = catalog.Find(SkinId);
             if (skinEntry?.Mesh == null) { Debug.LogError("Surgeo: the laparoscopy scene needs the skin (" + SkinId + ")."); return null; }
             SurgeoRenderingSetup.EnsureReady();

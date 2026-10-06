@@ -14,7 +14,7 @@ namespace Surgeo.Tests
     /// PlayMode tests of the laparoscopy tissue tools on a small hollow tube (a layered wall swept along a straight line,
     /// held at its open end, no gravity): a ligating clip squeezes the tube flat along its closing direction and a little
     /// wider across it; a tied loop squeezes it round to a waist; a tissue bed holds the particles near its points and
-    /// lets them go band by band.
+    /// lets them go band by band. And the mesh blend that fills the abdomen and tilts the table.
     /// </summary>
     public class LaparoscopyRuntimeTests
     {
@@ -135,6 +135,46 @@ namespace Surgeo.Tests
             }
             Debug.Log("Surgeo test: loop waist radius " + (r * 1000f).ToString("0.00") + " mm.");
             Assert.Less(r, 0.0018f, "the loop squeezes the tube to a waist");
+        }
+
+        static Mesh Quad(float lift)
+        {
+            var m = new Mesh { name = "quad " + lift };
+            m.vertices = new[] { new Vector3(0f, 0f, 0f), new Vector3(1f, 0f, 0f), new Vector3(0f, lift, 1f), new Vector3(1f, lift, 1f) };
+            m.triangles = new[] { 0, 2, 1, 1, 2, 3 };
+            m.RecalculateNormals();
+            return m;
+        }
+
+        /// <summary>
+        /// A mesh blend puts the blended shape on its filter (only the vertices that move change), and a weight set in a
+        /// physics step is put on in the frame's Update (once, however many steps the frame has).
+        /// </summary>
+        [UnityTest]
+        public IEnumerator MeshBlendBlendsTheMovingVerticesAndAppliesStepWeightsInUpdate()
+        {
+            var go = new GameObject("blend target");
+            _created.Add(go);
+            var filter = go.AddComponent<MeshFilter>();
+            go.AddComponent<MeshRenderer>();
+            Mesh from = Quad(0f), to = Quad(1f);
+            filter.sharedMesh = from;
+            var blendGo = new GameObject("blend");
+            _created.Add(blendGo);
+            var blend = blendGo.AddComponent<MeshBlend>();
+            blend.Entries.Add(new MeshBlend.Entry { Filter = filter, From = from, To = to });
+            blend.SetWeight(0.5f);
+            Vector3[] v = filter.sharedMesh.vertices;
+            Assert.AreEqual(0f, v[0].y, 1e-6f, "a vertex that does not move stays");
+            Assert.AreEqual(0.5f, v[2].y, 1e-6f, "a moving vertex is half way");
+            yield return new WaitForFixedUpdate();
+            blend.SetWeight(1f);
+            yield return null;
+            Assert.AreSame(to, filter.sharedMesh, "the full weight shows the end shape after the frame's Update");
+            blend.SetWeight(0.25f);
+            Assert.AreEqual(0.25f, filter.sharedMesh.vertices[3].y, 1e-6f, "back to a quarter");
+            Object.Destroy(from);
+            Object.Destroy(to);
         }
 
         static Vector3 CentreOf(SoftBodyObject body, List<int> particles)

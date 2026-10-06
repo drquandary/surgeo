@@ -35,7 +35,13 @@ namespace Surgeo.Editor.BodyParts3D
                 "V switches between the room and the laparoscope's picture. F1 surgeon, F2 abdomen, F3 full body, F4 room; F5 to F7 scope views.\n" +
                 "Simulated: the appendix wall (a hollow organ), the mesoappendix and the terminal ileum. The abdominal wall rises as the abdomen fills with gas, the small bowel slides out of the right lower quadrant when the table tilts, and the lining of the cavity (peritoneum) covers the wall and the retroperitoneum.";
 
-            public override IEnumerable<string> NotStatic => new[] { AppendixId, MesoappendixId }.Concat(IleumIds);
+            /// <summary>
+            /// The appendix, the mesoappendix and the terminal ileum are soft bodies; the appendicular artery runs inside
+            /// the mesoappendix's fat (BodyParts3D has it bare, a pale cord over the fat), so it goes with the fold.
+            /// </summary>
+            public override IEnumerable<string> NotStatic => new[] { AppendixId, MesoappendixId, AppendicularArteryId }.Concat(IleumIds);
+
+            public const string AppendicularArteryId = "FJ3410";
             public override OrganSlide Tilt => LapSlide();
             public override bool Tilts(BodyPartEntry p) => LapIsSmallBowel(p);
 

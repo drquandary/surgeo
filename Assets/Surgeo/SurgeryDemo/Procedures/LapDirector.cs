@@ -243,7 +243,7 @@ namespace Surgeo.Demo
                 }
                 else
                 {
-                    ClearPose(pivot, target, inward, Mathf.Max(0.015f, distance * 0.35f), ref shaft, ref lens, ref inside);
+                    ClearPose(pivot, target, inward, distance, Mathf.Max(0.015f, distance * 0.35f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
                 }
             }
@@ -272,31 +272,55 @@ namespace Surgeo.Demo
         public float LastLensClearance { get; private set; } = -1f;
 
         /// <summary>
-        /// The pose's lens too near the tissue or its view of the target blocked: the nearest pose that is clear, trying
-        /// the shaft turned back towards the port's inward direction (to 40 % of its tilt) and the lens drawn back towards
-        /// the pivot, in that order of preference; the clearest one when none is clear.
+        /// The pose's lens too near the tissue or its view of the target blocked: the nearest pose that is clear. The
+        /// light post may turn the 30 degree view any way round the shaft, so the shaft may lie on any side of the line
+        /// to the target (above it first, as the assistant holds it, then at the sides, then below); each of those is
+        /// tried turned back towards the port's inward direction (to 40 % of its tilt) and with the lens drawn back
+        /// towards the pivot, in that order of preference. None clear: the pose that sees the target with the lens the
+        /// farthest from the tissue, else the lens the farthest from the tissue.
         /// </summary>
-        void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
+        void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, near, false);
-            if (Ok(lens)) return;
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false);
+            if (Clearance.Distance(lens, LensClearance) >= LensClearance && Sees(lens)) return;
             Vector3 bestShaft = shaft, bestLens = lens;
             float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);
+            // A pose that sees the target counts as such for the fallback only with the lens at least half the
+            // clearance from the tissue.
+            bool bestSees = bestClear >= 0.5f * LensClearance && Sees(lens);
+            float angle = Endoscope != null ? Endoscope.ViewAngle * Mathf.Deg2Rad : 0.52f;
+            Vector3 v0 = (target - pivot).normalized;
+            Vector3 up = Vector3.ProjectOnPlane(shaft - v0 * Vector3.Dot(shaft, v0), v0);
+            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Anterior, v0);
+            up.Normalize();
+            Vector3 side = Vector3.Cross(v0, up).normalized;
+            // Round the line to the target: above, the two upper diagonals, the sides, the lower diagonals, below.
+            float[] turns = { 0f, 45f, -45f, 90f, -90f, 135f, -135f, 180f };
             float[] tilts = { 1f, 0.8f, 0.6f, 0.4f };
-            foreach (float a in tilts)
+            foreach (float turn in turns)
             {
-                Vector3 sh = Vector3.Slerp(inward, shaft, a).normalized;
-                float least = MinInsideFor(sh, inward);
-                float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - 0.03f, least, MaxInside);
-                for (float ins = ideal; ins >= least - 1e-4f; ins -= 0.015f)
+                float t = turn * Mathf.Deg2Rad;
+                Vector3 r = up * Mathf.Cos(t) + side * Mathf.Sin(t);
+                Vector3 sh0 = (v0 * Mathf.Cos(angle) + r * Mathf.Sin(angle)).normalized;
+                float off = Vector3.Angle(sh0, inward);
+                if (off > MaxShaftAngle) sh0 = Vector3.Slerp(inward, sh0, MaxShaftAngle / off).normalized;
+                foreach (float a in tilts)
                 {
-                    Vector3 l = pivot + sh * ins;
-                    if (Ok(l)) { shaft = sh; lens = l; inside = ins; return; }
-                    float c = Clearance.Distance(l, 0.03f);
-                    if (c > bestClear) { bestClear = c; bestShaft = sh; bestLens = l; bestInside = ins; }
+                    Vector3 sh = Vector3.Slerp(inward, sh0, a).normalized;
+                    float least = MinInsideFor(sh, inward);
+                    float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - distance * 0.9f, least, MaxInside);
+                    for (float ins = ideal; ins >= least - 1e-4f; ins -= 0.015f)
+                    {
+                        Vector3 l = pivot + sh * ins;
+                        float c = Clearance.Distance(l, 0.03f);
+                        bool sees = Sees(l);
+                        if (c >= LensClearance && sees) { shaft = sh; lens = l; inside = ins; return; }
+                        bool usable = sees && c >= 0.5f * LensClearance;
+                        if ((usable && !bestSees) || (usable == bestSees && c > bestClear)) { bestSees = usable; bestClear = c; bestShaft = sh; bestLens = l; bestInside = ins; }
+                    }
                 }
             }
             shaft = bestShaft; lens = bestLens; inside = bestInside;

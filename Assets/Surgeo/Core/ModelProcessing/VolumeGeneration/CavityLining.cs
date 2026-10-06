@@ -23,6 +23,14 @@ namespace Surgeo.Core.Processing
         public float EdgeTuck = 0.002f;
         /// <summary>The lining keeps this far (m) from the bodies that move (soft bodies at rest).</summary>
         public float SoftClearance = 0.0015f;
+        /// <summary>Boundary within this distance (m) of an organ is the organ's own surface: left out.</summary>
+        public float OrganContact = 0.0045f;
+        /// <summary>
+        /// Boundary over a closed gap between the wall and an organ (no part under it, nearer the organ than the wall)
+        /// is kept while the wall is within this distance (m): the lining reaches over the gap to the organ, so the gap
+        /// does not show the wall's raw parts behind it.
+        /// </summary>
+        public float BridgeReach = 0.012f;
     }
 
     /// <summary>What <see cref="CavityLining.Build"/> made.</summary>
@@ -50,9 +58,10 @@ namespace Surgeo.Core.Processing
     /// parietal peritoneum covers the abdominal wall, the retroperitoneal organs and the pelvis) and the organs in the
     /// cavity (O, which have their own surface). The cavity is the open space reached from seed points, once W is grown
     /// by CoverRadius and the gaps narrower than about 2 CloseRadius between any parts are closed. Its boundary
-    /// (surface nets) is the lining; the parts of that boundary nearer an organ than the wall are left out (the organ's
-    /// own surface shows there), so the lining runs from the wall up to where an organ lies on it; its free edges there
-    /// are smoothed and sink a little under the organ. An optional predicate (allowed) limits where the cavity may be
+    /// (surface nets) is the lining; the parts of that boundary on an organ, or nearer an organ than the wall and not
+    /// near the wall, are left out (the organ's own surface shows there), so the lining runs from the wall up to where an
+    /// organ lies on it (over a closed gap between them too); its free edges there are smoothed and sink a little under
+    /// the organ. An optional predicate (allowed) limits where the cavity may be
     /// (voxels it rejects count as wall). Bodies that move (soft, the voxels of their rest shape) do not block the
     /// cavity: the lining runs on under them (the wall they lie on), moved back to keep SoftClearance from them.
     /// </summary>
@@ -133,8 +142,11 @@ namespace Surgeo.Core.Processing
             float[] field = GapFill.Blur(outside, s.Nx, s.Ny, s.Nz, Math.Max(0, settings.BlurPasses));
             MeshData surface = GapFill.SurfaceNets(field, s.Nx, s.Ny, s.Nz, 0.5f, s.Origin, v, settings.SmoothPasses);
 
-            // Leave out the triangles nearer an organ than the grown wall.
+            // Leave out the triangles on an organ (within OrganContact of it) and those nearer an organ than the grown
+            // wall unless the wall is within BridgeReach (over a closed gap between the wall and an organ: kept, so
+            // the lining reaches to the organ and the gap's far side does not show).
             float[] dO = GapFill.DistanceSquared(organ, s.Nx, s.Ny, s.Nz);
+            float contact = settings.OrganContact / v, reach = settings.BridgeReach / v;
             var keep = new List<int>(surface.Triangles.Length);
             int dropped = 0;
             for (int t = 0; t + 2 < surface.Triangles.Length; t += 3)
@@ -144,7 +156,7 @@ namespace Surgeo.Core.Processing
                 if (i < 0) { dropped++; continue; }
                 float distO = dO[i] >= float.MaxValue ? float.MaxValue : (float)Math.Sqrt(dO[i]);
                 float distW = dW[i] >= float.MaxValue ? float.MaxValue : Math.Max(0f, (float)Math.Sqrt(dW[i]) - cover);
-                if (distO < distW) { dropped++; continue; }
+                if (distO < contact || (distO < distW && distW > reach)) { dropped++; continue; }
                 keep.Add(surface.Triangles[t]); keep.Add(surface.Triangles[t + 1]); keep.Add(surface.Triangles[t + 2]);
             }
             result.DroppedTriangles = dropped;
