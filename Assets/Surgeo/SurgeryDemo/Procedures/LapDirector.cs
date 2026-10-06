@@ -294,12 +294,13 @@ namespace Surgeo.Demo
         public float LastLensClearance { get; private set; } = -1f;
 
         /// <summary>
-        /// The pose's lens too near the tissue or its view of the target blocked: the nearest pose that is clear. The
+        /// The pose's lens too near the tissue, its view of the target blocked or far from the wanted distance: of the
+        /// clear poses, the one with the lens nearest the wanted distance from the target. The
         /// light post may turn the 30 degree view any way round the shaft, so the shaft may lie on any side of the line
         /// to the target (above it first, as the assistant holds it, then at the sides, then below), at the full 30
         /// degrees and then nearer the line (two thirds, one third: the target off the middle of the picture); each of
         /// those is tried turned back towards the port's inward direction (to 40 % of its tilt) and with the lens drawn
-        /// back towards the pivot, in that order of preference. None clear: the pose that sees the target with the lens the
+        /// back towards the pivot (the deepest clear lens on each shaft counts). None clear: the pose that sees the target with the lens the
         /// farthest from the tissue, else the lens the farthest from the tissue.
         /// </summary>
         void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
@@ -308,7 +309,7 @@ namespace Surgeo.Demo
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
             bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false);
-            if (Clearance.Distance(lens, LensClearance) >= LensClearance && Sees(lens)) return;
+            if (Clearance.Distance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             Vector3 bestShaft = shaft, bestLens = lens;
             float bestInside = inside, bestClear = Clearance.Distance(lens, LensClearance);
             // A pose that sees the target counts as such for the fallback only with the lens at least half the
@@ -322,6 +323,9 @@ namespace Surgeo.Demo
             Vector3 side = Vector3.Cross(v0, up).normalized;
             // Round the line to the target: above, the two upper diagonals, the sides, the lower diagonals, below.
             float[] turns = { 0f, 45f, -45f, 90f, -90f, 135f, -135f, 180f };
+            bool found = false;
+            float okMiss = float.MaxValue, okInside = inside;
+            Vector3 okShaft = shaft, okLens = lens;
             float[] tilts = { 1f, 0.8f, 0.6f, 0.4f };
             // The full oblique first (the target in the middle of the picture); then the shaft nearer the line to the
             // target (the lens nearer that line when it comes close; the target off the middle of the picture by the
@@ -346,11 +350,20 @@ namespace Surgeo.Demo
                         // the line of sight only for a lens far enough from the tissue to be of use.
                         float c = Clearance.Distance(l, LensClearance);
                         bool usable = c >= 0.5f * LensClearance && Sees(l);
-                        if (c >= LensClearance && usable) { shaft = sh; lens = l; inside = ins; return; }
+                        if (c >= LensClearance && usable)
+                        {
+                            // Clear: the one nearest the wanted distance from the target wins (a shallow pose on the
+                            // first shaft tried is not the best); one within 10 mm of it ends the search.
+                            float miss = Mathf.Abs(Vector3.Distance(l, target) - distance);
+                            if (miss < okMiss) { okMiss = miss; okShaft = sh; okLens = l; okInside = ins; found = true; }
+                            if (miss < 0.01f) { shaft = okShaft; lens = okLens; inside = okInside; return; }
+                            break;
+                        }
                         if ((usable && !bestSees) || (usable == bestSees && c > bestClear)) { bestSees = usable; bestClear = c; bestShaft = sh; bestLens = l; bestInside = ins; }
                     }
                 }
             }
+            if (found) { shaft = okShaft; lens = okLens; inside = okInside; return; }
             shaft = bestShaft; lens = bestLens; inside = bestInside;
             // No clear pose: say why (at most every 2 s), in the catalog frame, to look at offline.
             if (Patient != null && Time.unscaledTime - _lastPoseLog > 2f)

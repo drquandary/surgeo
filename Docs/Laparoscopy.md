@@ -48,7 +48,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   organs, the lining; the soft bodies round the target are what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
   every side of the line to the target (the light post turns the oblique view any way round), 30, 20 and 10 degrees
   off that line (nearer the line the lens can come closer, the target a little off the middle of the picture), turned
-  back towards the port's axis and drawn back, in that order. The scope moves to a new pose smoothly (`PoseSmoothing`,
+  back towards the port's axis and drawn back; of the clear poses the one with the lens nearest the wanted distance
+  from the target is taken. The scope moves to a new pose smoothly (`PoseSmoothing`,
   3 per second), to a preset view at once; when it finds no clear pose it logs where the line of sight is blocked.
 * The laparoscopic set: a tray of instruments by the table (scalpel, Veress needle, scope, the case's instruments),
   the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
