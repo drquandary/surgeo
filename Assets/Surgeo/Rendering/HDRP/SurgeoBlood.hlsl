@@ -60,7 +60,8 @@ void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
     amount = 0.0;
 #ifdef VARYINGS_NEED_COLOR
     float4 c = input.color;
-    if (abs(c.g - 0.502) < 0.06 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
+    // With the vertex tint on, the vertex colour is a colour, not blood.
+    if (_SurgeoTint.x <= 0.0 && abs(c.g - 0.502) < 0.06 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
         amount = 2.0 * saturate(1.0 - c.r);
 #endif
     if (instrument)

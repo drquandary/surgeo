@@ -348,7 +348,7 @@ namespace Surgeo.Editor.BodyParts3D
                 new DesktopViewController.View { Name = "Abdomen", Pivot = site, Yaw = 0f, Pitch = 62f, Distance = 0.45f },
                 new DesktopViewController.View { Name = "Full body", Pivot = bodyCentre + Vector3.up * 0.08f, Yaw = 148f, Pitch = 30f, Distance = 2.35f },
                 new DesktopViewController.View { Name = "Room", Pivot = bodyCentre + Vector3.up * 0.1f, Yaw = -40f, Pitch = 24f, Distance = 3.1f },
-                new DesktopViewController.View { Name = "Side", Pivot = site, Yaw = 90f, Pitch = 8f, Distance = 0.8f },
+                new DesktopViewController.View { Name = "Side", Pivot = site, Yaw = 0f, Pitch = 6f, Distance = 0.8f },
             };
             DesktopViewController.View v0 = view.Views[0];
             Quaternion camRot = Quaternion.Euler(v0.Pitch, v0.Yaw, 0f);
@@ -379,6 +379,22 @@ namespace Surgeo.Editor.BodyParts3D
             layers.Patient = rootT;
             layers.Drape = drapeRenderers.ToArray();
 
+            // ---- the laparoscopic set: tray of instruments, ports, wall dents, port incisions, the surgeon
+            EditorUtility.DisplayProgressBar("Surgeo", "Instruments and ports", 0.85f);
+            Vector3 ileumPoint = plan.AppendixCentre;
+            {
+                float best = float.MaxValue;
+                Vector3 want = plan.AppendixBase + new Vector3(0f, 0.012f, -0.02f);
+                for (int k = 1; k < softRest.Count; k++)
+                    foreach (Vec3 p in softRest[k].Positions)
+                    {
+                        float d = (CoreConvert.ToVector3(p) - want).sqrMagnitude;
+                        if (d < best) { best = d; ileumPoint = CoreConvert.ToVector3(p); }
+                    }
+            }
+            LapSurgeon surgeon = BuildLapSet(rootT, staticParts, lining, plan, front, director, view, appendixTissue, appendixSupport, ileumBodies, ileumPoint, tableTop);
+            Debug.Log("Surgeo: laparoscopic set: " + surgeon.GetComponentsInChildren<LapInstrument>(true).Length + " instruments; terminal ileum grasp point " + ileumPoint.ToString("F3") + ".");
+
             SceneRigBuilder.CreateLogger("fullbody_lap_appendectomy");
             SceneRigBuilder.CreateNote("Laparoscopic appendectomy", LapInstructions + "\n" + BodyPartCatalog.Attribution + ".");
 
@@ -390,6 +406,245 @@ namespace Surgeo.Editor.BodyParts3D
             _folder = AssetFolder;
             Debug.Log("Surgeo: laparoscopic appendectomy scene with " + staticParts.Count + " static parts saved to " + scenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
             return directorGo;
+        }
+
+        /// <summary>
+        /// The instruments on a tray beside the table (the surgeon's side, by the legs), the three trocars at the port
+        /// sites (out of sight until they are placed), the wall dents (skin, wall muscles and lining), the port incision
+        /// and closure decals (HDRP), the gas tubing, the vessel sealer's smoke, the step recogniser and the scripted
+        /// surgeon.
+        /// </summary>
+        static LapSurgeon BuildLapSet(Transform root, List<(BodyPartEntry part, GameObject go)> parts, GameObject lining, LapPlan plan, FrontHeight front, LapDirector director, DesktopViewController view, LayeredTissueBody appendix, SoftBodyRestSupport appendixSupport, List<SoftBodyObject> ileum, Vector3 ileumPoint, Vector3 tableTop)
+        {
+            LapInstrumentFactory.Begin(LapAssetFolder);
+            var setRoot = new GameObject("Laparoscopic set").transform;
+            Vector3 cranial = root.TransformDirection(Vector3.up);
+            Vector3 site = root.TransformPoint(plan.UmbilicusDomed);
+
+            // Tray (Mayo stand) beside the table on the surgeon's side (-z), by the legs.
+            Vector3 tray = new Vector3(site.x - 0.62f, 1.02f, tableTop.z - TableSize.z * 0.5f - 0.3f);
+            Part(PrimitiveType.Cube, setRoot, "Instrument tray", tray, Quaternion.identity, new Vector3(0.5f, 0.012f, 0.38f), TissueMaterialLibrary.Room("Steel"));
+            Part(PrimitiveType.Cube, setRoot, "Tray towel", tray + Vector3.up * 0.0065f, Quaternion.identity, new Vector3(0.48f, 0.002f, 0.36f), TissueMaterialLibrary.Room("Drape"));
+            Part(PrimitiveType.Cylinder, setRoot, "Tray stand", new Vector3(tray.x, tray.y * 0.5f, tray.z + 0.16f), Quaternion.identity, new Vector3(0.03f, tray.y * 0.5f, 0.03f), TissueMaterialLibrary.Room("Steel"));
+            float top = tray.y + 0.0085f;
+            Quaternion lie = Quaternion.LookRotation(Vector3.right, Vector3.up);
+            int slot = 0;
+            Vector3 Slot() => new Vector3(tray.x - 0.2f, top + 0.006f, tray.z - 0.16f + 0.03f * slot++);
+            T Lay<T>(T c) where T : Component
+            {
+                c.transform.SetParent(setRoot, false);
+                c.transform.SetPositionAndRotation(Slot(), lie);
+                return c;
+            }
+            LapInstrument scalpel = Lay(LapInstrumentFactory.Scalpel("Scalpel (11 blade)"));
+            LapInstrument veress = Lay(LapInstrumentFactory.Veress("Veress needle", out Transform stylet));
+            LapInstrument graspL = Lay(LapInstrumentFactory.Grasper("Atraumatic grasper (left lower port)"));
+            LapInstrument graspR = Lay(LapInstrumentFactory.Grasper("Atraumatic grasper (suprapubic port)"));
+            LapInstrument maryland = Lay(LapInstrumentFactory.Maryland("Maryland dissector"));
+            LapInstrument sealer = Lay(LapInstrumentFactory.Sealer("Vessel sealer 5 mm"));
+            LapInstrument scissors = Lay(LapInstrumentFactory.Scissors("Laparoscopic scissors"));
+            LapInstrument loopApplier = Lay(LapInstrumentFactory.LoopApplier("Endoloop", out Transform loop));
+            LapInstrument bag = Lay(LapInstrumentFactory.BagIntroducer("Retrieval bag", out Transform pouch));
+            LapInstrument suction = Lay(LapInstrumentFactory.Suction("Suction irrigation"));
+            pouch.gameObject.SetActive(false);
+            // The scope lies on the tray too.
+            if (director != null && director.Scope != null)
+            {
+                Vector3 p = Slot();
+                director.HasScopeRest = true;
+                director.ScopeRestPosition = p + Vector3.up * 0.01f;
+                director.ScopeRestRotation = lie;
+                director.Scope.SetPositionAndRotation(director.ScopeRestPosition, director.ScopeRestRotation);
+            }
+
+            // The ports: pivots in the wall, aimed at the right lower quadrant.
+            Vector3 aim = root.TransformPoint(plan.AppendixCentre);
+            Trocar Port(string name, Vector3 skinLocal, float diameter, bool gas)
+            {
+                Trocar t = LapInstrumentFactory.Port(name, diameter, 0.015f, gas);
+                t.transform.SetParent(setRoot, false);
+                Vector3 skin = root.TransformPoint(skinLocal);
+                Vector3 inward = (aim - skin).normalized;
+                t.transform.SetPositionAndRotation(skin + inward * 0.015f, Quaternion.LookRotation(inward, cranial));
+                t.Insertion = 0f;
+                t.Apply();
+                t.gameObject.SetActive(false);
+                return t;
+            }
+            Trocar umb = Port("Umbilical port 12 mm", plan.PortUmbilical, 0.012f, true);
+            Trocar llq = Port("Left lower port 12 mm", plan.PortLeftLower, 0.012f, false);
+            Trocar supra = Port("Suprapubic port 5 mm", plan.PortSuprapubic, 0.005f, false);
+
+            // The wall layers that dent round a needle or a trocar.
+            var dent = setRoot.gameObject.AddComponent<WallDent>();
+            var dentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SkinId, "FJ1452", "FJ1452M", "FJ1448" };
+            foreach (var (part, go) in parts) if (dentIds.Contains(part.Id)) dent.Targets.Add(go.GetComponent<MeshFilter>());
+            if (lining != null) dent.Targets.Add(lining.GetComponent<MeshFilter>());
+
+            // Gas tubing (clear, from the tap away to the insufflator).
+            var tubing = new GameObject("Gas tubing").transform;
+            tubing.SetParent(setRoot, false);
+            Part(PrimitiveType.Cylinder, tubing, "Tube", new Vector3(0f, 0f, 0.3f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.007f, 0.3f, 0.007f), LapInstrumentFactory.Tubing);
+            tubing.gameObject.SetActive(false);
+
+            // Port incisions and closures (rest and domed skin points, for the decals to ride on the wall).
+            Vector3 Flat(Vector3 domed)
+            {
+                float z = front.At(domed.x, domed.y);
+                return float.IsNaN(z) ? domed : new Vector3(domed.x, domed.y, z);
+            }
+            Vector3[] domedSkin = { plan.PortUmbilical, plan.PortLeftLower, plan.PortSuprapubic };
+            Vector3[] restSkin = { plan.Umbilicus, Flat(plan.PortLeftLower), Flat(plan.PortSuprapubic) };
+            float[] lengths = { 0.014f, 0.013f, 0.007f };
+            var incisions = new GameObject[3];
+            var closures = new GameObject[3];
+            if (SurgeoHdrpSetup.IsActive)
+            {
+                Material cutMat = LapDecals.Incision(LapAssetFolder + "/Decals"), closedMat = LapDecals.Closure(LapAssetFolder + "/Decals");
+                for (int i = 0; i < 3; i++)
+                {
+                    incisions[i] = PortDecal(setRoot, "Port incision " + i, cutMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
+                    closures[i] = PortDecal(setRoot, "Port closure " + i, closedMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
+                }
+            }
+
+            // Smoke of the vessel sealer.
+            ParticleSystem smoke = SealerSmoke(setRoot);
+
+            // Recogniser and piece counter.
+            var go2 = new GameObject("Laparoscopic Surgeon");
+            var pieces = go2.AddComponent<AppendectomyProcedure>();
+            pieces.Appendix = appendix;
+            pieces.LogMarkers = false;
+            pieces.enabled = false;
+            var procedure = go2.AddComponent<LapAppendectomyProcedure>();
+            procedure.Director = director;
+            procedure.Ports = new[] { llq, supra };
+            procedure.CameraPort = umb;
+            procedure.Appendix = appendix;
+            procedure.Ileum = ileum.ToArray();
+            procedure.Pieces = pieces;
+            var surgeon = go2.AddComponent<LapSurgeon>();
+            surgeon.Director = director;
+            surgeon.Room = view;
+            surgeon.PortUmbilical = umb; surgeon.PortLeftLower = llq; surgeon.PortSuprapubic = supra;
+            surgeon.Scalpel = scalpel; surgeon.Veress = veress; surgeon.VeressStylet = stylet;
+            surgeon.GrasperLeft = graspL; surgeon.GrasperRight = graspR; surgeon.Maryland = maryland; surgeon.Sealer = sealer;
+            surgeon.Scissors = scissors; surgeon.LoopApplier = loopApplier; surgeon.Loop = loop; surgeon.Bag = bag; surgeon.BagPouch = pouch;
+            surgeon.Suction = suction;
+            surgeon.GasTubing = tubing;
+            surgeon.Dent = dent;
+            surgeon.Incisions = incisions;
+            surgeon.Closures = closures;
+            surgeon.IncisionRest = restSkin;
+            surgeon.IncisionDomed = domedSkin;
+            surgeon.Appendix = appendix;
+            surgeon.AppendixSupport = appendixSupport;
+            surgeon.Ileum = ileum.ToArray();
+            surgeon.Pieces = pieces;
+            surgeon.Procedure = procedure;
+            surgeon.Smoke = smoke;
+            surgeon.AppendixBase = plan.AppendixBase;
+            surgeon.AppendixTip = plan.AppendixTip;
+            surgeon.AppendixCentre = plan.AppendixCentre;
+            surgeon.AppendixAxis = plan.AppendixAxis;
+            surgeon.IleumPoint = ileumPoint;
+            return surgeon;
+        }
+
+        /// <summary>An HDRP decal at a port site (inactive): length along the body, projected along forward (into the skin).</summary>
+        static GameObject PortDecal(Transform parent, string name, Material mat, float length, Vector3 forward, Vector3 cranial)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.rotation = Quaternion.LookRotation(forward, Vector3.Cross(forward, cranial));
+            var d = go.AddComponent<UnityEngine.Rendering.HighDefinition.DecalProjector>();
+            d.material = mat;
+            d.size = new Vector3(length, length * 0.5f, 0.03f);
+            d.pivot = Vector3.zero;
+            d.fadeFactor = 1f;
+            go.SetActive(false);
+            return go;
+        }
+
+        /// <summary>The vessel sealer's plume: small grey puffs that rise and spread (HDRP unlit, transparent).</summary>
+        static ParticleSystem SealerSmoke(Transform parent)
+        {
+            var go = new GameObject("Sealer smoke");
+            go.transform.SetParent(parent, false);
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var main = ps.main;
+            main.playOnAwake = false;
+            main.loop = true;
+            main.duration = 1f;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.9f, 1.6f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.004f, 0.012f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.003f, 0.008f);
+            main.startColor = new Color(0.85f, 0.84f, 0.82f, 0.35f);
+            main.gravityModifier = -0.004f;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 400;
+            var emission = ps.emission;
+            emission.rateOverTime = 70f;
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.002f;
+            var size = ps.sizeOverLifetime;
+            size.enabled = true;
+            size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 0.6f, 1f, 2.6f));
+            var col = ps.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) }, new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.45f, 0.15f), new GradientAlphaKey(0f, 1f) });
+            col.color = grad;
+            var noise = ps.noise;
+            noise.enabled = true;
+            noise.strength = 0.004f;
+            noise.frequency = 2f;
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.sharedMaterial = SmokeMaterial(LapAssetFolder + "/SealerSmoke.mat");
+            r.renderMode = ParticleSystemRenderMode.Billboard;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            return ps;
+        }
+
+        static Material SmokeMaterial(string path)
+        {
+            var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Shader unlit = Shader.Find("HDRP/Unlit");
+            if (m == null)
+            {
+                m = new Material(unlit != null ? unlit : Shader.Find("Sprites/Default")) { name = "SealerSmoke" };
+                AssetDatabase.CreateAsset(m, path);
+            }
+            // A soft round puff.
+            const int n = 64;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, true);
+            var px = new Color[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    float dx = (x + 0.5f) / n * 2f - 1f, dy = (y + 0.5f) / n * 2f - 1f;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(1f - r);
+                    a = a * a * (0.75f + 0.25f * Mathf.PerlinNoise(x * 0.15f, y * 0.15f));
+                    px[y * n + x] = new Color(1f, 1f, 1f, a);
+                }
+            tex.SetPixels(px);
+            tex.Apply(true, false);
+            Texture2D saved = BloodStainMaterials.SaveTexture(tex, System.IO.Path.ChangeExtension(path, ".png"));
+            if (unlit != null)
+            {
+                m.SetTexture("_UnlitColorMap", saved);
+                m.SetColor("_UnlitColor", new Color(0.8f, 0.8f, 0.78f, 1f));
+                m.SetFloat("_SurfaceType", 1f);  // transparent
+                m.SetFloat("_BlendMode", 0f);    // alpha
+                m.SetFloat("_DoubleSidedEnable", 1f);
+                UnityEngine.Rendering.HighDefinition.HDMaterial.ValidateMaterial(m);
+            }
+            EditorUtility.SetDirty(m);
+            return m;
         }
 
         public const string LapInstructions =
@@ -462,10 +717,12 @@ namespace Surgeo.Editor.BodyParts3D
                 odd += oc;
                 if (isOrgan) organParts++; else wallParts++;
             }
+            // The soft bodies move: they do not block the cavity, the lining runs on under them and keeps clear of them.
+            var softVox = new bool[s.Count];
             foreach (MeshData m in softRest)
             {
-                MeshVoxels.MarkInside(m.Positions, m.Triangles, s, organ, null, 0, out _);
-                MeshVoxels.MarkSurface(m.Positions, m.Triangles, s, organ, null, 0);
+                MeshVoxels.MarkInside(m.Positions, m.Triangles, s, softVox, null, 0, out _);
+                MeshVoxels.MarkSurface(m.Positions, m.Triangles, s, softVox, null, 0);
             }
             bool Allowed(Vec3 p)
             {
@@ -482,7 +739,7 @@ namespace Surgeo.Editor.BodyParts3D
                 new Vec3(0f, 0.85f, -0.12f)
             };
             var settings = new CavityLiningSettings();
-            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed);
+            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox);
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
             if (res.Mesh == null) return null;
 
@@ -515,7 +772,7 @@ namespace Surgeo.Editor.BodyParts3D
             var filter = go2.AddComponent<MeshFilter>();
             filter.sharedMesh = toMesh;
             var renderer = go2.AddComponent<MeshRenderer>();
-            renderer.sharedMaterial = TissueMaterialLibrary.ForTissue("Fascia");
+            renderer.sharedMaterial = PeritoneumMaterial();
             MakeBlendable(go2);
             insufflation.Entries.Add(new MeshBlend.Entry { Filter = filter, From = fromMesh, To = toMesh });
             insufflation.ShowFrom.Add(renderer);
@@ -535,25 +792,49 @@ namespace Surgeo.Editor.BodyParts3D
         }
 
         /// <summary>
-        /// The tint of the lining from what lies under it (rgb: colour, a: how strongly it shows through, less where it
-        /// lies deeper).
+        /// The tint of the lining from what lies under it, as a multiplier of the peritoneum's colour (rgb, 1 keeps it;
+        /// the shader's _SurgeoTint) and how strongly it shows through (a: less where it lies deeper under the lining).
+        /// The thin parietal peritoneum lets the colour of muscle (pink red), vessels (red, blue), fat (yellow) and bone
+        /// (white) through.
         /// </summary>
         static Color32 LiningTint(string look, float depth)
         {
             Color c;
             switch (look)
             {
-                case "Muscle": c = new Color(0.72f, 0.36f, 0.32f); break;
-                case "Artery": c = new Color(0.75f, 0.25f, 0.25f); break;
-                case "Vein": c = new Color(0.40f, 0.30f, 0.45f); break;
-                case "Fat": c = new Color(0.92f, 0.80f, 0.50f); break;
-                case "Bone": c = new Color(0.90f, 0.86f, 0.78f); break;
-                case "Kidney": c = new Color(0.60f, 0.30f, 0.28f); break;
-                case "Mucosa": c = new Color(0.85f, 0.70f, 0.62f); break;
-                default: c = new Color(0.88f, 0.74f, 0.68f); break;
+                case "Muscle": c = new Color(1.0f, 0.70f, 0.66f); break;
+                case "Artery": c = new Color(1.0f, 0.55f, 0.52f); break;
+                case "Vein": c = new Color(0.62f, 0.55f, 0.78f); break;
+                case "Fat": c = new Color(1.0f, 0.95f, 0.70f); break;
+                case "Bone": c = new Color(1.0f, 1.0f, 0.95f); break;
+                case "Kidney": c = new Color(0.85f, 0.55f, 0.50f); break;
+                case "Mucosa": c = new Color(1.0f, 0.85f, 0.80f); break;
+                case "Tendon": c = new Color(1.0f, 0.97f, 0.93f); break;
+                default: c = Color.white; break;
             }
-            float strength = Mathf.Clamp01(1f - (depth - 0.004f) / 0.01f);
+            float strength = Mathf.Clamp01(1f - (depth - 0.004f) / 0.012f);
             return new Color(c.r, c.g, c.b, strength);
+        }
+
+        /// <summary>
+        /// The parietal peritoneum: the bowel's serosa look (wet, pink, fine vessels) a little paler, with the vertex tint
+        /// on (the colour of what lies under the lining, LiningTint).
+        /// </summary>
+        static Material PeritoneumMaterial()
+        {
+            Material serosa = TissueMaterialLibrary.ForTissue("Bowel");
+            string path = LapAssetFolder + "/Peritoneum.mat";
+            var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (m == null)
+            {
+                m = new Material(serosa) { name = "Peritoneum" };
+                AssetDatabase.CreateAsset(m, path);
+            }
+            else m.CopyPropertiesFromMaterial(serosa);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", new Color(1.0f, 0.93f, 0.9f));
+            if (m.HasProperty("_SurgeoTint")) m.SetVector("_SurgeoTint", new Vector4(1f, 1f, 0f, 0f));
+            EditorUtility.SetDirty(m);
+            return m;
         }
 
         /// <summary>

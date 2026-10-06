@@ -62,6 +62,17 @@ float3 SurgeoSurfacePositionM(FragInputs input)
     return positionOS * objectScale;
 }
 
+// Vertex tint (_SurgeoTint.x > 0): the base colour times the vertex colour (times the gain), by the vertex alpha times
+// the strength. The lining of the abdominal cavity gets the colour of what lies under it this way.
+void SurgeoApplyTint(FragInputs input, inout SurfaceData surfaceData)
+{
+#ifdef VARYINGS_NEED_COLOR
+    float4 c = input.color;
+    float k = saturate(c.a * _SurgeoTint.x) * step(1e-4, _SurgeoTint.x);
+    surfaceData.baseColor = lerp(surfaceData.baseColor, saturate(surfaceData.baseColor * c.rgb * _SurgeoTint.y), k);
+#endif
+}
+
 // Blends the wet film, the skin detail and the prep stain into surfaceData. Call after the normal is set (GetNormalWS)
 // and before the blood (SurgeoApplyBlood), so blood covers them. No derivative inside a branch.
 void SurgeoApplySurface(FragInputs input, inout SurfaceData surfaceData)

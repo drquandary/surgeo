@@ -17,6 +17,12 @@ namespace Surgeo.Core.Processing
         public int SmoothPasses = 4;
         /// <summary>Pieces of the lining with fewer triangles are left out.</summary>
         public int MinPieceTriangles = 200;
+        /// <summary>Passes of smoothing along the free edges of the lining (where it runs under an organ).</summary>
+        public int EdgeSmoothPasses = 6;
+        /// <summary>The free edges and the vertices next to them sink this far (m) away from the cavity, under the organ.</summary>
+        public float EdgeTuck = 0.002f;
+        /// <summary>The lining keeps this far (m) from the bodies that move (soft bodies at rest).</summary>
+        public float SoftClearance = 0.0015f;
     }
 
     /// <summary>What <see cref="CavityLining.Build"/> made.</summary>
@@ -34,6 +40,8 @@ namespace Surgeo.Core.Processing
         public int SeedsUsed;
         public int DroppedTriangles;
         public int SmallPiecesRemoved;
+        /// <summary>Vertices moved back to keep the clearance from the moving bodies.</summary>
+        public int SoftCleared;
         public string Note = "";
     }
 
@@ -43,12 +51,14 @@ namespace Surgeo.Core.Processing
     /// cavity (O, which have their own surface). The cavity is the open space reached from seed points, once W is grown
     /// by CoverRadius and the gaps narrower than about 2 CloseRadius between any parts are closed. Its boundary
     /// (surface nets) is the lining; the parts of that boundary nearer an organ than the wall are left out (the organ's
-    /// own surface shows there), so the lining runs from the wall up to where an organ lies on it. An optional predicate
-    /// (allowed) limits where the cavity may be (voxels it rejects count as wall).
+    /// own surface shows there), so the lining runs from the wall up to where an organ lies on it; its free edges there
+    /// are smoothed and sink a little under the organ. An optional predicate (allowed) limits where the cavity may be
+    /// (voxels it rejects count as wall). Bodies that move (soft, the voxels of their rest shape) do not block the
+    /// cavity: the lining runs on under them (the wall they lie on), moved back to keep SoftClearance from them.
     /// </summary>
     public static class CavityLining
     {
-        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null)
+        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null, bool[] soft = null)
         {
             settings = settings ?? new CavityLiningSettings();
             var result = new CavityLiningResult();
@@ -152,7 +162,24 @@ namespace Surgeo.Core.Processing
                 tris[k] = map[a];
             }
             if (tris.Length == 0) { result.Note = "the cavity boundary lies on organs only"; return result; }
-            var mesh = new MeshData(pos.ToArray(), tris, "cavity lining");
+            Vec3[] verts = pos.ToArray();
+            FinishEdges(verts, tris, settings);
+            if (soft != null && soft.Length == n && settings.SoftClearance > 0f)
+            {
+                float[] dS = GapFill.DistanceSquared(soft, s.Nx, s.Ny, s.Nz);
+                Vec3[] nrm = Normals(verts, tris);
+                for (int k = 0; k < verts.Length; k++)
+                {
+                    int i = s.IndexOf(verts[k]);
+                    if (i < 0 || dS[i] >= float.MaxValue) continue;
+                    // Distance to the soft body's surface: from the voxel centre distance, less half a voxel.
+                    float d = (float)Math.Sqrt(dS[i]) * v - 0.5f * v;
+                    if (d >= settings.SoftClearance) continue;
+                    verts[k] = verts[k] - nrm[k] * (settings.SoftClearance - d);
+                    result.SoftCleared++;
+                }
+            }
+            var mesh = new MeshData(verts, tris, "cavity lining");
             result.Mesh = mesh;
             result.VertexLabel = new int[mesh.VertexCount];
             result.VertexDepth = new float[mesh.VertexCount];
@@ -165,8 +192,78 @@ namespace Surgeo.Core.Processing
             }
             result.Note = cavityCount + " cavity voxels (" + (cavityCount * v * v * v * 1000f).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " litres) from " +
                           result.SeedsUsed + " seeds; boundary " + surface.TriangleCount + " triangles, " + dropped + " on organs left out, " + result.SmallPiecesRemoved +
-                          " small pieces removed; lining " + mesh.TriangleCount + " triangles";
+                          " small pieces removed; lining " + mesh.TriangleCount + " triangles" + (soft != null ? ", " + result.SoftCleared + " vertices moved back from the moving bodies" : "");
             return result;
+        }
+
+        /// <summary>Area weighted vertex normals (the direction the triangles face).</summary>
+        public static Vec3[] Normals(Vec3[] v, int[] tris)
+        {
+            var n = new Vec3[v.Length];
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                Vec3 f = Vec3.Cross(v[tris[t + 1]] - v[tris[t]], v[tris[t + 2]] - v[tris[t]]);
+                n[tris[t]] += f; n[tris[t + 1]] += f; n[tris[t + 2]] += f;
+            }
+            for (int i = 0; i < n.Length; i++) n[i] = n[i].Normalized;
+            return n;
+        }
+
+        /// <summary>
+        /// The free edges (edges of one triangle) smoothed along themselves, then the edges and two rings in from them
+        /// moved back from the cavity (against the normal) by EdgeTuck, less with each ring.
+        /// </summary>
+        public static void FinishEdges(Vec3[] v, int[] tris, CavityLiningSettings settings)
+        {
+            var edgeUse = new Dictionary<long, int>();
+            long Key(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    long k = Key(tris[t + e], tris[t + (e + 1) % 3]);
+                    edgeUse.TryGetValue(k, out int c);
+                    edgeUse[k] = c + 1;
+                }
+            var along = new Dictionary<int, List<int>>();
+            foreach (var kv in edgeUse)
+            {
+                if (kv.Value != 1) continue;
+                int a = (int)(kv.Key >> 32), b = (int)(kv.Key & 0xffffffff);
+                if (!along.TryGetValue(a, out var la)) along[a] = la = new List<int>(2);
+                if (!along.TryGetValue(b, out var lb)) along[b] = lb = new List<int>(2);
+                la.Add(b); lb.Add(a);
+            }
+            if (along.Count == 0) return;
+            var next = new Dictionary<int, Vec3>();
+            for (int pass = 0; pass < settings.EdgeSmoothPasses; pass++)
+            {
+                next.Clear();
+                foreach (var kv in along)
+                {
+                    Vec3 m = Vec3.Zero;
+                    foreach (int j in kv.Value) m += v[j];
+                    next[kv.Key] = v[kv.Key] * 0.5f + m * (0.5f / kv.Value.Count);
+                }
+                foreach (var kv in next) v[kv.Key] = kv.Value;
+            }
+            if (settings.EdgeTuck <= 0f) return;
+            // Rings in from the edge (0 on it).
+            var ring = new int[v.Length];
+            for (int i = 0; i < ring.Length; i++) ring[i] = int.MaxValue;
+            foreach (int b in along.Keys) ring[b] = 0;
+            for (int r = 1; r <= 2; r++)
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    int a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                    int m = Math.Min(ring[a], Math.Min(ring[b], ring[c]));
+                    if (m != r - 1) continue;
+                    if (ring[a] > r) ring[a] = r;
+                    if (ring[b] > r) ring[b] = r;
+                    if (ring[c] > r) ring[c] = r;
+                }
+            Vec3[] nrm = Normals(v, tris);
+            for (int i = 0; i < v.Length; i++)
+                if (ring[i] <= 2) v[i] = v[i] - nrm[i] * (settings.EdgeTuck * (1f - ring[i] / 3f));
         }
 
         /// <summary>Removes the edge connected pieces of a triangle list with fewer than minTriangles; returns how many.</summary>

@@ -313,6 +313,7 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     // Surgeo: the fine surface (SurgeoSurface.hlsl: wet film, skin detail, prep stain), then blood on top of it
     // (SurgeoBlood.hlsl): colour, smoothness, metallic, occlusion, scattering and the normal, before the bent normal
     // and the built in data read them.
+    SurgeoApplyTint(input, surfaceData);
     SurgeoApplySurface(input, surfaceData);
     SurgeoApplyBlood(input, surfaceData);
 

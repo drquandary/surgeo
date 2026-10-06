@@ -204,5 +204,67 @@ namespace Surgeo.Tests
             Assert.Greater(Vec3.Dot(s.Direction, new Vec3(1f, 0f, 0f)), 0.5f, "towards the patient's left");
             Assert.Greater(Vec3.Dot(s.Direction, new Vec3(0f, 1f, 0f)), 0.3f, "and up towards the head");
         }
+
+        [Test]
+        public void InstrumentShapesAreClosedAndFaceOutwards()
+        {
+            float sphere = ProceduralMeshes.Sphere(0.01f).SignedVolume();
+            Assert.Greater(sphere, 0f, "the reference sphere faces out (positive signed volume)");
+            MeshData rod = InstrumentMeshes.Lathe(new[] { new Vec2(0f, 0.0025f), new Vec2(0.3f, 0.0025f) }, 24, true, true);
+            double Polygon(int n) => 0.5 * n * Math.Sin(2.0 * Math.PI / n); // area of the n-gon in a unit circle
+            Assert.AreEqual(Polygon(24) * 0.0025 * 0.0025 * 0.3, rod.SignedVolume(), 1e-9, "a capped shaft: its volume, facing out");
+            MeshData tube = InstrumentMeshes.Tube(0f, 0.1f, 0.0065f, 0.0058f, 32);
+            Assert.AreEqual(Polygon(32) * (0.0065 * 0.0065 - 0.0058 * 0.0058) * 0.1, tube.SignedVolume(), 1e-9, "a cannula wall: its volume, facing out");
+            MeshData jaw = InstrumentMeshes.Jaw(0.02f, 0.0024f, 0.006f, 0f, 16, 24);
+            float half = (float)(0.5 * Math.PI * 0.0024 * 0.0024);
+            Assert.Greater(jaw.SignedVolume(), half * 0.014f, "a jaw: more than its straight part, facing out");
+            Assert.Less(jaw.SignedVolume(), half * 0.0205f, "and less than a whole half rod");
+            Bounds3 b = jaw.ComputeBounds();
+            Assert.AreEqual(0f, b.Min.y, 1e-6f, "the flat face on y 0");
+            Assert.AreEqual(0.02f, b.Max.z, 1e-5f, "the jaw's length");
+            MeshData curved = InstrumentMeshes.Jaw(0.02f, 0.0024f, 0.006f, 0.004f, 16, 24);
+            Assert.Greater(curved.ComputeBounds().Max.x, b.Max.x + 0.002f, "a Maryland jaw curves sideways");
+            Assert.AreEqual(jaw.SignedVolume(), curved.SignedVolume(), 2e-9f, "bending keeps the volume");
+        }
+        /// <summary>A soft ball resting on the floor of the room: the lining runs on under it, moved back from it.</summary>
+        [Test]
+        public void LiningRunsUnderMovingBodiesWithClearance()
+        {
+            float v = 0.004f;
+            var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
+            var wall = new bool[s.Count];
+            const float inner = 0.09f, r = 0.03f;
+            var settings = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20, SoftClearance = 0.004f };
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                wall[i] = m >= inner && m <= inner + 0.02f;
+            }
+            var seeds = new List<Vec3> { new Vec3(0.05f, 0.05f, 0.05f) };
+            CavityLiningResult plain = CavityLining.Build(s, wall, null, new bool[s.Count], seeds, settings);
+            float Floor(MeshData m)
+            {
+                float best = float.MaxValue, y = 0f;
+                foreach (Vec3 p in m.Positions)
+                {
+                    float d = p.x * p.x + p.z * p.z;
+                    if (p.y < 0f && d < best) { best = d; y = p.y; }
+                }
+                return y;
+            }
+            float floor = Floor(plain.Mesh);
+            // The ball 1 mm above the plain lining's floor.
+            var c = new Vec3(0f, floor + r + 0.001f, 0f);
+            var soft = new bool[s.Count];
+            for (int i = 0; i < s.Count; i++) soft[i] = Vec3.Distance(s.Centre(i), c) <= r;
+            CavityLiningResult cleared = CavityLining.Build(s, wall, null, new bool[s.Count], seeds, settings, null, soft);
+            Assert.AreEqual(plain.Mesh.VertexCount, cleared.Mesh.VertexCount, "the soft body does not change the lining's shape, only moves it back");
+            Assert.Greater(cleared.SoftCleared, 0, cleared.Note);
+            Assert.Less(Floor(cleared.Mesh), floor - 0.0015f, "under the ball the lining is moved down");
+            Assert.Less(Floor(cleared.Mesh), c.y - r - 0.002f, "and clears the ball");
+            foreach (Vec3 p in cleared.Mesh.Positions)
+                if (Math.Abs(p.x) > 0.06f || Math.Abs(p.z) > 0.06f) Assert.Greater(p.y, floor - 0.0001f, "away from the ball the floor stays");
+        }
     }
 }

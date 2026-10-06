@@ -1,0 +1,65 @@
+using UnityEngine;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// A laparoscopic port (trocar): a cannula with a valve head, placed through the abdominal wall. The transform sits
+    /// at the pivot (the middle of the wall, where instruments lever), its +Z along the cannula into the abdomen. Body
+    /// (cannula and head) slides along the axis while the trocar goes in (<see cref="Insertion"/> 0: the obturator's
+    /// tip touches the skin, 1: fully in, InsideLength of cannula beyond the pivot). The obturator (the pointed inner
+    /// rod used to place it) comes out after placement. An instrument in the port turns the trocar with it about the
+    /// pivot (<see cref="AlignWith"/>).
+    /// </summary>
+    [AddComponentMenu("Surgeo/Endoscopy/Trocar")]
+    public sealed class Trocar : MonoBehaviour
+    {
+        public string Label = "port";
+        [Tooltip("Inner diameter (m): 0.005 or 0.012.")]
+        public float Diameter = 0.012f;
+        public Transform Body;
+        public Transform Obturator;
+        [Tooltip("Cannula beyond the pivot when fully in (m).")]
+        public float InsideLength = 0.04f;
+        [Tooltip("Depth of the pivot under the skin (m).")]
+        public float PivotDepth = 0.015f;
+        [Tooltip("How far the obturator's tip stands out of the cannula (m).")]
+        public float ObturatorTip = 0.012f;
+        [Range(0f, 1f)] public float Insertion = 1f;
+        [Tooltip("0: the obturator in; 1: pulled out of the head (then hidden).")]
+        [Range(0f, 1f)] public float ObturatorOut = 0f;
+        public float ObturatorLength = 0.2f;
+
+        Vector3 _obturatorRest;
+        bool _rest;
+
+        void Awake() { if (Obturator != null) { _obturatorRest = Obturator.localPosition; _rest = true; } }
+
+        void LateUpdate() => Apply();
+
+        /// <summary>The distance the body is back along the axis at Insertion 0.</summary>
+        public float Travel => InsideLength + ObturatorTip + PivotDepth;
+
+        /// <summary>World position of the pointed tip (the obturator's while it is in, else the cannula's).</summary>
+        public Vector3 TipPosition => transform.position + transform.forward * (InsideLength + (ObturatorOut < 0.5f ? ObturatorTip : 0f) - (1f - Insertion) * Travel);
+
+        public void Apply()
+        {
+            if (Body != null) Body.localPosition = new Vector3(0f, 0f, -(1f - Insertion) * Travel);
+            if (Obturator != null)
+            {
+                if (!_rest) { _obturatorRest = Obturator.localPosition; _rest = true; }
+                Obturator.localPosition = _obturatorRest - Vector3.forward * (ObturatorOut * ObturatorLength);
+                Obturator.gameObject.SetActive(ObturatorOut < 0.999f);
+            }
+        }
+
+        /// <summary>Turns the trocar about its pivot so the cannula lies along the direction (world).</summary>
+        public void AlignWith(Vector3 direction)
+        {
+            if (direction.sqrMagnitude < 1e-10f) return;
+            Vector3 up = Vector3.ProjectOnPlane(transform.up, direction);
+            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.up, direction);
+            transform.rotation = Quaternion.LookRotation(direction.normalized, up.normalized);
+        }
+    }
+}

@@ -28,7 +28,7 @@ namespace Surgeo.Editor.Rendering
             return (film, cloth, swab);
         }
 
-        private static Texture2D SaveTexture(Texture2D t, string path)
+        public static Texture2D SaveTexture(Texture2D t, string path)
         {
             File.WriteAllBytes(path, t.EncodeToPNG());
             Object.DestroyImmediate(t);
@@ -47,7 +47,7 @@ namespace Surgeo.Editor.Rendering
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
-        private static Material Decal(string path, Texture2D tex, float smoothness, bool affectNormal)
+        public static Material Decal(string path, Texture2D tex, float smoothness, bool affectNormal)
         {
             Shader shader = Shader.Find(DecalShader);
             if (shader == null) { Debug.LogError("Surgeo: no " + DecalShader + " shader (HDRP not installed?); no blood stain material."); return null; }

@@ -41,6 +41,10 @@ namespace Surgeo.Demo
         }
 
         public ScopeShot[] Shots = Array.Empty<ScopeShot>();
+        [Tooltip("Where the scope lies when it is not in use (world), when set.")]
+        public bool HasScopeRest;
+        public Vector3 ScopeRestPosition;
+        public Quaternion ScopeRestRotation = Quaternion.identity;
         public int CurrentShot { get; private set; } = -1;
 
         void Awake()
@@ -145,38 +149,50 @@ namespace Surgeo.Demo
             Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "'.");
         }
 
+        [Tooltip("The scope's shaft stays within this angle (degrees) of the port's inward direction (it cannot lie along the wall).")]
+        public float MaxShaftAngle = 65f;
+        [Tooltip("How far the lens goes past the pivot (m): at least past the wall, at most most of the shaft.")]
+        public float MinInside = 0.035f, MaxInside = 0.2f;
+
+        /// <summary>The port's inward direction (world): from the skin point towards the middle of the abdomen at its height.</summary>
+        public Vector3 Inward(Vector3 portLocal)
+        {
+            Vector3 inward = (new Vector3(0f, portLocal.y, -0.10f) - portLocal).normalized;
+            return Patient != null ? Patient.TransformDirection(inward) : inward;
+        }
+
         /// <summary>
-        /// Places the scope so that its shaft passes through the pivot and its tilted view looks at the target from about
-        /// distance (the light post towards the front of the body, so the view tilts down into the abdomen).
+        /// Places the scope (through the umbilical port's pivot) to look at the target from about distance: the shaft
+        /// points a little above the target (the 30 degree view turns down away from the light post), kept within
+        /// MaxShaftAngle of the port's inward direction and with the lens MinInside to MaxInside past the pivot; the light
+        /// post turns so that the view turns towards the target (the target is in the middle of the picture when the
+        /// shaft could point where it wanted, near it otherwise). The camera head keeps the horizon (Endoscope).
         /// </summary>
         public void AimScope(Vector3 pivot, Vector3 target, float distance)
         {
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
             float angle = Endoscope.ViewAngle * Mathf.Deg2Rad;
-            Vector3 lens = target - (target - pivot).normalized * distance;
-            Vector3 axis = (target - pivot).normalized;
-            for (int it = 0; it < 12; it++)
-            {
-                Vector3 view = (target - lens).normalized;
-                Vector3 up = Vector3.ProjectOnPlane(Anterior, view);
-                if (up.sqrMagnitude < 1e-6f) up = Vector3.ProjectOnPlane(Vector3.up, view);
-                up.Normalize();
-                // The shaft is the view turned back towards the post (the view turns away from it).
-                axis = (view * Mathf.Cos(angle) + up * Mathf.Sin(angle)).normalized;
-                Vector3 want = target - view * distance;
-                lens = pivot + axis * Mathf.Max(0.01f, Vector3.Dot(want - pivot, axis));
-            }
-            Vector3 post = Vector3.ProjectOnPlane(Anterior, axis);
-            if (post.sqrMagnitude < 1e-6f) post = Vector3.ProjectOnPlane(Vector3.up, axis);
-            Quaternion rot = Quaternion.LookRotation(axis, post.normalized);
-            Vector3 tipLocal = Endoscope.Tip.localPosition;
-            Scope.SetPositionAndRotation(lens - rot * tipLocal, rot);
+            Vector3 inward = Inward(PortUmbilical);
+            Vector3 v0 = (target - pivot).normalized;
+            Vector3 up0 = Vector3.ProjectOnPlane(Anterior, v0);
+            up0 = up0.sqrMagnitude > 1e-8f ? up0.normalized : Vector3.ProjectOnPlane(Vector3.up, v0).normalized;
+            Vector3 shaft = (v0 * Mathf.Cos(angle) + up0 * Mathf.Sin(angle)).normalized;
+            float off = Vector3.Angle(shaft, inward);
+            if (off > MaxShaftAngle) shaft = Vector3.Slerp(inward, shaft, MaxShaftAngle / off).normalized;
+            float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInside, MaxInside);
+            Vector3 lens = pivot + shaft * inside;
+            Vector3 view = (target - lens).normalized;
+            Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
+            Vector3 post = perp.sqrMagnitude > 1e-6f ? -perp.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized;
+            Quaternion rot = Quaternion.LookRotation(shaft, post);
+            Scope.SetPositionAndRotation(lens - rot * Endoscope.Tip.localPosition, rot);
         }
 
         /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>
         public void ParkScope()
         {
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
+            if (HasScopeRest) { Scope.SetPositionAndRotation(ScopeRestPosition, ScopeRestRotation); return; }
             Vector3 port = W(PortUmbilical);
             Vector3 axis = (Pivot(PortUmbilical) - port).normalized;
             Quaternion rot = Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Patient != null ? Patient.TransformDirection(Vector3.up) : Vector3.forward, axis).normalized);

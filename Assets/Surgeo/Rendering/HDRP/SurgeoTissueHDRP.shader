@@ -251,6 +251,9 @@ Shader "Surgeo/TissueHDRP"
         _SurgeoPrep("Prep stain: colour multiplier (linear RGB), strength", Vector) = (0.75, 0.38, 0.14, 0)
         _SurgeoPrepNoise("Prep stain: streaks per m, unevenness, dried film smoothness", Vector) = (60, 0.5, 0.48, 0)
         _SurgeoPrepArea("Prep stain area: centre (rest frame, m), radius (m; 0 everywhere)", Vector) = (0, 0, 0, 0)
+        // Surgeo: colour per vertex (static meshes such as the lining of the abdominal cavity, which shows what lies
+        // under it): x strength (0 off; then the vertex colour carries no blood), y gain of the vertex colour.
+        _SurgeoTint("Vertex tint: strength, gain", Vector) = (0, 1, 0, 0)
     }
 
     HLSLINCLUDE
