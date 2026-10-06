@@ -246,11 +246,23 @@ namespace Surgeo.Demo
                 }
                 else
                 {
-                    ClearPose(pivot, target, inward, distance, Mathf.Max(0.015f, distance * 0.35f), ref shaft, ref lens, ref inside);
+                    // near: the last half of the line of sight (at least 20 mm) is the target's own surroundings (the
+                    // fold, the duct, the peritoneum behind them).
+                    ClearPose(pivot, target, inward, distance, Mathf.Max(0.02f, distance * 0.5f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
                     _poseClear = Clearance.Distance(lens, LensClearance);
                 }
             }
+            // The camera assistant moves the scope smoothly from pose to pose: a new pose from the search is not a jump
+            // (it blurred the picture); a preset view (ResetPose) goes there at once.
+            if (PoseSmoothing > 0f && _applied && !_snap && Application.isPlaying)
+            {
+                float k = 1f - Mathf.Exp(-Time.deltaTime * PoseSmoothing);
+                shaft = Vector3.Slerp(_appliedShaft, shaft, k).normalized;
+                inside = Mathf.Lerp(_appliedInside, inside, k);
+                lens = pivot + shaft * inside;
+            }
+            _applied = true; _snap = false; _appliedShaft = shaft; _appliedInside = inside;
             LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
             Vector3 view = (target - lens).normalized;
             Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
@@ -264,13 +276,19 @@ namespace Surgeo.Demo
         [Tooltip("The lens stays at least this far (m) from every tissue surface.")]
         public float LensClearance = 0.015f;
         [Tooltip("The line from the lens to the target keeps this far (m) from the tissue, except near the target.")]
-        public float SightMargin = 0.004f;
+        public float SightMargin = 0.003f;
         bool _hasPose;
         Vector3 _poseTarget, _posePivot, _poseShaft;
         float _poseInside, _poseTime, _poseClear;
 
-        /// <summary>Forgets the last clear pose (the next AimScope searches again).</summary>
-        public void ResetPose() => _hasPose = false;
+        /// <summary>Forgets the last clear pose (the next AimScope searches again and goes there at once).</summary>
+        public void ResetPose() { _hasPose = false; _snap = true; }
+
+        [Tooltip("How fast (1/s) the scope moves to a new pose (0: at once).")]
+        public float PoseSmoothing = 3f;
+        bool _applied, _snap;
+        Vector3 _appliedShaft;
+        float _appliedInside;
 
         /// <summary>The lens's distance (m) from the nearest tissue after the last AimScope (-1 without Clearance).</summary>
         public float LastLensClearance { get; private set; } = -1f;

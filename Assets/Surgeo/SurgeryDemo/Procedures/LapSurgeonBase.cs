@@ -410,7 +410,7 @@ namespace Surgeo.Demo
         {
             _aimGoal = target;
             _distGoal = distance;
-            if (snap || !_scopeOn) { _aim = target; _dist = distance; }
+            if (snap || !_scopeOn) { _aim = target; _dist = distance; if (Director != null) Director.ResetPose(); }
             _scopeOn = true;
             if (DirectCamera && Director != null && Director.Endoscope != null && !Director.Endoscope.InScope) Director.Endoscope.EnterScope();
         }

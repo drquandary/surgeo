@@ -73,7 +73,9 @@ namespace Surgeo.Demo
         int _ownerFundus, _ownerPouch, _ownerBag;
         float _neckShare;
         DecalProjectorFade _bedFade;
-        Vector3[] _calotLinked;
+        Vector3[] _calotLinked, _calotPinned;
+        SoftBodyObject _calotFollow;
+        float _calotRadius;
 
         /// <summary>The bed decal's fade (set without a dependency on HDRP here: the decal is any component with a fadeFactor).</summary>
         sealed class DecalProjectorFade
@@ -101,7 +103,7 @@ namespace Surgeo.Demo
             _neckShare = ShareOf(BiliaryLine, NeckIndex);
             _bedFade = new DecalProjectorFade(BedDecal);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
-            if (a != null) _calotLinked = (Vector3[])a.Linked.Clone();
+            if (a != null) { _calotLinked = (Vector3[])a.Linked.Clone(); _calotPinned = (Vector3[])a.Pinned.Clone(); _calotFollow = a.Follow; _calotRadius = a.Radius; }
         }
 
         protected override void ResetCase()
@@ -118,8 +120,13 @@ namespace Surgeo.Demo
             if (Bed != null) Bed.Restore();
             if (GallbladderSupport != null) GallbladderSupport.enabled = true;
             _bedFade?.Set(0f);
+            if (Calot != null && !Calot.gameObject.activeSelf) Calot.gameObject.SetActive(true);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
-            if (a != null && _calotLinked != null && a.Linked.Length != _calotLinked.Length) { a.Linked = (Vector3[])_calotLinked.Clone(); if (a.Sheet != null && a.Sheet.State != null) a.Setup(); }
+            if (a != null && _calotLinked != null && a.Follow != _calotFollow)
+            {
+                a.Linked = (Vector3[])_calotLinked.Clone(); a.Pinned = (Vector3[])_calotPinned.Clone(); a.Follow = _calotFollow; a.Radius = _calotRadius;
+                if (a.Sheet != null && a.Sheet.State != null) a.Setup();
+            }
         }
 
         // ------------------------------------------------------------------ geometry of the tubes
@@ -344,16 +351,21 @@ namespace Surgeo.Demo
                     yield return Withdraw(Scissors, 1.4f);
                     Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts, from " + (Vector3.Distance(q0, q1) * 1000f).ToString("0") + " mm of line).");
                 }
-                // What is left of the peritoneum on the gall bladder's side of the division no longer holds to the duct's
-                // stump: its edge there lets go (it stays on its root at the hilum), so the gall bladder comes away free.
+                // The peritoneum and fat over the triangle, divided, go with the gall bladder (dissected off with it, as
+                // they are): the sheet lets go of its root and the duct and follows the gall bladder's neck.
                 SheetAnchors calotAnchors = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
-                if (calotAnchors != null && DuctLine.Length >= 2)
+                if (calotAnchors != null && Gallbladder != null && Gallbladder.Body != null && Calot.Body != null && Calot.Body.State != null && Patient != null)
                 {
-                    Vector3 j = DuctLine[0], along = DuctLine[DuctLine.Length - 1] - j;
-                    int before = calotAnchors.Linked.Length;
-                    calotAnchors.Linked = System.Array.FindAll(calotAnchors.Linked, q => Vector3.Dot(q - j, along) / Mathf.Max(1e-9f, along.sqrMagnitude) < 0.6f);
+                    SoftBodyObject sheet = Calot.Body;
+                    Matrix4x4 m = sheet.SimToWorld;
+                    var pts = new Vector3[sheet.State.ParticleCount];
+                    for (int i = 0; i < pts.Length; i++) pts[i] = Patient.InverseTransformPoint(m.MultiplyPoint3x4(CoreConvert.ToVector3(sheet.State.RestPositions[i])));
+                    calotAnchors.Follow = Gallbladder.Body;
+                    calotAnchors.Pinned = System.Array.Empty<Vector3>();
+                    calotAnchors.Linked = pts;
+                    calotAnchors.Radius = 0.0005f;
                     calotAnchors.Setup();
-                    Debug.Log("[Surgeo] Lap surgeon: the peritoneum's edge lets go of the duct's stump (" + (before - calotAnchors.Linked.Length) + " of " + before + " points).");
+                    Debug.Log("[Surgeo] Lap surgeon: the peritoneum over the triangle goes with the gall bladder (" + calotAnchors.LinkedCount + " points follow it).");
                 }
             }
             Done("13_duct_divided");
@@ -425,6 +437,8 @@ namespace Surgeo.Demo
                 }
                 int bagged = BagSpecimen();
                 Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
+                // The peritoneum that came off with it is in the bag too.
+                if (Calot != null) Calot.gameObject.SetActive(false);
                 yield return Wait(0.6f);
                 if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.5f, s)); }
                 yield return Withdraw(Bag, 2.6f);

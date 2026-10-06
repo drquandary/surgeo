@@ -45,11 +45,12 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   port's pivot, its 30 degree view turned towards the target, the shaft kept within 70 degrees of the port's axis and
   the lens at least 25 mm past the pivot along it (`MinDepth`: in the cavity, never in the wall, which the clearance
   field does not know), and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of
-  sight to the target 4 mm clear of the static surfaces (the organs, the lining; the soft bodies round the target are
+  sight to the target 3 mm clear of the static surfaces (but for its last half, the target's surroundings) (the organs, the lining; the soft bodies round the target are
   what the work is on, so the camera comes close past them). When the first pose is not clear, the shaft is tried on
   every side of the line to the target (the light post turns the oblique view any way round), 30, 20 and 10 degrees
   off that line (nearer the line the lens can come closer, the target a little off the middle of the picture), turned
-  back towards the port's axis and drawn back, in that order.
+  back towards the port's axis and drawn back, in that order. The scope moves to a new pose smoothly (`PoseSmoothing`,
+  3 per second), to a preset view at once; when it finds no clear pose it logs where the line of sight is blocked.
 * The laparoscopic set: a tray of instruments by the table (scalpel, Veress needle, scope, the case's instruments),
   the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
   needle or trocar (`WallDent`), port incision and closure decals that ride on the rising wall, the gas tubing, the
