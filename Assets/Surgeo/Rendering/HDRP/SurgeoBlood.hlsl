@@ -60,8 +60,8 @@ void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
     amount = 0.0;
 #ifdef VARYINGS_NEED_COLOR
     float4 c = input.color;
-    // With the vertex tint on, the vertex colour is a colour, not blood.
-    if (_SurgeoTint.x <= 0.0 && abs(c.g - 0.502) < 0.06 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
+    // With the vertex tint on, the vertex colour is a colour, not blood. The green carries the coagulation (0.502 none).
+    if (_SurgeoTint.x <= 0.0 && c.g > 0.44 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
         amount = 2.0 * saturate(1.0 - c.r);
 #endif
     if (instrument)
@@ -72,6 +72,34 @@ void SurgeoBloodSample(FragInputs input, out float3 positionM, out float amount)
         float jag = (SurgeoBloodNoise(positionM * _SurgeoBloodNoise.y + 11.0) - 0.5) * feather * 2.0 * _SurgeoBloodEdgeNoise;
         amount = max(amount, _SurgeoBloodAmount * saturate((front + jag) / feather));
     }
+}
+
+// Coagulation from an energy device (vertex colour green above 0.502 with the blood signature): the tissue turns a dry
+// white tan, mottled, with brown char where it is strongest; it is matte and scatters less.
+float SurgeoCoagulation(FragInputs input)
+{
+#ifdef VARYINGS_NEED_COLOR
+    float4 c = input.color;
+    if (_SurgeoTint.x <= 0.0 && abs(c.b - 0.251) < 0.06 && abs(c.a - 0.749) < 0.06)
+        return saturate((c.g - 0.502) / 0.49);
+#endif
+    return 0.0;
+}
+
+void SurgeoApplyCoagulation(FragInputs input, inout SurfaceData surfaceData)
+{
+    float k = SurgeoCoagulation(input);
+    float3 positionM;
+    float unused;
+    SurgeoBloodSample(input, positionM, unused);
+    float n = SurgeoBloodNoise(positionM * 900.0);
+    float band = smoothstep(0.05, 0.6, k);
+    float3 white = float3(0.86, 0.79, 0.68) * lerp(0.85, 1.05, n);
+    float3 charred = float3(0.30, 0.18, 0.10);
+    float3 coag = lerp(white, charred, smoothstep(0.75, 1.0, k * (0.75 + 0.5 * n)));
+    surfaceData.baseColor = lerp(surfaceData.baseColor, coag, band * 0.9);
+    surfaceData.perceptualSmoothness = lerp(surfaceData.perceptualSmoothness, 0.42, band);
+    surfaceData.subsurfaceMask *= lerp(1.0, 0.3, band);
 }
 
 // Blends the blood into surfaceData. Call after the normal is set (GetNormalWS) and before GetBuiltinData.

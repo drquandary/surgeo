@@ -81,6 +81,11 @@ namespace Surgeo.Demo
 
         readonly List<Hold> _holds = new List<Hold>();
         readonly List<int> _scratch = new List<int>(256);
+        readonly List<Ligature> _ties = new List<Ligature>();
+        /// <summary>The endoloop's ring radius (m) on its pusher, open (the factory's ring).</summary>
+        const float LoopOpenRadius = 0.012f;
+        /// <summary>The waist (m, outer radius) a tied endoloop squeezes the appendix to.</summary>
+        const float LoopTiedRadius = 0.0016f;
         readonly Dictionary<Transform, Pose> _rest = new Dictionary<Transform, Pose>();
         readonly WaitForFixedUpdate _wait = new WaitForFixedUpdate();
         Coroutine _run;
@@ -175,6 +180,13 @@ namespace Surgeo.Demo
             }
             if (GasTubing != null) GasTubing.gameObject.SetActive(false);
             if (Loop != null) Loop.gameObject.SetActive(true);
+            foreach (Ligature tie in _ties)
+            {
+                if (tie == null) continue;
+                if (tie.Visual != null) Destroy(tie.Visual.gameObject);
+                Destroy(tie.gameObject);
+            }
+            _ties.Clear();
             _scopeOn = false;
             if (Procedure != null) Procedure.Restart();
             Phase = PhaseTitles[0];
@@ -617,7 +629,9 @@ namespace Surgeo.Demo
                     yield return Jaws(Sealer, 0f, 0.35f);
                     Sealer.Active = true;
                     if (Smoke != null) { Smoke.transform.position = Sealer.Tip.position; Smoke.Play(); }
-                    yield return Wait(1.2f);
+                    // The jaws seal: the tissue between them turns white tan over the second.
+                    Vector3 c0 = p0, c1 = p1;
+                    yield return Tween(1.2f, s2 => Coagulate(Mesoappendix, c0, c1, s2));
                     if (mesoCut != null) { int c = 0; yield return SealCut(mesoCut, Mesoappendix, p0, p1, normal, 12, n => c = n); cuts += c; }
                     Sealer.Active = false;
                     if (Smoke != null) Smoke.Stop();
@@ -648,21 +662,44 @@ namespace Surgeo.Demo
                     yield return MoveTip(LoopApplier, PortLeftLower, tipP + axisW * 0.02f, 1.6f);
                     Vector3 place = CurrentAxisPoint(t);
                     yield return MoveTip(LoopApplier, PortLeftLower, place + axisW * 0.012f, 2.2f);
-                    // Cinched: the loop closes round the appendix; the knot is pushed down.
+                    // Cinched: the loop closes on the appendix's surface, is tied there (a Ligature holds the band of
+                    // the wall it goes round) and the knot is pushed down, squeezing the appendix to a waist.
                     Vector3 centre = place;
                     Loop.SetParent(null, true);
                     Vector3 s0 = Loop.localScale;
-                    yield return Tween(1.2f, s =>
+                    float surface = AppendixRadiusAt(place, axisW);
+                    float closed = Mathf.Max(0.0015f, surface + 0.0005f) / LoopOpenRadius;
+                    yield return Tween(0.9f, s =>
                     {
-                        Loop.position = Vector3.Lerp(Loop.position, centre, 0.2f);
-                        Loop.rotation = Quaternion.LookRotation(axisW, Anterior);
-                        Loop.localScale = s0 * Mathf.Lerp(1f, 0.38f, s);
+                        Loop.position = Vector3.Lerp(Loop.position, centre, 0.25f);
+                        Loop.rotation = Quaternion.Slerp(Loop.rotation, Quaternion.LookRotation(axisW, Anterior), 0.25f);
+                        Loop.localScale = s0 * Mathf.Lerp(1f, closed, s);
                     });
                     if (Procedure != null) Procedure.LoopsPlaced++;
                     Transform placed = Instantiate(Loop.gameObject, Loop.position, Loop.rotation).transform;
-                    placed.localScale = Loop.localScale;
+                    placed.localScale = Vector3.one;
                     placed.name = "Endoloop " + (Procedure != null ? Procedure.LoopsPlaced : 0);
                     Loop.gameObject.SetActive(false);
+                    Transform thread = placed.Find("Loop thread"), tail = placed.Find("Loop tail");
+                    if (tail != null) { tail.localPosition = new Vector3(0f, 0f, -0.004f); tail.localScale = new Vector3(1f, 1f, 0.004f); }
+                    Ligature tie = Appendix != null && Appendix.Body != null
+                        ? Ligature.Tie(Appendix.Body, CurrentAxisPoint(t), axisW, 0.002f, 0.012f, 0f, placed, thread != null ? thread.GetComponent<MeshFilter>() : null)
+                        : null;
+                    if (tie != null)
+                    {
+                        tie.name = placed.name + " tie";
+                        _ties.Add(tie);
+                        float r0 = tie.StartRadius;
+                        Vector3 push = place - axisW * 0.004f;
+                        StartCoroutine(MoveTip(LoopApplier, PortLeftLower, push, 1.2f));
+                        yield return Tween(1.2f, s => tie.Radius = Mathf.Lerp(r0, LoopTiedRadius, s * s * (3f - 2f * s)));
+                        Debug.Log("[Surgeo] Lap surgeon: endoloop " + placed.name + " tied on " + tie.Count + " particles, radius " + (r0 * 1000f).ToString("F1") + " mm to " + (tie.Radius * 1000f).ToString("F1") + " mm.");
+                    }
+                    else
+                    {
+                        placed.localScale = Loop.localScale;
+                    }
+                    // The thread is cut above the knot (the scissors' work, shown as the pusher drawing back).
                     yield return Withdraw(LoopApplier, 1.6f);
                 }
             }
@@ -815,6 +852,29 @@ namespace Surgeo.Demo
             return free.Count;
         }
 
+        /// <summary>
+        /// Coagulation by the sealer's jaws on a layered body: the particles within 3.5 mm of the segment (world, now) get
+        /// the amount, those out to 7 mm less (the heat spread).
+        /// </summary>
+        static void Coagulate(LayeredTissueBody body, Vector3 a, Vector3 b, float amount)
+        {
+            if (body == null || body.Body == null || body.Body.State == null) return;
+            var r = body.GetComponent<LayeredTissueRenderer>();
+            if (r == null) return;
+            SoftBodyObject sb = body.Body;
+            Vector3 ab = b - a;
+            float len2 = Mathf.Max(1e-10f, ab.sqrMagnitude);
+            for (int i = 0; i < sb.State.ParticleCount; i++)
+            {
+                Vector3 p = sb.GetParticleWorldPosition(i);
+                float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / len2);
+                float d = Vector3.Distance(p, a + ab * t);
+                if (d > 0.007f) continue;
+                float k = d < 0.0035f ? 1f : 1f - (d - 0.0035f) / 0.0035f;
+                r.Coagulate(i, amount * k);
+            }
+        }
+
         /// <summary>The tip moves to the point with the instrument's up (the jaws' opening) along the given direction.</summary>
         IEnumerator MoveTipOriented(LapInstrument inst, Trocar port, Vector3 to, Vector3 up, float seconds)
         {
@@ -909,6 +969,25 @@ namespace Surgeo.Demo
         /// The point at share t along the appendix (0 base, 1 tip) where it is now: the mean of the particles whose rest
         /// position lies within 3 mm of the plane across the rest axis there.
         /// </summary>
+        /// <summary>The appendix's outer radius (m) round its current axis at the point: the farthest particles of the cross section.</summary>
+        float AppendixRadiusAt(Vector3 centre, Vector3 axis)
+        {
+            if (Appendix == null || Appendix.Body == null || Appendix.Body.State == null) return 0.004f;
+            SoftBodyObject body = Appendix.Body;
+            var r = new List<float>();
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                Vector3 d = body.GetParticleWorldPosition(i) - centre;
+                float along = Vector3.Dot(d, axis);
+                if (Mathf.Abs(along) > 0.002f) continue;
+                float radial = (d - axis * along).magnitude;
+                if (radial < 0.012f) r.Add(radial);
+            }
+            if (r.Count == 0) return 0.004f;
+            r.Sort();
+            return r[Mathf.Clamp((int)(r.Count * 0.9f), 0, r.Count - 1)];
+        }
+
         Vector3 CurrentAxisPoint(float t)
         {
             Vector3 restPoint = W(Vector3.Lerp(AppendixBase, AppendixTip, t));

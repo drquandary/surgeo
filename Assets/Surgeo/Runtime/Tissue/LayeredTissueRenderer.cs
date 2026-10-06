@@ -85,7 +85,29 @@ namespace Surgeo.Runtime
             Refresh();
         }
 
-        private void LateUpdate() => Refresh();
+        private void LateUpdate()
+        {
+            Refresh();
+            // Without a bleeding source the coagulation is written here (TissueBleeding writes it with the blood).
+            if (_coag != null && !_hasBlood) ApplyBlood(Array.Empty<float>(), 0);
+        }
+
+        private float[] _coag;
+
+        /// <summary>
+        /// Coagulation per particle (0 to 1: the white tan band an energy device leaves); kept by the renderer and written
+        /// into the vertex colour's green with the blood (SurgeoBlood.hlsl reads it). Grows only (the larger value stays).
+        /// </summary>
+        public void Coagulate(int particle, float amount)
+        {
+            if (particle < 0 || amount <= 0f) return;
+            if (_coag == null) _coag = new float[Math.Max(256, particle + 1)];
+            if (particle >= _coag.Length) Array.Resize(ref _coag, Math.Max(particle + 1, _coag.Length * 2));
+            _coag[particle] = Math.Max(_coag[particle], Math.Min(1f, amount));
+            _hasBlood = false;
+        }
+
+        public float CoagulationOf(int particle) => _coag != null && particle >= 0 && particle < _coag.Length ? _coag[particle] : 0f;
 
         /// <summary>Rebuilds the topology when the model changed, then updates positions and normals.</summary>
         public void Refresh()
@@ -272,9 +294,9 @@ namespace Surgeo.Runtime
 
         /// <summary>
         /// Writes the blood per particle (amount[particle], about the film depth in millimetres, 0 to 2; particles at or
-        /// beyond count are dry) into the vertex colours: r = 1 - amount / 2 and the signature g, b, a = 128, 64, 191
-        /// that Surgeo/TissueHDRP looks for (SurgeoBlood.hlsl). Call after this renderer's LateUpdate (a cut rebuilds
-        /// the vertices and drops the colours).
+        /// beyond count are dry) into the vertex colours: r = 1 - amount / 2, g = 128 + 127 times the coagulation
+        /// (<see cref="Coagulate"/>) and the signature b, a = 64, 191 that Surgeo/TissueHDRP looks for
+        /// (SurgeoBlood.hlsl). Call after this renderer's LateUpdate (a cut rebuilds the vertices and drops the colours).
         /// </summary>
         public void ApplyBlood(float[] amount, int count)
         {
@@ -285,7 +307,8 @@ namespace Surgeo.Runtime
                 int p = _particleOf[v];
                 float b = p < count ? amount[p] : 0f;
                 int r = 255 - (int)(Mathf.Clamp(b, 0f, 2f) * 127.5f + 0.5f);
-                _colors[v] = new Color32((byte)r, 128, 64, 191);
+                float c = _coag != null && p < _coag.Length ? _coag[p] : 0f;
+                _colors[v] = new Color32((byte)r, (byte)(128 + (int)(c * 127f + 0.5f)), 64, 191);
             }
             _mesh.SetColors(_colors, 0, _vertexCount, Flags);
             _hasBlood = true;

@@ -315,6 +315,7 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     // and the built in data read them.
     SurgeoApplyTint(input, surfaceData);
     SurgeoApplySurface(input, surfaceData);
+    SurgeoApplyCoagulation(input, surfaceData);
     SurgeoApplyBlood(input, surfaceData);
 
     // Use bent normal to sample GI if available
