@@ -1,0 +1,808 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Runtime;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// What every scripted laparoscopic operation shares: the ports (the camera port at the umbilicus and the working
+    /// ports), the instruments on the tray, the way an instrument moves (a lever about its port, <see
+    /// cref="LapInstrument.PlaceTip"/>), the holds of the graspers on soft tissue (attachment constraints that follow the
+    /// jaws), the camera assistant (the scope follows the work through <see cref="LapDirector.AimScope"/>), the room
+    /// camera, the steps and their pictures, and the opening and closing that are the same in every laparoscopy: skin
+    /// incision at the umbilicus, Veress needle, insufflation, the camera port, the scope in and a survey, working ports
+    /// placed under vision (the peritoneum tents and the trocar pops through); at the end the ports out under vision,
+    /// the gas out and the skin closed. A subclass plays the operation itself (Run) and gives the step titles (Titles:
+    /// index 0 is "ready", 1 to 4 the opening). P starts and pauses, Backspace resets.
+    /// </summary>
+    [DefaultExecutionOrder(100)]
+    public abstract class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
+    {
+        public LapDirector Director;
+        public DesktopViewController Room;
+        [Tooltip("The scope's port (umbilical).")]
+        public Trocar CameraPort;
+        [Tooltip("The working ports, in the order they go in.")]
+        public Trocar[] WorkingPorts = Array.Empty<Trocar>();
+        [Tooltip("Every instrument on the tray (they go back to where they lay).")]
+        public LapInstrument[] Tools = Array.Empty<LapInstrument>();
+        public LapInstrument Scalpel, Veress;
+        public Transform VeressStylet, GasTubing;
+        public WallDent Dent;
+        [Tooltip("Skin incision marks at the ports: the camera port first, then the working ports (shown when cut).")]
+        public GameObject[] Incisions = Array.Empty<GameObject>();
+        [Tooltip("Closed skin at the ports (shown at the end).")]
+        public GameObject[] Closures = Array.Empty<GameObject>();
+        [Tooltip("The port sites on the flat and on the gas filled abdomen (patient root space): the marks ride on the wall.")]
+        public Vector3[] IncisionRest = Array.Empty<Vector3>(), IncisionDomed = Array.Empty<Vector3>();
+        public ParticleSystem Smoke;
+        [Tooltip("Points the scope looks at in the survey after it goes in (patient root space).")]
+        public Vector3[] SurveyPoints = Array.Empty<Vector3>();
+
+        [Header("Timing")]
+        public float Speed = 1f;
+        public bool DirectCamera = true;
+        public float HoldCompliance = 1e-6f;
+        [Tooltip("Gas pressure (mmHg) of the pneumoperitoneum.")]
+        public float PressureMmHg = 12f;
+
+        /// <summary>Titles of the steps: 0 ready, 1 skin incision, 2 Veress and gas, 3 camera port, 4 scope and survey, then the case's.</summary>
+        protected abstract string[] Titles { get; }
+        /// <summary>The step recogniser (its pressure, specimen and closure are set here).</summary>
+        protected abstract LapProcedure Recogniser { get; }
+        /// <summary>The operation itself, after the opening and before the closing.</summary>
+        protected abstract IEnumerator Run();
+        /// <summary>Puts the case's own things back (loops, clips, bags).</summary>
+        protected virtual void ResetCase() { }
+
+        public string Phase { get; private set; } = "Ready";
+        public int PhaseIndex { get; private set; }
+        public bool Paused { get; private set; }
+        public bool ScriptedRunActive => _running;
+        public bool ScriptedRunFinished { get; protected set; }
+        public string StatusLine => "step " + PhaseIndex + " " + Phase + (Recogniser != null ? "; " + Recogniser.Status() : "");
+        public event Action<string> Milestone;
+
+        protected struct Hold { public SoftBodyObject Body; public int Owner; public Transform Point; public Vector3 Last; }
+
+        protected readonly List<Hold> _holds = new List<Hold>();
+        protected readonly List<int> _scratch = new List<int>(256);
+        protected readonly Dictionary<Transform, Pose> _rest = new Dictionary<Transform, Pose>();
+        protected readonly WaitForFixedUpdate _wait = new WaitForFixedUpdate();
+        Coroutine _run;
+        protected bool _running;
+
+        // The camera assistant: where the scope looks and from how far, followed smoothly.
+        protected bool _scopeOn;
+        protected Vector3 _aim, _aimGoal;
+        protected float _dist = 0.08f, _distGoal = 0.08f;
+
+        protected const int DentVeress = 100;
+        protected static int DentOf(int port) => 1 + port; // 0 camera port, 1.. working ports
+
+        protected virtual void Awake()
+        {
+            foreach (LapInstrument i in Tools) if (i != null) _rest[i.transform] = new Pose(i.transform.position, i.transform.rotation);
+        }
+
+        protected virtual void Start()
+        {
+            if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
+            ResetScene();
+        }
+
+        protected virtual void Update()
+        {
+            if (SurgeoInput.KeyDown(SurgeoKey.P))
+            {
+                if (!_running) BeginScriptedRun();
+                else Paused = !Paused;
+            }
+            if (SurgeoInput.KeyDown(SurgeoKey.Backspace)) ResetScene();
+        }
+
+        protected virtual void LateUpdate()
+        {
+            // The port marks ride on the wall as it rises and falls.
+            float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
+            for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
+            {
+                Vector3 p = W(Vector3.Lerp(IncisionRest[i], IncisionDomed[i], w));
+                if (i < Incisions.Length && Incisions[i] != null) Incisions[i].transform.position = p;
+                if (i < Closures.Length && Closures[i] != null) Closures[i].transform.position = p;
+            }
+            if (!_scopeOn || Director == null || CameraPort == null) return;
+            float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
+            _aim = Vector3.Lerp(_aim, _aimGoal, k);
+            _dist = Mathf.Lerp(_dist, _distGoal, k);
+            Director.AimScope(CameraPort.transform.position, _aim, _dist);
+            if (Director.Scope != null) CameraPort.AlignWith(Director.Scope.forward);
+        }
+
+        // ------------------------------------------------------------------ control
+
+        public void BeginScriptedRun()
+        {
+            ResetScene();
+            if (Room != null) Room.ReleaseToScript();
+            ScriptedRunFinished = false;
+            _run = StartCoroutine(Play());
+        }
+
+        IEnumerator Play()
+        {
+            _running = true;
+            yield return Run();
+            ScriptedRunFinished = true;
+            _running = false;
+        }
+
+        public void ResetScene()
+        {
+            if (_run != null) StopCoroutine(_run);
+            _run = null;
+            _running = false;
+            Paused = false;
+            ReleaseAll();
+            foreach (var kv in _rest) kv.Key.SetPositionAndRotation(kv.Value.position, kv.Value.rotation);
+            foreach (LapInstrument i in Tools) if (i != null) { i.Jaw = 0f; i.Active = false; i.Port = null; }
+            foreach (Trocar t in AllPorts())
+                if (t != null) { t.Insertion = 0f; t.ObturatorOut = 0f; t.gameObject.SetActive(false); }
+            foreach (GameObject g in Incisions) if (g != null) g.SetActive(false);
+            foreach (GameObject g in Closures) if (g != null) g.SetActive(false);
+            if (Dent != null) Dent.ClearAll();
+            if (Director != null)
+            {
+                if (Director.Insufflation != null) Director.Insufflation.SetWeight(0f);
+                if (Director.TableTilt != null) Director.TableTilt.SetWeight(0f);
+                foreach (MeshBlend m in Director.Moves) if (m != null) m.SetWeight(0f);
+                if (Director.Endoscope != null) Director.Endoscope.ExitScope();
+                Director.ParkScope();
+            }
+            if (GasTubing != null) GasTubing.gameObject.SetActive(false);
+            if (Smoke != null) Smoke.Stop();
+            _scopeOn = false;
+            ResetCase();
+            if (Recogniser != null) Recogniser.Restart();
+            Phase = Titles[0];
+            PhaseIndex = 0;
+        }
+
+        protected IEnumerable<Trocar> AllPorts()
+        {
+            yield return CameraPort;
+            foreach (Trocar t in WorkingPorts) yield return t;
+        }
+
+        protected void ReleaseAll()
+        {
+            foreach (Hold h in _holds) if (h.Body != null) h.Body.RemoveAttachments(h.Owner);
+            _holds.Clear();
+        }
+
+        protected void Enter(int index)
+        {
+            PhaseIndex = index;
+            Phase = Titles[Mathf.Clamp(index, 0, Titles.Length - 1)];
+            Debug.Log("[Surgeo] Lap surgeon: " + Phase);
+        }
+
+        /// <summary>A picture of the moment (with -surgeo-step-shots) without ending the step.</summary>
+        protected void Moment(string name)
+        {
+            Debug.Log("[Surgeo] Lap surgeon moment: " + name);
+            Milestone?.Invoke(name);
+        }
+
+        protected void Done(string milestone)
+        {
+            if (Recogniser != null) Recogniser.Measure();
+            Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : ""));
+            Milestone?.Invoke(milestone);
+        }
+
+        /// <summary>Step file name: two digits and the name.</summary>
+        protected static string Tag(int index, string name) => index.ToString("00") + "_" + name;
+
+        // ------------------------------------------------------------------ geometry
+
+        protected Transform Patient => Director != null ? Director.Patient : null;
+        protected Vector3 W(Vector3 local) => Patient != null ? Patient.TransformPoint(local) : local;
+        protected Vector3 D(Vector3 local) => (Patient != null ? Patient.TransformDirection(local) : local).normalized;
+        protected Vector3 Anterior => D(new Vector3(0f, 0f, -1f));
+        protected Vector3 Cranial => D(new Vector3(0f, 1f, 0f));
+        protected Vector3 PatientLeft => D(new Vector3(1f, 0f, 0f));
+        /// <summary>The umbilicus on the flat abdomen (the camera port's rest skin point), world.</summary>
+        protected Vector3 UmbilicusFlat => IncisionRest.Length > 0 ? W(IncisionRest[0]) : (CameraPort != null ? CameraPort.transform.position : transform.position);
+
+        protected static float Smooth(float t) => t * t * (3f - 2f * t);
+
+        protected IEnumerator Wait(float seconds)
+        {
+            float duration = seconds / Mathf.Max(0.05f, Speed);
+            for (float t = 0f; t < duration; t += Time.fixedDeltaTime)
+            {
+                while (Paused) yield return _wait;
+                yield return _wait;
+            }
+        }
+
+        /// <summary>Runs f(s) with s going smoothly from 0 to 1 over seconds (physics steps), dragging the holds.</summary>
+        protected IEnumerator Tween(float seconds, Action<float> f)
+        {
+            float duration = Mathf.Max(0.02f, seconds / Mathf.Max(0.05f, Speed));
+            for (float t = 0f; t < duration; )
+            {
+                while (Paused) yield return _wait;
+                t += Time.fixedDeltaTime;
+                f(Smooth(Mathf.Clamp01(t / duration)));
+                FollowHolds();
+                yield return _wait;
+            }
+        }
+
+        /// <summary>Places an instrument with its tip at the point, the shaft through the port's pivot (the port turns with it).</summary>
+        protected void Through(LapInstrument inst, Trocar port, Vector3 tip, float roll)
+        {
+            if (inst == null || port == null) return;
+            Vector3 pivot = port.transform.position;
+            inst.PlaceTip(tip, pivot, Anterior, roll);
+            port.AlignWith(tip - pivot);
+            inst.Port = port;
+        }
+
+        /// <summary>The tip moves in a straight line (inside the abdomen) to the point; the instrument levers about the port.</summary>
+        protected IEnumerator MoveTip(LapInstrument inst, Trocar port, Vector3 to, float seconds, float roll = 0f)
+        {
+            if (inst == null || port == null) yield break;
+            Vector3 from = inst.Tip.position;
+            yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll));
+        }
+
+        /// <summary>The tip moves to the point with the instrument's up (the jaws' opening) along the given direction.</summary>
+        protected IEnumerator MoveTipOriented(LapInstrument inst, Trocar port, Vector3 to, Vector3 up, float seconds)
+        {
+            if (inst == null || port == null) yield break;
+            Vector3 from = inst.Tip.position;
+            Vector3 pivot = port.transform.position;
+            yield return Tween(seconds, s =>
+            {
+                Vector3 tip = Vector3.Lerp(from, to, s);
+                inst.PlaceTip(tip, pivot, up, 0f);
+                port.AlignWith(tip - pivot);
+            });
+        }
+
+        /// <summary>
+        /// From the table into the port: lifted to above the port on its axis (the tip 14 cm out), then in along the port
+        /// axis until the tip is depth past the pivot.
+        /// </summary>
+        protected IEnumerator InsertInto(LapInstrument inst, Trocar port, float depth, float seconds, float roll = 0f)
+        {
+            if (inst == null || port == null) yield break;
+            Vector3 axis = port.transform.forward, pivot = port.transform.position;
+            Vector3 outside = pivot - axis * 0.14f;
+            Pose start = new Pose(inst.transform.position, inst.transform.rotation);
+            Quaternion along = Quaternion.AngleAxis(roll, axis) * Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Anterior, axis).normalized);
+            Vector3 tipOffset = inst.Tip.localPosition;
+            Vector3 rootOutside = outside - along * tipOffset;
+            yield return Tween(seconds * 0.45f, s =>
+            {
+                Vector3 lift = Vector3.up * 0.15f * Mathf.Sin(Mathf.PI * s);
+                inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootOutside, s) + lift, Quaternion.Slerp(start.rotation, along, s));
+            });
+            yield return Tween(seconds * 0.55f, s => Through(inst, port, pivot + axis * Mathf.Lerp(-0.14f, depth, s), roll));
+        }
+
+        /// <summary>Out of the port along its axis and back to the table.</summary>
+        protected IEnumerator Withdraw(LapInstrument inst, float seconds)
+        {
+            if (inst == null) yield break;
+            Trocar port = inst.Port;
+            if (port != null)
+            {
+                Vector3 axis = inst.transform.forward, pivot = port.transform.position;
+                Vector3 from = inst.Tip.position;
+                float d0 = Vector3.Dot(from - pivot, axis);
+                yield return Tween(seconds * 0.5f, s => inst.PlaceTip(pivot + axis * Mathf.Lerp(d0, -0.14f, s), pivot, Anterior));
+            }
+            inst.Port = null;
+            if (_rest.TryGetValue(inst.transform, out Pose rest))
+            {
+                Pose start = new Pose(inst.transform.position, inst.transform.rotation);
+                yield return Tween(seconds * 0.5f, s =>
+                {
+                    Vector3 lift = Vector3.up * 0.12f * Mathf.Sin(Mathf.PI * s);
+                    inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rest.position, s) + lift, Quaternion.Slerp(start.rotation, rest.rotation, s));
+                });
+            }
+        }
+
+        /// <summary>A free (portless) instrument back to the table.</summary>
+        protected IEnumerator HomeFree(LapInstrument inst, float seconds)
+        {
+            if (inst == null || !_rest.TryGetValue(inst.transform, out Pose rest)) yield break;
+            Pose start = new Pose(inst.transform.position, inst.transform.rotation);
+            yield return Tween(seconds, s => inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rest.position, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rest.rotation, s)));
+        }
+
+        protected IEnumerator Jaws(LapInstrument inst, float to, float seconds)
+        {
+            if (inst == null) yield break;
+            float from = inst.Jaw;
+            yield return Tween(seconds, s => inst.Jaw = Mathf.Lerp(from, to, s));
+        }
+
+        // ------------------------------------------------------------------ holds
+
+        /// <summary>The particles of the body within radius of the point are held and follow the transform (a grasper's tip).</summary>
+        protected int Grab(SoftBodyObject body, Vector3 point, float radius, int owner, Transform follow)
+        {
+            if (body == null || body.State == null) return 0;
+            _scratch.Clear();
+            body.FindParticlesNear(point, radius, _scratch);
+            foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
+            if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
+            return _scratch.Count;
+        }
+
+        protected void LetGo(int owner)
+        {
+            for (int i = _holds.Count - 1; i >= 0; i--)
+            {
+                if (_holds[i].Owner != owner) continue;
+                if (_holds[i].Body != null) _holds[i].Body.RemoveAttachments(owner);
+                _holds.RemoveAt(i);
+            }
+        }
+
+        protected void AddHold(SoftBodyObject body, int owner, Transform follow) => _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
+
+        protected void FollowHolds()
+        {
+            for (int i = 0; i < _holds.Count; i++)
+            {
+                Hold h = _holds[i];
+                if (h.Body == null || h.Point == null) continue;
+                Vector3 delta = h.Point.position - h.Last;
+                if (delta.sqrMagnitude < 1e-12f) continue;
+                h.Body.MoveAttachments(h.Owner, w => w + delta);
+                h.Last = h.Point.position;
+                _holds[i] = h;
+            }
+        }
+
+        protected virtual void FixedUpdate() => FollowHolds();
+
+        // ------------------------------------------------------------------ camera
+
+        protected void Look(Vector3 pivot, float yaw, float pitch, float distance, float seconds = 1.5f)
+        {
+            if (!DirectCamera || Room == null) return;
+            if (Director != null && Director.Endoscope != null && Director.Endoscope.InScope) Director.Endoscope.ExitScope();
+            Room.FlyTo(new DesktopViewController.View { Name = Phase, Pivot = pivot, Yaw = yaw, Pitch = pitch, Distance = distance }, seconds / Mathf.Max(0.05f, Speed));
+        }
+
+        /// <summary>The scope looks at the point from about distance (world), followed smoothly; snap jumps there.</summary>
+        protected void Scope(Vector3 target, float distance, bool snap = false)
+        {
+            _aimGoal = target;
+            _distGoal = distance;
+            if (snap || !_scopeOn) { _aim = target; _dist = distance; }
+            _scopeOn = true;
+            if (DirectCamera && Director != null && Director.Endoscope != null && !Director.Endoscope.InScope) Director.Endoscope.EnterScope();
+        }
+
+        // ------------------------------------------------------------------ ports
+
+        /// <summary>
+        /// A trocar goes in: pushed along its axis with a twist, the wall tents in round it (skin, muscle and peritoneum
+        /// move with the point) until the point goes through and the wall springs back round the cannula; then the
+        /// obturator comes out. moment: a picture just before the point goes through.
+        /// </summary>
+        protected IEnumerator PlacePort(Trocar port, int dentId, float seconds, float tent = 0.018f, string moment = null)
+        {
+            if (port == null) yield break;
+            port.gameObject.SetActive(true);
+            port.Insertion = 0f;
+            port.ObturatorOut = 0f;
+            Quaternion baseRot = port.transform.rotation;
+            Vector3 axis = port.transform.forward;
+            Vector3 skin = port.transform.position - axis * port.PivotDepth;
+            float popAt = 0.55f; // share of the push when the point goes through
+            bool shot = false;
+            yield return Tween(seconds, s =>
+            {
+                if (moment != null && !shot && s >= popAt * 0.85f) { shot = true; Moment(moment); }
+                port.Insertion = s;
+                port.transform.rotation = Quaternion.AngleAxis(25f * Mathf.Sin(s * Mathf.PI * 6f), axis) * baseRot;
+                if (Dent != null)
+                {
+                    float depth = s < popAt ? tent * Smooth(s / popAt) : Mathf.Lerp(tent, 0.003f, Smooth(Mathf.Clamp01((s - popAt) / 0.08f)));
+                    Dent.Set(dentId, skin, axis, s < popAt ? 0.03f : Mathf.Lerp(0.03f, port.Diameter * 1.6f, Mathf.Clamp01((s - popAt) / 0.08f)), depth, 0.05f);
+                }
+            });
+            port.transform.rotation = baseRot;
+            yield return Wait(0.3f);
+            yield return Tween(0.8f, s => port.ObturatorOut = s);
+        }
+
+        protected IEnumerator RemovePort(Trocar port, int dentId, float seconds)
+        {
+            if (port == null) yield break;
+            yield return Tween(seconds, s => port.Insertion = 1f - s);
+            if (Dent != null) Dent.Clear(dentId);
+            port.gameObject.SetActive(false);
+        }
+
+        // ------------------------------------------------------------------ the opening and the closing
+
+        /// <summary>
+        /// Steps 1 to 4: skin incision at the umbilicus, Veress needle (two clicks) and the gas in (the wall rises), the
+        /// camera port (twisted in, the wall tents and gives), the scope in and a look round (SurveyPoints).
+        /// </summary>
+        protected IEnumerator OpenAbdomen()
+        {
+            Vector3 umbFlat = UmbilicusFlat;
+
+            // 1. Skin incision at the umbilicus (1.2 cm in the lower fold).
+            Enter(1);
+            Look(umbFlat, 0f, 58f, 0.32f, 2f);
+            yield return Wait(1.0f);
+            if (Scalpel != null)
+            {
+                Vector3 axis = D(new Vector3(0f, 0f, 1f));
+                Vector3 a = umbFlat + Cranial * 0.004f - axis * 0.002f, b = umbFlat - Cranial * 0.008f + axis * 0.003f;
+                Pose start = new Pose(Scalpel.transform.position, Scalpel.transform.rotation);
+                Quaternion rot = Quaternion.LookRotation(axis, -Cranial) * Quaternion.Euler(-35f, 0f, 0f);
+                Vector3 above = a - rot * Scalpel.Tip.localPosition - axis * 0.04f;
+                yield return Tween(1.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(start.position, above, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                yield return Tween(0.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(above, a - rot * Scalpel.Tip.localPosition, s), rot));
+                if (Incisions.Length > 0 && Incisions[0] != null) Incisions[0].SetActive(true);
+                yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, 0.5f * s) - rot * Scalpel.Tip.localPosition, rot));
+                Moment("01a_incising");
+                yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, 0.5f + 0.5f * s) - rot * Scalpel.Tip.localPosition, rot));
+                yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(b - rot * Scalpel.Tip.localPosition - axis * 0.05f * s, rot));
+                yield return HomeFree(Scalpel, 1.2f);
+            }
+            Done("01_skin_incision");
+
+            // 2. Veress needle: through the wall towards the pelvis (two clicks: fascia, peritoneum), gas in.
+            Enter(2);
+            Look(umbFlat, 15f, 38f, 0.3f, 1.5f);
+            if (Veress != null)
+            {
+                Vector3 inward = (D(new Vector3(0f, 0f, 1f)) - Cranial * 0.6f).normalized; // aimed at the pelvis
+                Vector3 entry = umbFlat;
+                Quaternion rot = Quaternion.LookRotation(inward, Vector3.ProjectOnPlane(Cranial, inward).normalized);
+                Pose start = new Pose(Veress.transform.position, Veress.transform.rotation);
+                Vector3 rootAt(float d) => entry + inward * d - rot * Veress.Tip.localPosition;
+                yield return Tween(1.6f, s => Veress.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootAt(-0.05f), s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                // Pushed in: the wall dents until each layer gives (two clicks); the stylet springs forward.
+                float[] clicks = { 0.012f, 0.03f };
+                float depth = -0.002f;
+                foreach (float c in clicks)
+                {
+                    float d0 = depth;
+                    yield return Tween(0.9f, s =>
+                    {
+                        depth = Mathf.Lerp(d0, c, s);
+                        Veress.transform.SetPositionAndRotation(rootAt(depth), rot);
+                        if (Dent != null) Dent.Set(DentVeress, entry, inward, 0.022f, Mathf.Max(0f, depth) * 0.45f * s, 0.05f);
+                        if (VeressStylet != null) VeressStylet.localPosition = new Vector3(0f, 0f, -0.0012f);
+                    });
+                    if (Dent != null) Dent.Set(DentVeress, entry, inward, 0.006f, 0.001f, 0.05f);
+                    if (VeressStylet != null) VeressStylet.localPosition = Vector3.zero;
+                    yield return Wait(0.35f);
+                }
+                Moment("02a_veress_in");
+                if (GasTubing != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(Veress.transform, false); GasTubing.localPosition = new Vector3(0f, 0.006f, 0.012f); GasTubing.localRotation = Quaternion.Euler(-90f, 0f, 0f); }
+                // Insufflation: the wall rises (about 3 litres of CO2).
+                Look(umbFlat + Cranial * 0.02f, 0f, 6f, 0.75f, 1.5f);
+                yield return Wait(1.2f);
+                if (Director != null && Director.Insufflation != null && CameraPort != null)
+                {
+                    MeshBlend blend = Director.Insufflation;
+                    Vector3 skinRest = entry;
+                    Vector3 skinDomed = IncisionDomed.Length > 0 ? W(IncisionDomed[0]) : entry;
+                    for (int half = 0; half < 2; half++)
+                    {
+                        float s0 = half * 0.5f;
+                        yield return Tween(4.5f, u =>
+                        {
+                            float s = s0 + 0.5f * u;
+                            blend.SetWeight(s);
+                            // The needle rides on the rising wall.
+                            Veress.transform.SetPositionAndRotation(rootAt(depth) + (skinDomed - skinRest) * s, rot);
+                            if (Recogniser != null) Recogniser.Pressure = PressureMmHg * s;
+                        });
+                        if (half == 0) Moment("02b_abdomen_filling");
+                    }
+                }
+                yield return Wait(0.8f);
+                if (CameraPort != null) Look(CameraPort.transform.position, 0f, 45f, 0.4f, 1.2f);
+                yield return Wait(0.8f);
+                if (GasTubing != null) GasTubing.gameObject.SetActive(false);
+                if (Dent != null) Dent.Clear(DentVeress);
+                yield return HomeFree(Veress, 1.2f);
+            }
+            Done("02_veress_insufflation");
+
+            // 3. The camera port (twisted in; the wall tents and gives).
+            Enter(3);
+            if (CameraPort != null)
+            {
+                Look(CameraPort.transform.position, 10f, 45f, 0.3f, 1.0f);
+                yield return PlacePort(CameraPort, DentOf(0), 3.2f, moment: "03a_camera_trocar_tenting");
+                if (GasTubing != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(CameraPort.Body, true); }
+            }
+            Done("03_camera_port");
+
+            // 4. The scope in through the port and a look round.
+            Enter(4);
+            if (Director != null && Director.Scope != null && CameraPort != null)
+            {
+                Transform scope = Director.Scope;
+                Vector3 axis = CameraPort.transform.forward, pivot = CameraPort.transform.position;
+                Quaternion rot = Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Anterior, axis).normalized);
+                Vector3 tipLocal = Director.Endoscope.Tip.localPosition;
+                Pose start = new Pose(scope.position, scope.rotation);
+                yield return Tween(1.4f, s => scope.SetPositionAndRotation(Vector3.Lerp(start.position, pivot - axis * 0.12f - rot * tipLocal, s), Quaternion.Slerp(start.rotation, rot, s)));
+                // The view switches to the scope while it slides down the cannula into the abdomen.
+                if (DirectCamera && Director.Endoscope != null) Director.Endoscope.EnterScope();
+                yield return Tween(2.2f, s => scope.SetPositionAndRotation(pivot + axis * Mathf.Lerp(-0.12f, 0.06f, s) - rot * tipLocal, rot));
+                _aim = Director.Endoscope.ViewPose().position + Director.Endoscope.ViewPose().rotation * Vector3.forward * 0.08f;
+                _dist = 0.08f;
+                foreach (Vector3 p in SurveyPoints)
+                {
+                    Scope(W(p), 0.11f);
+                    yield return Wait(2.4f);
+                }
+            }
+            Done("04_scope_survey");
+        }
+
+        /// <summary>A working port placed under vision: the scope looks at the inside of the wall where it comes through.</summary>
+        protected IEnumerator PlaceWorkingPort(int index, float seconds, string moment)
+        {
+            if (index < 0 || index >= WorkingPorts.Length || WorkingPorts[index] == null) yield break;
+            Trocar port = WorkingPorts[index];
+            Scope(port.transform.position + port.transform.forward * 0.02f, 0.09f);
+            yield return Wait(1.8f);
+            if (Incisions.Length > index + 1 && Incisions[index + 1] != null) Incisions[index + 1].SetActive(true);
+            yield return PlacePort(port, DentOf(index + 1), seconds, moment: moment);
+        }
+
+        /// <summary>
+        /// The closing: the working ports out under vision (no bleeding from the sites), the scope out, the gas out, the
+        /// camera port out (step portsOut), the skin closed at every port (step closed), done (step done).
+        /// </summary>
+        protected IEnumerator CloseAbdomen(int portsOut, int closed, int done)
+        {
+            Enter(portsOut);
+            for (int i = WorkingPorts.Length - 1; i >= 0; i--)
+            {
+                Trocar port = WorkingPorts[i];
+                if (port == null || !port.gameObject.activeSelf) continue;
+                Scope(port.transform.position + port.transform.forward * 0.03f, 0.08f);
+                yield return Wait(1.2f);
+                yield return RemovePort(port, DentOf(i + 1), 1.4f);
+                yield return Wait(0.6f);
+            }
+            _scopeOn = false;
+            if (Director != null)
+            {
+                if (Director.Endoscope != null) Director.Endoscope.ExitScope();
+                Director.ParkScope();
+            }
+            Vector3 umbFlat = UmbilicusFlat;
+            Look(umbFlat - Cranial * 0.02f, 0f, 6f, 0.75f, 1.2f);
+            yield return Wait(1.0f);
+            if (Director != null && Director.Insufflation != null)
+            {
+                MeshBlend blend = Director.Insufflation;
+                if (Director.TableTilt != null && Director.TableTilt.Weight > 0f) Director.TableTilt.AnimateTo(0f, 4f / Mathf.Max(0.05f, Speed));
+                foreach (MeshBlend m in Director.Moves) if (m != null && m.Weight > 0f) m.AnimateTo(0f, 3f / Mathf.Max(0.05f, Speed));
+                yield return Tween(6f, s =>
+                {
+                    blend.SetWeight(1f - s);
+                    if (Recogniser != null) Recogniser.Pressure = PressureMmHg * (1f - s);
+                });
+            }
+            if (GasTubing != null) GasTubing.gameObject.SetActive(false);
+            yield return RemovePort(CameraPort, DentOf(0), 1.2f);
+            Done(Tag(portsOut, "ports_out"));
+
+            // The skin closed at every port site (the wall is flat again: the sites' rest points).
+            Enter(closed);
+            Vector3 centre = Vector3.zero;
+            int n = 0;
+            foreach (Vector3 p in IncisionRest) { centre += W(p); n++; }
+            centre = n > 0 ? centre / n : umbFlat;
+            float spread = 0f;
+            foreach (Vector3 p in IncisionRest) spread = Mathf.Max(spread, Vector3.Distance(W(p), centre));
+            Look(centre, 0f, 64f, Mathf.Clamp(spread * 2.6f, 0.22f, 0.5f), 1.4f);
+            yield return Wait(1.0f);
+            for (int i = 0; i < Incisions.Length; i++)
+            {
+                if (Incisions[i] != null) Incisions[i].SetActive(false);
+                if (i < Closures.Length && Closures[i] != null) Closures[i].SetActive(true);
+                yield return Wait(0.8f);
+            }
+            if (Recogniser != null) Recogniser.Closed = true;
+            Done(Tag(closed, "closed"));
+
+            Enter(done);
+            yield return Wait(1.5f);
+            Done(Tag(done, "done"));
+        }
+
+        // ------------------------------------------------------------------ tissue helpers
+
+        /// <summary>
+        /// Coagulation by an energy device's jaws on a layered body: the particles within 3.5 mm of the segment (world,
+        /// now) get the amount, those out to 7 mm less (the heat spread).
+        /// </summary>
+        protected static void Coagulate(LayeredTissueBody body, Vector3 a, Vector3 b, float amount)
+        {
+            if (body == null || body.Body == null || body.Body.State == null) return;
+            var r = body.GetComponent<LayeredTissueRenderer>();
+            if (r == null) return;
+            SoftBodyObject sb = body.Body;
+            Vector3 ab = b - a;
+            float len2 = Mathf.Max(1e-10f, ab.sqrMagnitude);
+            for (int i = 0; i < sb.State.ParticleCount; i++)
+            {
+                Vector3 p = sb.GetParticleWorldPosition(i);
+                float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / len2);
+                float d = Vector3.Distance(p, a + ab * t);
+                if (d > 0.007f) continue;
+                float k = d < 0.0035f ? 1f : 1f - (d - 0.0035f) / 0.0035f;
+                r.Coagulate(i, amount * k);
+            }
+        }
+
+        /// <summary>Where the particles of a body whose rest position lies within radius of a point (world) are now (their mean).</summary>
+        protected static Vector3 CurrentNear(SoftBodyObject body, Vector3 restWorld, float radius)
+        {
+            if (body == null || body.State == null) return restWorld;
+            SoftBodyState s = body.State;
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 sum = Vector3.zero;
+            int n = 0;
+            float r2 = radius * radius;
+            for (int i = 0; i < s.ParticleCount; i++)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[i]));
+                if ((rest - restWorld).sqrMagnitude > r2) continue;
+                sum += body.GetParticleWorldPosition(i);
+                n++;
+            }
+            return n > 0 ? sum / n : restWorld;
+        }
+
+        /// <summary>The normal of a sheet body near a point (world): the best fitting plane of its particles within 8 mm.</summary>
+        protected static Vector3 SheetNormal(SoftBodyObject body, Vector3 point)
+        {
+            if (body == null || body.State == null) return Vector3.up;
+            var pts = new List<Vector3>();
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                Vector3 p = body.GetParticleWorldPosition(i);
+                if ((p - point).sqrMagnitude < 0.008f * 0.008f) pts.Add(p);
+            }
+            if (pts.Count < 3) return Vector3.up;
+            Vector3 c = Vector3.zero;
+            foreach (Vector3 p in pts) c += p;
+            c /= pts.Count;
+            // Smallest axis of the covariance by power iteration on (trace I - C).
+            float xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vector3 p in pts) { Vector3 d = p - c; xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z; }
+            float tr = xx + yy + zz;
+            Vector3 v = new Vector3(0.3f, 0.5f, 0.8f);
+            for (int it = 0; it < 30; it++)
+            {
+                Vector3 w = new Vector3((tr - xx) * v.x - xy * v.y - xz * v.z, -xy * v.x + (tr - yy) * v.y - yz * v.z, -xz * v.x - yz * v.y + (tr - zz) * v.z);
+                if (w.sqrMagnitude < 1e-20f) break;
+                v = w.normalized;
+            }
+            return v;
+        }
+
+        /// <summary>
+        /// An energy device's cut through a sheet between two points (world): blade sweeps along the line, the edge across
+        /// the sheet (along its normal), in steps; reports how many sweeps cut.
+        /// </summary>
+        protected IEnumerator SealCut(CuttableObject target, LayeredTissueBody body, Vector3 p0, Vector3 p1, Vector3 normal, int steps, Action<int> done)
+        {
+            int count = 0;
+            if (body != null) body.ResetBlade();
+            Vector3 dir = (p1 - p0).normalized;
+            for (int i = 0; i < steps; i++)
+            {
+                while (Paused) yield return _wait;
+                Vector3 a = Vector3.Lerp(p0, p1, (float)i / steps), b = Vector3.Lerp(p0, p1, (float)(i + 1) / steps);
+                var sweep = new BladeSweep(CoreConvert.ToVec3(a + normal * 0.008f), CoreConvert.ToVec3(a - normal * 0.008f), CoreConvert.ToVec3(b + normal * 0.008f), CoreConvert.ToVec3(b - normal * 0.008f), CoreConvert.ToVec3(Vector3.Cross(dir, normal).normalized), 0.3f, 5f, 7333);
+                if (target.TryCut(in sweep, 5f, out CutResult r)) count++;
+                yield return _wait;
+            }
+            if (body != null) body.ResetBlade();
+            done?.Invoke(count);
+        }
+
+        /// <summary>
+        /// A tube body's centre point at the rest point (world): the mean of the particles whose rest position lies within
+        /// halfWidth of the plane across axis there and within reach of the point.
+        /// </summary>
+        protected static Vector3 TubePoint(SoftBodyObject body, Vector3 restPoint, Vector3 axis, float halfWidth = 0.003f, float reach = 0.012f)
+        {
+            if (body == null || body.State == null) return restPoint;
+            SoftBodyState s = body.State;
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 sum = Vector3.zero;
+            int n = 0;
+            for (int i = 0; i < s.ParticleCount; i++)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[i]));
+                if (Mathf.Abs(Vector3.Dot(rest - restPoint, axis)) > halfWidth || (rest - restPoint).sqrMagnitude > reach * reach) continue;
+                sum += body.GetParticleWorldPosition(i);
+                n++;
+            }
+            return n > 0 ? sum / n : restPoint;
+        }
+
+        /// <summary>A tube body's outer radius (m) round its current axis at the point: the farthest particles of the cross section (90th percentile).</summary>
+        protected static float TubeRadius(SoftBodyObject body, Vector3 centre, Vector3 axis, float fallback = 0.004f)
+        {
+            if (body == null || body.State == null) return fallback;
+            var r = new List<float>();
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                Vector3 d = body.GetParticleWorldPosition(i) - centre;
+                float along = Vector3.Dot(d, axis);
+                if (Mathf.Abs(along) > 0.002f) continue;
+                float radial = (d - axis * along).magnitude;
+                if (radial < 0.012f) r.Add(radial);
+            }
+            if (r.Count == 0) return fallback;
+            r.Sort();
+            return r[Mathf.Clamp((int)(r.Count * 0.9f), 0, r.Count - 1)];
+        }
+
+        /// <summary>
+        /// Scissors (or a blade) closing across a tube body at the point: blade sweeps through it across its axis, up to
+        /// three passes until the check says it is through.
+        /// </summary>
+        protected IEnumerator CutAcross(LayeredTissueBody tube, LapInstrument scissors, Vector3 centre, Vector3 axis, float half, int steps, Func<bool> through)
+        {
+            CuttableObject target = tube != null ? tube.GetComponent<CuttableObject>() : null;
+            if (target == null) yield break;
+            Vector3 across = Vector3.ProjectOnPlane(Anterior, axis).normalized;
+            Vector3 edge = Vector3.Cross(axis, across).normalized;
+            float from = scissors != null ? scissors.Jaw : 1f;
+            int done = 0;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Vector3 o = axis * (pass == 0 ? 0f : pass == 1 ? 0.001f : -0.001f);
+                tube.ResetBlade();
+                for (int i = 0; i < steps; i++)
+                {
+                    while (Paused) yield return _wait;
+                    Vector3 p0 = centre + o + across * Mathf.Lerp(half, -half, (float)i / steps), p1 = centre + o + across * Mathf.Lerp(half, -half, (float)(i + 1) / steps);
+                    var sweep = new BladeSweep(CoreConvert.ToVec3(p0 + edge * half), CoreConvert.ToVec3(p0 - edge * half), CoreConvert.ToVec3(p1 + edge * half), CoreConvert.ToVec3(p1 - edge * half), CoreConvert.ToVec3(axis), 0.3f, 5f, 7332);
+                    if (target.TryCut(in sweep, 5f, out CutResult r)) done++;
+                    if (scissors != null) scissors.Jaw = Mathf.Lerp(from, 0f, (float)(i + 1) / steps);
+                    yield return _wait;
+                }
+                tube.ResetBlade();
+                if (through != null && through()) break;
+                if (scissors != null) scissors.Jaw = 1f;
+            }
+            Debug.Log("[Surgeo] Lap surgeon: scissors made " + done + " cuts across " + tube.name + ".");
+        }
+    }
+}

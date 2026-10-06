@@ -19,18 +19,22 @@ using SimulationMode = Surgeo.Core.Deformable.SimulationMode;
 namespace Surgeo.Editor.BodyParts3D
 {
     /// <summary>
-    /// Surgeo > BodyParts3D > Create Laparoscopic Appendectomy Scene: the same full body patient as the open
-    /// appendectomy (every BodyParts3D part on the table), set up for laparoscopy:
+    /// Laparoscopic operations on the full body patient (every BodyParts3D part on the table). What every laparoscopy
+    /// needs is made here (BuildLaparoscopic), what one operation needs comes from its <see cref="LapCase"/>
+    /// (appendectomy, cholecystectomy):
     ///   * the abdominal wall (skin, muscles and the vessels in the wall) has two shapes, flat and filled with gas
     ///     (<see cref="Pneumoperitoneum"/>: the wall rises as a dome, LapLift at the middle), blended by the
     ///     "Insufflation" <see cref="MeshBlend"/>;
-    ///   * the small bowel has two places, as it lies and slid out of the right lower quadrant and the pelvis when the
-    ///     table tilts head down and left side down (<see cref="OrganSlide"/>), blended by the "Bowel slide" MeshBlend;
+    ///   * the organs the case moves out of the way have two places, as they lie and slid when the table is tilted for
+    ///     the operation (<see cref="OrganSlide"/>), blended by the "Table tilt" MeshBlend;
     ///   * the lining of the gas filled cavity (parietal peritoneum, <see cref="CavityLining"/>) covers the abdominal
     ///     wall, the retroperitoneum and the pelvis, so the scope sees a closed, smooth cavity and not the muscles, bones
     ///     and gaps of the BodyParts3D model;
-    ///   * the appendix (hollow organ wall) and the terminal ileum are soft bodies, as in the open scene;
-    ///   * the camera has an <see cref="Endoscope"/>: V switches to the laparoscope's picture.
+    ///   * the case's own tissue as soft bodies;
+    ///   * the camera has an <see cref="Endoscope"/>: V switches to the laparoscope's picture; the lens keeps clear of the
+    ///     tissue (<see cref="ScopeClearance"/>);
+    ///   * the tray of instruments, the camera port at the umbilicus and the case's working ports, the wall dents, the
+    ///     port incisions and closures, the scripted surgeon and the step recogniser.
     /// The organs are classified as in the cavity (organ: bowel, liver, spleen, gall bladder, mesentery and the vessels
     /// in it) or behind the lining (wall: everything else).
     /// </summary>
@@ -64,23 +68,156 @@ namespace Surgeo.Editor.BodyParts3D
         static string _folder = AssetFolder;
         static string Folder => _folder;
 
-        [MenuItem("Surgeo/BodyParts3D/Create Laparoscopic Appendectomy Scene", priority = 75)]
-        public static void CreateLapMenu()
+        /// <summary>The laparoscopic cases by key (the command line's -surgeo-lap-case).</summary>
+        public static LapCase LapCaseFor(string key)
         {
-            if (!EditorUtility.DisplayDialog("Surgeo", "Create the laparoscopic appendectomy scene? It needs the BodyParts3D catalog and generates the insufflated abdominal wall, the slid bowel, the lining of the cavity and the soft bodies. The current scene must be saved first.", "Create", "Cancel")) return;
+            switch ((key ?? "").ToLowerInvariant())
+            {
+                case "chole":
+                case "cholecystectomy": return new LapCholecystectomyCase();
+                default: return new LapAppendectomyCase();
+            }
+        }
+
+        [MenuItem("Surgeo/BodyParts3D/Create Laparoscopic Appendectomy Scene", priority = 75)]
+        public static void CreateLapMenu() => CreateLapCase(new LapAppendectomyCase());
+
+        [MenuItem("Surgeo/BodyParts3D/Create Laparoscopic Cholecystectomy Scene", priority = 76)]
+        public static void CreateLapCholeMenu() => CreateLapCase(new LapCholecystectomyCase());
+
+        static void CreateLapCase(LapCase c)
+        {
+            if (!EditorUtility.DisplayDialog("Surgeo", "Create the " + c.Title.ToLowerInvariant() + " scene? It needs the BodyParts3D catalog and generates the insufflated abdominal wall, the tilted organs, the lining of the cavity and the soft bodies. The current scene must be saved first.", "Create", "Cancel")) return;
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
-            try { BuildLaparoscopic(LapScenePath); }
+            try { BuildLaparoscopic(c); }
             finally { EditorUtility.ClearProgressBar(); _folder = AssetFolder; }
         }
 
-        /// <summary>Batch mode: -executeMethod Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine</summary>
+        /// <summary>
+        /// Batch mode: -executeMethod Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine
+        /// [-surgeo-lap-case appendectomy|cholecystectomy] (appendectomy by default).
+        /// </summary>
         public static void BuildLapFromCommandLine()
         {
             int code = 1;
-            try { code = BuildLaparoscopic(LapScenePath) != null ? 0 : 1; }
+            try { code = BuildLaparoscopic(LapCaseFor(SurgeoCommandLine.Value("-surgeo-lap-case"))) != null ? 0 : 1; }
             catch (Exception e) { Debug.LogException(e); }
             finally { EditorUtility.ClearProgressBar(); _folder = AssetFolder; }
             EditorApplication.Exit(code);
+        }
+
+        /// <summary>Kept for old callers: the appendectomy scene at the path.</summary>
+        public static GameObject BuildLaparoscopic(string scenePath) => BuildLaparoscopic(new LapAppendectomyCase());
+
+        // ------------------------------------------------------------------ cases
+
+        /// <summary>A working port of a case: its name, its skin point on the flat abdomen (catalog x, y), its size.</summary>
+        public struct LapPortSpec
+        {
+            public string Name;
+            public Vector2 Skin;
+            public float Diameter;
+            /// <summary>Skin incision length (m).</summary>
+            public float Incision;
+
+            public LapPortSpec(string name, float x, float y, float diameter)
+            {
+                Name = name; Skin = new Vector2(x, y); Diameter = diameter; Incision = diameter + 0.002f;
+            }
+        }
+
+        /// <summary>A group of organs moved together between two places (MeshBlend Label): which parts, how.</summary>
+        public struct LapOrganMove
+        {
+            public string Label;
+            public OrganSlide Slide;
+            public Func<BodyPartEntry, bool> Parts;
+        }
+
+        /// <summary>What the shared steps of BuildLaparoscopic made, for the case's own steps.</summary>
+        public sealed class LapContext
+        {
+            public BodyPartCatalog Catalog;
+            public Transform Root;
+            public Func<string, Transform> Group;
+            public MeshData Skin;
+            public FrontHeight Front;
+            public Pneumoperitoneum Dome;
+            /// <summary>The umbilicus on the flat and on the gas filled abdomen (catalog frame).</summary>
+            public Vector3 Umbilicus, UmbilicusDomed;
+            public List<(BodyPartEntry part, GameObject go)> StaticParts;
+            public MeshBlend Insufflation, Tilt;
+            /// <summary>The case's other organ moves by label (<see cref="LapCase.Moves"/>).</summary>
+            public readonly Dictionary<string, MeshBlend> Moves = new Dictionary<string, MeshBlend>();
+            /// <summary>Rest meshes (catalog frame) of the soft bodies: the lining runs under them and keeps clear.</summary>
+            public readonly List<MeshData> SoftRest = new List<MeshData>();
+            public readonly List<SoftBodyObject> SoftBodies = new List<SoftBodyObject>();
+            public readonly List<LayeredTissueBody> LayeredBodies = new List<LayeredTissueBody>();
+            /// <summary>The organ the patient assembly treats as the main one.</summary>
+            public SoftBodyObject MainOrgan;
+            public GameObject Lining;
+            public LapDirector Director;
+            public DesktopViewController View;
+            public Vector3 TableTop;
+            /// <summary>World point of a catalog point.</summary>
+            public Vector3 W(Vector3 catalog) => Root.TransformPoint(catalog);
+        }
+
+        /// <summary>The laparoscopic set the shared steps made (tray, common instruments, ports, wall, marks).</summary>
+        public sealed class LapSet
+        {
+            public Transform Root;
+            /// <summary>Lays an instrument on the tray (the next free place) and remembers it.</summary>
+            public Func<LapInstrument, LapInstrument> Lay;
+            public readonly List<LapInstrument> Tools = new List<LapInstrument>();
+            public LapInstrument Scalpel, Veress;
+            public Transform Stylet, Tubing;
+            public Trocar Camera;
+            public Trocar[] Working;
+            public WallDent Dent;
+            public GameObject[] Incisions, Closures;
+            public Vector3[] Rest, Domed;
+            public ParticleSystem Smoke;
+        }
+
+        /// <summary>
+        /// One laparoscopic operation: its scene, the parts it simulates as soft bodies (not placed as static parts), how
+        /// the table is tilted for it (which organs slide where), its working ports, its scope views, and its surgeon
+        /// (the scripted operation, <see cref="LapSurgeonBase"/>) with its instruments and step recogniser.
+        /// </summary>
+        public abstract class LapCase
+        {
+            public abstract string Key { get; }
+            public abstract string Title { get; }
+            public abstract string ScenePath { get; }
+            public abstract string AssetFolder { get; }
+            public abstract string LoggerName { get; }
+            public abstract string Instructions { get; }
+            /// <summary>BodyParts3D ids the case makes itself (soft bodies or replacements): not placed as static parts.</summary>
+            public virtual IEnumerable<string> NotStatic => Array.Empty<string>();
+            public virtual Pneumoperitoneum Dome => LapDome();
+            /// <summary>How the organs slide when the table is tilted for the operation.</summary>
+            public abstract OrganSlide Tilt { get; }
+            /// <summary>The organ parts that slide with the tilt.</summary>
+            public abstract bool Tilts(BodyPartEntry p);
+            /// <summary>Other organ moves the operation makes (a liver lifted by the retraction of the fundus).</summary>
+            public virtual LapOrganMove[] Moves(LapContext x) => Array.Empty<LapOrganMove>();
+            /// <summary>The prep stain: centre (catalog x, y, z) and radius (m).</summary>
+            public virtual Vector4 Prep(LapContext x) => new Vector4(x.Umbilicus.x, x.Umbilicus.y - 0.03f, x.Umbilicus.z, 0.2f);
+            /// <summary>The case's soft bodies (fill SoftRest, SoftBodies, LayeredBodies, MainOrgan).</summary>
+            public abstract void BuildSoft(LapContext x);
+            /// <summary>Points in the gas filled cavity (catalog frame) the lining's flood starts from, besides under the umbilicus.</summary>
+            public abstract IEnumerable<Vector3> CavitySeeds(LapContext x);
+            public abstract LapPortSpec[] WorkingPorts(LapContext x);
+            /// <summary>Where the ports point (catalog frame): the middle of the work.</summary>
+            public abstract Vector3 PortAim(LapContext x);
+            /// <summary>The drape's window over the abdomen (catalog x and y).</summary>
+            public virtual Rect DrapeWindow => Rect.MinMaxRect(-0.15f, 0.79f, 0.15f, 1.10f);
+            public abstract LapDirector.ScopeShot[] Shots(LapContext x);
+            /// <summary>Where the scope looks in its first survey (catalog frame).</summary>
+            public abstract Vector3[] Survey(LapContext x);
+            /// <summary>The case's instruments (laid with set.Lay), its step recogniser and its surgeon on a new object.</summary>
+            public abstract LapSurgeonBase BuildSurgeon(LapContext x, LapSet set, out LapProcedure procedure);
         }
 
         static readonly string[] LapOrganVessels = { "superior mesenteric", "sigmoid", "colic", "ileal", "jejunal", "ileocolic", "appendicular", "gastric", "gastro", "epiploic", "hepatic", "portal", "cystic", "marginal" };
@@ -116,44 +253,44 @@ namespace Surgeo.Editor.BodyParts3D
             return d;
         }
 
-        /// <summary>Where the laparoscopy happens, in the catalog frame (the patient root's local space).</summary>
-        public struct LapPlan
-        {
-            public Vector3 Umbilicus, UmbilicusDomed;
-            public Vector3 AppendixBase, AppendixAxis, AppendixTip, AppendixCentre;
-            public Vector3 PortUmbilical, PortLeftLower, PortSuprapubic;
-        }
-
-        public static GameObject BuildLaparoscopic(string scenePath)
+        /// <summary>
+        /// The scene of a laparoscopic case: the patient on the table with every BodyParts3D part (the case's soft parts
+        /// and the clipped hair excepted), the prepped skin, the insufflation and the table tilt blends, the case's soft
+        /// bodies, the lining of the cavity, the drape, the room and the camera, the laparoscope, the director (scope
+        /// views, lens clearance), the laparoscopic set and the case's surgeon. Returns the director's object.
+        /// </summary>
+        public static GameObject BuildLaparoscopic(LapCase c)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            _folder = LapAssetFolder;
+            _folder = c.AssetFolder;
             if (!SurgeoLayerSetup.IsSetUp()) SurgeoLayerSetup.SetupMenu();
             BodyPartCatalog catalog = BodyParts3DCatalogBuilder.Load();
             if (catalog == null || catalog.Count == 0 || catalog.Parts.Any(p => p.Mesh == null))
                 catalog = BodyParts3DCatalogBuilder.BuildCatalog(BodyParts3DCatalogBuilder.RootOf(catalog), true);
             if (catalog == null || catalog.Count == 0) { Debug.LogError("Surgeo: no BodyParts3D catalog; see SampleModels/BodyParts3D/BP3D_4.0/README.md."); return null; }
-            BodyPartEntry skinEntry = catalog.Find(SkinId), appendixEntry = catalog.Find(AppendixId);
-            if (skinEntry?.Mesh == null || appendixEntry?.Mesh == null) { Debug.LogError("Surgeo: the laparoscopy scene needs the skin and the appendix (" + SkinId + ", " + AppendixId + ")."); return null; }
+            BodyPartEntry skinEntry = catalog.Find(SkinId);
+            if (skinEntry?.Mesh == null) { Debug.LogError("Surgeo: the laparoscopy scene needs the skin (" + SkinId + ")."); return null; }
             SurgeoRenderingSetup.EnsureReady();
             TissueMaterialLibrary.EnsureAll();
-            SurgeoEditorUtil.EnsureFolder(LapAssetFolder);
+            SurgeoEditorUtil.EnsureFolder(c.AssetFolder);
 
+            var x = new LapContext { Catalog = catalog, Dome = c.Dome };
             MeshData skin = CoreConvert.ToMeshData(skinEntry.Mesh, "Skin");
-            MeshData appendix = CoreConvert.ToMeshData(appendixEntry.Mesh, "Appendix");
-            var plan = new LapPlan();
+            x.Skin = skin;
 
             // ---- landmarks: the umbilicus is the deepest dent of the front of the skin near the midline
             FrontHeight front = FrontHeight.Of(skin.Positions, skin.Triangles, -0.20f, 0.70f, 0.002f, 201, 301);
+            x.Front = front;
             Vec3 umb = front.Dent(-0.03f, 0.03f, 0.85f, 1.10f, 0.025f, out float dent);
-            plan.Umbilicus = CoreConvert.ToVector3(umb);
-            Debug.Log("Surgeo: umbilicus at " + plan.Umbilicus.ToString("F3") + " (catalog), " + (dent * 1000f).ToString("0.0") + " mm deep.");
+            x.Umbilicus = CoreConvert.ToVector3(umb);
+            Debug.Log("Surgeo: " + c.Title + ": umbilicus at " + x.Umbilicus.ToString("F3") + " (catalog), " + (dent * 1000f).ToString("0.0") + " mm deep.");
 
             // ---- scene, table, patient root
             EditorUtility.DisplayProgressBar("Surgeo", "Building the scene", 0.05f);
             Scene scene = SceneRigBuilder.NewScene();
             SceneRigBuilder.CreateGround(0f, TissueMaterialLibrary.Room("Floor"));
             var tableTop = new Vector3(0f, TableHeight, 0.45f);
+            x.TableTop = tableTop;
             GameObject table = SceneRigBuilder.CreateTable(tableTop, TableSize, 0f, TissueMaterialLibrary.Room("Steel"));
             var pad = GameObject.CreatePrimitive(PrimitiveType.Cube);
             pad.name = "Table Pad";
@@ -168,6 +305,7 @@ namespace Surgeo.Editor.BodyParts3D
             var root = new GameObject(BodyPartBrowserWindow.RootName);
             root.transform.SetPositionAndRotation(rootPosition, SupineRotation);
             Transform rootT = root.transform;
+            x.Root = rootT;
             Transform Group(string look)
             {
                 Transform g = rootT.Find(look);
@@ -176,36 +314,37 @@ namespace Surgeo.Editor.BodyParts3D
                 g.SetParent(rootT, false);
                 return g;
             }
+            x.Group = Group;
 
-            // ---- static parts (all but the soft bodies)
+            // ---- static parts (all but the case's soft bodies; the pubic hair is clipped before the prep)
             EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.1f);
-            // The pubic hair (hair of the trunk) is clipped before the prep: not placed.
-            var soft = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppendixId, MesoappendixId, ClippedHairId };
-            foreach (string id in IleumIds) soft.Add(id);
+            var notStatic = new HashSet<string>(c.NotStatic, StringComparer.OrdinalIgnoreCase) { ClippedHairId };
             var staticParts = new List<(BodyPartEntry part, GameObject go)>();
             foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
             {
-                if (soft.Contains(part.Id)) continue;
+                if (notStatic.Contains(part.Id)) continue;
                 GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
                 if (go == null) continue;
                 go.isStatic = true;
                 staticParts.Add((part, go));
             }
+            x.StaticParts = staticParts;
             EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.15f);
             ConformToSkin(skin, staticParts, new MeshData());
             // Iodine on the whole abdomen.
-            Material prepped = TissueMaterialLibrary.PreppedSkin(new Vector4(plan.Umbilicus.x, plan.Umbilicus.y - 0.03f, plan.Umbilicus.z, 0.2f));
+            Material prepped = TissueMaterialLibrary.PreppedSkin(c.Prep(x));
             foreach (var (part, go) in staticParts)
                 if (part.Id == SkinId && prepped != null) go.GetComponent<MeshRenderer>().sharedMaterial = prepped;
 
             // ---- insufflation: the wall parts get a domed copy (MeshBlend "Insufflation")
             EditorUtility.DisplayProgressBar("Surgeo", "The gas filled abdomen", 0.2f);
-            Pneumoperitoneum dome = LapDome();
+            Pneumoperitoneum dome = x.Dome;
             var depthSpace = VoxelSpace.Around(new Vec3(-0.22f, 0.70f, -0.30f), new Vec3(0.22f, 1.25f, 0.06f), 0.003f, 1);
             float[] skinDepth = SurfaceDistance(depthSpace, skin.Positions, skin.Triangles);
             var insufflation = new GameObject("Insufflation").AddComponent<MeshBlend>();
             insufflation.transform.SetParent(rootT, false);
             insufflation.Label = "Insufflation";
+            x.Insufflation = insufflation;
             int domedParts = 0, domedVertices = 0;
             float maxLift = 0f;
             foreach (var (part, go) in staticParts)
@@ -229,149 +368,100 @@ namespace Surgeo.Editor.BodyParts3D
                 to.vertices = v;
                 to.RecalculateNormals();
                 to.RecalculateBounds();
-                to = SurgeoEditorUtil.SaveMeshAsset(to, LapAssetFolder + "/Domed", part.Id);
+                to = SurgeoEditorUtil.SaveMeshAsset(to, c.AssetFolder + "/Domed", part.Id);
                 insufflation.Entries.Add(new MeshBlend.Entry { Filter = filter, From = from, To = to });
                 MakeBlendable(go);
                 domedParts++;
                 domedVertices += moved;
             }
-            plan.UmbilicusDomed = plan.Umbilicus + CoreConvert.ToVector3(dome.Displacement(umb, 0f));
-            Debug.Log("Surgeo: insufflation: " + domedParts + " wall parts, " + domedVertices + " vertices move, up to " + (maxLift * 1000f).ToString("0") + " mm; the umbilicus rises to " + plan.UmbilicusDomed.ToString("F3") + ".");
+            x.UmbilicusDomed = x.Umbilicus + CoreConvert.ToVector3(dome.Displacement(umb, 0f));
+            Debug.Log("Surgeo: insufflation: " + domedParts + " wall parts, " + domedVertices + " vertices move, up to " + (maxLift * 1000f).ToString("0") + " mm; the umbilicus rises to " + x.UmbilicusDomed.ToString("F3") + ".");
 
-            // ---- the small bowel slides out of the right lower quadrant (MeshBlend "Bowel slide")
-            OrganSlide slide = LapSlide();
-            var bowelSlide = new GameObject("Bowel slide").AddComponent<MeshBlend>();
-            bowelSlide.transform.SetParent(rootT, false);
-            bowelSlide.Label = "Bowel slide";
-            int slidParts = 0;
-            foreach (var (part, go) in staticParts)
+            // ---- the organs that slide when the table is tilted for the operation (MeshBlend "Table tilt"), and the
+            // case's other organ moves (a part moves in one blend only: the first that takes it)
+            var movedFilters = new HashSet<MeshFilter>();
+            MeshBlend OrganBlend(string label, OrganSlide slide, Func<BodyPartEntry, bool> moves)
             {
-                if (!LapIsOrgan(part) || !LapIsSmallBowel(part)) continue;
-                var filter = go.GetComponent<MeshFilter>();
-                Mesh from = filter.sharedMesh;
-                Vector3[] v = from.vertices;
-                bool any = false;
-                for (int i = 0; i < v.Length; i++)
+                var blend = new GameObject(label).AddComponent<MeshBlend>();
+                blend.transform.SetParent(rootT, false);
+                blend.Label = label;
+                int slidParts = 0;
+                string folder = c.AssetFolder + "/" + label.Replace(' ', '_');
+                foreach (var (part, go) in staticParts)
                 {
-                    Vec3 s = slide.Shift(CoreConvert.ToVec3(v[i]));
-                    if (s.LengthSq < 1e-10f) continue;
-                    any = true;
-                    v[i] += CoreConvert.ToVector3(s);
+                    if (!LapIsOrgan(part) || !moves(part)) continue;
+                    var filter = go.GetComponent<MeshFilter>();
+                    if (movedFilters.Contains(filter)) continue;
+                    Mesh from = filter.sharedMesh;
+                    Vector3[] v = from.vertices;
+                    bool any = false;
+                    for (int i = 0; i < v.Length; i++)
+                    {
+                        Vec3 sh = slide.Shift(CoreConvert.ToVec3(v[i]));
+                        if (sh.LengthSq < 1e-10f) continue;
+                        any = true;
+                        v[i] += CoreConvert.ToVector3(sh);
+                    }
+                    if (!any) continue;
+                    Mesh to = UnityEngine.Object.Instantiate(from);
+                    to.vertices = v;
+                    to.RecalculateNormals();
+                    to.RecalculateBounds();
+                    to = SurgeoEditorUtil.SaveMeshAsset(to, folder, part.Id);
+                    blend.Entries.Add(new MeshBlend.Entry { Filter = filter, From = from, To = to });
+                    movedFilters.Add(filter);
+                    MakeBlendable(go);
+                    slidParts++;
                 }
-                if (!any) continue;
-                Mesh to = UnityEngine.Object.Instantiate(from);
-                to.vertices = v;
-                to.RecalculateNormals();
-                to.RecalculateBounds();
-                to = SurgeoEditorUtil.SaveMeshAsset(to, LapAssetFolder + "/Slid", part.Id);
-                bowelSlide.Entries.Add(new MeshBlend.Entry { Filter = filter, From = from, To = to });
-                MakeBlendable(go);
-                slidParts++;
+                Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + slidParts + " organ parts move, up to " + (slide.Distance * 1000f).ToString("0") + " mm.");
+                return blend;
             }
-            Debug.Log("Surgeo: bowel slide: " + slidParts + " parts of the small bowel and its mesentery, up to " + (slide.Distance * 1000f).ToString("0") + " mm.");
-
-            // ---- soft bodies: the appendix wall and the terminal ileum (as in the open scene)
-            EditorUtility.DisplayProgressBar("Surgeo", "The appendix wall", 0.3f);
-            MeshData appendixWall = AppendixWallSurface(appendix, AppendixSpacing, out Vec3[] appendixLine, out float[] appendixRadii);
-            plan.AppendixBase = CoreConvert.ToVector3(appendixLine[0]);
-            plan.AppendixTip = CoreConvert.ToVector3(appendixLine[appendixLine.Length - 1]);
-            plan.AppendixCentre = CoreConvert.ToVector3(appendix.ComputeBounds().Center);
-            plan.AppendixAxis = (CoreConvert.ToVector3(appendixLine[Mathf.Min(appendixLine.Length - 1, 6)]) - plan.AppendixBase).normalized;
-            LayeredTissueSpec bowelSpec = LayeredTissueSpec.BowelWall();
-            bowelSpec.Layers[0].InPlanePrestretch = 0.97f;
-            bowelSpec.Layers[1].InPlanePrestretch = 0.97f;
-            Material bowelMat = catalog.MaterialFor(appendixEntry.Look);
-            var bowelMats = new Material[bowelSpec.Layers.Count + 2];
-            bowelMats[0] = bowelMat;
-            for (int i = 0; i < bowelSpec.Layers.Count; i++) bowelMats[1 + i] = TissueMaterialLibrary.ForTissue(bowelSpec.Layers[i].Look);
-            bowelMats[bowelMats.Length - 1] = TissueMaterialLibrary.ForTissue("Mucosa");
-            ResetBloodLook(bowelMats);
-            LayeredTissueBody appendixTissue = CreateLayered("Appendix (hollow organ wall)", SaveMesh(appendixWall, "AppendixWall_Mesh"), bowelSpec, Group(appendixEntry.Look), bowelMats, true);
-            var appendixSupport = appendixTissue.gameObject.AddComponent<SoftBodyRestSupport>();
-            appendixSupport.Compliance = 0.05f;
-            appendixTissue.gameObject.AddComponent<TissueBleeding>().SkinReach = 0.2f;
-
-            BuildSettings organSettings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
-            organSettings.Resolution = ResolutionPreset.Custom;
-            organSettings.TargetSurfaceTriangles = 3000;
-            organSettings.MaxParticles = 8000;
-            var ileumBodies = new List<SoftBodyObject>();
-            var softRest = new List<MeshData> { appendixWall };
-            foreach (string id in IleumIds)
+            MeshBlend tilt = OrganBlend("Table tilt", c.Tilt, c.Tilts);
+            x.Tilt = tilt;
+            var organBlends = new List<MeshBlend> { tilt };
+            foreach (LapOrganMove move in c.Moves(x))
             {
-                BodyPartEntry e = catalog.Find(id);
-                if (e?.Mesh == null) continue;
-                EditorUtility.DisplayProgressBar("Surgeo", "Generating " + e.Name, 0.35f);
-                BuildSettings ileumSettings = organSettings.Clone();
-                ileumSettings.VoxelResolution = 18;
-                SoftBodyObject b = CreateBody(e.Mesh, e.Name + " " + e.Id, "GenericSoft", SimulationMode.Volume, ileumSettings, Group(e.Look), catalog.MaterialFor(e.Look), false, out BuildReport r);
-                b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.03f;
-                LogReport(e.Name, r);
-                ileumBodies.Add(b);
-                softRest.Add(CoreConvert.ToMeshData(e.Mesh, e.Id));
+                MeshBlend b = OrganBlend(move.Label, move.Slide, move.Parts);
+                x.Moves[move.Label] = b;
+                organBlends.Add(b);
             }
 
-            // ---- the mesoappendix (in place of the BodyParts3D part): a fold of fat from the appendix up to its root on the
-            // mesentery of the terminal ileum, pinned at the root and at the caecum, its free edge following the appendix.
-            EditorUtility.DisplayProgressBar("Surgeo", "The mesoappendix", 0.4f);
-            MesoSheet.Result mesoSheet = MesoSheet.Build(appendixLine, appendixRadii, new Vec3(0f, 1f, -0.15f).Normalized, MesoHeight, MesoAlong, MesoAcross, 0.2f, new Vec3(0f, 0f, 1f), 0.004f, "Mesoappendix");
-            var mesoSpec = new LayeredTissueSpec { Shell = false, PinRim = false, PinBottom = false, AllowThroughCut = true, RefineEdgeLength = 0.0015f, RefineRadius = 0.0015f, ContinueRadius = 0.002f, MinCutAdvance = 0.0008f };
-            mesoSpec.Layers.Add(new TissueLayerSpec("Serosa", 0.0005f, 1, "Tendon", "Mucosa"));
-            mesoSpec.Layers.Add(new TissueLayerSpec("Fat", 0.003f, 1, "Fat", "Fat"));
-            Material mesoFat = catalog.MaterialFor("Fat") ?? TissueMaterialLibrary.ForTissue("Fat");
-            var mesoMats = new[] { mesoFat, TissueMaterialLibrary.ForTissue("Mucosa"), mesoFat, mesoFat };
-            ResetBloodLook(mesoMats);
-            LayeredTissueBody meso = CreateLayered("Mesoappendix (fat fold)", SaveMesh(mesoSheet.Mesh, "Mesoappendix_Mesh"), mesoSpec, Group("Fat"), mesoMats, true);
-            var anchors = meso.gameObject.AddComponent<SheetAnchors>();
-            anchors.Sheet = meso.GetComponent<SoftBodyObject>();
-            anchors.Follow = appendixTissue.GetComponent<SoftBodyObject>();
-            anchors.Space = rootT;
-            var pinned = new List<Vector3>();
-            var linked = new List<Vector3>();
-            for (int i = 0; i < mesoSheet.Mesh.VertexCount; i++)
-            {
-                Vec2 st = mesoSheet.Params[i];
-                Vector3 p = CoreConvert.ToVector3(mesoSheet.Mesh.Positions[i]);
-                if (st.y > 0.999f || st.x < 0.001f) pinned.Add(p);
-                else if (st.y < 0.001f) linked.Add(p);
-            }
-            anchors.Pinned = pinned.ToArray();
-            anchors.Linked = linked.ToArray();
-            softRest.Add(mesoSheet.Mesh);
-            // The line of the sealer's bites: a quarter of the way from the appendix to the root, from the tip to the base.
-            var biteLine = new List<Vector3>();
-            for (int a = MesoAlong; a >= 2; a -= 3) biteLine.Add(CoreConvert.ToVector3(mesoSheet.Mesh.Positions[a * (MesoAcross + 1) + 2]));
-            Debug.Log("Surgeo: mesoappendix sheet " + mesoSheet.Mesh.VertexCount + " vertices (" + pinned.Count + " pinned at the root and the caecum, " + linked.Count + " on the appendix), " + biteLine.Count + " points on the bite line.");
+            // ---- the case's soft bodies
+            EditorUtility.DisplayProgressBar("Surgeo", "Soft tissue", 0.3f);
+            c.BuildSoft(x);
 
-            // ---- the lining of the cavity, made in the final shape (domed wall, slid bowel)
+            // ---- the lining of the cavity, made in the final shape (domed wall, tilted organs)
             EditorUtility.DisplayProgressBar("Surgeo", "The lining of the cavity", 0.45f);
-            GameObject lining = BuildLining(rootT, staticParts, insufflation, bowelSlide, softRest, skin, dome, depthSpace, skinDepth, plan, Group("Peritoneum"), out string liningNote);
+            var seeds = new List<Vector3> { x.UmbilicusDomed + new Vector3(0f, 0f, 0.035f) };
+            seeds.AddRange(c.CavitySeeds(x));
+            GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), out string liningNote);
+            x.Lining = lining;
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);
-
-            // ---- ports (on the domed skin): umbilicus, left lower quadrant (lateral to the rectus), suprapubic midline
-            plan.PortUmbilical = plan.UmbilicusDomed;
-            plan.PortLeftLower = DomedFront(front, dome, 0.075f, 0.875f);
-            plan.PortSuprapubic = DomedFront(front, dome, 0.0f, 0.835f);
-            Debug.Log("Surgeo: ports (catalog, on the domed skin): umbilical " + plan.PortUmbilical.ToString("F3") + ", left lower " + plan.PortLeftLower.ToString("F3") + ", suprapubic " + plan.PortSuprapubic.ToString("F3") + ".");
 
             // ---- patient assembly
             var assembly = root.AddComponent<PatientAssembly>();
             assembly.Table = table.transform;
-            assembly.Organ = appendixTissue.GetComponent<SoftBodyObject>();
-            assembly.OtherSoftBodies = new List<SoftBodyObject>(ileumBodies);
+            assembly.Organ = x.MainOrgan;
+            assembly.OtherSoftBodies = new List<SoftBodyObject>(x.SoftBodies.Where(b => b != null && b != x.MainOrgan));
+            foreach (LayeredTissueBody l in x.LayeredBodies)
+            {
+                var sb = l != null ? l.GetComponent<SoftBodyObject>() : null;
+                if (sb != null && sb != x.MainOrgan && !assembly.OtherSoftBodies.Contains(sb)) assembly.OtherSoftBodies.Add(sb);
+            }
 
-            // ---- drape: a laparotomy sheet with a window over the whole abdomen
+            // ---- drape: a laparotomy sheet with a window over the abdomen
             EditorUtility.DisplayProgressBar("Surgeo", "Draping", 0.7f);
-            Vector3 w0 = rootT.TransformPoint(new Vector3(-0.15f, 0.79f, -0.2f)), w1 = rootT.TransformPoint(new Vector3(0.15f, 1.10f, -0.2f));
+            Rect win = c.DrapeWindow;
+            Vector3 w0 = rootT.TransformPoint(new Vector3(win.xMin, win.yMin, -0.2f)), w1 = rootT.TransformPoint(new Vector3(win.xMax, win.yMax, -0.2f));
             var drapeWindow = Rect.MinMaxRect(Mathf.Min(w0.x, w1.x), Mathf.Min(w0.z, w1.z), Mathf.Max(w0.x, w1.x), Mathf.Max(w0.z, w1.z));
-            Vector3 site = rootT.TransformPoint(plan.UmbilicusDomed);
-            var drapeRenderers = BuildFenestratedDrape(tableTop + Vector3.up * PadThickness, TableSize, drapeWindow, rootT.TransformPoint(new Vector3(0f, 1.25f, 0f)).x, new[] { skin }, rootT.localToWorldMatrix);
+            Vector3 site = rootT.TransformPoint(x.UmbilicusDomed);
+            var drapeRenderers = BuildFenestratedDrape(tableTop + Vector3.up * PadThickness, TableSize, drapeWindow, rootT.TransformPoint(new Vector3(0f, Mathf.Max(1.25f, win.yMax + 0.12f), 0f)).x, new[] { skin }, rootT.localToWorldMatrix);
 
             // ---- camera, room
             EditorUtility.DisplayProgressBar("Surgeo", "Room and camera", 0.75f);
             GameObject rig = SceneRigBuilder.CreateXRRig(new Vector3(site.x, 0f, -0.4f));
             Camera camera = rig.GetComponentInChildren<Camera>();
-            string sceneName = System.IO.Path.GetFileNameWithoutExtension(scenePath);
+            string sceneName = System.IO.Path.GetFileNameWithoutExtension(c.ScenePath);
             string roomFolder = OperatingRoomBuilder.AssetFolderFor(sceneName);
             OperatingRoomBuilder.Build(tableTop, TableSize, camera, false, null, roomFolder, site, true);
             if (SurgeoHdrpSetup.IsActive)
@@ -382,6 +472,7 @@ namespace Surgeo.Editor.BodyParts3D
                 fieldVolume.sharedProfile = SurgeoHdrpSetup.EnsureSurgicalFieldProfile(AssetFolder + "/SurgicalField_Volume.asset");
             }
             var view = camera.GetComponent<DesktopViewController>();
+            x.View = view;
             Vector3 bodyCentre = rootT.TransformPoint(CoreConvert.ToVector3(body.Center));
             // The surgeon stands on the patient's left (-z), the monitor at the patient's right foot.
             view.Views = new[]
@@ -400,30 +491,25 @@ namespace Surgeo.Editor.BodyParts3D
             EditorUtility.DisplayProgressBar("Surgeo", "The laparoscope", 0.8f);
             Endoscope endoscope = BuildEndoscope(camera, view, rootT, out Transform scope);
 
-            // ---- director: command line states and scope views
+            // ---- director: command line states, scope views, lens clearance
             var directorGo = new GameObject("Laparoscopy Director");
             var director = directorGo.AddComponent<LapDirector>();
             director.Patient = rootT;
             director.Endoscope = endoscope;
             director.Scope = scope;
             director.Insufflation = insufflation;
-            director.BowelSlide = bowelSlide;
-            director.PortUmbilical = plan.PortUmbilical;
-            director.PortLeftLower = plan.PortLeftLower;
-            director.PortSuprapubic = plan.PortSuprapubic;
-            director.AppendixBase = plan.AppendixBase;
-            director.AppendixCentre = plan.AppendixCentre;
-            director.AppendixTip = plan.AppendixTip;
-            director.Appendix = appendixTissue;
-            director.Ileum = ileumBodies.ToArray();
+            director.TableTilt = tilt;
+            director.Moves = organBlends.Skip(1).ToArray();
+            director.CameraPortSite = x.UmbilicusDomed;
+            director.Shots = c.Shots(x);
+            x.Director = director;
             // The lens keeps clear of the lining, the organs and the soft bodies, and sees its target (ScopeClearance).
             var clearance = directorGo.AddComponent<ScopeClearance>();
             if (lining != null && lining.GetComponent<MeshFilter>() != null) clearance.Static.Add(lining.GetComponent<MeshFilter>());
             foreach (var (part, go) in staticParts)
                 if (LapIsOrgan(part) && go.GetComponent<MeshFilter>() != null) clearance.Static.Add(go.GetComponent<MeshFilter>());
-            clearance.Soft.AddRange(ileumBodies);
-            if (appendixTissue != null) clearance.Layered.Add(appendixTissue);
-            if (meso != null) clearance.Layered.Add(meso);
+            clearance.Soft.AddRange(x.SoftBodies.Where(b => b != null));
+            clearance.Layered.AddRange(x.LayeredBodies.Where(b => b != null));
             director.Clearance = clearance;
             Debug.Log("Surgeo: scope clearance over " + clearance.Static.Count + " static meshes, " + clearance.Soft.Count + " soft bodies and " + clearance.Layered.Count + " layered bodies.");
 
@@ -431,52 +517,43 @@ namespace Surgeo.Editor.BodyParts3D
             layers.Patient = rootT;
             layers.Drape = drapeRenderers.ToArray();
 
-            // ---- the laparoscopic set: tray of instruments, ports, wall dents, port incisions, the surgeon
+            // ---- the laparoscopic set and the case's surgeon
             EditorUtility.DisplayProgressBar("Surgeo", "Instruments and ports", 0.85f);
-            Vector3 ileumPoint = plan.AppendixCentre;
-            {
-                float best = float.MaxValue;
-                Vector3 want = plan.AppendixBase + new Vector3(0f, 0.012f, -0.02f);
-                for (int k = 1; k < 1 + ileumBodies.Count && k < softRest.Count; k++)
-                    foreach (Vec3 p in softRest[k].Positions)
-                    {
-                        float d = (CoreConvert.ToVector3(p) - want).sqrMagnitude;
-                        if (d < best) { best = d; ileumPoint = CoreConvert.ToVector3(p); }
-                    }
-            }
-            LapSurgeon surgeon = BuildLapSet(rootT, staticParts, lining, plan, front, director, view, appendixTissue, appendixSupport, ileumBodies, ileumPoint, tableTop);
-            surgeon.Mesoappendix = meso;
-            surgeon.MesoBiteLine = biteLine.ToArray();
-            if (surgeon.Procedure != null) surgeon.Procedure.Mesoappendix = meso;
-            Debug.Log("Surgeo: laparoscopic set: " + surgeon.GetComponentsInChildren<LapInstrument>(true).Length + " instruments; terminal ileum grasp point " + ileumPoint.ToString("F3") + ".");
+            LapSurgeonBase surgeon = BuildLapSet(c, x, out LapProcedure procedure);
+            Debug.Log("Surgeo: laparoscopic set: " + surgeon.Tools.Length + " instruments, " + (surgeon.WorkingPorts.Length + 1) + " ports.");
 
-            SceneRigBuilder.CreateLogger("fullbody_lap_appendectomy");
-            SceneRigBuilder.CreateNote("Laparoscopic appendectomy", LapInstructions + "\n" + BodyPartCatalog.Attribution + ".");
+            SceneRigBuilder.CreateLogger(c.LoggerName);
+            SceneRigBuilder.CreateNote(c.Title, c.Instructions + "\n" + BodyPartCatalog.Attribution + ".");
 
             EditorUtility.DisplayProgressBar("Surgeo", "Baking reflections", 0.9f);
             OperatingRoomBuilder.BakeReflections(roomFolder, sceneName);
-            SceneRigBuilder.SaveScene(scene, scenePath);
+            SceneRigBuilder.SaveScene(scene, c.ScenePath);
             AssetDatabase.SaveAssets();
             EditorUtility.ClearProgressBar();
             _folder = AssetFolder;
-            Debug.Log("Surgeo: laparoscopic appendectomy scene with " + staticParts.Count + " static parts saved to " + scenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
+            Debug.Log("Surgeo: " + c.Title.ToLowerInvariant() + " scene with " + staticParts.Count + " static parts saved to " + c.ScenePath + " in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s.");
             return directorGo;
         }
 
         /// <summary>
-        /// The instruments on a tray beside the table (the surgeon's side, by the legs), the three trocars at the port
-        /// sites (out of sight until they are placed), the wall dents (skin, wall muscles and lining), the port incision
-        /// and closure decals (HDRP), the gas tubing, the vessel sealer's smoke, the step recogniser and the scripted
-        /// surgeon.
+        /// The instruments on a tray beside the table (the surgeon's side, by the legs): the scalpel, the Veress needle,
+        /// the scope and the case's own; the camera port at the umbilicus and the case's working ports (out of sight
+        /// until they are placed, aimed at the case's work); the wall dents (skin, wall muscles and lining), the port
+        /// incision and closure decals (HDRP), the gas tubing, the energy device's smoke; then the case's surgeon and
+        /// step recogniser, given all of it.
         /// </summary>
-        static LapSurgeon BuildLapSet(Transform root, List<(BodyPartEntry part, GameObject go)> parts, GameObject lining, LapPlan plan, FrontHeight front, LapDirector director, DesktopViewController view, LayeredTissueBody appendix, SoftBodyRestSupport appendixSupport, List<SoftBodyObject> ileum, Vector3 ileumPoint, Vector3 tableTop)
+        static LapSurgeonBase BuildLapSet(LapCase c, LapContext x, out LapProcedure procedure)
         {
-            LapInstrumentFactory.Begin(LapAssetFolder);
+            Transform root = x.Root;
+            LapInstrumentFactory.Begin(c.AssetFolder);
+            var set = new LapSet();
             var setRoot = new GameObject("Laparoscopic set").transform;
+            set.Root = setRoot;
             Vector3 cranial = root.TransformDirection(Vector3.up);
-            Vector3 site = root.TransformPoint(plan.UmbilicusDomed);
+            Vector3 site = root.TransformPoint(x.UmbilicusDomed);
+            Vector3 tableTop = x.TableTop;
 
-            // Tray (Mayo stand) beside the table on the surgeon's side (-z), by the legs.
+            // Tray (Mayo stand) beside the table on the surgeon's side (-z), by the legs: two rows of instruments.
             Vector3 tray = new Vector3(site.x - 0.62f, 1.02f, tableTop.z - TableSize.z * 0.5f - 0.3f);
             Part(PrimitiveType.Cube, setRoot, "Instrument tray", tray, Quaternion.identity, new Vector3(0.5f, 0.012f, 0.38f), TissueMaterialLibrary.Room("Steel"));
             Part(PrimitiveType.Cube, setRoot, "Tray towel", tray + Vector3.up * 0.0065f, Quaternion.identity, new Vector3(0.48f, 0.002f, 0.36f), TissueMaterialLibrary.Room("Drape"));
@@ -484,25 +561,25 @@ namespace Surgeo.Editor.BodyParts3D
             float top = tray.y + 0.0085f;
             Quaternion lie = Quaternion.LookRotation(Vector3.right, Vector3.up);
             int slot = 0;
-            Vector3 Slot() => new Vector3(tray.x - 0.2f, top + 0.006f, tray.z - 0.16f + 0.03f * slot++);
-            T Lay<T>(T c) where T : Component
+            Vector3 Slot()
             {
-                c.transform.SetParent(setRoot, false);
-                c.transform.SetPositionAndRotation(Slot(), lie);
-                return c;
+                int row = slot / 11, col = slot % 11;
+                slot++;
+                return new Vector3(tray.x - 0.2f + row * 0.012f, top + 0.006f + row * 0.012f, tray.z - 0.16f + 0.03f * col + row * 0.015f);
             }
-            LapInstrument scalpel = Lay(LapInstrumentFactory.Scalpel("Scalpel (11 blade)"));
-            LapInstrument veress = Lay(LapInstrumentFactory.Veress("Veress needle", out Transform stylet));
-            LapInstrument graspL = Lay(LapInstrumentFactory.Grasper("Atraumatic grasper (left lower port)"));
-            LapInstrument graspR = Lay(LapInstrumentFactory.Grasper("Atraumatic grasper (suprapubic port)"));
-            LapInstrument maryland = Lay(LapInstrumentFactory.Maryland("Maryland dissector"));
-            LapInstrument sealer = Lay(LapInstrumentFactory.Sealer("Vessel sealer 5 mm"));
-            LapInstrument scissors = Lay(LapInstrumentFactory.Scissors("Laparoscopic scissors"));
-            LapInstrument loopApplier = Lay(LapInstrumentFactory.LoopApplier("Endoloop", out Transform loop));
-            LapInstrument bag = Lay(LapInstrumentFactory.BagIntroducer("Retrieval bag", out Transform pouch));
-            LapInstrument suction = Lay(LapInstrumentFactory.Suction("Suction irrigation"));
-            pouch.gameObject.SetActive(false);
+            LapInstrument Lay(LapInstrument inst)
+            {
+                inst.transform.SetParent(setRoot, false);
+                inst.transform.SetPositionAndRotation(Slot(), lie);
+                set.Tools.Add(inst);
+                return inst;
+            }
+            set.Lay = Lay;
+            set.Scalpel = Lay(LapInstrumentFactory.Scalpel("Scalpel (11 blade)"));
+            set.Veress = Lay(LapInstrumentFactory.Veress("Veress needle", out Transform stylet));
+            set.Stylet = stylet;
             // The scope lies on the tray too.
+            LapDirector director = x.Director;
             if (director != null && director.Scope != null)
             {
                 Vector3 p = Slot();
@@ -512,8 +589,8 @@ namespace Surgeo.Editor.BodyParts3D
                 director.Scope.SetPositionAndRotation(director.ScopeRestPosition, director.ScopeRestRotation);
             }
 
-            // The ports: pivots in the wall, aimed at the right lower quadrant.
-            Vector3 aim = root.TransformPoint(plan.AppendixCentre);
+            // The ports: pivots in the wall, aimed at the work.
+            Vector3 aim = root.TransformPoint(c.PortAim(x));
             Trocar Port(string name, Vector3 skinLocal, float diameter, bool gas)
             {
                 Trocar t = LapInstrumentFactory.Port(name, diameter, 0.015f, gas);
@@ -526,84 +603,81 @@ namespace Surgeo.Editor.BodyParts3D
                 t.gameObject.SetActive(false);
                 return t;
             }
-            Trocar umb = Port("Umbilical port 12 mm", plan.PortUmbilical, 0.012f, true);
-            Trocar llq = Port("Left lower port 12 mm", plan.PortLeftLower, 0.012f, false);
-            Trocar supra = Port("Suprapubic port 5 mm", plan.PortSuprapubic, 0.005f, false);
+            LapPortSpec[] specs = c.WorkingPorts(x);
+            var domedSkin = new Vector3[specs.Length + 1];
+            var restSkin = new Vector3[specs.Length + 1];
+            var lengths = new float[specs.Length + 1];
+            domedSkin[0] = x.UmbilicusDomed;
+            restSkin[0] = x.Umbilicus;
+            lengths[0] = 0.014f;
+            set.Camera = Port("Umbilical port 12 mm (camera)", x.UmbilicusDomed, 0.012f, true);
+            set.Working = new Trocar[specs.Length];
+            for (int i = 0; i < specs.Length; i++)
+            {
+                domedSkin[i + 1] = DomedFront(x.Front, x.Dome, specs[i].Skin.x, specs[i].Skin.y);
+                float z = x.Front.At(specs[i].Skin.x, specs[i].Skin.y);
+                restSkin[i + 1] = float.IsNaN(z) ? domedSkin[i + 1] : new Vector3(specs[i].Skin.x, specs[i].Skin.y, z);
+                lengths[i + 1] = specs[i].Incision;
+                set.Working[i] = Port(specs[i].Name, domedSkin[i + 1], specs[i].Diameter, false);
+            }
+            set.Rest = restSkin;
+            set.Domed = domedSkin;
+            Debug.Log("Surgeo: ports (catalog, on the domed skin): " + string.Join(", ", Enumerable.Range(0, domedSkin.Length).Select(i => (i == 0 ? "camera" : specs[i - 1].Name) + " " + domedSkin[i].ToString("F3"))) + ".");
 
             // The wall layers that dent round a needle or a trocar.
             var dent = setRoot.gameObject.AddComponent<WallDent>();
             var dentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SkinId, "FJ1452", "FJ1452M", "FJ1448" };
-            foreach (var (part, go) in parts) if (dentIds.Contains(part.Id)) dent.Targets.Add(go.GetComponent<MeshFilter>());
-            if (lining != null) dent.Targets.Add(lining.GetComponent<MeshFilter>());
+            foreach (var (part, go) in x.StaticParts) if (dentIds.Contains(part.Id)) dent.Targets.Add(go.GetComponent<MeshFilter>());
+            if (x.Lining != null) dent.Targets.Add(x.Lining.GetComponent<MeshFilter>());
+            set.Dent = dent;
 
             // Gas tubing (clear, from the tap away to the insufflator).
             var tubing = new GameObject("Gas tubing").transform;
             tubing.SetParent(setRoot, false);
             Part(PrimitiveType.Cylinder, tubing, "Tube", new Vector3(0f, 0f, 0.3f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.007f, 0.3f, 0.007f), LapInstrumentFactory.Tubing);
             tubing.gameObject.SetActive(false);
+            set.Tubing = tubing;
 
-            // Port incisions and closures (rest and domed skin points, for the decals to ride on the wall).
-            Vector3 Flat(Vector3 domed)
-            {
-                float z = front.At(domed.x, domed.y);
-                return float.IsNaN(z) ? domed : new Vector3(domed.x, domed.y, z);
-            }
-            Vector3[] domedSkin = { plan.PortUmbilical, plan.PortLeftLower, plan.PortSuprapubic };
-            Vector3[] restSkin = { plan.Umbilicus, Flat(plan.PortLeftLower), Flat(plan.PortSuprapubic) };
-            float[] lengths = { 0.014f, 0.013f, 0.007f };
-            var incisions = new GameObject[3];
-            var closures = new GameObject[3];
+            // Port incisions and closures (they ride on the wall between the rest and the domed skin points).
+            set.Incisions = new GameObject[lengths.Length];
+            set.Closures = new GameObject[lengths.Length];
             if (SurgeoHdrpSetup.IsActive)
             {
-                Material cutMat = LapDecals.Incision(LapAssetFolder + "/Decals"), closedMat = LapDecals.Closure(LapAssetFolder + "/Decals");
-                for (int i = 0; i < 3; i++)
+                Material cutMat = LapDecals.Incision(c.AssetFolder + "/Decals"), closedMat = LapDecals.Closure(c.AssetFolder + "/Decals");
+                for (int i = 0; i < lengths.Length; i++)
                 {
-                    incisions[i] = PortDecal(setRoot, "Port incision " + i, cutMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
-                    closures[i] = PortDecal(setRoot, "Port closure " + i, closedMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
+                    set.Incisions[i] = PortDecal(setRoot, "Port incision " + i, cutMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
+                    set.Closures[i] = PortDecal(setRoot, "Port closure " + i, closedMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
                 }
             }
 
-            // Smoke of the vessel sealer.
-            ParticleSystem smoke = SealerSmoke(setRoot);
+            // Smoke of the energy device.
+            set.Smoke = SealerSmoke(setRoot);
 
-            // Recogniser and piece counter.
-            var go2 = new GameObject("Laparoscopic Surgeon");
-            var pieces = go2.AddComponent<AppendectomyProcedure>();
-            pieces.Appendix = appendix;
-            pieces.LogMarkers = false;
-            pieces.enabled = false;
-            var procedure = go2.AddComponent<LapAppendectomyProcedure>();
-            procedure.Director = director;
-            procedure.Ports = new[] { llq, supra };
-            procedure.CameraPort = umb;
-            procedure.Appendix = appendix;
-            procedure.Ileum = ileum.ToArray();
-            procedure.Pieces = pieces;
-            var surgeon = go2.AddComponent<LapSurgeon>();
+            // The case's instruments, step recogniser and surgeon.
+            LapSurgeonBase surgeon = c.BuildSurgeon(x, set, out procedure);
             surgeon.Director = director;
-            surgeon.Room = view;
-            surgeon.PortUmbilical = umb; surgeon.PortLeftLower = llq; surgeon.PortSuprapubic = supra;
-            surgeon.Scalpel = scalpel; surgeon.Veress = veress; surgeon.VeressStylet = stylet;
-            surgeon.GrasperLeft = graspL; surgeon.GrasperRight = graspR; surgeon.Maryland = maryland; surgeon.Sealer = sealer;
-            surgeon.Scissors = scissors; surgeon.LoopApplier = loopApplier; surgeon.Loop = loop; surgeon.Bag = bag; surgeon.BagPouch = pouch;
-            surgeon.Suction = suction;
-            surgeon.GasTubing = tubing;
-            surgeon.Dent = dent;
-            surgeon.Incisions = incisions;
-            surgeon.Closures = closures;
-            surgeon.IncisionRest = restSkin;
-            surgeon.IncisionDomed = domedSkin;
-            surgeon.Appendix = appendix;
-            surgeon.AppendixSupport = appendixSupport;
-            surgeon.Ileum = ileum.ToArray();
-            surgeon.Pieces = pieces;
-            surgeon.Procedure = procedure;
-            surgeon.Smoke = smoke;
-            surgeon.AppendixBase = plan.AppendixBase;
-            surgeon.AppendixTip = plan.AppendixTip;
-            surgeon.AppendixCentre = plan.AppendixCentre;
-            surgeon.AppendixAxis = plan.AppendixAxis;
-            surgeon.IleumPoint = ileumPoint;
+            surgeon.Room = x.View;
+            surgeon.CameraPort = set.Camera;
+            surgeon.WorkingPorts = set.Working;
+            surgeon.Tools = set.Tools.ToArray();
+            surgeon.Scalpel = set.Scalpel;
+            surgeon.Veress = set.Veress;
+            surgeon.VeressStylet = set.Stylet;
+            surgeon.GasTubing = set.Tubing;
+            surgeon.Dent = set.Dent;
+            surgeon.Incisions = set.Incisions;
+            surgeon.Closures = set.Closures;
+            surgeon.IncisionRest = set.Rest;
+            surgeon.IncisionDomed = set.Domed;
+            surgeon.Smoke = set.Smoke;
+            surgeon.SurveyPoints = c.Survey(x);
+            if (procedure != null)
+            {
+                procedure.Director = director;
+                procedure.CameraPort = set.Camera;
+                procedure.Ports = set.Working;
+            }
             return surgeon;
         }
 
@@ -658,7 +732,7 @@ namespace Surgeo.Editor.BodyParts3D
             noise.strength = 0.004f;
             noise.frequency = 2f;
             var r = go.GetComponent<ParticleSystemRenderer>();
-            r.sharedMaterial = SmokeMaterial(LapAssetFolder + "/SealerSmoke.mat");
+            r.sharedMaterial = SmokeMaterial(Folder + "/SealerSmoke.mat");
             r.renderMode = ParticleSystemRenderMode.Billboard;
             r.shadowCastingMode = ShadowCastingMode.Off;
             return ps;
@@ -702,11 +776,6 @@ namespace Surgeo.Editor.BodyParts3D
             return m;
         }
 
-        public const string LapInstructions =
-            "Laparoscopic appendectomy on the full body patient (all BodyParts3D parts on the table).\n" +
-            "V switches between the room and the laparoscope's picture. F1 surgeon, F2 abdomen, F3 full body, F4 room.\n" +
-            "Simulated: the appendix wall (a hollow organ) and the terminal ileum. The abdominal wall rises as the abdomen fills with gas, the small bowel slides out of the right lower quadrant when the table tilts, and the lining of the cavity (peritoneum) covers the wall and the retroperitoneum.";
-
         /// <summary>A static part whose mesh changes at run time (MeshBlend): not batched, dynamic geometry for ray tracing.</summary>
         static void MakeBlendable(GameObject go)
         {
@@ -730,13 +799,13 @@ namespace Surgeo.Editor.BodyParts3D
         /// keeps LapMinWall under the skin and stays out of the thighs (below the inguinal line). Added to the
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
-        static GameObject BuildLining(Transform root, List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, MeshBlend bowelSlide, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, LapPlan plan, Transform parent, out string note)
+        static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, out string note)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             Mesh FinalMesh(GameObject go)
             {
                 var f = go.GetComponent<MeshFilter>();
-                foreach (MeshBlend b in new[] { insufflation, bowelSlide })
+                foreach (MeshBlend b in new[] { insufflation }.Concat(organBlends))
                     foreach (MeshBlend.Entry e in b.Entries) if (e.Filter == f) return e.To;
                 return f.sharedMesh;
             }
@@ -748,7 +817,7 @@ namespace Surgeo.Editor.BodyParts3D
                 skinDomed[i] = p + dome.Displacement(p, depthSpace.Sample(skinDepth, p));
             }
             float[] domedDepth = SurfaceDistance(depthSpace, skinDomed, skinRest.Triangles);
-            Vector3 u = plan.UmbilicusDomed;
+            Vector3 u = umbilicusDomed;
             var s = VoxelSpace.Around(new Vec3(-0.18f, 0.745f, u.z - 0.03f), new Vec3(0.18f, 1.20f, 0.02f), LapVoxel, 1);
             var wall = new bool[s.Count];
             var organ = new bool[s.Count];
@@ -787,12 +856,7 @@ namespace Surgeo.Editor.BodyParts3D
                 float yIng = 0.795f + Mathf.Max(0f, ax - 0.025f) * (0.11f / 0.09f);
                 return !(ax > 0.025f && p.y < yIng && p.z < -0.09f);
             }
-            var seeds = new List<Vec3>
-            {
-                CoreConvert.ToVec3(u + new Vector3(0f, 0f, 0.035f)),
-                CoreConvert.ToVec3(plan.AppendixCentre + new Vector3(0f, 0.01f, -0.04f)),
-                new Vec3(0f, 0.85f, -0.12f)
-            };
+            var seeds = seedPoints.Select(sp => CoreConvert.ToVec3(sp)).ToList();
             var settings = new CavityLiningSettings();
             CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox);
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
@@ -820,8 +884,8 @@ namespace Surgeo.Editor.BodyParts3D
             }
             Mesh toMesh = LiningMesh(domed, lm.Triangles, colors, "PeritonealLining");
             Mesh fromMesh = LiningMesh(flat, lm.Triangles, colors, "PeritonealLining_Flat");
-            toMesh = SurgeoEditorUtil.SaveMeshAsset(toMesh, LapAssetFolder, "PeritonealLining");
-            fromMesh = SurgeoEditorUtil.SaveMeshAsset(fromMesh, LapAssetFolder, "PeritonealLining_Flat");
+            toMesh = SurgeoEditorUtil.SaveMeshAsset(toMesh, Folder, "PeritonealLining");
+            fromMesh = SurgeoEditorUtil.SaveMeshAsset(fromMesh, Folder, "PeritonealLining_Flat");
             var go2 = new GameObject("Parietal peritoneum (lining of the cavity)");
             go2.transform.SetParent(parent, false);
             var filter = go2.AddComponent<MeshFilter>();
@@ -878,7 +942,7 @@ namespace Surgeo.Editor.BodyParts3D
         static Material PeritoneumMaterial()
         {
             Material serosa = TissueMaterialLibrary.ForTissue("Bowel");
-            string path = LapAssetFolder + "/Peritoneum.mat";
+            string path = Folder + "/Peritoneum.mat";
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (m == null)
             {
@@ -949,9 +1013,9 @@ namespace Surgeo.Editor.BodyParts3D
 
             // The round field: a black ring at the near plane (no shadows, not in the ray tracing structure).
             var maskGo = new GameObject("Scope Mask");
-            maskGo.AddComponent<MeshFilter>().sharedMesh = SurgeoEditorUtil.SaveMeshAsset(Endoscope.RingMesh(), LapAssetFolder, "EndoscopeMaskRing");
+            maskGo.AddComponent<MeshFilter>().sharedMesh = SurgeoEditorUtil.SaveMeshAsset(Endoscope.RingMesh(), Folder, "EndoscopeMaskRing");
             var mr = maskGo.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = EndoscopeSetup.MaskMaterial(LapAssetFolder);
+            mr.sharedMaterial = EndoscopeSetup.MaskMaterial(Folder);
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = false;
             mr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
@@ -966,7 +1030,7 @@ namespace Surgeo.Editor.BodyParts3D
                 var vol = volGo.AddComponent<Volume>();
                 vol.isGlobal = true;
                 vol.priority = 100f;
-                vol.sharedProfile = EndoscopeSetup.ScopeProfile(LapAssetFolder + "/Scope_Volume.asset");
+                vol.sharedProfile = EndoscopeSetup.ScopeProfile(Folder + "/Scope_Volume.asset");
                 var hd = camera.gameObject.AddComponent<EndoscopeHdrp>();
                 hd.RoomVolumes = 1;
                 hd.ScopeVolumes = layer >= 0 ? (1 | (1 << layer)) : 1;

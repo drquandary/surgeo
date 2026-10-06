@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace Surgeo.Runtime
 {
-    public enum LapTool { Scope, Grasper, Dissector, Scissors, Sealer, Suction, LoopApplier, BagIntroducer, VeressNeedle, Scalpel, NeedleDriver }
+    public enum LapTool { Scope, Grasper, Dissector, Scissors, Sealer, Suction, LoopApplier, BagIntroducer, VeressNeedle, Scalpel, NeedleDriver, Hook, ClipApplier }
 
     /// <summary>
     /// A laparoscopic instrument: a long shaft along its local +Z (handle at the origin, the working point Tip at the

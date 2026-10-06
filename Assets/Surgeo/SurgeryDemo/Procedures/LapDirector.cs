@@ -8,12 +8,12 @@ using Surgeo.Runtime;
 namespace Surgeo.Demo
 {
     /// <summary>
-    /// The laparoscopy scene's state and the scope's views: the abdomen flat or filled with gas, the small bowel slid or
-    /// not, and preset laparoscope positions (the scope through the umbilical port, aimed with its 30 degree view at a
+    /// The laparoscopy scene's state and the scope's views: the abdomen flat or filled with gas, the table tilted for the
+    /// operation or level (the organs that slide with it), and preset laparoscope positions (the scope through the umbilical port, aimed with its 30 degree view at a
     /// target). Points are in the patient root's local space (the catalog frame: X left, Y up, Z posterior).
-    /// Command line: -surgeo-lap-state flat|insufflated|ready (ready: gas in and the bowel slid), -surgeo-scope N (start
+    /// Command line: -surgeo-lap-state flat|insufflated|ready (ready: gas in and the table tilted), -surgeo-scope N (start
     /// in the scope picture at preset N, 1 based), -surgeo-lap-shots folder (a set of pictures for checks: the room view
-    /// with the abdomen flat and full, every scope preset before and after the bowel slide; then quit). F5 to F7 jump
+    /// with the abdomen flat and full, every scope preset before and after the tilt; then quit). F5 to F7 jump
     /// to the scope presets.
     /// </summary>
     [AddComponentMenu("Surgeo/Demo/Laparoscopy Director")]
@@ -23,11 +23,14 @@ namespace Surgeo.Demo
         public Endoscope Endoscope;
         [Tooltip("The laparoscope: its lens (Endoscope.Tip) at the tip of the shaft along its forward axis, the light post up.")]
         public Transform Scope;
-        public MeshBlend Insufflation, BowelSlide;
-        public Vector3 PortUmbilical, PortLeftLower, PortSuprapubic;
-        public Vector3 AppendixBase, AppendixCentre, AppendixTip;
-        public LayeredTissueBody Appendix;
-        public SoftBodyObject[] Ileum = Array.Empty<SoftBodyObject>();
+        [Tooltip("The abdominal wall rising with the gas (0 flat, 1 full).")]
+        public MeshBlend Insufflation;
+        [Tooltip("The organs that slide when the table is tilted for the operation (0 level, 1 tilted).")]
+        public MeshBlend TableTilt;
+        [Tooltip("Other organ moves of the operation (a lifted liver), by their labels.")]
+        public MeshBlend[] Moves = Array.Empty<MeshBlend>();
+        [Tooltip("The camera port's skin point on the gas filled abdomen (patient root space).")]
+        public Vector3 CameraPortSite;
         [Tooltip("Depth of the port's pivot under the skin (m): the middle of the abdominal wall.")]
         public float PivotDepth = 0.015f;
 
@@ -47,24 +50,11 @@ namespace Surgeo.Demo
         public Quaternion ScopeRestRotation = Quaternion.identity;
         public int CurrentShot { get; private set; } = -1;
 
-        void Awake()
-        {
-            if (Shots == null || Shots.Length == 0)
-                Shots = new[]
-                {
-                    new ScopeShot { Name = "Right lower quadrant", Target = AppendixBase + new Vector3(0.01f, 0.01f, -0.02f), Distance = 0.09f },
-                    new ScopeShot { Name = "Appendix", Target = AppendixCentre + new Vector3(0f, 0f, -0.01f), Distance = 0.06f },
-                    new ScopeShot { Name = "Pelvis", Target = new Vector3(0f, 0.82f, -0.10f), Distance = 0.10f },
-                    new ScopeShot { Name = "Left lower port", Target = PortLeftLower + new Vector3(0f, 0f, 0.03f), Distance = 0.08f },
-                    new ScopeShot { Name = "Upper abdomen", Target = new Vector3(-0.04f, 1.06f, -0.14f), Distance = 0.10f },
-                };
-        }
-
         void Start()
         {
             string state = SurgeoCommandLine.Value("-surgeo-lap-state");
             if (state == "insufflated" || state == "ready") { if (Insufflation != null) Insufflation.SetWeight(1f); }
-            if (state == "ready") { if (BowelSlide != null) BowelSlide.SetWeight(1f); }
+            if (state == "ready") { if (TableTilt != null) TableTilt.SetWeight(1f); }
             string shots = SurgeoCommandLine.RawValue("-surgeo-lap-shots");
             if (!string.IsNullOrEmpty(shots)) { StartCoroutine(Gallery(shots)); return; }
             string s = SurgeoCommandLine.Value("-surgeo-scope");
@@ -76,17 +66,18 @@ namespace Surgeo.Demo
             else ParkScope();
         }
 
-        float _insW = -1f, _slideW = -1f;
+        float _insW = -1f, _slideW = -1f, _movesW = -1f;
 
-        /// <summary>The wall or the bowel moved since the clearance grid was made: it is made again on the next query.</summary>
+        /// <summary>The wall or the organs moved since the clearance grid was made: it is made again on the next query.</summary>
         void CheckBlends()
         {
-            float iw = Insufflation != null ? Insufflation.Weight : 0f, sw = BowelSlide != null ? BowelSlide.Weight : 0f;
-            if (Clearance != null && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f))
+            float iw = Insufflation != null ? Insufflation.Weight : 0f, sw = TableTilt != null ? TableTilt.Weight : 0f, mw = 0f;
+            foreach (MeshBlend m in Moves) if (m != null) mw += m.Weight * (1f + Array.IndexOf(Moves, m));
+            if (Clearance != null && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f || Mathf.Abs(mw - _movesW) > 0.01f))
             {
                 Clearance.Invalidate();
                 _hasPose = false;
-                _insW = iw; _slideW = sw;
+                _insW = iw; _slideW = sw; _movesW = mw;
             }
         }
 
@@ -119,7 +110,7 @@ namespace Surgeo.Demo
             DesktopViewController orbit = Endoscope != null ? Endoscope.Orbit : null;
             ParkScope();
             if (Insufflation != null) Insufflation.SetWeight(0f);
-            if (BowelSlide != null) BowelSlide.SetWeight(0f);
+            if (TableTilt != null) TableTilt.SetWeight(0f);
             if (orbit != null) orbit.SetView(4);
             yield return Shot("room_side_flat");
             if (orbit != null) orbit.SetView(0);
@@ -132,7 +123,7 @@ namespace Surgeo.Demo
             ShowShot(0);
             if (Endoscope != null) Endoscope.EnterScope();
             yield return Shot("scope_1_before_slide");
-            if (BowelSlide != null) BowelSlide.SetWeight(1f);
+            if (TableTilt != null) TableTilt.SetWeight(1f);
             for (int k = 0; k < Shots.Length; k++)
             {
                 ShowShot(k);
@@ -147,6 +138,13 @@ namespace Surgeo.Demo
         Vector3 Anterior => Patient != null ? Patient.TransformDirection(new Vector3(0f, 0f, -1f)) : Vector3.up;
 
         /// <summary>The port's pivot (world): the skin point moved into the wall towards the middle of the abdomen.</summary>
+        /// <summary>An organ move by its label (null when there is none).</summary>
+        public MeshBlend Move(string label)
+        {
+            foreach (MeshBlend m in Moves) if (m != null && m.Label == label) return m;
+            return null;
+        }
+
         public Vector3 Pivot(Vector3 portLocal)
         {
             Vector3 inward = (new Vector3(0f, portLocal.y, -0.10f) - portLocal).normalized;
@@ -161,7 +159,7 @@ namespace Surgeo.Demo
             CurrentShot = index;
             ScopeShot shot = Shots[index];
             ResetPose();
-            AimScope(Pivot(PortUmbilical), W(shot.Target), shot.Distance);
+            AimScope(Pivot(CameraPortSite), W(shot.Target), shot.Distance);
             Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "', lens " + (LastLensClearance >= 0f ? (LastLensClearance * 1000f).ToString("F0") + " mm from the tissue" : "clearance not checked") + ".");
         }
 
@@ -188,7 +186,7 @@ namespace Surgeo.Demo
         {
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
             float angle = Endoscope.ViewAngle * Mathf.Deg2Rad;
-            Vector3 inward = Inward(PortUmbilical);
+            Vector3 inward = Inward(CameraPortSite);
             Vector3 v0 = (target - pivot).normalized;
             Vector3 up0 = Vector3.ProjectOnPlane(Anterior, v0);
             up0 = up0.sqrMagnitude > 1e-8f ? up0.normalized : Vector3.ProjectOnPlane(Vector3.up, v0).normalized;
@@ -278,8 +276,8 @@ namespace Surgeo.Demo
         {
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
             if (HasScopeRest) { Scope.SetPositionAndRotation(ScopeRestPosition, ScopeRestRotation); return; }
-            Vector3 port = W(PortUmbilical);
-            Vector3 axis = (Pivot(PortUmbilical) - port).normalized;
+            Vector3 port = W(CameraPortSite);
+            Vector3 axis = (Pivot(CameraPortSite) - port).normalized;
             Quaternion rot = Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Patient != null ? Patient.TransformDirection(Vector3.up) : Vector3.forward, axis).normalized);
             Scope.SetPositionAndRotation(port - axis * 0.05f - rot * Endoscope.Tip.localPosition, rot);
         }

@@ -1,0 +1,347 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Core.Geometry;
+using Surgeo.Core.Processing;
+using Surgeo.Core.Tissue;
+using Surgeo.Demo;
+using Surgeo.Editor.Rendering;
+using Surgeo.Runtime;
+
+namespace Surgeo.Editor.BodyParts3D
+{
+    public static partial class FullBodySurgerySceneBuilder
+    {
+        public const string LapCholeScenePath = "Assets/Surgeo/Scenes/FullBodyLapCholecystectomy.unity";
+        public const string LapCholeAssetFolder = "Assets/Surgeo/Generated/FullBodyLapChole";
+        public const string GallbladderId = "FJ2817", CysticDuctId = "FJ3080", CommonHepaticDuctId = "FJ3079", HepaticArteryProperId = "FJ3081";
+
+        /// <summary>
+        /// The laparoscopic cholecystectomy: four ports (umbilicus 12 mm for the scope, epigastric 10 mm, right subcostal
+        /// 5 mm in the midclavicular line and 5 mm in the anterior axillary line); the table tilted head up and left side
+        /// down (the transverse colon, the small bowel, the stomach and the duodenum slide away from the right upper
+        /// quadrant); the liver's lower edge lifted when the fundus is pushed up ("Liver lift"); the gall bladder with its
+        /// cystic duct as one hollow organ held at the common hepatic duct and in its bed on the liver (<see
+        /// cref="TissueBed"/>), the cystic artery and the peritoneum over Calot's triangle as soft bodies; the surgeon
+        /// <see cref="LapCholeSurgeon"/>.
+        /// </summary>
+        public sealed class LapCholecystectomyCase : LapCase
+        {
+            public override string Key => "cholecystectomy";
+            public override string Title => "Laparoscopic cholecystectomy";
+            public override string ScenePath => LapCholeScenePath;
+            public override string AssetFolder => LapCholeAssetFolder;
+            public override string LoggerName => "fullbody_lap_cholecystectomy";
+            public override string Instructions =>
+                "Laparoscopic cholecystectomy on the full body patient (all BodyParts3D parts on the table). P plays the operation, Backspace resets.\n" +
+                "V switches between the room and the laparoscope's picture. F1 surgeon, F2 abdomen, F3 full body, F4 room; F5 to F7 scope views.\n" +
+                "Simulated: the gall bladder with its cystic duct (a hollow organ in its bed on the liver), the cystic artery and the peritoneum over Calot's triangle. " +
+                "The abdominal wall rises as the abdomen fills with gas; the colon and the bowel slide away when the table tilts head up; the liver's edge lifts with the fundus.";
+
+            public override IEnumerable<string> NotStatic => new[] { GallbladderId, CysticDuctId };
+
+            /// <summary>The dome reaches higher than for the lower abdomen: the work is under the costal margin.</summary>
+            public override Pneumoperitoneum Dome
+            {
+                get
+                {
+                    Pneumoperitoneum d = LapDome();
+                    d.CentreY = 0.975f;
+                    d.HalfUp = 0.17f;
+                    return d;
+                }
+            }
+
+            /// <summary>Head up, left side down: what lies under the liver on the right slides down and to the left.</summary>
+            public override OrganSlide Tilt => new OrganSlide { Direction = new Vec3(0.3f, -0.9f, 0.25f).Normalized, Distance = 0.045f, RightFull = 0.02f, RightNone = 0.10f, LowFull = 1.02f, LowNone = 0.94f };
+
+            public override bool Tilts(BodyPartEntry p)
+            {
+                string n = (p.Name ?? "").ToLowerInvariant();
+                return LapIsSmallBowel(p) || n.Contains("transverse colon") || n.Contains("colic flexure") || n.Contains("duodenum") || n.Contains("stomach") || n.Contains("pylor");
+            }
+
+            /// <summary>The lift of the liver's lower edge when the fundus is pushed up over it (catalog frame).</summary>
+            public static OrganSlide LiverLift => new OrganSlide { Direction = new Vec3(0f, 0.86f, 0.5f).Normalized, Distance = 0.02f, RightFull = 0.0f, RightNone = 0.07f, LowFull = 1.07f, LowNone = 1.16f };
+
+            public static bool LiverMoves(BodyPartEntry p)
+            {
+                string n = (p.Name ?? "").ToLowerInvariant();
+                if (p.Look == "Liver") return true;
+                // The ducts and vessels inside the liver go with it; those of the hepatoduodenal ligament stay.
+                if (p.Id == CommonHepaticDuctId || p.Id == HepaticArteryProperId || n.Contains("common hepatic") || n.Contains("trunk of portal") || n.Contains("proper")) return false;
+                return (p.Look == "Bile" || p.Look == "Artery" || p.Look == "Vein") && (n.Contains("segment") || n.Contains("tributary") || n.Contains("biliary tree") || n.Contains("hepatic vein") || n.Contains("branch of") || n.Contains("sector"));
+            }
+
+            public override LapOrganMove[] Moves(LapContext x) => new[] { new LapOrganMove { Label = "Liver lift", Slide = LiverLift, Parts = LiverMoves } };
+
+            public override Rect DrapeWindow => Rect.MinMaxRect(-0.17f, 0.80f, 0.13f, 1.19f);
+            public override Vector4 Prep(LapContext x) => new Vector4(x.Umbilicus.x - 0.02f, x.Umbilicus.y + 0.04f, x.Umbilicus.z, 0.24f);
+
+            // What BuildSoft made.
+            Vector3 _junction, _neck, _fundus, _gbCentre, _arteryOrigin;
+            Vector3[] _line = Array.Empty<Vector3>(), _arteryLine = Array.Empty<Vector3>(), _bedLine = Array.Empty<Vector3>();
+            int _neckIndex;
+            LayeredTissueBody _gb, _artery, _calot;
+            TissueBed _bed;
+            Vector3[] _calotCuts = Array.Empty<Vector3>();
+
+            public override void BuildSoft(LapContext x)
+            {
+                BodyPartCatalog catalog = x.Catalog;
+                BodyPartEntry gbEntry = catalog.Find(GallbladderId), ductEntry = catalog.Find(CysticDuctId), chdEntry = catalog.Find(CommonHepaticDuctId), haEntry = catalog.Find(HepaticArteryProperId);
+                if (gbEntry?.Mesh == null || chdEntry?.Mesh == null) { Debug.LogError("Surgeo: the laparoscopic cholecystectomy needs the gall bladder and the common hepatic duct (" + GallbladderId + ", " + CommonHepaticDuctId + ")."); return; }
+                MeshData gb = CoreConvert.ToMeshData(gbEntry.Mesh, "Gallbladder");
+                MeshData chd = CoreConvert.ToMeshData(chdEntry.Mesh, "CommonHepaticDuct");
+                MeshData duct = ductEntry?.Mesh != null ? CoreConvert.ToMeshData(ductEntry.Mesh, "CysticDuct") : null;
+
+                // ---- landmarks: the neck (the gall bladder's end nearest the cystic duct), the junction on the common hepatic duct
+                Vec3 ductCentre = duct != null ? Centre(duct.Positions) : Centre(chd.Positions);
+                Vec3 neckNear = Nearest(gb.Positions, ductCentre);
+                HollowOrganMesh.Centreline(gb, neckNear, 24, 3, out Vec3[] gbLine, out float[] gbRadii);
+                // The duct's far end: of its vertices, the one farthest from the neck; the junction is the centre of the
+                // common hepatic duct there (its vertices within 4 mm of the nearest one).
+                Vec3 far = duct != null ? Farthest(duct.Positions, gbLine[0]) : Nearest(chd.Positions, gbLine[0]);
+                Vec3 onChd = Nearest(chd.Positions, far);
+                Vec3 junction = Centre(chd.Positions.Where(p => Vec3.Distance(p, onChd) < 0.004f));
+                BiliaryTree.Line line = BiliaryTree.Build(junction, gbLine, gbRadii, 0.0018f, 0.008f, new Vec3(0f, -0.3f, -1f), 0.004f, 0.002f);
+                _line = line.Points.Select(p => CoreConvert.ToVector3(p)).ToArray();
+                _neckIndex = line.Neck;
+                _junction = _line[0];
+                _neck = _line[line.Neck];
+                _fundus = _line[_line.Length - 1];
+                _gbCentre = CoreConvert.ToVector3(gb.ComputeBounds().Center);
+                MeshData wall = HollowOrganMesh.Sweep(line.Points, line.Radii, 0.002f, true, "GallbladderWall");
+                Debug.Log("Surgeo: biliary tube: junction " + _junction.ToString("F3") + ", cystic duct " + (line.DuctLength * 1000f).ToString("0") + " mm, neck " + _neck.ToString("F3") + ", fundus " + _fundus.ToString("F3") + "; wall " + wall.VertexCount + " vertices.");
+
+                // ---- the gall bladder wall with its duct (thin: the duct is 3.6 mm across)
+                var spec = new LayeredTissueSpec { Shell = true, PinRim = true, PinBottom = false, RefineEdgeLength = 0.0012f, RefineRadius = 0.0012f, ContinueRadius = 0.0015f, MinCutAdvance = 0.0006f };
+                spec.Layers.Add(new TissueLayerSpec("Serosa and muscle", 0.0004f, 1, "Muscle", "Bile"));
+                spec.Layers.Add(new TissueLayerSpec("Mucosa", 0.0005f, 1, "GenericSoft", "Mucosa"));
+                Material bile = catalog.MaterialFor("Bile") ?? TissueMaterialLibrary.ForTissue("Bile");
+                var mats = new[] { bile, TissueMaterialLibrary.ForTissue("Muscle"), TissueMaterialLibrary.ForTissue("Mucosa"), TissueMaterialLibrary.ForTissue("Mucosa") };
+                ResetBloodLook(mats);
+                _gb = CreateLayered("Gall bladder and cystic duct (hollow organ wall)", SaveMesh(wall, "GallbladderWall_Mesh"), spec, x.Group("Bile"), mats, true);
+                _gb.gameObject.AddComponent<TissueBleeding>().SkinReach = 0.2f;
+                x.LayeredBodies.Add(_gb);
+                x.MainOrgan = _gb.GetComponent<SoftBodyObject>();
+                x.SoftRest.Add(wall);
+
+                // ---- its bed on the liver: the liver's surface within 6 mm of the gall bladder
+                var bed = new List<Vector3>();
+                foreach (var (part, go) in x.StaticParts)
+                {
+                    if (part.Look != "Liver") continue;
+                    Mesh m = go.GetComponent<MeshFilter>().sharedMesh;
+                    foreach (Vector3 v in m.vertices)
+                    {
+                        Vec3 p = CoreConvert.ToVec3(v);
+                        if (p.y < 1.03f || p.y > 1.11f) continue;
+                        if (NearestDistance(gb.Positions, p) < 0.006f) bed.Add(v);
+                    }
+                }
+                _bedLine = _line.Skip(_neckIndex).ToArray();
+                _bed = _gb.gameObject.AddComponent<TissueBed>();
+                _bed.Layered = _gb;
+                _bed.Space = x.Root;
+                _bed.BedPoints = bed.ToArray();
+                _bed.Line = _bedLine;
+                _bed.Reach = 0.0045f;
+                OrganSlide lift = LiverLift;
+                _bed.LiftDirection = CoreConvert.ToVector3(lift.Direction);
+                _bed.LiftDistance = lift.Distance;
+                _bed.LiftRightFull = lift.RightFull; _bed.LiftRightNone = lift.RightNone; _bed.LiftLowFull = lift.LowFull; _bed.LiftLowNone = lift.LowNone;
+                Debug.Log("Surgeo: gall bladder bed: " + bed.Count + " points of the liver's surface.");
+
+                // ---- the cystic artery: from the top of the hepatic artery proper to the neck, behind and above the duct
+                Vec3 haTop = haEntry?.Mesh != null ? Highest(CoreConvert.ToMeshData(haEntry.Mesh, "HA").Positions) : junction + new Vec3(0.01f, 0.025f, -0.01f);
+                Vec3 arteryEnd = CoreConvert.ToVec3(_neck) + new Vec3(0f, 0.005f, 0.004f);
+                Vec3[] arteryLine = BiliaryTree.Vessel(haTop, arteryEnd, new Vec3(0f, 0.3f, -1f), 0.004f, 0.0015f);
+                _arteryLine = arteryLine.Select(p => CoreConvert.ToVector3(p)).ToArray();
+                _arteryOrigin = _arteryLine[0];
+                var arteryRadii = Enumerable.Repeat(0.0011f, arteryLine.Length).ToArray();
+                MeshData arteryWall = HollowOrganMesh.Sweep(arteryLine, arteryRadii, 0.0012f, true, "CysticArtery");
+                var aSpec = new LayeredTissueSpec { Shell = true, PinRim = true, PinBottom = false, RefineEdgeLength = 0.001f, RefineRadius = 0.001f, ContinueRadius = 0.0012f, MinCutAdvance = 0.0005f };
+                aSpec.Layers.Add(new TissueLayerSpec("Adventitia and media", 0.0003f, 1, "Muscle", "Artery"));
+                aSpec.Layers.Add(new TissueLayerSpec("Intima", 0.0002f, 1, "GenericSoft", "Artery"));
+                Material artery = catalog.MaterialFor("Artery") ?? TissueMaterialLibrary.ForTissue("Artery");
+                var aMats = new[] { artery, artery, artery, TissueMaterialLibrary.ForTissue("Mucosa") };
+                ResetBloodLook(aMats);
+                _artery = CreateLayered("Cystic artery", SaveMesh(arteryWall, "CysticArtery_Mesh"), aSpec, x.Group("Artery"), aMats, true);
+                _artery.gameObject.AddComponent<TissueBleeding>().SkinReach = 0.2f;
+                var aAnchors = _artery.gameObject.AddComponent<SheetAnchors>();
+                aAnchors.Sheet = _artery.GetComponent<SoftBodyObject>();
+                aAnchors.Follow = _gb.GetComponent<SoftBodyObject>();
+                aAnchors.Space = x.Root;
+                aAnchors.Radius = 0.002f;
+                // The artery's last 4 mm go into the gall bladder's wall at the neck: they follow it.
+                aAnchors.Linked = _arteryLine.Where(p => Vector3.Distance(p, CoreConvert.ToVector3(arteryEnd)) < 0.004f).ToArray();
+                x.LayeredBodies.Add(_artery);
+                x.SoftRest.Add(arteryWall);
+
+                // ---- the peritoneum over Calot's triangle: a sheet of fat and peritoneum from the duct up to the liver's
+                // hilum, pinned at its root and at the junction, its free edge following the duct.
+                Vec3[] ductLine = line.Points.Take(line.Neck + 3).ToArray();
+                float[] ductRadii = line.Radii.Take(line.Neck + 3).ToArray();
+                MesoSheet.Result sheet = MesoSheet.Build(ductLine, ductRadii, new Vec3(0.15f, 1f, 0.35f).Normalized, s => 0.011f - 0.003f * s, 16, 6, 0.25f, new Vec3(0f, 0f, 1f), 0.002f, "CalotPeritoneum");
+                var cSpec = new LayeredTissueSpec { Shell = false, PinRim = false, PinBottom = false, AllowThroughCut = true, RefineEdgeLength = 0.0012f, RefineRadius = 0.0012f, ContinueRadius = 0.0018f, MinCutAdvance = 0.0006f };
+                cSpec.Layers.Add(new TissueLayerSpec("Peritoneum", 0.0004f, 1, "Tendon", "Mucosa"));
+                cSpec.Layers.Add(new TissueLayerSpec("Fat", 0.002f, 1, "Fat", "Fat"));
+                Material fat = catalog.MaterialFor("Fat") ?? TissueMaterialLibrary.ForTissue("Fat");
+                var cMats = new[] { fat, TissueMaterialLibrary.ForTissue("Mucosa"), fat, fat };
+                ResetBloodLook(cMats);
+                _calot = CreateLayered("Peritoneum over Calot's triangle", SaveMesh(sheet.Mesh, "CalotPeritoneum_Mesh"), cSpec, x.Group("Fat"), cMats, true);
+                var cAnchors = _calot.gameObject.AddComponent<SheetAnchors>();
+                cAnchors.Sheet = _calot.GetComponent<SoftBodyObject>();
+                cAnchors.Follow = _gb.GetComponent<SoftBodyObject>();
+                cAnchors.Space = x.Root;
+                var pinned = new List<Vector3>();
+                var linked = new List<Vector3>();
+                var cuts = new List<Vector3>();
+                const int across = 6;
+                for (int i = 0; i < sheet.Mesh.VertexCount; i++)
+                {
+                    Vec2 st = sheet.Params[i];
+                    Vector3 p = CoreConvert.ToVector3(sheet.Mesh.Positions[i]);
+                    if (st.y > 0.999f || st.x < 0.001f) pinned.Add(p);
+                    else if (st.y < 0.001f) linked.Add(p);
+                }
+                // The hook's lines: along the sheet a third and two thirds of the way up, from the neck to the junction.
+                for (int k = 2; k <= 4; k += 2)
+                    for (int a = 16; a >= 1; a -= 3) cuts.Add(CoreConvert.ToVector3(sheet.Mesh.Positions[a * (across + 1) + k]));
+                cAnchors.Pinned = pinned.ToArray();
+                cAnchors.Linked = linked.ToArray();
+                _calotCuts = cuts.ToArray();
+                x.LayeredBodies.Add(_calot);
+                x.SoftRest.Add(sheet.Mesh);
+                Debug.Log("Surgeo: cystic artery " + _arteryLine.Length + " points from " + _arteryOrigin.ToString("F3") + "; Calot's peritoneum " + sheet.Mesh.VertexCount + " vertices (" + pinned.Count + " pinned, " + linked.Count + " on the duct), " + cuts.Count + " hook points.");
+            }
+
+            static Vec3 Centre(IEnumerable<Vec3> pts)
+            {
+                Vec3 s = default;
+                int n = 0;
+                foreach (Vec3 p in pts) { s += p; n++; }
+                return n > 0 ? s * (1f / n) : s;
+            }
+
+            static Vec3 Nearest(IList<Vec3> pts, Vec3 q)
+            {
+                Vec3 best = pts[0];
+                foreach (Vec3 p in pts) if (Vec3.DistanceSq(p, q) < Vec3.DistanceSq(best, q)) best = p;
+                return best;
+            }
+
+            static Vec3 Farthest(IList<Vec3> pts, Vec3 q)
+            {
+                Vec3 best = pts[0];
+                foreach (Vec3 p in pts) if (Vec3.DistanceSq(p, q) > Vec3.DistanceSq(best, q)) best = p;
+                return best;
+            }
+
+            static Vec3 Highest(IList<Vec3> pts)
+            {
+                Vec3 best = pts[0];
+                foreach (Vec3 p in pts) if (p.y > best.y) best = p;
+                return best;
+            }
+
+            static float NearestDistance(IList<Vec3> pts, Vec3 q)
+            {
+                float best = float.MaxValue;
+                foreach (Vec3 p in pts) best = Math.Min(best, Vec3.DistanceSq(p, q));
+                return (float)Math.Sqrt(best);
+            }
+
+            public override IEnumerable<Vector3> CavitySeeds(LapContext x) => new[] { _gbCentre + new Vector3(0f, -0.01f, -0.04f), new Vector3(0f, 0.85f, -0.12f), new Vector3(0.05f, 1.05f, -0.17f) };
+
+            public override LapPortSpec[] WorkingPorts(LapContext x) => new[]
+            {
+                // Epigastric, just right of the falciform; right subcostal in the midclavicular line; anterior axillary line.
+                new LapPortSpec("Epigastric port 10 mm", -0.012f, 1.13f, 0.010f) { Incision = 0.012f },
+                new LapPortSpec("Right midclavicular port 5 mm", -0.07f, 1.075f, 0.005f) { Incision = 0.007f },
+                new LapPortSpec("Right anterior axillary port 5 mm", -0.115f, 1.01f, 0.005f) { Incision = 0.007f },
+            };
+
+            public override Vector3 PortAim(LapContext x) => _neck;
+
+            public override LapDirector.ScopeShot[] Shots(LapContext x) => new[]
+            {
+                new LapDirector.ScopeShot { Name = "Gall bladder", Target = _gbCentre + new Vector3(0f, 0f, -0.01f), Distance = 0.09f },
+                new LapDirector.ScopeShot { Name = "Calot's triangle", Target = Vector3.Lerp(_junction, _neck, 0.5f) + new Vector3(0f, 0.004f, -0.006f), Distance = 0.06f },
+                new LapDirector.ScopeShot { Name = "Liver edge", Target = _fundus + new Vector3(0.02f, 0.01f, -0.02f), Distance = 0.10f },
+                new LapDirector.ScopeShot { Name = "Epigastric port", Target = DomedFront(x.Front, x.Dome, -0.012f, 1.13f) + new Vector3(0f, 0f, 0.03f), Distance = 0.08f },
+                new LapDirector.ScopeShot { Name = "Pelvis", Target = new Vector3(0f, 0.82f, -0.10f), Distance = 0.10f },
+            };
+
+            public override Vector3[] Survey(LapContext x) => new[] { _gbCentre + new Vector3(0f, 0f, -0.02f), new Vector3(0f, 0.82f, -0.10f), new Vector3(0.06f, 1.06f, -0.15f) };
+
+            public override LapSurgeonBase BuildSurgeon(LapContext x, LapSet set, out LapProcedure procedureOut)
+            {
+                LapInstrument graspLat = set.Lay(LapInstrumentFactory.Grasper("Grasper (anterior axillary port): fundus"));
+                LapInstrument graspMed = set.Lay(LapInstrumentFactory.Grasper("Grasper (midclavicular port): Hartmann's pouch"));
+                LapInstrument hook = set.Lay(LapInstrumentFactory.Hook("L hook electrode"));
+                LapInstrument maryland = set.Lay(LapInstrumentFactory.Maryland("Maryland dissector"));
+                LapInstrument clipper = set.Lay(LapInstrumentFactory.ClipApplier("Clip applier 10 mm", out Transform clip, out Transform barA, out Transform barB));
+                LapInstrument scissors = set.Lay(LapInstrumentFactory.Scissors("Laparoscopic scissors"));
+                LapInstrument bag = set.Lay(LapInstrumentFactory.BagIntroducer("Retrieval bag", out Transform pouch));
+                LapInstrument suction = set.Lay(LapInstrumentFactory.Suction("Suction irrigation"));
+                pouch.gameObject.SetActive(false);
+
+                // The liver bed's raw surface (an HDRP decal over the fossa, shown as the gall bladder comes off it).
+                GameObject bedDecal = null;
+                if (SurgeoHdrpSetup.IsActive)
+                {
+                    Material bedMat = LapDecals.LiverBed(AssetFolder + "/Decals");
+                    Vector3 c = x.W(Vector3.Lerp(_neck, _fundus, 0.5f) + new Vector3(0f, 0.006f, 0.004f));
+                    Vector3 along = (x.W(_fundus) - x.W(_neck)).normalized;
+                    Vector3 down = x.Root.TransformDirection(new Vector3(0f, -0.6f, -0.8f)).normalized;
+                    bedDecal = new GameObject("Liver bed (raw surface)");
+                    bedDecal.transform.SetParent(set.Root, false);
+                    bedDecal.transform.SetPositionAndRotation(c, Quaternion.LookRotation(-down, along));
+                    var d = bedDecal.AddComponent<UnityEngine.Rendering.HighDefinition.DecalProjector>();
+                    d.material = bedMat;
+                    d.size = new Vector3(0.026f, Vector3.Distance(x.W(_neck), x.W(_fundus)) + 0.01f, 0.02f);
+                    d.pivot = Vector3.zero;
+                    d.fadeFactor = 0f;
+                }
+
+                var go = new GameObject("Laparoscopic Surgeon");
+                var pieces = go.AddComponent<AppendectomyProcedure>();
+                pieces.Appendix = _gb;
+                pieces.LogMarkers = false;
+                pieces.enabled = false;
+                var procedure = go.AddComponent<LapCholecystectomyProcedure>();
+                procedure.Gallbladder = _gb;
+                procedure.Artery = _artery;
+                procedure.Calot = _calot;
+                procedure.Bed = _bed;
+                procedure.Pieces = pieces;
+                procedureOut = procedure;
+
+                var surgeon = go.AddComponent<LapCholeSurgeon>();
+                surgeon.GrasperLateral = graspLat; surgeon.GrasperMedial = graspMed; surgeon.Hook = hook; surgeon.Maryland = maryland;
+                surgeon.ClipApplier = clipper; surgeon.Clip = clip; surgeon.ClipBarA = barA; surgeon.ClipBarB = barB;
+                surgeon.Scissors = scissors; surgeon.Bag = bag; surgeon.BagPouch = pouch; surgeon.Suction = suction;
+                surgeon.Gallbladder = _gb;
+                surgeon.Artery = _artery;
+                surgeon.Calot = _calot;
+                surgeon.Bed = _bed;
+                surgeon.BedDecal = bedDecal;
+                surgeon.Pieces = pieces;
+                surgeon.Procedure = procedure;
+                surgeon.BiliaryLine = _line;
+                surgeon.NeckIndex = _neckIndex;
+                surgeon.ArteryLine = _arteryLine;
+                surgeon.CalotCuts = _calotCuts;
+                if (_bed != null && x.Moves.TryGetValue("Liver lift", out MeshBlend liverLift)) _bed.Follow = liverLift;
+                surgeon.LiverLift = x.Moves.TryGetValue("Liver lift", out MeshBlend ll) ? ll : null;
+                return surgeon;
+            }
+        }
+    }
+}

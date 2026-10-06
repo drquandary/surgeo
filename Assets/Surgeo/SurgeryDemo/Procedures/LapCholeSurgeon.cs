@@ -1,0 +1,499 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Core.Tissue;
+using Surgeo.Runtime;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// Plays a laparoscopic cholecystectomy on the full body patient (<see cref="LapSurgeonBase"/> for the opening, the
+    /// closing and how the instruments move), with four ports (umbilicus 12 mm for the scope, epigastric 10 mm for the
+    /// working hand, right subcostal 5 mm ports in the midclavicular and anterior axillary lines for the two graspers):
+    /// after the opening the working ports under vision, the table tilted head up and left side down (the colon and the
+    /// bowel fall away), the fundus grasped and pushed up over the liver (the liver's edge lifts), Hartmann's pouch
+    /// grasped and drawn out to open Calot's triangle, the peritoneum over the triangle divided with the hook (the tissue
+    /// whitens and smokes), the critical view of safety, the cystic artery clipped twice on the patient's side and once on
+    /// the gall bladder's and divided, the cystic duct clipped and divided the same way (each clip squeezes the tube flat,
+    /// <see cref="Ligature.TieClip"/>), the gall bladder dissected off its bed on the liver from the neck up (<see
+    /// cref="TissueBed"/>), put in a bag and taken out through the epigastric port, the bed checked and the field sucked
+    /// dry; then the closing. The gall bladder with its duct, the cystic artery and the peritoneum over the triangle are
+    /// soft bodies; what is scripted is the path of the instruments.
+    /// </summary>
+    [AddComponentMenu("Surgeo/Demo/Lap Surgeon (cholecystectomy)")]
+    [DefaultExecutionOrder(100)]
+    public sealed class LapCholeSurgeon : LapSurgeonBase
+    {
+        public LapInstrument GrasperLateral, GrasperMedial, Hook, Maryland, ClipApplier, Scissors, Bag, Suction;
+        public Transform Clip, ClipBarA, ClipBarB, BagPouch;
+        public LayeredTissueBody Gallbladder, Artery, Calot;
+        public TissueBed Bed;
+        [Tooltip("The liver bed's raw surface (a decal shown as the gall bladder comes off it).")]
+        public GameObject BedDecal;
+        public AppendectomyProcedure Pieces;
+        public LapCholecystectomyProcedure Procedure;
+        public MeshBlend LiverLift;
+
+        [Header("Plan (patient root space: catalog frame)")]
+        [Tooltip("The gall bladder and duct tube's centre line: from the junction with the common hepatic duct to the fundus.")]
+        public Vector3[] BiliaryLine = Array.Empty<Vector3>();
+        [Tooltip("Index of the neck (the first point of the gall bladder) in BiliaryLine.")]
+        public int NeckIndex;
+        public Vector3[] ArteryLine = Array.Empty<Vector3>();
+        [Tooltip("Points on the peritoneum over Calot's triangle where the hook divides it, two lines from the neck to the junction.")]
+        public Vector3[] CalotCuts = Array.Empty<Vector3>();
+        public float FundusGrabRadius = 0.008f, PouchGrabRadius = 0.006f;
+
+        public static readonly string[] PhaseTitles =
+        {
+            "Ready (P to start)", "Skin incision at the umbilicus", "Veress needle in, abdomen filled with gas (12 mmHg)", "Umbilical 12 mm port",
+            "Laparoscope in, survey of the abdomen", "Epigastric 10 mm port under vision", "Right subcostal 5 mm ports under vision",
+            "Table tilted head up, left side down: the colon and the bowel fall away", "Fundus grasped and pushed up over the liver",
+            "Hartmann's pouch drawn out: Calot's triangle opened", "Peritoneum over Calot's triangle divided with the hook",
+            "Critical view of safety: two structures enter the gall bladder", "Cystic artery clipped and divided", "Cystic duct clipped and divided",
+            "Gall bladder dissected off the liver bed", "Gall bladder in the bag, out through the epigastric port", "Bed checked, irrigation and suction",
+            "Ports out under vision, gas out", "Skin closed", "Done"
+        };
+
+        protected override string[] Titles => PhaseTitles;
+        protected override LapProcedure Recogniser => Procedure;
+
+        Trocar PortEpigastric => WorkingPorts.Length > 0 ? WorkingPorts[0] : null;
+        Trocar PortMedial => WorkingPorts.Length > 1 ? WorkingPorts[1] : null;
+        Trocar PortLateral => WorkingPorts.Length > 2 ? WorkingPorts[2] : null;
+
+        readonly List<Ligature> _clips = new List<Ligature>();
+        int _ownerFundus, _ownerPouch, _ownerBag;
+        float _neckShare;
+        DecalProjectorFade _bedFade;
+
+        /// <summary>The bed decal's fade (set without a dependency on HDRP here: the decal is any component with a fadeFactor).</summary>
+        sealed class DecalProjectorFade
+        {
+            readonly Component _c;
+            readonly System.Reflection.PropertyInfo _p;
+            public DecalProjectorFade(GameObject go)
+            {
+                if (go == null) return;
+                foreach (Component c in go.GetComponents<Component>())
+                {
+                    var p = c.GetType().GetProperty("fadeFactor");
+                    if (p != null && p.PropertyType == typeof(float)) { _c = c; _p = p; break; }
+                }
+            }
+            public void Set(float f) { if (_c != null) _p.SetValue(_c, Mathf.Clamp01(f)); }
+        }
+
+        protected override void Awake()
+        {
+            base.Awake();
+            _ownerFundus = GrabOwnerIds.Next();
+            _ownerPouch = GrabOwnerIds.Next();
+            _ownerBag = GrabOwnerIds.Next();
+            _neckShare = ShareOf(BiliaryLine, NeckIndex);
+            _bedFade = new DecalProjectorFade(BedDecal);
+        }
+
+        protected override void ResetCase()
+        {
+            if (Clip != null) Clip.gameObject.SetActive(true);
+            if (BagPouch != null) BagPouch.gameObject.SetActive(false);
+            foreach (Ligature c in _clips)
+            {
+                if (c == null) continue;
+                if (c.Visual != null) Destroy(c.Visual.gameObject);
+                Destroy(c.gameObject);
+            }
+            _clips.Clear();
+            if (Bed != null) Bed.Restore();
+            _bedFade?.Set(0f);
+        }
+
+        // ------------------------------------------------------------------ geometry of the tubes
+
+        static float ShareOf(Vector3[] line, int index)
+        {
+            float total = 0f, upTo = 0f;
+            for (int i = 1; i < line.Length; i++)
+            {
+                float d = Vector3.Distance(line[i - 1], line[i]);
+                total += d;
+                if (i <= index) upTo += d;
+            }
+            return total > 0f ? upTo / total : 0f;
+        }
+
+        /// <summary>The rest point (patient space) and the line's direction at arc share t of a line.</summary>
+        static Vector3 RestAt(Vector3[] line, float t, out Vector3 dir)
+        {
+            dir = Vector3.forward;
+            if (line.Length == 0) return Vector3.zero;
+            if (line.Length == 1) return line[0];
+            var arc = new float[line.Length];
+            for (int i = 1; i < line.Length; i++) arc[i] = arc[i - 1] + Vector3.Distance(line[i - 1], line[i]);
+            float d = Mathf.Clamp01(t) * arc[line.Length - 1];
+            for (int i = 1; i < line.Length; i++)
+            {
+                if (arc[i] < d && i < line.Length - 1) continue;
+                dir = (line[i] - line[i - 1]).normalized;
+                float span = Mathf.Max(1e-9f, arc[i] - arc[i - 1]);
+                return line[i - 1] + (line[i] - line[i - 1]) * Mathf.Clamp01((d - arc[i - 1]) / span);
+            }
+            return line[line.Length - 1];
+        }
+
+        /// <summary>Where the tube's centre at arc share t of its line is now (world), and its current direction there.</summary>
+        Vector3 TubeNow(LayeredTissueBody tube, Vector3[] line, float t, out Vector3 axis, float halfWidth = 0.0015f, float reach = 0.006f)
+        {
+            Vector3 rest = RestAt(line, t, out Vector3 dir);
+            Vector3 restW = W(rest), dirW = D(dir);
+            SoftBodyObject body = tube != null ? tube.Body : null;
+            Vector3 c = TubePoint(body, restW, dirW, halfWidth, reach);
+            Vector3 a = TubePoint(body, W(RestAt(line, Mathf.Max(0f, t - 0.03f), out _)), dirW, halfWidth, reach);
+            Vector3 b = TubePoint(body, W(RestAt(line, Mathf.Min(1f, t + 0.03f), out _)), dirW, halfWidth, reach);
+            axis = (b - a).sqrMagnitude > 1e-10f ? (b - a).normalized : dirW;
+            return c;
+        }
+
+        /// <summary>Share t along the gall bladder only (0 neck, 1 fundus) as a share of the whole line.</summary>
+        float GB(float t) => _neckShare + (1f - _neckShare) * Mathf.Clamp01(t);
+        /// <summary>Share t along the cystic duct only (0 junction, 1 neck) as a share of the whole line.</summary>
+        float Duct(float t) => _neckShare * Mathf.Clamp01(t);
+
+        // ------------------------------------------------------------------ the operation
+
+        protected override IEnumerator Run()
+        {
+            Vector3 fundusRest = W(BiliaryLine.Length > 0 ? BiliaryLine[BiliaryLine.Length - 1] : Vector3.zero);
+
+            // 1 to 4: skin incision, Veress and gas, umbilical port, scope in and survey.
+            yield return OpenAbdomen();
+
+            // 5. Epigastric 10 mm port under vision (to the right of the falciform ligament).
+            Enter(5);
+            yield return PlaceWorkingPort(0, 3.0f, "05a_trocar_tenting_peritoneum");
+            Done("05_epigastric_port");
+
+            // 6. The two right subcostal 5 mm ports under vision.
+            Enter(6);
+            yield return PlaceWorkingPort(1, 2.4f, "06a_trocar_tenting_peritoneum");
+            yield return PlaceWorkingPort(2, 2.4f, null);
+            Done("06_subcostal_ports");
+
+            // 7. Table tilted head up, left side down: the transverse colon, the bowel and the stomach slide away.
+            Enter(7);
+            Vector3 gbMid = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f);
+            Scope(gbMid + Anterior * 0.02f, 0.11f);
+            yield return Wait(1.0f);
+            if (Director != null && Director.TableTilt != null)
+            {
+                MeshBlend tilt = Director.TableTilt;
+                yield return Tween(6f, s => tilt.SetWeight(s));
+            }
+            yield return Wait(0.8f);
+            Done("07_table_tilted");
+
+            // 8. The lateral grasper takes the fundus and pushes it up over the liver; the liver's edge lifts with it.
+            Enter(8);
+            if (GrasperLateral != null && PortLateral != null && Gallbladder != null)
+            {
+                yield return InsertInto(GrasperLateral, PortLateral, 0.06f, 2.2f);
+                Vector3 fundus = TubeNow(Gallbladder, BiliaryLine, GB(0.92f), out Vector3 fAxis, 0.003f, 0.016f);
+                Scope(Vector3.Lerp(fundus, gbMid, 0.4f), 0.09f);
+                yield return Jaws(GrasperLateral, 1f, 0.4f);
+                yield return MoveTip(GrasperLateral, PortLateral, fundus + Anterior * 0.006f, 2.0f);
+                yield return Jaws(GrasperLateral, 0.15f, 0.4f);
+                int held = Grab(Gallbladder.Body, GrasperLateral.Tip.position, FundusGrabRadius, _ownerFundus, GrasperLateral.Tip);
+                Debug.Log("[Surgeo] Lap surgeon: fundus held at " + held + " particles.");
+                Moment("08a_fundus_held");
+                Vector3 up = fundus + Cranial * 0.035f + Anterior * 0.018f - PatientLeft * 0.006f;
+                if (LiverLift != null) LiverLift.AnimateTo(1f, 3.0f / Mathf.Max(0.05f, Speed));
+                yield return MoveTip(GrasperLateral, PortLateral, up, 3.0f);
+            }
+            Done("08_fundus_retracted");
+
+            // 9. The medial grasper takes Hartmann's pouch and draws it out and down: Calot's triangle opens.
+            Enter(9);
+            if (GrasperMedial != null && PortMedial != null && Gallbladder != null)
+            {
+                yield return InsertInto(GrasperMedial, PortMedial, 0.05f, 2.2f);
+                Vector3 pouch = TubeNow(Gallbladder, BiliaryLine, GB(0.12f), out _, 0.002f, 0.012f);
+                Scope(TubeNow(Gallbladder, BiliaryLine, Duct(0.5f), out _) + Anterior * 0.004f, 0.07f);
+                yield return Jaws(GrasperMedial, 1f, 0.4f);
+                yield return MoveTip(GrasperMedial, PortMedial, pouch + Anterior * 0.004f, 2.0f);
+                yield return Jaws(GrasperMedial, 0.15f, 0.4f);
+                int held = Grab(Gallbladder.Body, GrasperMedial.Tip.position, PouchGrabRadius, _ownerPouch, GrasperMedial.Tip);
+                Debug.Log("[Surgeo] Lap surgeon: Hartmann's pouch held at " + held + " particles.");
+                Vector3 drawn = pouch - PatientLeft * 0.018f - Cranial * 0.012f + Anterior * 0.006f;
+                yield return MoveTip(GrasperMedial, PortMedial, drawn, 2.4f);
+            }
+            Done("09_triangle_opened");
+
+            // 10. The hook divides the peritoneum over the triangle, on its front, in short strokes from the neck down.
+            Enter(10);
+            CuttableObject calotCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
+            if (Hook != null && PortEpigastric != null && calotCut != null && CalotCuts.Length >= 2)
+            {
+                yield return InsertInto(Hook, PortEpigastric, 0.06f, 2.2f);
+                int perLine = CalotCuts.Length / 2;
+                int cuts = 0;
+                for (int line = 0; line < 2; line++)
+                {
+                    for (int k = 0; k + 1 < perLine; k++)
+                    {
+                        Vector3 p0 = CurrentNear(Calot.Body, W(CalotCuts[line * perLine + k]), 0.003f);
+                        Vector3 p1 = CurrentNear(Calot.Body, W(CalotCuts[line * perLine + k + 1]), 0.003f);
+                        Vector3 normal = SheetNormal(Calot.Body, (p0 + p1) * 0.5f);
+                        Scope((p0 + p1) * 0.5f, 0.055f);
+                        yield return MoveTip(Hook, PortEpigastric, p0 + normal * 0.002f, 0.9f);
+                        Hook.Active = true;
+                        if (Smoke != null) { Smoke.transform.position = Hook.Tip.position; Smoke.Play(); }
+                        Vector3 a = p0, b = p1;
+                        StartCoroutine(Tween(0.9f, s =>
+                        {
+                            Through(Hook, PortEpigastric, Vector3.Lerp(a, b, s), 0f);
+                            if (Smoke != null) Smoke.transform.position = Hook.Tip.position;
+                            Coagulate(Calot, a, Vector3.Lerp(a, b, s), s);
+                        }));
+                        int c = 0;
+                        yield return SealCut(calotCut, Calot, p0, p1, normal, 10, n => c = n);
+                        cuts += c;
+                        Hook.Active = false;
+                        if (Smoke != null) Smoke.Stop();
+                        if (line == 0 && k == 0) Moment("10a_first_stroke");
+                    }
+                }
+                Debug.Log("[Surgeo] Lap surgeon: peritoneum over Calot's triangle cut " + cuts + " times" + (Calot.Model != null ? ", " + Calot.Model.Incisions.Incisions.Count + " incisions" : "") + ".");
+                yield return Withdraw(Hook, 1.6f);
+            }
+            Done("10_peritoneum_divided");
+
+            // 11. The critical view of safety: the triangle open, two structures (duct and artery) going into the gall bladder.
+            Enter(11);
+            Scope(Vector3.Lerp(TubeNow(Gallbladder, BiliaryLine, Duct(0.6f), out _), TubeNow(Artery, ArteryLine, 0.6f, out _, 0.0012f, 0.004f), 0.5f) + Anterior * 0.003f, 0.05f);
+            yield return Wait(3.0f);
+            Done("11_critical_view");
+
+            // 12. The cystic artery: two clips on the patient's side, one on the gall bladder's, divided between.
+            Enter(12);
+            if (Artery != null && ClipApplier != null && PortEpigastric != null)
+            {
+                yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
+                foreach (float t in new[] { 0.32f, 0.46f, 0.78f })
+                {
+                    yield return PlaceClip(Artery, ArteryLine, t, 0.0011f, 0.004f);
+                    if (Procedure != null) Procedure.ArteryClips++;
+                    if (_clips.Count == 1) Moment("12a_first_clip");
+                }
+                yield return Withdraw(ClipApplier, 1.6f);
+                yield return Divide(Artery, ArteryLine, 0.62f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
+            }
+            Done("12_artery_divided");
+
+            // 13. The cystic duct: the same, close to the gall bladder (well away from the common bile duct).
+            Enter(13);
+            if (Gallbladder != null && ClipApplier != null && PortEpigastric != null)
+            {
+                yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
+                foreach (float t in new[] { 0.40f, 0.55f, 0.88f })
+                {
+                    yield return PlaceClip(Gallbladder, BiliaryLine, Duct(t), 0.0018f, 0.006f);
+                    if (Procedure != null) Procedure.DuctClips++;
+                }
+                yield return Withdraw(ClipApplier, 1.6f);
+                yield return Divide(Gallbladder, BiliaryLine, Duct(0.72f), 0.005f, () =>
+                {
+                    if (Pieces == null) return false;
+                    Pieces.ComputePieces();
+                    return Pieces.AppendixPieces >= 2;
+                });
+                if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: gall bladder tube in " + Pieces.AppendixPieces + " pieces, free piece " + Pieces.FreePieceParticles.Count + " particles."); }
+            }
+            Done("13_duct_divided");
+
+            // 14. The gall bladder off its bed with the hook, from the neck to the fundus; the pouch drawn up and out.
+            Enter(14);
+            if (Hook != null && PortEpigastric != null && Gallbladder != null)
+            {
+                yield return InsertInto(Hook, PortEpigastric, 0.06f, 2.2f);
+                const int strokes = 8;
+                for (int i = 0; i < strokes; i++)
+                {
+                    float t0 = (float)i / strokes, t1 = (float)(i + 1) / strokes;
+                    Vector3 c0 = TubeNow(Gallbladder, BiliaryLine, GB(t0), out Vector3 ax0, 0.003f, 0.016f);
+                    Vector3 c1 = TubeNow(Gallbladder, BiliaryLine, GB(t1), out _, 0.003f, 0.016f);
+                    // The bed side of the gall bladder: towards the liver (up and back).
+                    Vector3 bedSide = Vector3.ProjectOnPlane(Cranial * 0.6f - Anterior * 0.8f, ax0).normalized;
+                    float r0 = TubeRadius(Gallbladder.Body, c0, ax0, 0.008f);
+                    Vector3 a = c0 + bedSide * (r0 + 0.001f), b = c1 + bedSide * (r0 + 0.001f);
+                    Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
+                    yield return MoveTip(Hook, PortEpigastric, a, 0.8f);
+                    Hook.Active = true;
+                    if (Smoke != null) { Smoke.transform.position = a; Smoke.Play(); }
+                    Vector3 aa = a, bb = b;
+                    float tt0 = t0, tt1 = t1;
+                    yield return Tween(1.4f, s =>
+                    {
+                        Through(Hook, PortEpigastric, Vector3.Lerp(aa, bb, s), 0f);
+                        if (Smoke != null) Smoke.transform.position = Hook.Tip.position;
+                        if (Bed != null) Bed.Release(Mathf.Lerp(tt0, tt1, s));
+                        _bedFade?.Set(Mathf.Lerp(tt0, tt1, s));
+                        Coagulate(Gallbladder, aa, Vector3.Lerp(aa, bb, s), 0.6f * s);
+                    });
+                    Hook.Active = false;
+                    if (Smoke != null) Smoke.Stop();
+                    // The pouch drawn further out as the gall bladder comes away.
+                    if (GrasperMedial != null && PortMedial != null)
+                        StartCoroutine(MoveTip(GrasperMedial, PortMedial, GrasperMedial.Tip.position - bedSide * 0.004f - Cranial * 0.002f, 0.6f));
+                    if (i == strokes / 2) Moment("14a_half_off_the_bed");
+                }
+                if (Bed != null) Bed.Release(1f);
+                _bedFade?.Set(1f);
+                yield return Withdraw(Hook, 1.6f);
+            }
+            Done("14_off_the_bed");
+
+            // 15. Into the bag (through the epigastric port) and out with it.
+            Enter(15);
+            if (Bag != null && PortEpigastric != null && Gallbladder != null)
+            {
+                yield return InsertInto(Bag, PortEpigastric, 0.07f, 2.2f);
+                if (BagPouch != null) BagPouch.gameObject.SetActive(true);
+                Vector3 mouth = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f;
+                Scope(mouth, 0.09f);
+                yield return MoveTip(Bag, PortEpigastric, mouth, 1.8f);
+                // The graspers put the gall bladder in and let go.
+                if (GrasperMedial != null && PortMedial != null && BagPouch != null)
+                {
+                    yield return MoveTip(GrasperMedial, PortMedial, BagPouch.position, 2.2f);
+                    yield return Jaws(GrasperMedial, 1f, 0.3f);
+                    LetGo(_ownerPouch);
+                }
+                if (GrasperLateral != null)
+                {
+                    yield return Jaws(GrasperLateral, 1f, 0.3f);
+                    LetGo(_ownerFundus);
+                }
+                int bagged = BagSpecimen();
+                Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
+                yield return Wait(0.6f);
+                if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.5f, s)); }
+                yield return Withdraw(Bag, 2.6f);
+                if (Procedure != null) Procedure.SpecimenOut = true;
+                if (GrasperMedial != null) yield return Withdraw(GrasperMedial, 1.4f);
+                if (GrasperLateral != null) yield return Withdraw(GrasperLateral, 1.4f);
+            }
+            Done("15_gallbladder_out");
+
+            // 16. The bed checked for bleeding and bile, the subhepatic space irrigated and sucked dry.
+            Enter(16);
+            if (Suction != null && PortEpigastric != null)
+            {
+                yield return InsertInto(Suction, PortEpigastric, 0.05f, 2.0f);
+                Vector3 bedPoint = W(RestAt(BiliaryLine, GB(0.5f), out _)) + Cranial * 0.006f - Anterior * 0.004f;
+                Vector3 pouchFossa = W(RestAt(BiliaryLine, Duct(0.6f), out _)) - Cranial * 0.02f + Anterior * 0.005f;
+                Scope(bedPoint, 0.07f);
+                yield return MoveTip(Suction, PortEpigastric, bedPoint - Anterior * 0.004f, 1.6f);
+                yield return Wait(1.2f);
+                Scope(pouchFossa, 0.08f);
+                yield return MoveTip(Suction, PortEpigastric, pouchFossa, 1.4f);
+                yield return Tween(2.5f, s => Through(Suction, PortEpigastric, pouchFossa + PatientLeft * 0.01f * Mathf.Sin(s * 12f) + Cranial * 0.008f * Mathf.Cos(s * 9f), 0f));
+                Scope(TubeNow(Gallbladder, BiliaryLine, Duct(0.45f), out _), 0.06f);
+                yield return Wait(1.6f);
+                yield return Withdraw(Suction, 1.6f);
+            }
+            Done("16_irrigation");
+
+            // 17 to 19: ports out under vision, gas out, skin closed, done.
+            yield return CloseAbdomen(17, 18, 19);
+        }
+
+        /// <summary>
+        /// A clip on a tube (the artery or the duct) at share t of its line: the applier's jaws open, go round the tube
+        /// across it, close; the clip stays (a copy of the applier's clip, tied with <see cref="Ligature.TieClip"/>) and
+        /// squeezes the tube flat; the applier draws back.
+        /// </summary>
+        IEnumerator PlaceClip(LayeredTissueBody tube, Vector3[] line, float t, float tubeRadius, float reach)
+        {
+            Trocar port = PortEpigastric;
+            if (tube == null || tube.Body == null || ClipApplier == null || port == null) yield break;
+            Vector3 centre = TubeNow(tube, line, t, out Vector3 axis, 0.0012f, reach);
+            Vector3 shaft = (centre - port.transform.position).normalized;
+            Vector3 squeeze = Vector3.Cross(shaft, axis);
+            if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
+            squeeze.Normalize();
+            Scope(centre + Anterior * 0.003f, 0.05f);
+            if (Clip != null) Clip.gameObject.SetActive(true);
+            yield return Jaws(ClipApplier, 1f, 0.3f);
+            yield return MoveTipOriented(ClipApplier, port, centre - shaft * 0.006f, squeeze, 1.0f);
+            yield return MoveTipOriented(ClipApplier, port, centre + shaft * 0.002f, squeeze, 0.6f);
+            // The clip goes on: a copy stays on the tube; the one on the applier is the next one (it reloads).
+            Transform placed = null, barA = null, barB = null;
+            if (Clip != null)
+            {
+                placed = Instantiate(Clip.gameObject, Clip.position, Clip.rotation).transform;
+                placed.name = "Clip on " + tube.name + " " + (_clips.Count + 1);
+                barA = placed.Find("Bar A");
+                barB = placed.Find("Bar B");
+                Clip.gameObject.SetActive(false);
+            }
+            Ligature clip = Ligature.TieClip(tube.Body, centre, axis, squeeze, 0.0012f, Mathf.Max(reach, tubeRadius * 3f), placed, barA, barB);
+            clip.name = placed != null ? placed.name + " (tie)" : "Clip";
+            _clips.Add(clip);
+            float r0 = clip.StartRadius;
+            yield return Tween(0.5f, s =>
+            {
+                clip.Radius = Mathf.Lerp(r0, 0.00015f, s);
+                ClipApplier.Jaw = 1f - s;
+            });
+            Debug.Log("[Surgeo] Lap surgeon: clip on " + tube.name + " at " + (t * 100f).ToString("0") + " % (" + clip.Count + " particles, " + (r0 * 2000f).ToString("0.0") + " mm closed flat).");
+            yield return Jaws(ClipApplier, 0.6f, 0.25f);
+            yield return MoveTip(ClipApplier, port, centre - shaft * 0.015f, 0.7f);
+            if (Clip != null) Clip.gameObject.SetActive(true);
+        }
+
+        /// <summary>Scissors through the epigastric port divide a tube at share t of its line (between its clips).</summary>
+        IEnumerator Divide(LayeredTissueBody tube, Vector3[] line, float t, float half, Func<bool> through)
+        {
+            Trocar port = PortEpigastric;
+            if (tube == null || Scissors == null || port == null) yield break;
+            yield return InsertInto(Scissors, port, 0.05f, 2.0f);
+            Vector3 cut = TubeNow(tube, line, t, out Vector3 axis, 0.0012f, 0.006f);
+            Scope(cut + Anterior * 0.003f, 0.05f);
+            yield return Jaws(Scissors, 1f, 0.3f);
+            yield return MoveTip(Scissors, port, cut, 1.2f);
+            yield return CutAcross(tube, Scissors, cut, axis, half, 18, through);
+            yield return Jaws(Scissors, 0f, 0.3f);
+            yield return Withdraw(Scissors, 1.6f);
+        }
+
+        /// <summary>
+        /// The gall bladder (the free piece of the tube, after the duct is divided) in the bag: its particles are held
+        /// packed inside the pouch (their rest shape about its centre, at 40 %) and go wherever the bag goes.
+        /// </summary>
+        int BagSpecimen()
+        {
+            if (Pieces == null || Gallbladder == null || Gallbladder.Body == null || BagPouch == null) return 0;
+            Pieces.ComputePieces();
+            IReadOnlyList<int> free = Pieces.FreePieceParticles;
+            if (free.Count == 0) return 0;
+            SoftBodyObject body = Gallbladder.Body;
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 c = Vector3.zero;
+            foreach (int p in free) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+            c /= free.Count;
+            Vector3 centre = BagPouch.position + BagPouch.up * -0.025f;
+            foreach (int p in free)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+                body.AddAttachment(p, centre + (rest - c) * 0.4f, 1e-5f, 1f, _ownerBag, 0f);
+            }
+            AddHold(body, _ownerBag, BagPouch);
+            // The clips on the specimen side go with it (their visuals follow their particles already).
+            return free.Count;
+        }
+    }
+}

@@ -114,6 +114,7 @@ namespace Surgeo.Editor.Rendering
                 case "Fascia":
                 case "Dermis": return new Vector4(0.7f, 35f, 0.0004f, 2.3f);
                 case "Bowel": return new Vector4(0.6f, 40f, 0.0004f, 2.3f);
+                case "Bile": return new Vector4(0.5f, 45f, 0.0003f, 2.3f);
                 case "Muscle":
                 case "Heart": return new Vector4(0.2f, 35f, 0.0004f, 2.3f);
                 case "Liver":

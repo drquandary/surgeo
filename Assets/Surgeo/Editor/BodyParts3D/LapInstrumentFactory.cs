@@ -322,5 +322,69 @@ namespace Surgeo.Editor.BodyParts3D
             inst.Tip = tip;
             return inst;
         }
+
+        public static Material Titanium => Mat("Lap_TitaniumClip", new Color(0.72f, 0.70f, 0.66f), 1f, 0.78f);
+
+        /// <summary>
+        /// An L hook electrode (monopolar, 5 mm): the insulated shaft, then 9 mm of bare wire bent at a right angle
+        /// (4 mm), on a pencil grip with its cable. The working point (Tip) is the bend; the hook opens towards local +y.
+        /// </summary>
+        public static LapInstrument Hook(string name)
+        {
+            var go = new GameObject(name);
+            Transform root = go.transform;
+            Piece(root, "Grip", Save(InstrumentMeshes.Lathe(new[] { new Vec2(-0.02f, 0.006f), new Vec2(0f, 0.009f), new Vec2(0.085f, 0.009f), new Vec2(0.1f, 0.004f) }, Segments, true, true, false, "hook grip"), "Hook_Grip"), Handle);
+            Piece(root, "Button", Save(Rod(0f, 0.012f, 0.003f), "Hook_Button"), Seal, new Vector3(0f, 0.008f, 0.04f), Quaternion.Euler(-90f, 0f, 0f));
+            Piece(root, "Cable", Save(Rod(0f, 0.25f, 0.0035f), "Hook_Cable"), Tubing, new Vector3(0f, 0f, -0.02f), Quaternion.Euler(180f, 0f, 0f));
+            BuildShaft(root, "Hook");
+            float end = ShaftStart + ShaftLength;
+            // The bare wire: straight out of the shaft, then the hook bent up (local +y).
+            Piece(root, "Wire", Save(Rod(end - 0.001f, end + 0.009f, 0.0006f), "Hook_Wire"), Steel);
+            Piece(root, "Hook", Save(Rod(0f, 0.004f, 0.0006f), "Hook_Bend"), Steel, new Vector3(0f, 0f, end + 0.009f), Quaternion.Euler(-90f, 0f, 0f));
+            var tip = new GameObject("Tip").transform;
+            tip.SetParent(root, false);
+            tip.localPosition = new Vector3(0f, 0.0015f, end + 0.009f);
+            var inst = go.AddComponent<LapInstrument>();
+            inst.Tool = LapTool.Hook;
+            inst.Tip = tip;
+            inst.ShaftRadius = ShaftRadius;
+            return inst;
+        }
+
+        /// <summary>
+        /// A titanium ligating clip (medium large): two bars 9 mm long joined at the heel, open; local z is the vessel's
+        /// axis, local y the closing direction, the bars along local x. Returns the clip; barA and barB are its jaws.
+        /// </summary>
+        public static Transform Clip(string name, out Transform barA, out Transform barB)
+        {
+            var go = new GameObject(name);
+            Transform root = go.transform;
+            Mesh bar = Save(InstrumentMeshes.Lathe(new[] { new Vec2(-0.0045f, 0.0003f), new Vec2(0.0045f, 0.0003f) }, 8, true, true, false, "clip bar"), "Clip_Bar");
+            Quaternion along = Quaternion.Euler(0f, 90f, 0f); // the lathe's z along local x
+            barA = Piece(root, "Bar A", bar, Titanium, new Vector3(0f, 0.002f, 0f), along).transform;
+            barB = Piece(root, "Bar B", bar, Titanium, new Vector3(0f, -0.002f, 0f), along).transform;
+            Piece(root, "Heel", Save(Rod(-0.002f, 0.002f, 0.0003f), "Clip_Heel"), Titanium, new Vector3(-0.0045f, 0f, 0f), Quaternion.Euler(90f, 0f, 0f));
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>()) r.shadowCastingMode = ShadowCastingMode.Off;
+            return root;
+        }
+
+        /// <summary>
+        /// A clip applier (10 mm): pistol handle, 10 mm shaft, two short jaws holding a clip (Clip, a child at the jaws,
+        /// <see cref="Clip"/>) across the jaws' opening; the script closes the clip on the tissue and lets a copy stay.
+        /// </summary>
+        public static LapInstrument ClipApplier(string name, out Transform clip, out Transform barA, out Transform barB)
+        {
+            var go = new GameObject(name);
+            BuildHandle(go.transform, "ClipApplier", false);
+            BuildShaft(go.transform, "ClipApplier", 0.005f);
+            LapInstrument inst = WithJaws(go, "ClipApplier", LapTool.ClipApplier, InstrumentMeshes.Jaw(0.012f, 0.0035f, 0.004f, 0f, 12, 16, "clip applier jaw"), Steel, 14f, false);
+            inst.ShaftRadius = 0.005f;
+            clip = Clip("Clip", out barA, out barB);
+            clip.SetParent(inst.Tip, false);
+            // The clip's bars lie along the jaws (the vessel goes across them): its local x along the shaft.
+            clip.localPosition = new Vector3(0f, 0f, 0.002f);
+            clip.localRotation = Quaternion.Euler(0f, -90f, 0f);
+            return inst;
+        }
     }
 }
