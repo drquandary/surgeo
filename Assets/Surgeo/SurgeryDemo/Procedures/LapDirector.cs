@@ -172,8 +172,8 @@ namespace Surgeo.Demo
             Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "', lens " + (LastLensClearance >= 0f ? (LastLensClearance * 1000f).ToString("F0") + " mm from the tissue" : "clearance not checked") + ".");
         }
 
-        [Tooltip("The scope's shaft stays within this angle (degrees) of the port's inward direction (it cannot lie along the wall).")]
-        public float MaxShaftAngle = 65f;
+        [Tooltip("The scope's shaft stays within this angle (degrees) of the port's inward direction: it can lie under the domed wall to look up at a port site, not along it.")]
+        public float MaxShaftAngle = 78f;
         [Tooltip("How far the lens goes past the pivot (m): at least past the wall, at most most of the shaft.")]
         public float MinInside = 0.035f, MaxInside = 0.2f;
 

@@ -242,6 +242,35 @@ namespace Surgeo.Editor.BodyParts3D
 
         public static OrganSlide LapSlide() => new OrganSlide { Distance = LapBowelSlide };
 
+        /// <summary>
+        /// What a laparoscope does not see as such inside the abdomen: the white cords behind the parietal peritoneum
+        /// (nerves, the ureters, the deferent ducts) and the vessels that run inside the omentum and the mesocolon
+        /// (gastroepiploic, omental, gastric, colic vessels), which BodyParts3D has without the fat around them, so they
+        /// lay bare on the organs as thick red and purple tubes.
+        /// </summary>
+        static bool BehindPeritoneum(BodyPartEntry p)
+        {
+            string n = (p.Name ?? "").ToLowerInvariant();
+            if (p.Look == "Nerve" || n.Contains("nerve") || n.Contains("ureter") || n.Contains("deferent") || n.Contains("plexus") || n.Contains("ganglion")) return true;
+            return (p.Look == "Artery" || p.Look == "Vein") && (n.Contains("epiploic") || n.Contains("omental") || n.Contains("gastric") || n.Contains("colic") || n.Contains("marginal"));
+        }
+
+        /// <summary>
+        /// Organ vessels and ducts that the peritoneum covers: those of the hepatoduodenal ligament and the liver's hilum
+        /// (the portal vein and its trunks, the common hepatic artery, the hepatic artery proper and its trunks, the
+        /// hepatic ducts, the gastroduodenal and pancreaticoduodenal vessels). BodyParts3D has them bare; a laparoscope
+        /// sees them only as bands under a smooth peritoneum, so the lining covers them (they count as wall for it). Not
+        /// their branches inside the liver (they move with it).
+        /// </summary>
+        public static bool LapCovered(BodyPartEntry p)
+        {
+            if (p.Look != "Artery" && p.Look != "Vein" && p.Look != "Bile") return false;
+            string n = (p.Name ?? "").ToLowerInvariant();
+            if (n.Contains("segment") || n.Contains("tributary") || n.Contains("biliary tree") || n.Contains("branch of") || n.Contains("sector") || n.Contains("hepatic vein")) return false;
+            return n.Contains("portal vein") || n.Contains("common hepatic") || n.Contains("hepatic artery") || n.Contains("hepatic duct") || n.Contains("bile duct")
+                || n.Contains("gastroduodenal") || n.Contains("pancreaticoduodenal");
+        }
+
         /// <summary>A catalog point inside the abdomen and pelvis (behind the front wall, in front of the spine).</summary>
         static bool InAbdomen(Vector3 p) => Mathf.Abs(p.x) < 0.2f && p.y > 0.72f && p.y < 1.25f && p.z > -0.2f && p.z < 0.02f;
 
@@ -327,16 +356,17 @@ namespace Surgeo.Editor.BodyParts3D
             foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
             {
                 if (notStatic.Contains(part.Id)) continue;
-                // Nerves inside the abdomen lie behind the peritoneum (on the psoas, in the retroperitoneal fat): a
-                // laparoscope never sees them as bare white cords; where the lining leaves the fat open they would show.
-                if (part.Look == "Nerve" && InAbdomen(part.Mesh.bounds.center)) { hiddenNerves++; continue; }
+                // Nerves, the ureters and the deferent ducts inside the abdomen lie behind the peritoneum (on the psoas, in
+                // the retroperitoneal fat): a laparoscope never sees them as bare white cords, but where the lining leaves
+                // the fat open next to the mesentery they showed as such.
+                if (BehindPeritoneum(part) && InAbdomen(part.Mesh.bounds.center)) { hiddenNerves++; continue; }
                 GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
                 if (go == null) continue;
                 go.isStatic = true;
                 staticParts.Add((part, go));
             }
             x.StaticParts = staticParts;
-            Debug.Log("Surgeo: " + staticParts.Count + " static parts; " + hiddenNerves + " nerves inside the abdomen left out.");
+            Debug.Log("Surgeo: " + staticParts.Count + " static parts; " + hiddenNerves + " nerves, ureters, deferent ducts and omental and mesocolic vessels inside the abdomen left out.");
             EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.15f);
             ConformToSkin(skin, staticParts, new MeshData());
             // Iodine on the whole abdomen.
@@ -642,7 +672,7 @@ namespace Surgeo.Editor.BodyParts3D
             // Gas tubing (clear, from the tap away to the insufflator).
             var tubing = new GameObject("Gas tubing").transform;
             tubing.SetParent(setRoot, false);
-            Part(PrimitiveType.Cylinder, tubing, "Tube", new Vector3(0f, 0f, 0.3f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.007f, 0.3f, 0.007f), LapInstrumentFactory.Tubing);
+            Part(PrimitiveType.Cylinder, tubing, "Tube", new Vector3(0f, 0f, 0.14f), Quaternion.Euler(90f, 0f, 0f), new Vector3(0.007f, 0.14f, 0.007f), LapInstrumentFactory.Tubing);
             tubing.gameObject.SetActive(false);
             set.Tubing = tubing;
 
@@ -843,7 +873,8 @@ namespace Surgeo.Editor.BodyParts3D
                 for (int i = 0; i < vs.Length; i++) pos[i] = CoreConvert.ToVec3(vs[i]);
                 if (!MeshVoxels.Overlaps(pos, s)) continue;
                 int[] tris = m.triangles;
-                bool isOrgan = LapIsOrgan(part);
+                // The peritoneum covers the vessels and ducts of the hepatoduodenal ligament (LapCovered).
+                bool isOrgan = LapIsOrgan(part) && !LapCovered(part);
                 MeshVoxels.MarkInside(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k, out int oc);
                 MeshVoxels.MarkSurface(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k);
                 odd += oc;
@@ -933,6 +964,8 @@ namespace Surgeo.Editor.BodyParts3D
                 case "Artery": c = new Color(1.0f, 0.55f, 0.52f); break;
                 case "Vein": c = new Color(0.62f, 0.55f, 0.78f); break;
                 case "Fat": c = new Color(1.0f, 0.95f, 0.70f); break;
+                case "Bile": c = new Color(0.90f, 0.95f, 0.72f); break;
+                case "Gland": c = new Color(1.0f, 0.90f, 0.74f); break;
                 case "Bone": c = new Color(1.0f, 1.0f, 0.95f); break;
                 case "Kidney": c = new Color(0.85f, 0.55f, 0.50f); break;
                 case "Mucosa": c = new Color(1.0f, 0.85f, 0.80f); break;

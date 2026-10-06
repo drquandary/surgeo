@@ -20,7 +20,7 @@ namespace Surgeo.Demo
     /// the gall bladder's and divided, the cystic duct clipped and divided the same way (each clip squeezes the tube flat,
     /// <see cref="Ligature.TieClip"/>), the gall bladder dissected off its bed on the liver from the neck up (<see
     /// cref="TissueBed"/>), put in a bag and taken out through the epigastric port, the bed checked and the field sucked
-    /// dry; then the closing. The gall bladder with its duct, the cystic artery and the peritoneum over the triangle are
+    /// dry; then the closing. The gall bladder, the cystic duct, the cystic artery and the peritoneum over the triangle are
     /// soft bodies; what is scripted is the path of the instruments.
     /// </summary>
     [AddComponentMenu("Surgeo/Demo/Lap Surgeon (cholecystectomy)")]
@@ -29,8 +29,10 @@ namespace Surgeo.Demo
     {
         public LapInstrument GrasperLateral, GrasperMedial, Hook, Maryland, ClipApplier, Scissors, Bag, Suction;
         public Transform Clip, ClipBarA, ClipBarB, BagPouch;
-        public LayeredTissueBody Gallbladder, Artery, Calot;
+        public LayeredTissueBody Gallbladder, Duct, Artery, Calot;
         public TissueBed Bed;
+        [Tooltip("The gall bladder's soft hold on its rest shape: let go when it comes off its bed.")]
+        public SoftBodyRestSupport GallbladderSupport;
         [Tooltip("The liver bed's raw surface (a decal shown as the gall bladder comes off it).")]
         public GameObject BedDecal;
         public AppendectomyProcedure Pieces;
@@ -38,10 +40,12 @@ namespace Surgeo.Demo
         public MeshBlend LiverLift;
 
         [Header("Plan (patient root space: catalog frame)")]
-        [Tooltip("The gall bladder and duct tube's centre line: from the junction with the common hepatic duct to the fundus.")]
+        [Tooltip("The biliary centre line: from the junction with the common hepatic duct along the cystic duct and the gall bladder to the fundus.")]
         public Vector3[] BiliaryLine = Array.Empty<Vector3>();
         [Tooltip("Index of the neck (the first point of the gall bladder) in BiliaryLine.")]
         public int NeckIndex;
+        [Tooltip("The cystic duct tube's centre line: from the junction to just inside the neck.")]
+        public Vector3[] DuctLine = Array.Empty<Vector3>();
         public Vector3[] ArteryLine = Array.Empty<Vector3>();
         [Tooltip("Points on the peritoneum over Calot's triangle where the hook divides it, two lines from the neck to the junction.")]
         public Vector3[] CalotCuts = Array.Empty<Vector3>();
@@ -109,6 +113,7 @@ namespace Surgeo.Demo
             }
             _clips.Clear();
             if (Bed != null) Bed.Restore();
+            if (GallbladderSupport != null) GallbladderSupport.enabled = true;
             _bedFade?.Set(0f);
         }
 
@@ -160,8 +165,8 @@ namespace Surgeo.Demo
 
         /// <summary>Share t along the gall bladder only (0 neck, 1 fundus) as a share of the whole line.</summary>
         float GB(float t) => _neckShare + (1f - _neckShare) * Mathf.Clamp01(t);
-        /// <summary>Share t along the cystic duct only (0 junction, 1 neck) as a share of the whole line.</summary>
-        float Duct(float t) => _neckShare * Mathf.Clamp01(t);
+        /// <summary>The cystic duct's centre at share t of its line (0 junction, 1 in the neck) now, and its axis.</summary>
+        Vector3 DuctNow(float t, out Vector3 axis) => TubeNow(Duct, DuctLine, t, out axis, 0.0012f, 0.005f);
 
         // ------------------------------------------------------------------ the operation
 
@@ -221,7 +226,7 @@ namespace Surgeo.Demo
             {
                 yield return InsertInto(GrasperMedial, PortMedial, 0.05f, 2.2f);
                 Vector3 pouch = TubeNow(Gallbladder, BiliaryLine, GB(0.12f), out _, 0.002f, 0.012f);
-                Scope(TubeNow(Gallbladder, BiliaryLine, Duct(0.5f), out _) + Anterior * 0.004f, 0.07f);
+                Scope(DuctNow(0.5f, out _) + Anterior * 0.004f, 0.07f);
                 yield return Jaws(GrasperMedial, 1f, 0.4f);
                 yield return MoveTip(GrasperMedial, PortMedial, pouch + Anterior * 0.004f, 2.0f);
                 yield return Jaws(GrasperMedial, 0.15f, 0.4f);
@@ -273,7 +278,7 @@ namespace Surgeo.Demo
 
             // 11. The critical view of safety: the triangle open, two structures (duct and artery) going into the gall bladder.
             Enter(11);
-            Scope(Vector3.Lerp(TubeNow(Gallbladder, BiliaryLine, Duct(0.6f), out _), TubeNow(Artery, ArteryLine, 0.6f, out _, 0.0012f, 0.004f), 0.5f) + Anterior * 0.003f, 0.05f);
+            Scope(Vector3.Lerp(DuctNow(0.6f, out _), TubeNow(Artery, ArteryLine, 0.6f, out _, 0.0012f, 0.004f), 0.5f) + Anterior * 0.003f, 0.05f);
             yield return Wait(3.0f);
             Done("11_critical_view");
 
@@ -295,28 +300,29 @@ namespace Surgeo.Demo
 
             // 13. The cystic duct: the same, close to the gall bladder (well away from the common bile duct).
             Enter(13);
-            if (Gallbladder != null && ClipApplier != null && PortEpigastric != null)
+            if (Duct != null && ClipApplier != null && PortEpigastric != null)
             {
                 yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
-                foreach (float t in new[] { 0.40f, 0.55f, 0.88f })
+                // The duct's line runs into the neck: its last fifth lies inside the gall bladder's open start.
+                foreach (float t in new[] { 0.30f, 0.45f, 0.72f })
                 {
-                    yield return PlaceClip(Gallbladder, BiliaryLine, Duct(t), 0.0018f, 0.006f);
+                    yield return PlaceClip(Duct, DuctLine, t, 0.0018f, 0.005f);
                     if (Procedure != null) Procedure.DuctClips++;
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
-                yield return Divide(Gallbladder, BiliaryLine, Duct(0.72f), 0.005f, () =>
+                yield return Divide(Duct, DuctLine, 0.60f, 0.004f, () =>
                 {
                     if (Pieces == null) return false;
                     Pieces.ComputePieces();
                     return Pieces.AppendixPieces >= 2;
                 });
-                if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: gall bladder tube in " + Pieces.AppendixPieces + " pieces, free piece " + Pieces.FreePieceParticles.Count + " particles."); }
+                if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: cystic duct in " + Pieces.AppendixPieces + " pieces, the stump on the gall bladder's side " + Pieces.FreePieceParticles.Count + " particles."); }
                 // The peritoneum left over the divided duct is divided too, from the duct up to the hilum, so the part on
                 // the gall bladder's side goes with it.
                 CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
                 if (sheetCut != null && Scissors != null)
                 {
-                    Vector3 at = TubeNow(Gallbladder, BiliaryLine, Duct(0.72f), out Vector3 ductAxis);
+                    Vector3 at = DuctNow(0.60f, out Vector3 ductAxis);
                     Vector3 up = Vector3.ProjectOnPlane(D(new Vector3(0.15f, 1f, 0.35f)), ductAxis).normalized;
                     Vector3 q0 = at + up * 0.001f, q1 = at + up * 0.016f;
                     Vector3 normal = SheetNormal(Calot.Body, (q0 + q1) * 0.5f);
@@ -371,6 +377,8 @@ namespace Surgeo.Demo
                 }
                 if (Bed != null) Bed.Release(1f);
                 _bedFade?.Set(1f);
+                // Off its bed and off the duct: nothing holds the gall bladder now but the graspers.
+                if (GallbladderSupport != null) GallbladderSupport.enabled = false;
                 yield return Withdraw(Hook, 1.6f);
             }
             Done("14_off_the_bed");
@@ -413,14 +421,14 @@ namespace Surgeo.Demo
             {
                 yield return InsertInto(Suction, PortEpigastric, 0.05f, 2.0f);
                 Vector3 bedPoint = W(RestAt(BiliaryLine, GB(0.5f), out _)) + Cranial * 0.006f - Anterior * 0.004f;
-                Vector3 pouchFossa = W(RestAt(BiliaryLine, Duct(0.6f), out _)) - Cranial * 0.02f + Anterior * 0.005f;
+                Vector3 pouchFossa = W(RestAt(DuctLine, 0.6f, out _)) - Cranial * 0.02f + Anterior * 0.005f;
                 Scope(bedPoint, 0.07f);
                 yield return MoveTip(Suction, PortEpigastric, bedPoint - Anterior * 0.004f, 1.6f);
                 yield return Wait(1.2f);
                 Scope(pouchFossa, 0.08f);
                 yield return MoveTip(Suction, PortEpigastric, pouchFossa, 1.4f);
                 yield return Tween(2.5f, s => Through(Suction, PortEpigastric, pouchFossa + PatientLeft * 0.01f * Mathf.Sin(s * 12f) + Cranial * 0.008f * Mathf.Cos(s * 9f), 0f));
-                Scope(TubeNow(Gallbladder, BiliaryLine, Duct(0.45f), out _), 0.06f);
+                Scope(DuctNow(0.45f, out _), 0.06f);
                 yield return Wait(1.6f);
                 yield return Withdraw(Suction, 1.6f);
             }
@@ -490,29 +498,40 @@ namespace Surgeo.Demo
         }
 
         /// <summary>
-        /// The gall bladder (the free piece of the tube, after the duct is divided) in the bag: its particles are held
-        /// packed inside the pouch (their rest shape about its centre, at 40 %) and go wherever the bag goes.
+        /// The gall bladder and the stump of its duct (the duct's free piece after it is divided) in the bag: their
+        /// particles are held packed inside the pouch (their rest shape about its centre, at 40 %) and go wherever the bag
+        /// goes. Returns the number of particles bagged.
         /// </summary>
         int BagSpecimen()
         {
-            if (Pieces == null || Gallbladder == null || Gallbladder.Body == null || BagPouch == null) return 0;
-            Pieces.ComputePieces();
-            IReadOnlyList<int> free = Pieces.FreePieceParticles;
-            if (free.Count == 0) return 0;
-            SoftBodyObject body = Gallbladder.Body;
+            if (Gallbladder == null || Gallbladder.Body == null || BagPouch == null) return 0;
+            Vector3 centre = BagPouch.position + BagPouch.up * -0.025f;
+            SoftBodyObject gb = Gallbladder.Body;
+            var all = new List<int>(gb.State.ParticleCount);
+            for (int i = 0; i < gb.State.ParticleCount; i++) all.Add(i);
+            int n = Pack(gb, all, centre);
+            if (Pieces != null && Duct != null && Duct.Body != null)
+            {
+                Pieces.ComputePieces();
+                if (Pieces.AppendixPieces >= 2 && Pieces.FreePieceParticles.Count > 0) n += Pack(Duct.Body, Pieces.FreePieceParticles, centre + BagPouch.up * 0.012f);
+            }
+            return n;
+        }
+
+        int Pack(SoftBodyObject body, IReadOnlyList<int> particles, Vector3 centre)
+        {
+            if (particles.Count == 0) return 0;
             Matrix4x4 m = body.SimToWorld;
             Vector3 c = Vector3.zero;
-            foreach (int p in free) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
-            c /= free.Count;
-            Vector3 centre = BagPouch.position + BagPouch.up * -0.025f;
-            foreach (int p in free)
+            foreach (int p in particles) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+            c /= particles.Count;
+            foreach (int p in particles)
             {
                 Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
                 body.AddAttachment(p, centre + (rest - c) * 0.4f, 1e-5f, 1f, _ownerBag, 0f);
             }
             AddHold(body, _ownerBag, BagPouch);
-            // The clips on the specimen side go with it (their visuals follow their particles already).
-            return free.Count;
+            return particles.Count;
         }
     }
 }

@@ -119,7 +119,8 @@ namespace Surgeo.Demo
             }
             int ports = PortsIn;
             if (ports == Ports.Length && Ports.Length > 0) { MarkStep(WorkingPortsIn); _portsWereIn = true; }
-            MeasureCase();
+            // The operation's own steps count once the working ports are in (the tissue settles at the start).
+            if (Done(WorkingPortsIn)) MeasureCase();
             if (SpecimenOut && SpecimenReady) MarkStep(SpecimenRemoved);
             if (_portsWereIn && ports == 0) MarkStep(PortsOut);
             if (Done(Insufflated) && insufflation <= 0.01f) MarkStep(Desufflated);

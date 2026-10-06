@@ -57,7 +57,11 @@ namespace Surgeo.Runtime
             {
                 if (f == null) continue;
                 Work w = Find(f);
-                if (w != null && f.sharedMesh != w.Copy && f.sharedMesh != w.Base) { Forget(w); _dirty = true; }
+                if (w == null || f.sharedMesh == w.Copy || f.sharedMesh == w.Base) continue;
+                // The same mesh in another shape (the blend's working copy as the wall rises): take its positions
+                // and normals, keep the triangles, the adjacency and the dented copy. Another mesh: start again.
+                if (!Rebase(w, f.sharedMesh)) Forget(w);
+                _dirty = true;
             }
             if (!_dirty) return;
             _dirty = false;
@@ -69,6 +73,27 @@ namespace Surgeo.Runtime
             foreach (Work w in _work) if (w.Filter == f) return w;
             return null;
         }
+
+        bool Rebase(Work w, Mesh m)
+        {
+            if (m == null || !m.isReadable || m.vertexCount != w.BaseV.Length) return false;
+            m.GetVertices(_scratchV);
+            m.GetNormals(_scratchN);
+            _scratchV.CopyTo(w.BaseV);
+            if (w.BaseN != null && _scratchN.Count == w.BaseN.Length) _scratchN.CopyTo(w.BaseN);
+            // Every vertex follows the new shape; the dents are put back on it by Apply.
+            System.Array.Copy(w.BaseV, w.V, w.V.Length);
+            if (w.BaseN != null && w.BaseN.Length == w.N.Length) System.Array.Copy(w.BaseN, w.N, w.N.Length);
+            w.Touched.Clear();
+            w.TouchedSet.Clear();
+            w.Base = m;
+            w.Copy.SetVertices(w.V);
+            if (w.BaseN != null) w.Copy.SetNormals(w.N);
+            w.Copy.bounds = m.bounds;
+            return true;
+        }
+
+        readonly List<Vector3> _scratchV = new List<Vector3>(), _scratchN = new List<Vector3>();
 
         void Forget(Work w)
         {

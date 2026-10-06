@@ -504,7 +504,9 @@ namespace Surgeo.Demo
                 }
                 Moment("02a_veress_in");
                 if (GasTubing != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(Veress.transform, false); GasTubing.localPosition = new Vector3(0f, 0.006f, 0.012f); GasTubing.localRotation = Quaternion.Euler(-90f, 0f, 0f); }
-                // Insufflation: the wall rises (about 3 litres of CO2).
+                // Insufflation: the wall rises (about 3 litres of CO2). The needle's dent is let go first (the wall has given
+                // round it), so the rising wall is not dented again on every step.
+                if (Dent != null) Dent.Clear(DentVeress);
                 Look(umbFlat + Cranial * 0.02f, 0f, 6f, 0.75f, 1.5f);
                 yield return Wait(1.2f);
                 if (Director != null && Director.Insufflation != null && CameraPort != null)
