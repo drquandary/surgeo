@@ -216,7 +216,7 @@ namespace Surgeo.Demo
                 }
                 else
                 {
-                    ClearPose(pivot, target, inward, ref shaft, ref lens, ref inside);
+                    ClearPose(pivot, target, inward, Mathf.Max(0.015f, distance * 0.35f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
                 }
             }
@@ -249,9 +249,10 @@ namespace Surgeo.Demo
         /// the shaft turned back towards the port's inward direction (to 40 % of its tilt) and the lens drawn back towards
         /// the pivot, in that order of preference; the clearest one when none is clear.
         /// </summary>
-        void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, ref Vector3 shaft, ref Vector3 lens, ref float inside)
+        void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
-            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, 0.012f);
+            // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
+            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, near);
             if (Ok(lens)) return;
             Vector3 bestShaft = shaft, bestLens = lens;
             float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);

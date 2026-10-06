@@ -1,0 +1,107 @@
+# Laparoscopic surgery on the full body patient
+
+Surgeo plays whole laparoscopic operations on the full body BodyParts3D patient (every part on the table), with the
+laparoscope's picture as the main view. Two operations are built: a laparoscopic appendectomy and a laparoscopic
+cholecystectomy. Both share everything that every laparoscopy shares; what one operation needs is a `LapCase`.
+
+Scenes (Surgeo > BodyParts3D):
+
+* Create Laparoscopic Appendectomy Scene: `Assets/Surgeo/Scenes/FullBodyLapAppendectomy.unity`
+* Create Laparoscopic Cholecystectomy Scene: `Assets/Surgeo/Scenes/FullBodyLapCholecystectomy.unity`
+
+Batch mode: `-executeMethod Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine
+-surgeo-lap-case appendectomy|cholecystectomy`.
+
+Keys in the player: P plays and pauses the operation, Backspace resets, V switches between the room camera and the
+laparoscope, F1 to F4 room views, F5 to F7 scope views.
+
+## What every laparoscopy shares
+
+`FullBodySurgerySceneBuilder.BuildLaparoscopic(LapCase)` makes, for any case:
+
+* The patient: every BodyParts3D part as a static mesh (the case's soft parts and the clipped pubic hair excepted),
+  kept under the skin, the skin painted with iodine over the case's prep area.
+* Insufflation: the abdominal wall parts (skin, muscles, the vessels in the wall) get a second, domed shape
+  (`Pneumoperitoneum`: a dome LapLift = 50 mm high at its middle, fading towards its edges and with depth under the
+  skin), blended by the "Insufflation" `MeshBlend` from 0 (flat) to 1 (12 mmHg).
+* The table tilt: the case's organs that slide when the table is tilted for the operation (`OrganSlide`: a direction,
+  a distance and a region), blended by the "Table tilt" `MeshBlend`. A case may add other organ moves (the
+  cholecystectomy's "Liver lift").
+* The lining of the gas filled cavity (parietal peritoneum, `CavityLining`): voxels of the domed wall and the tilted
+  organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
+  closed cavity instead of the gaps and muscles of the model.
+* The laparoscope (30 degrees, 10 mm) on the main camera (`Endoscope`): round field, its own lamp, room lights off,
+  its own volume (automatic exposure, +1 EV, bloom, vignette, grain). The round mask is drawn over everything.
+* The director (`LapDirector`): command line states (`-surgeo-lap-state flat|insufflated|ready`), scope views
+  (`-surgeo-scope N`, `-surgeo-lap-shots folder`) and the scope's aim (`AimScope`): the shaft through the camera
+  port's pivot, its 30 degree view turned towards the target, the shaft kept within 65 degrees of the port's axis,
+  and with `ScopeClearance` the lens kept at least 15 mm from any tissue surface and its line of sight to the target
+  4 mm clear of it (the shaft turned back towards the port's axis and drawn back until it is).
+* The laparoscopic set: a tray of instruments by the table (scalpel, Veress needle, scope, the case's instruments),
+  the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
+  needle or trocar (`WallDent`), port incision and closure decals that ride on the rising wall, the gas tubing, the
+  energy device's smoke.
+* The surgeon (`LapSurgeonBase`): every instrument moves as a lever about its port; graspers hold soft tissue with
+  attachment constraints that follow their jaws; the scope follows the work (the camera assistant). The opening
+  (skin incision, Veress needle with its two clicks, insufflation with the needle riding on the rising wall, the
+  camera trocar twisted in with the wall tenting and giving, the scope in and a survey) and the closing (working ports
+  out under vision, the scope out, the gas out, the camera port out, the skin closed) are the same for every case.
+* The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
+  pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
+  own steps.
+
+## The appendectomy (`LapAppendectomyCase`, `LapSurgeon`)
+
+Ports: umbilicus 12 mm (scope), left lower quadrant 12 mm, suprapubic 5 mm. Table head down, left side down: the small
+bowel slides 50 mm out of the right lower quadrant. Soft bodies: the appendix wall (hollow organ, swept along the
+BodyParts3D appendix's centre line), the mesoappendix (a fold of fat pinned at its root, its free edge following the
+appendix), the terminal ileum (volume bodies on a soft rest support).
+
+Steps: 1 to 4 opening; 5 left lower port and 6 suprapubic port under vision; 7 table tilted; 8 the terminal ileum
+lifted out of the way; 9 the appendix grasped near its tip and lifted; 10 the mesoappendix divided with the vessel
+sealer (coagulation whitens the tissue in the jaws, smoke); 11 three endoloops (two at the base, one on the specimen
+side), each tied as a `Ligature` that squeezes the appendix to a waist; 12 the appendix divided between the loops; 13
+into the bag and out through the left lower port; 14 irrigation and suction; 15 to 17 closing.
+
+## The cholecystectomy (`LapCholecystectomyCase`, `LapCholeSurgeon`)
+
+Ports: umbilicus 12 mm (scope), epigastric 10 mm (the working hand, right of the falciform ligament), right subcostal
+5 mm in the midclavicular line (Hartmann's pouch) and in the anterior axillary line (the fundus). The dome reaches
+higher (centre 0.975 m, 0.17 m up). Table head up, left side down: the transverse colon, the small bowel, the stomach
+and the duodenum slide 45 mm down and to the left. "Liver lift": the liver's lower right edge lifts 20 mm when the
+fundus is pushed up over it.
+
+Soft bodies (`BiliaryTree`): the gall bladder and its cystic duct as one hollow organ, swept along one centre line from
+the junction with the common hepatic duct (its open, held end) along the duct (laid as a gentle curve, 3.6 mm across)
+to the neck and along the BodyParts3D gall bladder to the fundus (closed); held in its bed on the liver
+(`TissueBed`: the particles within 4.5 mm of the liver's surface under it, in 12 bands from the neck to the fundus,
+following the liver lift); the cystic artery (from the top of the hepatic artery proper to the neck, its end following
+the gall bladder); the peritoneum over Calot's triangle (a sheet of peritoneum and fat from the duct up to the hilum).
+
+Steps: 1 to 4 opening; 5 epigastric port and 6 the two subcostal ports under vision; 7 table tilted; 8 the fundus
+grasped and pushed up over the liver (the liver's edge lifts); 9 Hartmann's pouch drawn out and down (Calot's triangle
+opens); 10 the peritoneum over the triangle divided with the hook in short strokes (it whitens and smokes); 11 the
+critical view of safety; 12 the cystic artery clipped twice on the patient's side and once on the gall bladder's and
+divided; 13 the cystic duct clipped and divided the same way (each clip squeezes the tube flat, `Ligature.TieClip`);
+14 the gall bladder dissected off its bed from the neck up (the bed released band by band, the liver's raw bed shown);
+15 into the bag and out through the epigastric port; 16 the bed checked, irrigation and suction; 17 to 19 closing.
+
+## Adding an operation
+
+A new laparoscopic operation is a `LapCase` (editor: its soft bodies, ports, tilt, organ moves, scope views, survey,
+drape window, prep area, instruments, surgeon and recogniser), a `LapSurgeonBase` subclass (its titles and its Run:
+`OpenAbdomen`, working ports with `PlaceWorkingPort`, the operation itself, `CloseAbdomen`) and a `LapProcedure`
+subclass (its steps measured from the scene). The shared tools: grasping (`Grab`, `LetGo`), moving instruments
+(`InsertInto`, `MoveTip`, `MoveTipOriented`, `Withdraw`), energy (`Coagulate`, `SealCut`), scissors (`CutAcross`),
+tubes (`TubePoint`, `TubeRadius`), loops and clips (`Ligature.Tie`, `Ligature.TieClip`), beds (`TissueBed`), sheets
+(`MesoSheet` with `SheetAnchors`).
+
+## The look, checked against real laparoscopic frames
+
+The scope pictures are scored inside the round field against 27 frames of a real laparoscopic operation (a nephrectomy
+teaching video; the frames and their statistics come from the user's earlier instasurg project): mean luminance (real
+0.26 to 0.43, median 0.36, gamma encoded), saturation (0.47 to 0.75), hue (red to orange), the share of near white
+wet highlights (0 to 2.3 %, median 0.17 %), the share in blobs of 4 pixels or more, and the fine detail. The scorer is
+`Tools/LapScore/lapscore.py` (`python3 lapscore.py tissue_real.json frame.png ...`; the real measurements
+`tissue_real.json` are in the instasurg project, `out/tissue_real.json`). The tissue shader draws the fine net of
+small serosal vessels on fat, peritoneum, serosa and fascia (`_SurgeoVessels`), as on every real frame.

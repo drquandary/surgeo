@@ -91,7 +91,8 @@ namespace Surgeo.Editor.BodyParts3D
                     BuildSettings ileumSettings = organSettings.Clone();
                     ileumSettings.VoxelResolution = 18;
                     SoftBodyObject b = CreateBody(e.Mesh, e.Name + " " + e.Id, "GenericSoft", SimulationMode.Volume, ileumSettings, x.Group(e.Look), catalog.MaterialFor(e.Look), false, out BuildReport r);
-                    b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.03f;
+                    // A soft hold on its rest shape: the grasper can lift the loop out of the way of the appendix.
+                    b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.12f;
                     LogReport(e.Name, r);
                     _ileum.Add(b);
                     x.SoftBodies.Add(b);

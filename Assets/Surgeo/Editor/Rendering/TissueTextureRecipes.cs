@@ -17,6 +17,9 @@ namespace Surgeo.Editor.Rendering
     /// </summary>
     public static class TissueTextureRecipes
     {
+        /// <summary>Version of the recipes: a change makes TissueMaterialLibrary write every set again (2: softer fat lobules).</summary>
+        public const int Version = 2;
+
         /// <summary>Texture sets (recipes). Several material looks can share one set with a different tint.</summary>
         public static readonly string[] TissueNames = { "Liver", "Kidney", "Skin", "Muscle", "Fat", "Brain", "Mucosa", "Tendon", "Cartilage", "Bone", "Vessel", "Nerve", "Bowel", "Spleen", "Gland" };
 
@@ -141,22 +144,27 @@ namespace Surgeo.Editor.Rendering
             cav = 1f - seam * 0.3f;
         }
 
-        // Fat: yellow lobules (about 5 mm) separated by thin pinkish septa that carry small vessels.
+        // Fat: soft yellow lobules of two sizes (about 8 and 3 mm, irregular), only faintly outlined by thin septa: the
+        // lobules show as low domes (relief and shading) and slight changes of tone, not as a mosaic of outlines. The
+        // small vessels are drawn by the shader (_SurgeoVessels) and a few here.
         static void Fat(float u, float v, out Rgb c, out float h, out float sm, out float cav, out float ves)
         {
-            float wu = u + Fbm(u, v, 4, 3, 51) * 0.06f, wv = v + Fbm(u + 0.5f, v, 4, 3, 52) * 0.06f;
-            Worley(Frac(wu), Frac(wv), 18, 53, 1f, out float f1, out float f2, out float id);
-            float edge = f2 - f1;
-            float septum = 1f - Smooth(0.0f, 0.1f, edge);
-            float dome = Smooth(0f, 0.45f, edge);
+            float wu = u + Fbm(u, v, 3, 3, 51) * 0.09f, wv = v + Fbm(u + 0.5f, v, 3, 3, 52) * 0.09f;
+            Worley(Frac(wu), Frac(wv), 9, 53, 1f, out float f1, out float f2, out float id);
+            Worley(Frac(wu * 2f + 0.37f), Frac(wv * 2f + 0.61f), 11, 57, 1f, out float g1, out float g2, out float id2);
+            float edgeL = f2 - f1, edgeS = (g2 - g1) * 1.3f;
+            float septum = Math.Max(1f - Smooth(0f, 0.035f, edgeL), 0.35f * (1f - Smooth(0f, 0.03f, edgeS)));
+            float dome = Smooth(0f, 0.5f, edgeL) * 0.6f + Smooth(0f, 0.45f, edgeS) * 0.4f;
             float grain = Fbm(u, v, 48, 2, 55);
-            float mottle = Fbm(u, v, 5, 3, 56);
-            c = Rgb.S(228, 188, 96).Scale(0.9f + dome * 0.14f + (id - 0.5f) * 0.05f + grain * 0.03f + mottle * 0.05f);
-            c = Rgb.Mix(c, Rgb.S(212, 146, 116), septum * 0.5f);
-            ves = Clamp01(VesselNetwork(u, v, 4, 54, 0.0022f, 0.1f, 0.35f) * 0.6f);
-            h = Clamp01(0.25f + dome * 0.65f + grain * 0.05f);
-            sm = Clamp01(0.5f + dome * 0.35f - septum * 0.3f);
-            cav = 1f - septum * 0.4f;
+            float tone = Fbm(u, v, 3, 3, 56);
+            Rgb gold = Rgb.S(230, 186, 92), pale = Rgb.S(238, 206, 128);
+            c = Rgb.Mix(gold, pale, 0.5f + tone * 0.9f + (id - 0.5f) * 0.35f + (id2 - 0.5f) * 0.2f);
+            c = c.Scale(0.9f + dome * 0.12f + grain * 0.03f);
+            c = Rgb.Mix(c, Rgb.S(214, 150, 112), septum * 0.17f);
+            ves = Clamp01(VesselNetwork(u, v, 4, 54, 0.0018f, 0.1f, 0.3f) * 0.45f);
+            h = Clamp01(0.3f + dome * 0.6f + grain * 0.05f);
+            sm = Clamp01(0.55f + dome * 0.3f - septum * 0.2f);
+            cav = 1f - septum * 0.25f;
         }
 
         // Brain surface: pinkish grey with the vessels of the pia running over it.

@@ -646,6 +646,11 @@ namespace Surgeo.Editor.Rendering
 
         static void EnsureTissueTextures(bool regenerate)
         {
+            // A change of the recipes (TissueTextureRecipes.Version) makes every set again.
+            string marker = FullPath(TextureFolder + "/RecipesVersion.txt");
+            string version = TissueTextureRecipes.Version.ToString();
+            bool stale = !File.Exists(marker) || File.ReadAllText(marker).Trim() != version;
+            if (stale) regenerate = true;
             var missing = new List<string>();
             foreach (string tissue in TissueTextureRecipes.TissueNames)
             {
@@ -671,6 +676,11 @@ namespace Surgeo.Editor.Rendering
             {
                 Configure(TextureFolder + "/" + missing[i] + "_Albedo.png", TextureKind.Color);
                 Configure(TextureFolder + "/" + missing[i] + "_Mask.png", TextureKind.Data);
+            }
+            if (stale)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(marker));
+                File.WriteAllText(marker, version);
             }
         }
 

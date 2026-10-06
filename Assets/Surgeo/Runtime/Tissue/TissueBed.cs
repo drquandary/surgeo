@@ -102,10 +102,12 @@ namespace Surgeo.Runtime
                 _restOf[i] = rest;
             }
             HeldCount = 0;
+            int bandsOn = 0;
             for (int k = 0; k < Bands; k++)
             {
                 _bandOn[k] = (k + 0.5f) / Bands >= Released;
                 if (!_bandOn[k]) continue;
+                bandsOn++;
                 foreach (Item it in _items)
                 {
                     if (it.Band != k) continue;
@@ -114,6 +116,7 @@ namespace Surgeo.Runtime
                     HeldCount++;
                 }
             }
+            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + HeldCount + " particles held in " + bandsOn + " of " + Bands + " bands (" + BedPoints.Length + " bed points).");
         }
 
         float LineParameter(Vector3 p, float[] arc, float total)

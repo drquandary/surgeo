@@ -127,7 +127,8 @@ namespace Surgeo.Demo
                 foreach (SoftBodyObject b in Ileum) held += Grab(b, GrasperLeft.Tip.position, IleumGrabRadius, _ownerLeft, GrasperLeft.Tip);
                 Debug.Log("[Surgeo] Lap surgeon: terminal ileum held at " + held + " particles.");
                 Moment("08a_ileum_held");
-                yield return MoveTip(GrasperLeft, PortLeftLower, ileum + PatientLeft * 0.03f + Cranial * 0.015f + Anterior * 0.012f, 2.2f);
+                // The terminal ileum lies in front of the appendix's medial half: it goes up and in, out of the way.
+                yield return MoveTip(GrasperLeft, PortLeftLower, ileum + PatientLeft * 0.02f + Cranial * 0.035f + Anterior * 0.015f, 2.6f);
             }
             Scope(appCentre + Anterior * 0.01f, 0.08f);
             yield return Wait(1.2f);
