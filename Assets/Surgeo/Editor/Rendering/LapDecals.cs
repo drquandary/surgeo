@@ -4,7 +4,7 @@ namespace Surgeo.Editor.Rendering
 {
     /// <summary>
     /// HDRP decal materials for the laparoscopic port sites: a fresh skin incision (a dark red slit with a thin blood
-    /// edge and a little wet blood round it) and a closed one (the line with blue nylon stitches across it). Textures
+    /// edge and a little wet blood round it) and a closed one under an island dressing (white pad, clear film border). Textures
     /// are drawn here (signed distances, no image files), 256 by 128, the incision along the long side.
     /// </summary>
     public static class LapDecals
@@ -17,12 +17,13 @@ namespace Surgeo.Editor.Rendering
             return BloodStainMaterials.Decal(folder + "/PortIncision.mat", saved, 0.85f, true);
         }
 
+        /// <summary>The closed port under an island dressing (the decal is drawn larger than the incision: 2.2 cm more).</summary>
         public static Material Closure(string folder)
         {
             SurgeoEditorUtil.EnsureFolder(folder);
             Texture2D t = Draw(true);
-            Texture2D saved = BloodStainMaterials.SaveTexture(t, folder + "/PortClosure.png");
-            return BloodStainMaterials.Decal(folder + "/PortClosure.mat", saved, 0.45f, true);
+            Texture2D saved = BloodStainMaterials.SaveTexture(t, folder + "/PortDressing.png");
+            return BloodStainMaterials.Decal(folder + "/PortDressing.mat", saved, 0.35f, false);
         }
 
         static Texture2D Draw(bool closed)
@@ -55,17 +56,15 @@ namespace Surgeo.Editor.Rendering
                     }
                     else
                     {
-                        // A thin dark line with a faint red edge.
-                        float line = Mathf.Clamp01(1f - Mathf.Max(0f, d) / 0.05f) * along;
-                        c = new Color(0.30f, 0.08f, 0.07f, line * 0.85f);
-                        // Three interrupted stitches across (blue nylon), each a short bar with knots.
-                        for (int k = -1; k <= 1; k++)
-                        {
-                            float cx = k * 0.42f;
-                            float du = Mathf.Abs(u - cx), dv = Mathf.Abs(v);
-                            if (du < 0.025f && dv < 0.55f) c = new Color(0.05f, 0.08f, 0.25f, 1f);
-                            if (Mathf.Abs(u - (cx + 0.04f)) < 0.04f && Mathf.Abs(v - 0.58f) < 0.06f) c = new Color(0.04f, 0.06f, 0.2f, 1f);
-                        }
+                        // An island dressing over the closed port: a clear adhesive film (faint) round a white pad, a
+                        // small spot of blood soaked through at the middle of the pad.
+                        float bx = Mathf.Abs(u), by = Mathf.Abs(v);
+                        float film = Mathf.Clamp01((1f - Mathf.Max(bx, by)) / 0.04f);
+                        float pad = Mathf.Clamp01((0.62f - bx) / 0.03f) * Mathf.Clamp01((0.6f - by) / 0.06f);
+                        float spot = Mathf.Clamp01(1f - Mathf.Sqrt(u * u * 9f + v * v * 4f) / (0.5f + 0.25f * Noise(x * 2f, y * 2f)));
+                        Color filmC = new Color(0.86f, 0.84f, 0.80f, 0.28f * film);
+                        Color padC = Color.Lerp(new Color(0.94f, 0.93f, 0.89f, 1f), new Color(0.62f, 0.16f, 0.14f, 1f), spot * spot * 0.55f);
+                        c = Color.Lerp(filmC, padC, pad);
                     }
                     px[y * w + x] = c;
                 }

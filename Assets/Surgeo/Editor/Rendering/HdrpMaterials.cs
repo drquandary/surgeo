@@ -127,13 +127,15 @@ namespace Surgeo.Editor.Rendering
 
         /// <summary>
         /// HDRP surface values of a look. Moist tissue: the base a little less smooth than the look's (the coat is gone)
-        /// and wet film patches (smoothness 0.86) over a share of the surface that grows with the look's wetness (70 % of
-        /// it, at most 90 %; blood, fluid and the eye are wet all over). Skin: dry (no film), with pores 40 micrometres
-        /// deep, furrows 12 micrometres deep and colour variation. Hair and teeth: no film. Values tuned by eye.
+        /// and wet film patches (smoothness 0.88, ripples 30 micrometres) over a share of the surface that grows with the
+        /// look's wetness (70 % of it, at most 90 %; blood, fluid and the eye are wet all over). The earlier 0.86 and 20
+        /// micrometres gave about a tenth of the share of small white glints of real laparoscopic frames. Skin: dry (no
+        /// film), with pores 40 micrometres deep, furrows 12 micrometres deep and colour variation. Hair and teeth: no
+        /// film. Values tuned by eye and against real frames.
         /// </summary>
         public static SurfaceLook SurfaceFor(string look, TissueMaterialLibrary.TissueLook l)
         {
-            const float wetSmoothness = 0.86f, patchesPerMetre = 450f, ripple = 0.00002f;
+            const float wetSmoothness = 0.88f, patchesPerMetre = 450f, ripple = 0.00003f;
             var s = new SurfaceLook { Smoothness = Mathf.Max(0.25f, l.Smoothness - 0.12f), Skin = new Vector4(0f, 1400f, 0f, 0f), Vessels = VesselsFor(look) };
             float cover = Mathf.Clamp(l.Wetness * 0.7f, 0f, 0.9f);
             switch (look)

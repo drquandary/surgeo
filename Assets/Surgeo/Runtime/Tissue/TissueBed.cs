@@ -27,6 +27,8 @@ namespace Surgeo.Runtime
         public float Reach = 0.004f;
         public float Compliance = 1e-5f;
         public int Bands = 12;
+        [Tooltip("Shares of the line at its start and its end that are not held (a free neck, a free fundus).")]
+        public float FreeStart, FreeEnd;
         [Header("Lift of the bed (patient space)")]
         public MeshBlend Follow;
         public Vector3 LiftDirection = new Vector3(0f, 0.86f, 0.5f);
@@ -97,6 +99,7 @@ namespace Surgeo.Runtime
                 foreach (Vector3 q in BedPoints) if ((q - rest).sqrMagnitude <= r2) { near = true; break; }
                 if (!near) continue;
                 float t = LineParameter(rest, arc, total);
+                if (t < FreeStart || t > 1f - FreeEnd) continue;
                 int band = Mathf.Clamp((int)(t * Bands), 0, Bands - 1);
                 _items.Add(new Item { Particle = i, Band = band, Rest = rest });
                 _restOf[i] = rest;

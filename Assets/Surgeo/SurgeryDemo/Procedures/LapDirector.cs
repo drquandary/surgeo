@@ -68,12 +68,21 @@ namespace Surgeo.Demo
 
         float _insW = -1f, _slideW = -1f, _movesW = -1f;
 
-        /// <summary>The wall or the organs moved since the clearance grid was made: it is made again on the next query.</summary>
+        float _sum = float.NaN, _sumChanged;
+
+        /// <summary>
+        /// The wall or the organs moved since the clearance field was made: it is made again once they have stopped
+        /// moving for a moment (not on every step of a tilt or a lift).
+        /// </summary>
         void CheckBlends()
         {
+            if (Clearance == null) return;
             float iw = Insufflation != null ? Insufflation.Weight : 0f, sw = TableTilt != null ? TableTilt.Weight : 0f, mw = 0f;
             foreach (MeshBlend m in Moves) if (m != null) mw += m.Weight * (1f + Array.IndexOf(Moves, m));
-            if (Clearance != null && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f || Mathf.Abs(mw - _movesW) > 0.01f))
+            float sum = iw + 3.1f * sw + 7.3f * mw;
+            if (float.IsNaN(_sum) || Mathf.Abs(sum - _sum) > 1e-4f) { _sum = sum; _sumChanged = Time.realtimeSinceStartup; }
+            bool settled = Time.realtimeSinceStartup - _sumChanged > 0.3f;
+            if (settled && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f || Mathf.Abs(mw - _movesW) > 0.01f))
             {
                 Clearance.Invalidate();
                 _hasPose = false;
@@ -256,12 +265,12 @@ namespace Surgeo.Demo
             if (Ok(lens)) return;
             Vector3 bestShaft = shaft, bestLens = lens;
             float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);
-            float[] tilts = { 1f, 0.85f, 0.7f, 0.55f, 0.4f };
+            float[] tilts = { 1f, 0.8f, 0.6f, 0.4f };
             foreach (float a in tilts)
             {
                 Vector3 sh = Vector3.Slerp(inward, shaft, a).normalized;
                 float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - 0.03f, MinInside, MaxInside);
-                for (float ins = ideal; ins >= MinInside - 1e-4f; ins -= 0.01f)
+                for (float ins = ideal; ins >= MinInside - 1e-4f; ins -= 0.015f)
                 {
                     Vector3 l = pivot + sh * ins;
                     if (Ok(l)) { shaft = sh; lens = l; inside = ins; return; }

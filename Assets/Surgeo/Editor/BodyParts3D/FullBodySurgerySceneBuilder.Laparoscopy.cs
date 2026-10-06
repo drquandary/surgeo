@@ -242,6 +242,9 @@ namespace Surgeo.Editor.BodyParts3D
 
         public static OrganSlide LapSlide() => new OrganSlide { Distance = LapBowelSlide };
 
+        /// <summary>A catalog point inside the abdomen and pelvis (behind the front wall, in front of the spine).</summary>
+        static bool InAbdomen(Vector3 p) => Mathf.Abs(p.x) < 0.2f && p.y > 0.72f && p.y < 1.25f && p.z > -0.2f && p.z < 0.02f;
+
         /// <summary>Distance (m) to a mesh surface, per voxel (EDT of the surface voxels).</summary>
         static float[] SurfaceDistance(VoxelSpace s, Vec3[] positions, int[] triangles)
         {
@@ -320,15 +323,20 @@ namespace Surgeo.Editor.BodyParts3D
             EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.1f);
             var notStatic = new HashSet<string>(c.NotStatic, StringComparer.OrdinalIgnoreCase) { ClippedHairId };
             var staticParts = new List<(BodyPartEntry part, GameObject go)>();
+            int hiddenNerves = 0;
             foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
             {
                 if (notStatic.Contains(part.Id)) continue;
+                // Nerves inside the abdomen lie behind the peritoneum (on the psoas, in the retroperitoneal fat): a
+                // laparoscope never sees them as bare white cords; where the lining leaves the fat open they would show.
+                if (part.Look == "Nerve" && InAbdomen(part.Mesh.bounds.center)) { hiddenNerves++; continue; }
                 GameObject go = catalog.Instantiate(part.Id, Group(part.Look));
                 if (go == null) continue;
                 go.isStatic = true;
                 staticParts.Add((part, go));
             }
             x.StaticParts = staticParts;
+            Debug.Log("Surgeo: " + staticParts.Count + " static parts; " + hiddenNerves + " nerves inside the abdomen left out.");
             EditorUtility.DisplayProgressBar("Surgeo", "Keeping the parts under the skin", 0.15f);
             ConformToSkin(skin, staticParts, new MeshData());
             // Iodine on the whole abdomen.
@@ -647,7 +655,7 @@ namespace Surgeo.Editor.BodyParts3D
                 for (int i = 0; i < lengths.Length; i++)
                 {
                     set.Incisions[i] = PortDecal(setRoot, "Port incision " + i, cutMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
-                    set.Closures[i] = PortDecal(setRoot, "Port closure " + i, closedMat, lengths[i], root.TransformDirection(Vector3.forward), cranial);
+                    set.Closures[i] = PortDecal(setRoot, "Port dressing " + i, closedMat, lengths[i] + 0.022f, root.TransformDirection(Vector3.forward), cranial);
                 }
             }
 

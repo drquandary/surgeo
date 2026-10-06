@@ -311,6 +311,25 @@ namespace Surgeo.Demo
                     return Pieces.AppendixPieces >= 2;
                 });
                 if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: gall bladder tube in " + Pieces.AppendixPieces + " pieces, free piece " + Pieces.FreePieceParticles.Count + " particles."); }
+                // The peritoneum left over the divided duct is divided too, from the duct up to the hilum, so the part on
+                // the gall bladder's side goes with it.
+                CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
+                if (sheetCut != null && Scissors != null)
+                {
+                    Vector3 at = TubeNow(Gallbladder, BiliaryLine, Duct(0.72f), out Vector3 ductAxis);
+                    Vector3 up = Vector3.ProjectOnPlane(D(new Vector3(0.15f, 1f, 0.35f)), ductAxis).normalized;
+                    Vector3 q0 = at + up * 0.001f, q1 = at + up * 0.016f;
+                    Vector3 normal = SheetNormal(Calot.Body, (q0 + q1) * 0.5f);
+                    yield return InsertInto(Scissors, PortEpigastric, 0.05f, 1.6f);
+                    yield return Jaws(Scissors, 1f, 0.25f);
+                    yield return MoveTip(Scissors, PortEpigastric, q0, 0.8f);
+                    int cuts = 0;
+                    StartCoroutine(MoveTip(Scissors, PortEpigastric, q1, 0.6f));
+                    yield return SealCut(sheetCut, Calot, q0, q1, normal, 10, n => cuts = n);
+                    yield return Jaws(Scissors, 0f, 0.25f);
+                    yield return Withdraw(Scissors, 1.4f);
+                    Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts).");
+                }
             }
             Done("13_duct_divided");
 

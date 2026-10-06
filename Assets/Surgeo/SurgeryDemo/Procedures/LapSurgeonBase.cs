@@ -325,9 +325,12 @@ namespace Surgeo.Demo
         /// <summary>A free (portless) instrument back to the table.</summary>
         protected IEnumerator HomeFree(LapInstrument inst, float seconds)
         {
-            if (inst == null || !_rest.TryGetValue(inst.transform, out Pose rest)) yield break;
+            if (inst == null) yield break;
+            if (!_rest.TryGetValue(inst.transform, out Pose rest)) { Debug.LogWarning("[Surgeo] Lap surgeon: no place on the tray for " + inst.name + "."); yield break; }
             Pose start = new Pose(inst.transform.position, inst.transform.rotation);
             yield return Tween(seconds, s => inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rest.position, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rest.rotation, s)));
+            inst.transform.SetPositionAndRotation(rest.position, rest.rotation);
+            Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " back on the tray at " + rest.position.ToString("F2") + ".");
         }
 
         protected IEnumerator Jaws(LapInstrument inst, float to, float seconds)
@@ -526,7 +529,7 @@ namespace Surgeo.Demo
                 yield return Wait(0.8f);
                 if (CameraPort != null) Look(CameraPort.transform.position, 0f, 45f, 0.4f, 1.2f);
                 yield return Wait(0.8f);
-                if (GasTubing != null) GasTubing.gameObject.SetActive(false);
+                if (GasTubing != null) { GasTubing.gameObject.SetActive(false); GasTubing.SetParent(transform, true); }
                 if (Dent != null) Dent.Clear(DentVeress);
                 yield return HomeFree(Veress, 1.2f);
             }
@@ -538,7 +541,14 @@ namespace Surgeo.Demo
             {
                 Look(CameraPort.transform.position, 10f, 45f, 0.3f, 1.0f);
                 yield return PlacePort(CameraPort, DentOf(0), 3.2f, moment: "03a_camera_trocar_tenting");
-                if (GasTubing != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(CameraPort.Body, true); }
+                if (GasTubing != null)
+                {
+                    // The gas line on the camera port's tap (the tap stands out along the port's local x, by its head).
+                    GasTubing.SetParent(CameraPort.Body, false);
+                    GasTubing.localPosition = new Vector3(CameraPort.Diameter > 0.008f ? 0.037f : 0.03f, 0f, -CameraPort.PivotDepth - 0.055f);
+                    GasTubing.localRotation = Quaternion.LookRotation(new Vector3(1f, 0f, -0.6f).normalized, Vector3.up);
+                    GasTubing.gameObject.SetActive(true);
+                }
             }
             Done("03_camera_port");
 
