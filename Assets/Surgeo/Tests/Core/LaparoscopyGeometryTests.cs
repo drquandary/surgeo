@@ -1,0 +1,208 @@
+using System;
+using System.Collections.Generic;
+using NUnit.Framework;
+using Surgeo.Core;
+using Surgeo.Core.Geometry;
+using Surgeo.Core.Processing;
+using Surgeo.Core.Tissue;
+
+namespace Surgeo.Tests
+{
+    /// <summary>
+    /// The geometry of the laparoscopy scene: the nearest-site distance transform, voxels of a mesh, the lining of a
+    /// cavity (on the wall, not on the organs in it, facing into it), the gas filled abdomen's displacement field, the
+    /// umbilicus as a dent of the front of the skin and the bowel slide.
+    /// </summary>
+    public class LaparoscopyGeometryTests
+    {
+        [Test]
+        public void NearestSiteMatchesTheDistance()
+        {
+            int n = 19;
+            var set = new bool[n * n * n];
+            var rnd = new Random(5);
+            for (int k = 0; k < 7; k++) set[GapFill.Index(rnd.Next(n), rnd.Next(n), rnd.Next(n), n, n)] = true;
+            float[] d = GapFill.DistanceSquaredNearest(set, n, n, n, out int[] nearest);
+            float[] d0 = GapFill.DistanceSquared(set, n, n, n);
+            for (int x = 0; x < n; x++)
+                for (int y = 0; y < n; y++)
+                    for (int z = 0; z < n; z++)
+                    {
+                        int i = GapFill.Index(x, y, z, n, n);
+                        Assert.AreEqual(d0[i], d[i], 1e-3f, "same distance as DistanceSquared");
+                        int j = nearest[i];
+                        Assert.IsTrue(j >= 0 && set[j], "the nearest voxel is a site");
+                        int jz = j % n, jy = (j / n) % n, jx = j / (n * n);
+                        float dd = (x - jx) * (x - jx) + (y - jy) * (y - jy) + (z - jz) * (z - jz);
+                        Assert.AreEqual(d[i], dd, 1e-3f, "the nearest site is at the distance");
+                    }
+        }
+
+        [Test]
+        public void VoxelsInsideAndOnACube()
+        {
+            MeshData cube = ProceduralMeshes.Cube(0.1f, 4);
+            var s = VoxelSpace.Around(new Vec3(-0.06f, -0.06f, -0.06f), new Vec3(0.06f, 0.06f, 0.06f), 0.005f, 1);
+            var inside = new bool[s.Count];
+            int marked = MeshVoxels.MarkInside(cube.Positions, cube.Triangles, s, inside, null, 0, out int odd);
+            Assert.AreEqual(0, odd, "a closed cube has no odd columns");
+            float volume = marked * s.Voxel * s.Voxel * s.Voxel;
+            Assert.AreEqual(0.001f, volume, 0.0002f, "inside volume about 1 litre");
+            Assert.IsTrue(inside[s.IndexOf(Vec3.Zero)], "the centre is inside");
+            Assert.IsFalse(inside[s.IndexOf(new Vec3(0.057f, 0f, 0f))], "beyond a face is outside");
+            var surface = new bool[s.Count];
+            MeshVoxels.MarkSurface(cube.Positions, cube.Triangles, s, surface, null, 0);
+            Assert.IsTrue(surface[s.IndexOf(new Vec3(0.05f, 0.01f, 0.02f))], "a point on a face is marked");
+            Assert.IsFalse(surface[s.IndexOf(Vec3.Zero)], "the centre is not on the surface");
+            Assert.AreEqual(1f, s.Sample(Fill(s.Count, 1f), new Vec3(0.01f, 0.02f, 0.03f)), 1e-5f, "trilinear of a constant");
+        }
+
+        static float[] Fill(int n, float v) { var a = new float[n]; for (int i = 0; i < n; i++) a[i] = v; return a; }
+
+        /// <summary>
+        /// A box room (walls 2 cm thick) with a ball (an organ) in it: the lining covers the inside of the walls, faces
+        /// into the room, keeps about the cover radius from the walls and leaves the ball out.
+        /// </summary>
+        [Test]
+        public void LiningCoversTheWallAndLeavesTheOrganOut()
+        {
+            float v = 0.004f;
+            var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
+            var wall = new bool[s.Count];
+            var organ = new bool[s.Count];
+            var label = new int[s.Count];
+            const float inner = 0.09f, ball = 0.035f;
+            var ballCentre = new Vec3(0.02f, -0.03f, 0f);
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                if (m >= inner && m <= inner + 0.02f) { wall[i] = true; label[i] = p.y < -inner ? 2 : 1; }
+                if (Vec3.Distance(p, ballCentre) <= ball) organ[i] = true;
+            }
+            var settings = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20 };
+            CavityLiningResult r = CavityLining.Build(s, wall, label, organ, new List<Vec3> { new Vec3(-0.05f, 0.05f, 0.05f) }, settings);
+            Assert.IsNotNull(r.Mesh, r.Note);
+            Assert.Greater(r.CavityVoxels, 1000, r.Note);
+            Assert.Greater(r.DroppedTriangles, 0, "the boundary round the ball is left out");
+            int floor = 0;
+            for (int i = 0; i < r.Mesh.VertexCount; i++)
+            {
+                Vec3 p = r.Mesh.Positions[i];
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                Assert.Less(m, inner, "the lining lies inside the room");
+                Assert.Greater(Vec3.Distance(p, ballCentre), ball + v, "no lining on the ball");
+                if (p.y < -inner + 0.02f && Math.Abs(p.x) < 0.04f && Math.Abs(p.z) < 0.04f && Vec3.Distance(p, ballCentre) > ball + 0.02f) { }
+                if (r.VertexLabel[i] == 2) floor++;
+            }
+            Assert.Greater(floor, 0, "the label of the wall under the lining comes along (the floor)");
+            // Lining vertices on the middle of the ceiling: about the cover radius under it, facing down into the room.
+            Vec3[] normals = VertexNormals(r.Mesh);
+            int checkedCeiling = 0;
+            for (int i = 0; i < r.Mesh.VertexCount; i++)
+            {
+                Vec3 p = r.Mesh.Positions[i];
+                if (p.y < 0.05f || Math.Abs(p.x) > 0.04f || Math.Abs(p.z) > 0.04f) continue;
+                Assert.AreEqual(inner - settings.CoverRadius, p.y, 1.5f * v, "the lining is the cover radius under the ceiling");
+                Assert.Less(normals[i].y, -0.8f, "it faces down into the room");
+                checkedCeiling++;
+            }
+            Assert.Greater(checkedCeiling, 10);
+        }
+
+        [Test]
+        public void LiningStaysWhereItIsAllowed()
+        {
+            float v = 0.004f;
+            var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
+            var wall = new bool[s.Count];
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                wall[i] = m >= 0.09f && m <= 0.11f;
+            }
+            CavityLiningResult all = CavityLining.Build(s, wall, null, new bool[s.Count], new List<Vec3> { Vec3.Zero });
+            CavityLiningResult half = CavityLining.Build(s, wall, null, new bool[s.Count], new List<Vec3> { new Vec3(0f, 0.04f, 0f) }, null, p => p.y > 0f);
+            Assert.Less(half.CavityVoxels, all.CavityVoxels * 0.6f, "the cavity stays above y 0");
+            foreach (Vec3 p in half.Mesh.Positions) Assert.Greater(p.y, -2f * v, "the lining stays above y 0");
+        }
+
+        static Vec3[] VertexNormals(MeshData m)
+        {
+            var n = new Vec3[m.VertexCount];
+            for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
+            {
+                int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
+                Vec3 f = Vec3.Cross(m.Positions[b] - m.Positions[a], m.Positions[c] - m.Positions[a]);
+                n[a] += f; n[b] += f; n[c] += f;
+            }
+            for (int i = 0; i < n.Length; i++) n[i] = n[i].Normalized;
+            return n;
+        }
+
+        [Test]
+        public void DomeRisesInTheMiddleAndNotAtTheEdgesOrDeep()
+        {
+            var d = new Pneumoperitoneum { CentreX = 0f, CentreY = 0.95f, HalfWidth = 0.14f, HalfUp = 0.15f, HalfDown = 0.15f, Lift = 0.05f, Bulge = 0.01f, FrontZ = -0.19f, BackZ = -0.10f, WallDepth = 0.03f, WallFade = 0.02f };
+            Vec3 c = d.Displacement(new Vec3(0f, 0.95f, -0.2f), 0f);
+            Assert.AreEqual(-0.05f, c.z, 1e-5f, "full lift at the middle of the front");
+            Assert.AreEqual(0f, c.x, 1e-6f, "no sideways bulge at the midline");
+            Assert.AreEqual(Vec3.Zero, d.Displacement(new Vec3(0f, 1.11f, -0.2f), 0f), "nothing above the costal margin");
+            Assert.AreEqual(Vec3.Zero, d.Displacement(new Vec3(0.15f, 0.95f, -0.2f), 0f), "nothing beyond the flank");
+            Assert.AreEqual(Vec3.Zero, d.Displacement(new Vec3(0f, 0.95f, -0.05f), 0f), "nothing behind the mid flank");
+            Assert.AreEqual(Vec3.Zero, d.Displacement(new Vec3(0f, 0.95f, -0.2f), 0.06f), "nothing deep under the skin");
+            Assert.AreEqual(-0.05f, d.Displacement(new Vec3(0f, 0.95f, -0.2f), 0.02f).z, 1e-5f, "the whole wall thickness rises");
+            Vec3 left = d.Displacement(new Vec3(0.07f, 0.95f, -0.2f), 0f);
+            Assert.Greater(left.x, 0f, "the left flank bulges to the left");
+            // Smooth at the edge of the region: small just inside.
+            Assert.Less(-d.Displacement(new Vec3(0f, 0.949f + 0.148f, -0.2f), 0f).z, 0.001f, "the rise fades out at the edge");
+            float prev = 1f;
+            for (float y = 0.95f; y < 1.1f; y += 0.01f)
+            {
+                float lift = -d.Displacement(new Vec3(0f, y, -0.2f), 0f).z;
+                Assert.LessOrEqual(lift, prev + 1e-6f, "the rise falls from the middle out");
+                prev = lift;
+            }
+        }
+
+        [Test]
+        public void UmbilicusIsTheDentOfTheFront()
+        {
+            // A front sheet at z = -0.2 (a grid in x and y) with a 6 mm dent at (0.004, 0.96).
+            int n = 81;
+            var pos = new Vec3[n * n];
+            var tris = new List<int>();
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++)
+                {
+                    float x = -0.1f + 0.2f * i / (n - 1), y = 0.85f + 0.2f * j / (n - 1);
+                    float r2 = (x - 0.004f) * (x - 0.004f) + (y - 0.96f) * (y - 0.96f);
+                    pos[i * n + j] = new Vec3(x, y, -0.2f + 0.006f * (float)Math.Exp(-r2 / (2f * 0.006f * 0.006f)));
+                }
+            for (int i = 0; i + 1 < n; i++)
+                for (int j = 0; j + 1 < n; j++)
+                {
+                    int a = i * n + j, b = (i + 1) * n + j, c = i * n + j + 1, d = (i + 1) * n + j + 1;
+                    tris.AddRange(new[] { a, b, c, c, b, d });
+                }
+            FrontHeight f = FrontHeight.Of(pos, tris.ToArray(), -0.1f, 0.85f, 0.002f, 101, 101);
+            Vec3 u = f.Dent(-0.03f, 0.03f, 0.88f, 1.02f, 0.025f, out float dent);
+            Assert.AreEqual(0.004f, u.x, 0.0025f);
+            Assert.AreEqual(0.96f, u.y, 0.0025f);
+            Assert.AreEqual(0.006f, dent, 0.001f, "the dent depth");
+            Assert.AreEqual(-0.2f, f.At(0.05f, 0.9f), 1e-4f, "the front elsewhere");
+        }
+
+        [Test]
+        public void BowelSlidesOutOfTheRightLowerQuadrantOnly()
+        {
+            var s = new OrganSlide { Distance = 0.05f };
+            Assert.AreEqual(0.05f, s.Shift(new Vec3(-0.06f, 0.86f, -0.15f)).Length, 1e-5f, "full slide in the right lower quadrant");
+            Assert.AreEqual(0f, s.Shift(new Vec3(0.08f, 0.86f, -0.15f)).Length, 1e-6f, "none on the left");
+            Assert.AreEqual(0f, s.Shift(new Vec3(-0.06f, 1.02f, -0.15f)).Length, 1e-6f, "none in the upper abdomen");
+            Assert.Greater(Vec3.Dot(s.Direction, new Vec3(1f, 0f, 0f)), 0.5f, "towards the patient's left");
+            Assert.Greater(Vec3.Dot(s.Direction, new Vec3(0f, 1f, 0f)), 0.3f, "and up towards the head");
+        }
+    }
+}

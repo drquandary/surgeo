@@ -39,7 +39,7 @@ namespace Surgeo.Editor.BodyParts3D
     /// metres). The root turns it so the patient lies on the back with the head at +x; the patient's left is -z.
     /// The surgeon stands on the patient's right (+z side), the usual side for an appendectomy.
     /// </summary>
-    public static class FullBodySurgerySceneBuilder
+    public static partial class FullBodySurgerySceneBuilder
     {
         public const string ScenePath = "Assets/Surgeo/Scenes/FullBodyAppendectomy.unity";
         public const string AssetFolder = "Assets/Surgeo/Generated/FullBodySurgery";
@@ -883,7 +883,7 @@ namespace Surgeo.Editor.BodyParts3D
 
         // ------------------------------------------------------------------ helpers
 
-        private static Mesh SaveMesh(MeshData data, string name) => SceneRigBuilder.SaveMesh(data, AssetFolder, name);
+        private static Mesh SaveMesh(MeshData data, string name) => SceneRigBuilder.SaveMesh(data, Folder, name);
 
         private static GameObject StaticMesh(MeshData data, string assetName, string objectName, Transform parent, Material material)
         {
@@ -920,7 +920,7 @@ namespace Surgeo.Editor.BodyParts3D
             if (cuttable) go.AddComponent<CuttableObject>().MaxTrianglesPerCut = 4000;
             report = body.Generate(mesh);
             filter.sharedMesh = mesh;
-            if (body.Asset != null && body.Asset.HasData) SurgeoEditorUtil.SaveBodyAsset(body, AssetFolder, SurgeoEditorUtil.SafeName(name));
+            if (body.Asset != null && body.Asset.HasData) SurgeoEditorUtil.SaveBodyAsset(body, Folder, SurgeoEditorUtil.SafeName(name));
             else Debug.LogWarning("Surgeo: no simulation data for '" + name + "'.\n" + report.Summary(), go);
             return body;
         }
@@ -1151,7 +1151,7 @@ namespace Surgeo.Editor.BodyParts3D
             mesh.RecalculateNormals();
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
-            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "FenestratedBodyDrape");
+            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, Folder, "FenestratedBodyDrape");
             var sheet = new GameObject("Sheet");
             sheet.transform.SetParent(root.transform, false);
             sheet.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -1168,7 +1168,7 @@ namespace Surgeo.Editor.BodyParts3D
                 int i = Mathf.Clamp(Mathf.RoundToInt((x - x0) / dx), 0, nx - 1), j = Mathf.Clamp(Mathf.RoundToInt((z - z0) / dz), 0, nz - 1);
                 return h[j * nx + i];
             }, cell * 0.5f, HemRadius);
-            hem = SurgeoEditorUtil.SaveMeshAsset(hem, AssetFolder, "DrapeWindowHem");
+            hem = SurgeoEditorUtil.SaveMeshAsset(hem, Folder, "DrapeWindowHem");
             var hemGo = new GameObject("Window Hem");
             hemGo.transform.SetParent(root.transform, false);
             hemGo.AddComponent<MeshFilter>().sharedMesh = hem;
@@ -1991,7 +1991,7 @@ namespace Surgeo.Editor.BodyParts3D
             mesh.RecalculateNormals();
             mesh.RecalculateTangents();
             mesh.RecalculateBounds();
-            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, AssetFolder, "GauzePad");
+            mesh = SurgeoEditorUtil.SaveMeshAsset(mesh, Folder, "GauzePad");
             var pad = new GameObject("Pad");
             pad.transform.SetParent(root, false);
             pad.AddComponent<MeshFilter>().sharedMesh = mesh;

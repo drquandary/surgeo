@@ -1,0 +1,135 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// Moves static meshes between two shapes: every entry has the mesh at weight 0 (From) and at weight 1 (To), with the
+    /// same vertices and triangles. At 0 and 1 the renderer shows the mesh asset itself (no cost); between them a working
+    /// copy gets the blended positions and normals (straight lines from one to the other) once per change. Used for the
+    /// abdominal wall when the abdomen is filled with gas (<see cref="Surgeo.Core.Tissue.Pneumoperitoneum"/>) and for
+    /// organs that slide when the table tilts.
+    /// The renderers should be dynamic geometry for ray tracing (the scene builder sets it).
+    /// </summary>
+    [AddComponentMenu("Surgeo/Endoscopy/Mesh Blend")]
+    public sealed class MeshBlend : MonoBehaviour
+    {
+        [Serializable]
+        public struct Entry
+        {
+            public MeshFilter Filter;
+            public Mesh From;
+            public Mesh To;
+        }
+
+        public string Label = "blend";
+        public List<Entry> Entries = new List<Entry>();
+        [Tooltip("Renderers shown only from this weight on (for example the lining of the gas filled cavity).")]
+        public List<Renderer> ShowFrom = new List<Renderer>();
+        public float ShowFromWeight = 0.98f;
+        [Range(0f, 1f)] public float Weight;
+
+        public bool Animating => _animation != null;
+
+        float _applied = -1f;
+        Mesh[] _work;
+        Vector3[][] _fromV, _toV, _fromN, _toN;
+        Vector3[] _bufV, _bufN;
+        Coroutine _animation;
+
+        void OnEnable() => Apply(true);
+
+        void Update()
+        {
+            if (!Mathf.Approximately(Weight, _applied)) Apply(false);
+        }
+
+        /// <summary>Sets the weight now.</summary>
+        public void SetWeight(float weight)
+        {
+            if (_animation != null) { StopCoroutine(_animation); _animation = null; }
+            Weight = Mathf.Clamp01(weight);
+            Apply(false);
+        }
+
+        /// <summary>Changes the weight to the target over seconds (smooth start and end).</summary>
+        public Coroutine AnimateTo(float target, float seconds)
+        {
+            if (_animation != null) StopCoroutine(_animation);
+            _animation = StartCoroutine(Animate(Mathf.Clamp01(target), Mathf.Max(0.01f, seconds)));
+            return _animation;
+        }
+
+        IEnumerator Animate(float target, float seconds)
+        {
+            float from = Weight;
+            for (float t = 0f; t < seconds; t += Time.deltaTime)
+            {
+                float s = Mathf.Clamp01(t / seconds);
+                Weight = Mathf.Lerp(from, target, s * s * (3f - 2f * s));
+                Apply(false);
+                yield return null;
+            }
+            Weight = target;
+            Apply(false);
+            _animation = null;
+        }
+
+        void Apply(bool force)
+        {
+            if (!force && Mathf.Approximately(Weight, _applied)) return;
+            _applied = Weight;
+            foreach (Renderer r in ShowFrom) if (r != null) r.enabled = Weight >= ShowFromWeight;
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                Entry e = Entries[i];
+                if (e.Filter == null || e.From == null || e.To == null) continue;
+                if (Weight <= 0f) { e.Filter.sharedMesh = e.From; continue; }
+                if (Weight >= 1f) { e.Filter.sharedMesh = e.To; continue; }
+                Blend(i, e);
+            }
+        }
+
+        void Blend(int i, Entry e)
+        {
+            int n = Entries.Count;
+            if (_work == null || _work.Length != n)
+            {
+                _work = new Mesh[n];
+                _fromV = new Vector3[n][]; _toV = new Vector3[n][]; _fromN = new Vector3[n][]; _toN = new Vector3[n][];
+            }
+            if (_work[i] == null)
+            {
+                _fromV[i] = e.From.vertices; _toV[i] = e.To.vertices;
+                _fromN[i] = e.From.normals; _toN[i] = e.To.normals;
+                if (_toV[i].Length != _fromV[i].Length) { Debug.LogWarning("Surgeo: mesh blend '" + Label + "': " + e.From.name + " and " + e.To.name + " differ in vertex count."); return; }
+                _work[i] = Instantiate(e.From);
+                _work[i].name = e.From.name + " (blend)";
+                _work[i].MarkDynamic();
+            }
+            Vector3[] a = _fromV[i], b = _toV[i];
+            if (_bufV == null || _bufV.Length < a.Length) { _bufV = new Vector3[a.Length]; _bufN = new Vector3[a.Length]; }
+            float w = Weight;
+            for (int k = 0; k < a.Length; k++) _bufV[k] = a[k] + (b[k] - a[k]) * w;
+            _work[i].SetVertices(_bufV, 0, a.Length);
+            Vector3[] na = _fromN[i], nb = _toN[i];
+            if (na != null && nb != null && na.Length == a.Length && nb.Length == a.Length)
+            {
+                for (int k = 0; k < a.Length; k++) _bufN[k] = (na[k] + (nb[k] - na[k]) * w).normalized;
+                _work[i].SetNormals(_bufN, 0, a.Length);
+            }
+            _work[i].bounds = Encapsulate(e.From.bounds, e.To.bounds);
+            e.Filter.sharedMesh = _work[i];
+        }
+
+        static Bounds Encapsulate(Bounds a, Bounds b) { a.Encapsulate(b); return a; }
+
+        void OnDestroy()
+        {
+            if (_work == null) return;
+            foreach (Mesh m in _work) if (m != null) Destroy(m);
+        }
+    }
+}

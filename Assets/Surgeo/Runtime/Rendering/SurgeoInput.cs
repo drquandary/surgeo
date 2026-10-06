@@ -6,7 +6,7 @@ using UnityEngine.InputSystem;
 namespace Surgeo.Runtime
 {
     /// <summary>Keys the desktop helpers read (a small subset, so both input backends can map them).</summary>
-    public enum SurgeoKey { W, A, S, D, R, F, LeftShift, F1, F2, F3, F4, F8, F9, F12, P, L, H, Backspace }
+    public enum SurgeoKey { W, A, S, D, R, F, LeftShift, F1, F2, F3, F4, F8, F9, F12, P, L, H, Backspace, V, Q, E, Space, Tab, Alpha1, Alpha2, Alpha3, Alpha4, Alpha5, F5, F6, F7 }
 
     /// <summary>
     /// Keyboard and mouse reads for the desktop view and render helpers, through the Input System package when it is
@@ -56,6 +56,50 @@ namespace Surgeo.Runtime
 #endif
         }
 
+        /// <summary>Right mouse button held and the mouse movement this frame (pixels).</summary>
+        public static bool RightDrag(out Vector2 delta)
+        {
+            delta = Vector2.zero;
+#if ENABLE_INPUT_SYSTEM
+            var m = Mouse.current;
+            if (m == null || !m.rightButton.isPressed) return false;
+            delta = m.delta.ReadValue();
+            return true;
+#elif ENABLE_LEGACY_INPUT_MANAGER
+            if (!Input.GetMouseButton(1)) return false;
+            delta = new Vector2(Input.GetAxisRaw("Mouse X"), Input.GetAxisRaw("Mouse Y")) * 10f;
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        /// <summary>Mouse wheel this frame (notches, positive away from the user).</summary>
+        public static float Wheel()
+        {
+#if ENABLE_INPUT_SYSTEM
+            var m = Mouse.current;
+            return m == null ? 0f : m.scroll.ReadValue().y / 120f;
+#elif ENABLE_LEGACY_INPUT_MANAGER
+            return Input.mouseScrollDelta.y;
+#else
+            return 0f;
+#endif
+        }
+
+        /// <summary>Left mouse button held.</summary>
+        public static bool LeftHeld()
+        {
+#if ENABLE_INPUT_SYSTEM
+            var m = Mouse.current;
+            return m != null && m.leftButton.isPressed;
+#elif ENABLE_LEGACY_INPUT_MANAGER
+            return Input.GetMouseButton(0);
+#else
+            return false;
+#endif
+        }
+
 #if ENABLE_INPUT_SYSTEM
         static UnityEngine.InputSystem.Controls.KeyControl Map(Keyboard k, SurgeoKey key)
         {
@@ -78,6 +122,19 @@ namespace Surgeo.Runtime
                 case SurgeoKey.L: return k.lKey;
                 case SurgeoKey.H: return k.hKey;
                 case SurgeoKey.Backspace: return k.backspaceKey;
+                case SurgeoKey.V: return k.vKey;
+                case SurgeoKey.Q: return k.qKey;
+                case SurgeoKey.E: return k.eKey;
+                case SurgeoKey.Space: return k.spaceKey;
+                case SurgeoKey.Tab: return k.tabKey;
+                case SurgeoKey.Alpha1: return k.digit1Key;
+                case SurgeoKey.Alpha2: return k.digit2Key;
+                case SurgeoKey.Alpha3: return k.digit3Key;
+                case SurgeoKey.Alpha4: return k.digit4Key;
+                case SurgeoKey.Alpha5: return k.digit5Key;
+                case SurgeoKey.F5: return k.f5Key;
+                case SurgeoKey.F6: return k.f6Key;
+                case SurgeoKey.F7: return k.f7Key;
                 default: return k.f12Key;
             }
         }
@@ -103,6 +160,19 @@ namespace Surgeo.Runtime
                 case SurgeoKey.L: return KeyCode.L;
                 case SurgeoKey.H: return KeyCode.H;
                 case SurgeoKey.Backspace: return KeyCode.Backspace;
+                case SurgeoKey.V: return KeyCode.V;
+                case SurgeoKey.Q: return KeyCode.Q;
+                case SurgeoKey.E: return KeyCode.E;
+                case SurgeoKey.Space: return KeyCode.Space;
+                case SurgeoKey.Tab: return KeyCode.Tab;
+                case SurgeoKey.Alpha1: return KeyCode.Alpha1;
+                case SurgeoKey.Alpha2: return KeyCode.Alpha2;
+                case SurgeoKey.Alpha3: return KeyCode.Alpha3;
+                case SurgeoKey.Alpha4: return KeyCode.Alpha4;
+                case SurgeoKey.Alpha5: return KeyCode.Alpha5;
+                case SurgeoKey.F5: return KeyCode.F5;
+                case SurgeoKey.F6: return KeyCode.F6;
+                case SurgeoKey.F7: return KeyCode.F7;
                 default: return KeyCode.F12;
             }
         }

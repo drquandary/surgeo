@@ -17,9 +17,11 @@ namespace Surgeo.Editor
         public const string GraspingToolLayer = "GraspingTool";
         /// <summary>Colliders of the static anatomy round the operation (full body scene): the clipping probe and soft bodies that are asked to collide with it.</summary>
         public const string OperativeFieldLayer = "OperativeField";
+        /// <summary>The volume of the laparoscope's picture (Endoscope): the camera reads it only in the scope view.</summary>
+        public const string ScopeVolumeLayer = "ScopeVolume";
         /// <summary>Quest 3 runs the display at 72 Hz; one physics step per frame keeps hands and soft bodies in phase.</summary>
         public const float QuestFixedTimeStep = 1f / 72f;
-        public static readonly string[] RequiredLayers = { PhysicsHandLayer, SurgicalToolLayer, SoftBodyLayer, OperativeFieldLayer, GraspingToolLayer };
+        public static readonly string[] RequiredLayers = { PhysicsHandLayer, SurgicalToolLayer, SoftBodyLayer, OperativeFieldLayer, GraspingToolLayer, ScopeVolumeLayer };
 
         [MenuItem("Surgeo/Setup Project", priority = 0)]
         public static void SetupMenu()

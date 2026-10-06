@@ -59,8 +59,57 @@ namespace Surgeo.Core.Processing
             return d;
         }
 
+        /// <summary>
+        /// As <see cref="DistanceSquared"/>, and the index of the nearest set voxel of every voxel (-1 when none is set).
+        /// The same lower envelopes carry the index of the site that wins each one.
+        /// </summary>
+        public static float[] DistanceSquaredNearest(bool[] set, int nx, int ny, int nz, out int[] nearest)
+        {
+            int n = nx * ny * nz;
+            var d = new float[n];
+            nearest = new int[n];
+            const float inf = 1e20f;
+            for (int i = 0; i < n; i++) { d[i] = set[i] ? 0f : inf; nearest[i] = set[i] ? i : -1; }
+            int m = Math.Max(nx, Math.Max(ny, nz));
+            var f = new float[m];
+            var g = new float[m];
+            var v = new int[m];
+            var zb = new float[m + 1];
+            var fi = new int[m];
+            var arg = new int[m];
+            for (int pass = 0; pass < 3; pass++)
+            {
+                // pass 0 along z, 1 along y, 2 along x
+                int la = pass == 0 ? nx : pass == 1 ? nx : ny;
+                int lb = pass == 0 ? ny : pass == 1 ? nz : nz;
+                int len = pass == 0 ? nz : pass == 1 ? ny : nx;
+                for (int a = 0; a < la; a++)
+                    for (int b = 0; b < lb; b++)
+                    {
+                        for (int q = 0; q < len; q++)
+                        {
+                            int idx = pass == 0 ? Index(a, b, q, ny, nz) : pass == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
+                            f[q] = d[idx];
+                            fi[q] = nearest[idx];
+                        }
+                        Line(f, len, g, v, zb, arg);
+                        for (int q = 0; q < len; q++)
+                        {
+                            int idx = pass == 0 ? Index(a, b, q, ny, nz) : pass == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
+                            d[idx] = g[q];
+                            nearest[idx] = g[q] >= inf * 0.5f ? -1 : fi[arg[q]];
+                        }
+                    }
+            }
+            for (int i = 0; i < n; i++) if (d[i] >= inf * 0.5f) { d[i] = float.MaxValue; nearest[i] = -1; }
+            return d;
+        }
+
         /// <summary>One dimensional squared distance transform of f (lower envelope of parabolas; Felzenszwalb and Huttenlocher).</summary>
-        private static void Line(float[] f, int n, float[] d, int[] v, float[] zf)
+        private static void Line(float[] f, int n, float[] d, int[] v, float[] zf) => Line(f, n, d, v, zf, null);
+
+        /// <summary>As above; arg (when given) gets the position of the parabola that wins at every q.</summary>
+        private static void Line(float[] f, int n, float[] d, int[] v, float[] zf, int[] arg)
         {
             // Doubles: the far values (1e20) plus q squared must keep their differences.
             if (_z == null || _z.Length < n + 1) _z = new double[n + 1];
@@ -88,6 +137,7 @@ namespace Surgeo.Core.Processing
                 while (z[k + 1] < q) k++;
                 double dq = q - v[k];
                 d[q] = (float)Math.Min(1e20, dq * dq + f[v[k]]);
+                if (arg != null) arg[q] = v[k];
             }
         }
 

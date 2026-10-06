@@ -1,0 +1,186 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using Surgeo.Runtime;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// The laparoscopy scene's state and the scope's views: the abdomen flat or filled with gas, the small bowel slid or
+    /// not, and preset laparoscope positions (the scope through the umbilical port, aimed with its 30 degree view at a
+    /// target). Points are in the patient root's local space (the catalog frame: X left, Y up, Z posterior).
+    /// Command line: -surgeo-lap-state flat|insufflated|ready (ready: gas in and the bowel slid), -surgeo-scope N (start
+    /// in the scope picture at preset N, 1 based), -surgeo-lap-shots folder (a set of pictures for checks: the room view
+    /// with the abdomen flat and full, every scope preset before and after the bowel slide; then quit). F5 to F7 jump
+    /// to the scope presets.
+    /// </summary>
+    [AddComponentMenu("Surgeo/Demo/Laparoscopy Director")]
+    public sealed class LapDirector : MonoBehaviour
+    {
+        public Transform Patient;
+        public Endoscope Endoscope;
+        [Tooltip("The laparoscope: its lens (Endoscope.Tip) at the tip of the shaft along its forward axis, the light post up.")]
+        public Transform Scope;
+        public MeshBlend Insufflation, BowelSlide;
+        public Vector3 PortUmbilical, PortLeftLower, PortSuprapubic;
+        public Vector3 AppendixBase, AppendixCentre, AppendixTip;
+        public LayeredTissueBody Appendix;
+        public SoftBodyObject[] Ileum = Array.Empty<SoftBodyObject>();
+        [Tooltip("Depth of the port's pivot under the skin (m): the middle of the abdominal wall.")]
+        public float PivotDepth = 0.015f;
+
+        [Serializable]
+        public struct ScopeShot
+        {
+            public string Name;
+            public Vector3 Target;
+            [Tooltip("Lens to target (m).")]
+            public float Distance;
+        }
+
+        public ScopeShot[] Shots = Array.Empty<ScopeShot>();
+        public int CurrentShot { get; private set; } = -1;
+
+        void Awake()
+        {
+            if (Shots == null || Shots.Length == 0)
+                Shots = new[]
+                {
+                    new ScopeShot { Name = "Right lower quadrant", Target = AppendixBase + new Vector3(0.01f, 0.01f, -0.02f), Distance = 0.09f },
+                    new ScopeShot { Name = "Appendix", Target = AppendixCentre + new Vector3(0f, 0f, -0.01f), Distance = 0.06f },
+                    new ScopeShot { Name = "Pelvis", Target = new Vector3(0f, 0.82f, -0.10f), Distance = 0.10f },
+                    new ScopeShot { Name = "Left lower port", Target = PortLeftLower + new Vector3(0f, 0f, 0.03f), Distance = 0.08f },
+                    new ScopeShot { Name = "Upper abdomen", Target = new Vector3(-0.04f, 1.06f, -0.14f), Distance = 0.10f },
+                };
+        }
+
+        void Start()
+        {
+            string state = SurgeoCommandLine.Value("-surgeo-lap-state");
+            if (state == "insufflated" || state == "ready") { if (Insufflation != null) Insufflation.SetWeight(1f); }
+            if (state == "ready") { if (BowelSlide != null) BowelSlide.SetWeight(1f); }
+            string shots = SurgeoCommandLine.RawValue("-surgeo-lap-shots");
+            if (!string.IsNullOrEmpty(shots)) { StartCoroutine(Gallery(shots)); return; }
+            string s = SurgeoCommandLine.Value("-surgeo-scope");
+            if (s != null && int.TryParse(s, out int n) && n >= 1)
+            {
+                ShowShot(n - 1);
+                if (Endoscope != null) Endoscope.EnterScope();
+            }
+            else ParkScope();
+        }
+
+        void Update()
+        {
+            int k = SurgeoInput.KeyDown(SurgeoKey.F5) ? 0 : SurgeoInput.KeyDown(SurgeoKey.F6) ? 1 : SurgeoInput.KeyDown(SurgeoKey.F7) ? 2 : -1;
+            if (k >= 0)
+            {
+                ShowShot(k);
+                if (Endoscope != null && !Endoscope.InScope) Endoscope.EnterScope();
+            }
+        }
+
+        IEnumerator Gallery(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            yield return new WaitForSeconds(3f);
+            int count = 0;
+            IEnumerator Shot(string name)
+            {
+                // Let the temporal anti aliasing and the exposure settle.
+                for (int i = 0; i < 45; i++) yield return null;
+                yield return new WaitForEndOfFrame();
+                string path = Path.Combine(folder, (++count).ToString("00") + "_" + name + ".png");
+                ScreenCapture.CaptureScreenshot(path);
+                Debug.Log("Surgeo: lap shot " + path);
+                for (int i = 0; i < 5; i++) yield return null;
+            }
+            DesktopViewController orbit = Endoscope != null ? Endoscope.Orbit : null;
+            ParkScope();
+            if (Insufflation != null) Insufflation.SetWeight(0f);
+            if (BowelSlide != null) BowelSlide.SetWeight(0f);
+            if (orbit != null) orbit.SetView(4);
+            yield return Shot("room_side_flat");
+            if (orbit != null) orbit.SetView(0);
+            yield return Shot("room_surgeon_flat");
+            if (Insufflation != null) Insufflation.SetWeight(1f);
+            if (orbit != null) orbit.SetView(4);
+            yield return Shot("room_side_insufflated");
+            if (orbit != null) orbit.SetView(0);
+            yield return Shot("room_surgeon_insufflated");
+            ShowShot(0);
+            if (Endoscope != null) Endoscope.EnterScope();
+            yield return Shot("scope_1_before_slide");
+            if (BowelSlide != null) BowelSlide.SetWeight(1f);
+            for (int k = 0; k < Shots.Length; k++)
+            {
+                ShowShot(k);
+                yield return Shot("scope_" + (k + 1) + "_" + Shots[k].Name.Replace(' ', '_').ToLowerInvariant());
+            }
+            if (Endoscope != null) Endoscope.ExitScope();
+            Debug.Log("Surgeo: lap shots done (" + count + " pictures in " + folder + ").");
+            Application.Quit();
+        }
+
+        Vector3 W(Vector3 local) => Patient != null ? Patient.TransformPoint(local) : local;
+        Vector3 Anterior => Patient != null ? Patient.TransformDirection(new Vector3(0f, 0f, -1f)) : Vector3.up;
+
+        /// <summary>The port's pivot (world): the skin point moved into the wall towards the middle of the abdomen.</summary>
+        public Vector3 Pivot(Vector3 portLocal)
+        {
+            Vector3 inward = (new Vector3(0f, portLocal.y, -0.10f) - portLocal).normalized;
+            return W(portLocal + inward * PivotDepth);
+        }
+
+        /// <summary>Puts the scope through the umbilical port, its view on the preset shot.</summary>
+        public void ShowShot(int index)
+        {
+            if (Shots == null || Shots.Length == 0) return;
+            index = Mathf.Clamp(index, 0, Shots.Length - 1);
+            CurrentShot = index;
+            ScopeShot shot = Shots[index];
+            AimScope(Pivot(PortUmbilical), W(shot.Target), shot.Distance);
+            Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "'.");
+        }
+
+        /// <summary>
+        /// Places the scope so that its shaft passes through the pivot and its tilted view looks at the target from about
+        /// distance (the light post towards the front of the body, so the view tilts down into the abdomen).
+        /// </summary>
+        public void AimScope(Vector3 pivot, Vector3 target, float distance)
+        {
+            if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
+            float angle = Endoscope.ViewAngle * Mathf.Deg2Rad;
+            Vector3 lens = target - (target - pivot).normalized * distance;
+            Vector3 axis = (target - pivot).normalized;
+            for (int it = 0; it < 12; it++)
+            {
+                Vector3 view = (target - lens).normalized;
+                Vector3 up = Vector3.ProjectOnPlane(Anterior, view);
+                if (up.sqrMagnitude < 1e-6f) up = Vector3.ProjectOnPlane(Vector3.up, view);
+                up.Normalize();
+                // The shaft is the view turned back towards the post (the view turns away from it).
+                axis = (view * Mathf.Cos(angle) + up * Mathf.Sin(angle)).normalized;
+                Vector3 want = target - view * distance;
+                lens = pivot + axis * Mathf.Max(0.01f, Vector3.Dot(want - pivot, axis));
+            }
+            Vector3 post = Vector3.ProjectOnPlane(Anterior, axis);
+            if (post.sqrMagnitude < 1e-6f) post = Vector3.ProjectOnPlane(Vector3.up, axis);
+            Quaternion rot = Quaternion.LookRotation(axis, post.normalized);
+            Vector3 tipLocal = Endoscope.Tip.localPosition;
+            Scope.SetPositionAndRotation(lens - rot * tipLocal, rot);
+        }
+
+        /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>
+        public void ParkScope()
+        {
+            if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
+            Vector3 port = W(PortUmbilical);
+            Vector3 axis = (Pivot(PortUmbilical) - port).normalized;
+            Quaternion rot = Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Patient != null ? Patient.TransformDirection(Vector3.up) : Vector3.forward, axis).normalized);
+            Scope.SetPositionAndRotation(port - axis * 0.05f - rot * Endoscope.Tip.localPosition, rot);
+        }
+    }
+}
