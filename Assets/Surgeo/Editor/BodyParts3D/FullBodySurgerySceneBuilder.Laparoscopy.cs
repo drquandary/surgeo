@@ -51,6 +51,13 @@ namespace Surgeo.Editor.BodyParts3D
         /// </summary>
         public const float LapMinWall = 0.018f;
         public const string MesoappendixId = "FJ3397";
+        public const int MesoAlong = 28, MesoAcross = 8;
+
+        /// <summary>
+        /// Height (m) of the mesoappendix over the appendix along it (s 0 at the base, 1 at the tip), after the BodyParts3D
+        /// mesoappendix: about 9 mm at the base, 35 mm a third of the way out, a few millimetres at the tip.
+        /// </summary>
+        public static float MesoHeight(float s) => 0.009f + 0.026f * Mathf.Exp(-((s - 0.35f) / 0.2f) * ((s - 0.35f) / 0.2f)) - 0.004f * s;
 
         static string _folder = AssetFolder;
         static string Folder => _folder;
@@ -170,7 +177,7 @@ namespace Surgeo.Editor.BodyParts3D
 
             // ---- static parts (all but the soft bodies)
             EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.1f);
-            var soft = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppendixId };
+            var soft = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppendixId, MesoappendixId };
             foreach (string id in IleumIds) soft.Add(id);
             var staticParts = new List<(BodyPartEntry part, GameObject go)>();
             foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
@@ -301,6 +308,38 @@ namespace Surgeo.Editor.BodyParts3D
                 softRest.Add(CoreConvert.ToMeshData(e.Mesh, e.Id));
             }
 
+            // ---- the mesoappendix (in place of the BodyParts3D part): a fold of fat from the appendix up to its root on the
+            // mesentery of the terminal ileum, pinned at the root and at the caecum, its free edge following the appendix.
+            EditorUtility.DisplayProgressBar("Surgeo", "The mesoappendix", 0.4f);
+            MesoSheet.Result mesoSheet = MesoSheet.Build(appendixLine, appendixRadii, new Vec3(0f, 1f, -0.15f).Normalized, MesoHeight, MesoAlong, MesoAcross, 0.2f, new Vec3(0f, 0f, 1f), 0.004f, "Mesoappendix");
+            var mesoSpec = new LayeredTissueSpec { Shell = false, PinRim = false, PinBottom = false, AllowThroughCut = true, RefineEdgeLength = 0.0015f, RefineRadius = 0.0015f, ContinueRadius = 0.002f, MinCutAdvance = 0.0008f };
+            mesoSpec.Layers.Add(new TissueLayerSpec("Serosa", 0.0005f, 1, "Tendon", "Mucosa"));
+            mesoSpec.Layers.Add(new TissueLayerSpec("Fat", 0.003f, 1, "Fat", "Fat"));
+            Material mesoFat = catalog.MaterialFor("Fat") ?? TissueMaterialLibrary.ForTissue("Fat");
+            var mesoMats = new[] { mesoFat, TissueMaterialLibrary.ForTissue("Mucosa"), mesoFat, mesoFat };
+            ResetBloodLook(mesoMats);
+            LayeredTissueBody meso = CreateLayered("Mesoappendix (fat fold)", SaveMesh(mesoSheet.Mesh, "Mesoappendix_Mesh"), mesoSpec, Group("Fat"), mesoMats, true);
+            var anchors = meso.gameObject.AddComponent<SheetAnchors>();
+            anchors.Sheet = meso.GetComponent<SoftBodyObject>();
+            anchors.Follow = appendixTissue.GetComponent<SoftBodyObject>();
+            anchors.Space = rootT;
+            var pinned = new List<Vector3>();
+            var linked = new List<Vector3>();
+            for (int i = 0; i < mesoSheet.Mesh.VertexCount; i++)
+            {
+                Vec2 st = mesoSheet.Params[i];
+                Vector3 p = CoreConvert.ToVector3(mesoSheet.Mesh.Positions[i]);
+                if (st.y > 0.999f || st.x < 0.001f) pinned.Add(p);
+                else if (st.y < 0.001f) linked.Add(p);
+            }
+            anchors.Pinned = pinned.ToArray();
+            anchors.Linked = linked.ToArray();
+            softRest.Add(mesoSheet.Mesh);
+            // The line of the sealer's bites: a quarter of the way from the appendix to the root, from the tip to the base.
+            var biteLine = new List<Vector3>();
+            for (int a = MesoAlong; a >= 2; a -= 3) biteLine.Add(CoreConvert.ToVector3(mesoSheet.Mesh.Positions[a * (MesoAcross + 1) + 2]));
+            Debug.Log("Surgeo: mesoappendix sheet " + mesoSheet.Mesh.VertexCount + " vertices (" + pinned.Count + " pinned at the root and the caecum, " + linked.Count + " on the appendix), " + biteLine.Count + " points on the bite line.");
+
             // ---- the lining of the cavity, made in the final shape (domed wall, slid bowel)
             EditorUtility.DisplayProgressBar("Surgeo", "The lining of the cavity", 0.45f);
             GameObject lining = BuildLining(rootT, staticParts, insufflation, bowelSlide, softRest, skin, dome, depthSpace, skinDepth, plan, Group("Peritoneum"), out string liningNote);
@@ -385,7 +424,7 @@ namespace Surgeo.Editor.BodyParts3D
             {
                 float best = float.MaxValue;
                 Vector3 want = plan.AppendixBase + new Vector3(0f, 0.012f, -0.02f);
-                for (int k = 1; k < softRest.Count; k++)
+                for (int k = 1; k < 1 + ileumBodies.Count && k < softRest.Count; k++)
                     foreach (Vec3 p in softRest[k].Positions)
                     {
                         float d = (CoreConvert.ToVector3(p) - want).sqrMagnitude;
@@ -393,6 +432,9 @@ namespace Surgeo.Editor.BodyParts3D
                     }
             }
             LapSurgeon surgeon = BuildLapSet(rootT, staticParts, lining, plan, front, director, view, appendixTissue, appendixSupport, ileumBodies, ileumPoint, tableTop);
+            surgeon.Mesoappendix = meso;
+            surgeon.MesoBiteLine = biteLine.ToArray();
+            if (surgeon.Procedure != null) surgeon.Procedure.Mesoappendix = meso;
             Debug.Log("Surgeo: laparoscopic set: " + surgeon.GetComponentsInChildren<LapInstrument>(true).Length + " instruments; terminal ileum grasp point " + ileumPoint.ToString("F3") + ".");
 
             SceneRigBuilder.CreateLogger("fullbody_lap_appendectomy");

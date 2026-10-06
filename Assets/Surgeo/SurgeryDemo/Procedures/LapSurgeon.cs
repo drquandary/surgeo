@@ -39,6 +39,9 @@ namespace Surgeo.Demo
         [Tooltip("The port sites on the flat and on the gas filled abdomen (patient root space): the marks ride on the wall.")]
         public Vector3[] IncisionRest = Array.Empty<Vector3>(), IncisionDomed = Array.Empty<Vector3>();
         public LayeredTissueBody Appendix;
+        public LayeredTissueBody Mesoappendix;
+        [Tooltip("Points on the mesoappendix (rest, patient root space) where the sealer bites, from the tip of the appendix to the base.")]
+        public Vector3[] MesoBiteLine = Array.Empty<Vector3>();
         public SoftBodyRestSupport AppendixSupport;
         public SoftBodyObject[] Ileum = Array.Empty<SoftBodyObject>();
         [Tooltip("Counts the appendix pieces (its wall steps are not used here).")]
@@ -590,30 +593,37 @@ namespace Surgeo.Demo
             yield return Wait(1.2f);
             Done("09_appendix_lifted");
 
-            // 10. Mesoappendix divided (vessel sealer bites from the tip to the base, close to the appendix).
+            // 10. Mesoappendix divided: vessel sealer bites from the tip towards the base, a quarter of the way from the
+            // appendix to the root; each bite closes on the fold, seals (smoke) and cuts.
             Enter(10);
             if (Sealer != null && PortLeftLower != null)
             {
                 LetGo(_ownerLeft);
                 yield return Withdraw(GrasperLeft, 1.6f);
                 yield return InsertInto(Sealer, PortLeftLower, 0.06f, 2.2f);
-                int bites = 4;
-                for (int k = 0; k < bites; k++)
+                CuttableObject mesoCut = Mesoappendix != null ? Mesoappendix.GetComponent<CuttableObject>() : null;
+                int cuts = 0;
+                for (int k = 0; k + 1 < MesoBiteLine.Length; k += 2)
                 {
-                    float t = 0.7f - 0.6f * k / (bites - 1);
-                    Vector3 onAppendix = CurrentAxisPoint(t);
-                    Vector3 bite = onAppendix + Cranial * 0.008f - Anterior * 0.004f;
-                    Scope(bite, 0.07f);
+                    int k1 = Mathf.Min(k + 2, MesoBiteLine.Length - 1);
+                    Vector3 p0 = CurrentNear(Mesoappendix != null ? Mesoappendix.Body : null, W(MesoBiteLine[k]), 0.003f);
+                    Vector3 p1 = CurrentNear(Mesoappendix != null ? Mesoappendix.Body : null, W(MesoBiteLine[k1]), 0.003f);
+                    Vector3 mid = (p0 + p1) * 0.5f;
+                    Vector3 normal = SheetNormal(Mesoappendix != null ? Mesoappendix.Body : null, mid);
+                    Scope(mid, 0.065f);
                     yield return Jaws(Sealer, 1f, 0.3f);
-                    yield return MoveTip(Sealer, PortLeftLower, bite, 1.2f);
+                    // The jaws over the fold (the sheet between them: the instrument's up along the sheet's normal).
+                    yield return MoveTipOriented(Sealer, PortLeftLower, mid, normal, 1.2f);
                     yield return Jaws(Sealer, 0f, 0.35f);
                     Sealer.Active = true;
                     if (Smoke != null) { Smoke.transform.position = Sealer.Tip.position; Smoke.Play(); }
-                    yield return Wait(1.6f);
+                    yield return Wait(1.2f);
+                    if (mesoCut != null) { int c = 0; yield return SealCut(mesoCut, Mesoappendix, p0, p1, normal, 12, n => c = n); cuts += c; }
                     Sealer.Active = false;
                     if (Smoke != null) Smoke.Stop();
                     yield return Jaws(Sealer, 0.8f, 0.3f);
                 }
+                Debug.Log("[Surgeo] Lap surgeon: mesoappendix cut " + cuts + " times" + (Mesoappendix != null && Mesoappendix.Model != null ? ", " + Mesoappendix.Model.Incisions.Count + " incisions" : "") + ".");
                 yield return Withdraw(Sealer, 1.6f);
             }
             Done("10_mesoappendix_divided");
@@ -803,6 +813,88 @@ namespace Surgeo.Demo
             }
             _holds.Add(new Hold { Body = body, Owner = _ownerBag, Point = BagPouch, Last = BagPouch.position });
             return free.Count;
+        }
+
+        /// <summary>The tip moves to the point with the instrument's up (the jaws' opening) along the given direction.</summary>
+        IEnumerator MoveTipOriented(LapInstrument inst, Trocar port, Vector3 to, Vector3 up, float seconds)
+        {
+            if (inst == null || port == null) yield break;
+            Vector3 from = inst.Tip.position;
+            Vector3 pivot = port.transform.position;
+            yield return Tween(seconds, s =>
+            {
+                Vector3 tip = Vector3.Lerp(from, to, s);
+                inst.PlaceTip(tip, pivot, up, 0f);
+                port.AlignWith(tip - pivot);
+            });
+        }
+
+        /// <summary>Where the particles of a body whose rest position lies within radius of a point (world) are now (their mean).</summary>
+        static Vector3 CurrentNear(SoftBodyObject body, Vector3 restWorld, float radius)
+        {
+            if (body == null || body.State == null) return restWorld;
+            SoftBodyState s = body.State;
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 sum = Vector3.zero;
+            int n = 0;
+            float r2 = radius * radius;
+            for (int i = 0; i < s.ParticleCount; i++)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[i]));
+                if ((rest - restWorld).sqrMagnitude > r2) continue;
+                sum += body.GetParticleWorldPosition(i);
+                n++;
+            }
+            return n > 0 ? sum / n : restWorld;
+        }
+
+        /// <summary>The normal of a sheet body near a point (world): the best fitting plane of its particles within 8 mm.</summary>
+        static Vector3 SheetNormal(SoftBodyObject body, Vector3 point)
+        {
+            if (body == null || body.State == null) return Vector3.up;
+            var pts = new List<Vector3>();
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                Vector3 p = body.GetParticleWorldPosition(i);
+                if ((p - point).sqrMagnitude < 0.008f * 0.008f) pts.Add(p);
+            }
+            if (pts.Count < 3) return Vector3.up;
+            Vector3 c = Vector3.zero;
+            foreach (Vector3 p in pts) c += p;
+            c /= pts.Count;
+            // Smallest axis of the covariance by power iteration on (trace I - C).
+            float xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vector3 p in pts) { Vector3 d = p - c; xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z; }
+            float tr = xx + yy + zz;
+            Vector3 v = new Vector3(0.3f, 0.5f, 0.8f);
+            for (int it = 0; it < 30; it++)
+            {
+                Vector3 w = new Vector3((tr - xx) * v.x - xy * v.y - xz * v.z, -xy * v.x + (tr - yy) * v.y - yz * v.z, -xz * v.x - yz * v.y + (tr - zz) * v.z);
+                if (w.sqrMagnitude < 1e-20f) break;
+                v = w.normalized;
+            }
+            return v;
+        }
+
+        /// <summary>
+        /// The sealer's cut through a sheet between two points (world): blade sweeps along the line, the edge across the
+        /// sheet (along its normal), in steps; reports how many sweeps cut.
+        /// </summary>
+        IEnumerator SealCut(CuttableObject target, LayeredTissueBody body, Vector3 p0, Vector3 p1, Vector3 normal, int steps, Action<int> done)
+        {
+            int count = 0;
+            if (body != null) body.ResetBlade();
+            Vector3 dir = (p1 - p0).normalized;
+            for (int i = 0; i < steps; i++)
+            {
+                while (Paused) yield return _wait;
+                Vector3 a = Vector3.Lerp(p0, p1, (float)i / steps), b = Vector3.Lerp(p0, p1, (float)(i + 1) / steps);
+                var sweep = new BladeSweep(CoreConvert.ToVec3(a + normal * 0.008f), CoreConvert.ToVec3(a - normal * 0.008f), CoreConvert.ToVec3(b + normal * 0.008f), CoreConvert.ToVec3(b - normal * 0.008f), CoreConvert.ToVec3(Vector3.Cross(dir, normal).normalized), 0.3f, 5f, 7333);
+                if (target.TryCut(in sweep, 5f, out CutResult r)) count++;
+                yield return _wait;
+            }
+            if (body != null) body.ResetBlade();
+            done?.Invoke(count);
         }
 
         /// <summary>A free (portless) instrument back to the table.</summary>

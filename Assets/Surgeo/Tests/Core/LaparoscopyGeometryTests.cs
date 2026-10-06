@@ -266,5 +266,27 @@ namespace Surgeo.Tests
             foreach (Vec3 p in cleared.Mesh.Positions)
                 if (Math.Abs(p.x) > 0.06f || Math.Abs(p.z) > 0.06f) Assert.Greater(p.y, floor - 0.0001f, "away from the ball the floor stays");
         }
+        [Test]
+        public void MesoSheetHangsFromTheOrganToItsRoot()
+        {
+            var line = new[] { new Vec3(0f, 0f, 0f), new Vec3(0.03f, 0f, 0f), new Vec3(0.06f, 0f, 0f) };
+            var radii = new[] { 0.004f, 0.004f, 0.003f };
+            MesoSheet.Result r = MesoSheet.Build(line, radii, new Vec3(0f, 1f, 0f), s => 0.01f + 0.02f * s, 12, 4, 0f);
+            Assert.AreEqual(13 * 5, r.Mesh.VertexCount);
+            Assert.AreEqual(12 * 4 * 2, r.Mesh.TriangleCount);
+            for (int i = 0; i < r.Mesh.VertexCount; i++)
+            {
+                Vec2 st = r.Params[i];
+                Vec3 p = r.Mesh.Positions[i];
+                Assert.AreEqual(0.06f * st.x, p.x, 1e-5f, "s runs along the line");
+                float radius = 0.004f - (st.x > 0.5f ? 0.002f * (st.x - 0.5f) : 0f);
+                float h = 0.01f + 0.02f * st.x;
+                Assert.AreEqual(radius + st.y * h, p.y, 1e-4f, "t runs from the organ's surface to the root");
+                Assert.AreEqual(0f, p.z, 1e-6f, "a flat sheet for a straight line");
+            }
+            // Facing +z: the cross of the line (x) and up (y).
+            Vec3 a = r.Mesh.Positions[r.Mesh.Triangles[0]], b = r.Mesh.Positions[r.Mesh.Triangles[1]], c = r.Mesh.Positions[r.Mesh.Triangles[2]];
+            Assert.Greater(Vec3.Cross(b - a, c - a).z, 0f);
+        }
     }
 }
