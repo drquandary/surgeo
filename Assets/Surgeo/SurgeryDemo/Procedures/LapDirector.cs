@@ -76,8 +76,23 @@ namespace Surgeo.Demo
             else ParkScope();
         }
 
+        float _insW = -1f, _slideW = -1f;
+
+        /// <summary>The wall or the bowel moved since the clearance grid was made: it is made again on the next query.</summary>
+        void CheckBlends()
+        {
+            float iw = Insufflation != null ? Insufflation.Weight : 0f, sw = BowelSlide != null ? BowelSlide.Weight : 0f;
+            if (Clearance != null && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f))
+            {
+                Clearance.Invalidate();
+                _hasPose = false;
+                _insW = iw; _slideW = sw;
+            }
+        }
+
         void Update()
         {
+            CheckBlends();
             int k = SurgeoInput.KeyDown(SurgeoKey.F5) ? 0 : SurgeoInput.KeyDown(SurgeoKey.F6) ? 1 : SurgeoInput.KeyDown(SurgeoKey.F7) ? 2 : -1;
             if (k >= 0)
             {
@@ -145,8 +160,9 @@ namespace Surgeo.Demo
             index = Mathf.Clamp(index, 0, Shots.Length - 1);
             CurrentShot = index;
             ScopeShot shot = Shots[index];
+            ResetPose();
             AimScope(Pivot(PortUmbilical), W(shot.Target), shot.Distance);
-            Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "'.");
+            Debug.Log("Surgeo: scope view " + (index + 1) + " '" + shot.Name + "', lens " + (LastLensClearance >= 0f ? (LastLensClearance * 1000f).ToString("F0") + " mm from the tissue" : "clearance not checked") + ".");
         }
 
         [Tooltip("The scope's shaft stays within this angle (degrees) of the port's inward direction (it cannot lie along the wall).")]
@@ -177,15 +193,84 @@ namespace Surgeo.Demo
             Vector3 up0 = Vector3.ProjectOnPlane(Anterior, v0);
             up0 = up0.sqrMagnitude > 1e-8f ? up0.normalized : Vector3.ProjectOnPlane(Vector3.up, v0).normalized;
             Vector3 shaft = (v0 * Mathf.Cos(angle) + up0 * Mathf.Sin(angle)).normalized;
+            // A target out at the side of the cone (the front wall round a port, a far corner): the shaft turns towards
+            // the port's inward direction instead and the oblique view looks out from it, as the assistant turns the
+            // light post to look up at the wall.
+            if (Vector3.Angle(shaft, inward) > MaxShaftAngle)
+            {
+                Vector3 toward = Vector3.ProjectOnPlane(inward, v0);
+                if (toward.sqrMagnitude > 1e-6f) shaft = (v0 * Mathf.Cos(angle) + toward.normalized * Mathf.Sin(angle)).normalized;
+            }
             float off = Vector3.Angle(shaft, inward);
             if (off > MaxShaftAngle) shaft = Vector3.Slerp(inward, shaft, MaxShaftAngle / off).normalized;
             float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInside, MaxInside);
             Vector3 lens = pivot + shaft * inside;
+            if (Clearance != null)
+            {
+                CheckBlends();
+                // The last clear pose holds while the target and the pivot stay put (or for a quarter of a second while
+                // they move), so the search does not run every frame and the picture does not flick between poses.
+                bool same = _hasPose && (target - _poseTarget).sqrMagnitude < 0.003f * 0.003f && (pivot - _posePivot).sqrMagnitude < 0.002f * 0.002f;
+                bool fresh = _hasPose && Time.unscaledTime - _poseTime < 0.25f;
+                if ((same || fresh) && Clearance.Distance(pivot + _poseShaft * _poseInside, LensClearance) >= 0.6f * LensClearance)
+                {
+                    shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
+                }
+                else
+                {
+                    ClearPose(pivot, target, inward, ref shaft, ref lens, ref inside);
+                    _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
+                }
+            }
+            LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
             Vector3 view = (target - lens).normalized;
             Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
             Vector3 post = perp.sqrMagnitude > 1e-6f ? -perp.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized;
             Quaternion rot = Quaternion.LookRotation(shaft, post);
             Scope.SetPositionAndRotation(lens - rot * Endoscope.Tip.localPosition, rot);
+        }
+
+        [Tooltip("Optional: keeps the lens clear of the tissue and its view of the target open (ScopeClearance).")]
+        public ScopeClearance Clearance;
+        [Tooltip("The lens stays at least this far (m) from every tissue surface.")]
+        public float LensClearance = 0.015f;
+        [Tooltip("The line from the lens to the target keeps this far (m) from the tissue, except near the target.")]
+        public float SightMargin = 0.004f;
+        bool _hasPose;
+        Vector3 _poseTarget, _posePivot, _poseShaft;
+        float _poseInside, _poseTime;
+
+        /// <summary>Forgets the last clear pose (the next AimScope searches again).</summary>
+        public void ResetPose() => _hasPose = false;
+
+        /// <summary>The lens's distance (m) from the nearest tissue after the last AimScope (-1 without Clearance).</summary>
+        public float LastLensClearance { get; private set; } = -1f;
+
+        /// <summary>
+        /// The pose's lens too near the tissue or its view of the target blocked: the nearest pose that is clear, trying
+        /// the shaft turned back towards the port's inward direction (to 40 % of its tilt) and the lens drawn back towards
+        /// the pivot, in that order of preference; the clearest one when none is clear.
+        /// </summary>
+        void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, ref Vector3 shaft, ref Vector3 lens, ref float inside)
+        {
+            bool Ok(Vector3 l) => Clearance.Distance(l, LensClearance) >= LensClearance && Clearance.Sees(l, target, SightMargin, 0.012f);
+            if (Ok(lens)) return;
+            Vector3 bestShaft = shaft, bestLens = lens;
+            float bestInside = inside, bestClear = Clearance.Distance(lens, 0.03f);
+            float[] tilts = { 1f, 0.85f, 0.7f, 0.55f, 0.4f };
+            foreach (float a in tilts)
+            {
+                Vector3 sh = Vector3.Slerp(inward, shaft, a).normalized;
+                float ideal = Mathf.Clamp(Vector3.Dot(target - pivot, sh) - 0.03f, MinInside, MaxInside);
+                for (float ins = ideal; ins >= MinInside - 1e-4f; ins -= 0.01f)
+                {
+                    Vector3 l = pivot + sh * ins;
+                    if (Ok(l)) { shaft = sh; lens = l; inside = ins; return; }
+                    float c = Clearance.Distance(l, 0.03f);
+                    if (c > bestClear) { bestClear = c; bestShaft = sh; bestLens = l; bestInside = ins; }
+                }
+            }
+            shaft = bestShaft; lens = bestLens; inside = bestInside;
         }
 
         /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>

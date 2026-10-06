@@ -206,6 +206,13 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Lap surgeon: " + Phase);
         }
 
+        /// <summary>A picture of the moment (with -surgeo-step-shots) without ending the step.</summary>
+        void Moment(string name)
+        {
+            Debug.Log("[Surgeo] Lap surgeon moment: " + name);
+            Milestone?.Invoke(name);
+        }
+
         void Done(string milestone)
         {
             if (Procedure != null) Procedure.Measure();
@@ -382,7 +389,7 @@ namespace Surgeo.Demo
         /// move with the point) until the point goes through and the wall springs back round the cannula; then the
         /// obturator comes out.
         /// </summary>
-        IEnumerator PlacePort(Trocar port, int dentId, float seconds, float tent = 0.018f)
+        IEnumerator PlacePort(Trocar port, int dentId, float seconds, float tent = 0.018f, string moment = null)
         {
             if (port == null) yield break;
             port.gameObject.SetActive(true);
@@ -392,8 +399,10 @@ namespace Surgeo.Demo
             Vector3 axis = port.transform.forward;
             Vector3 skin = port.transform.position - axis * port.PivotDepth;
             float popAt = 0.55f; // share of the push when the point goes through
+            bool shot = false;
             yield return Tween(seconds, s =>
             {
+                if (moment != null && !shot && s >= popAt * 0.85f) { shot = true; Moment(moment); }
                 port.Insertion = s;
                 port.transform.rotation = Quaternion.AngleAxis(25f * Mathf.Sin(s * Mathf.PI * 6f), axis) * baseRot;
                 if (Dent != null)
@@ -443,7 +452,9 @@ namespace Surgeo.Demo
                 yield return Tween(1.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(start.position, above, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
                 yield return Tween(0.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(above, a - rot * Scalpel.Tip.localPosition, s), rot));
                 if (Incisions.Length > 0 && Incisions[0] != null) Incisions[0].SetActive(true);
-                yield return Tween(1.0f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, s) - rot * Scalpel.Tip.localPosition, rot));
+                yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, 0.5f * s) - rot * Scalpel.Tip.localPosition, rot));
+                Moment("01a_incising");
+                yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, 0.5f + 0.5f * s) - rot * Scalpel.Tip.localPosition, rot));
                 yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(b - rot * Scalpel.Tip.localPosition - axis * 0.05f * s, rot));
                 yield return HomeFree(Scalpel, 1.2f);
             }
@@ -451,7 +462,7 @@ namespace Surgeo.Demo
 
             // 2. Veress needle: through the wall towards the pelvis (two clicks: fascia, peritoneum), gas in.
             Enter(2);
-            Look(umbFlat, 15f, 35f, 0.45f, 1.5f);
+            Look(umbFlat, 15f, 38f, 0.3f, 1.5f);
             if (Veress != null)
             {
                 Vector3 inward = (D(new Vector3(0f, 0f, 1f)) - Cranial * 0.6f).normalized; // aimed at the pelvis
@@ -477,6 +488,7 @@ namespace Surgeo.Demo
                     if (VeressStylet != null) VeressStylet.localPosition = Vector3.zero;
                     yield return Wait(0.35f);
                 }
+                Moment("02a_veress_in");
                 if (GasTubing != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(Veress.transform, false); GasTubing.localPosition = new Vector3(0f, 0.006f, 0.012f); GasTubing.localRotation = Quaternion.Euler(-90f, 0f, 0f); }
                 // Insufflation: 12 mmHg, the wall rises (about 3 litres of CO2).
                 Look(umbFlat + Cranial * 0.02f, 0f, 6f, 0.75f, 1.5f);
@@ -485,14 +497,20 @@ namespace Surgeo.Demo
                 {
                     MeshBlend blend = Director.Insufflation;
                     Vector3 skinRest = entry;
-                    yield return Tween(9f, s =>
+                    for (int half = 0; half < 2; half++)
                     {
-                        blend.SetWeight(s);
-                        // The needle rides on the rising wall.
-                        Vector3 rise = W(Director.PortUmbilical) - skinRest;
-                        Veress.transform.SetPositionAndRotation(rootAt(depth) + rise * s, rot);
-                        if (Procedure != null) Procedure.Pressure = 12f * s;
-                    });
+                        float s0 = half * 0.5f;
+                        yield return Tween(4.5f, u =>
+                        {
+                            float s = s0 + 0.5f * u;
+                            blend.SetWeight(s);
+                            // The needle rides on the rising wall.
+                            Vector3 rise = W(Director.PortUmbilical) - skinRest;
+                            Veress.transform.SetPositionAndRotation(rootAt(depth) + rise * s, rot);
+                            if (Procedure != null) Procedure.Pressure = 12f * s;
+                        });
+                        if (half == 0) Moment("02b_abdomen_filling");
+                    }
                 }
                 yield return Wait(0.8f);
                 Look(W(Director.PortUmbilical), 0f, 45f, 0.4f, 1.2f);
@@ -506,8 +524,8 @@ namespace Surgeo.Demo
             // 3. The umbilical 12 mm port (twisted in; the wall tents and gives).
             Enter(3);
             umbilicus = W(Director.PortUmbilical);
-            Look(umbilicus, 0f, 50f, 0.38f, 1.0f);
-            yield return PlacePort(PortUmbilical, DentUmbilical, 3.2f);
+            Look(umbilicus, 10f, 45f, 0.3f, 1.0f);
+            yield return PlacePort(PortUmbilical, DentUmbilical, 3.2f, moment: "03a_umbilical_trocar_tenting");
             if (GasTubing != null && PortUmbilical != null) { GasTubing.gameObject.SetActive(true); GasTubing.SetParent(PortUmbilical.Body, true); }
             Done("03_umbilical_port");
 
@@ -542,7 +560,7 @@ namespace Surgeo.Demo
                 Scope(PortLeftLower.transform.position + PortLeftLower.transform.forward * 0.02f, 0.09f);
                 yield return Wait(1.8f);
                 if (Incisions.Length > 1 && Incisions[1] != null) Incisions[1].SetActive(true);
-                yield return PlacePort(PortLeftLower, DentLeftLower, 3.0f);
+                yield return PlacePort(PortLeftLower, DentLeftLower, 3.0f, moment: "05a_trocar_tenting_peritoneum");
             }
             Done("05_left_lower_port");
 
@@ -553,7 +571,7 @@ namespace Surgeo.Demo
                 Scope(PortSuprapubic.transform.position + PortSuprapubic.transform.forward * 0.02f, 0.09f);
                 yield return Wait(1.8f);
                 if (Incisions.Length > 2 && Incisions[2] != null) Incisions[2].SetActive(true);
-                yield return PlacePort(PortSuprapubic, DentSuprapubic, 2.6f);
+                yield return PlacePort(PortSuprapubic, DentSuprapubic, 2.6f, moment: "06a_trocar_tenting_peritoneum");
             }
             Done("06_suprapubic_port");
 
@@ -582,6 +600,7 @@ namespace Surgeo.Demo
                 int held = 0;
                 foreach (SoftBodyObject b in Ileum) held += Grab(b, GrasperLeft.Tip.position, IleumGrabRadius, _ownerLeft, GrasperLeft.Tip);
                 Debug.Log("[Surgeo] Lap surgeon: terminal ileum held at " + held + " particles.");
+                Moment("08a_ileum_held");
                 yield return MoveTip(GrasperLeft, PortLeftLower, ileum + PatientLeft * 0.03f + Cranial * 0.015f + Anterior * 0.012f, 2.2f);
             }
             Scope(appCentre + Anterior * 0.01f, 0.08f);
@@ -632,6 +651,7 @@ namespace Surgeo.Demo
                     // The jaws seal: the tissue between them turns white tan over the second.
                     Vector3 c0 = p0, c1 = p1;
                     yield return Tween(1.2f, s2 => Coagulate(Mesoappendix, c0, c1, s2));
+                    if (k == 0) Moment("10a_first_seal");
                     if (mesoCut != null) { int c = 0; yield return SealCut(mesoCut, Mesoappendix, p0, p1, normal, 12, n => c = n); cuts += c; }
                     Sealer.Active = false;
                     if (Smoke != null) Smoke.Stop();
@@ -693,6 +713,7 @@ namespace Surgeo.Demo
                         Vector3 push = place - axisW * 0.004f;
                         StartCoroutine(MoveTip(LoopApplier, PortLeftLower, push, 1.2f));
                         yield return Tween(1.2f, s => tie.Radius = Mathf.Lerp(r0, LoopTiedRadius, s * s * (3f - 2f * s)));
+                        if (_ties.Count == 1) Moment("11a_first_loop_tied");
                         Debug.Log("[Surgeo] Lap surgeon: endoloop " + placed.name + " tied on " + tie.Count + " particles, radius " + (r0 * 1000f).ToString("F1") + " mm to " + (tie.Radius * 1000f).ToString("F1") + " mm.");
                     }
                     else
@@ -809,7 +830,8 @@ namespace Surgeo.Demo
 
             // 16. Skin closed (the umbilical fascia and the skin at the three ports).
             Enter(16);
-            Look(umbilicus - Cranial * 0.04f, 0f, 62f, 0.42f, 1.4f);
+            // Close over the three port sites (the wall is flat again: the sites' rest points).
+            Look(umbFlat - Cranial * 0.05f, 0f, 64f, 0.3f, 1.4f);
             yield return Wait(1.0f);
             for (int i = 0; i < Incisions.Length; i++)
             {

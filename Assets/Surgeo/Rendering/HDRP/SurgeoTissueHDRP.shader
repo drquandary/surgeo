@@ -248,6 +248,8 @@ Shader "Surgeo/TissueHDRP"
         [Header(Surgeo surface)]
         _SurgeoWet("Wet film: cover share, smoothness, patches per m, ripple relief (m)", Vector) = (0, 0.86, 450, 0.00002)
         _SurgeoSkin("Skin: pore depth (m), pores per m, furrow depth (m), colour variation", Vector) = (0, 1400, 0, 0)
+        _SurgeoVessels("Serosal vessels: strength, per m, width (m), size ratio", Vector) = (0, 40, 0.0005, 2.3)
+        _SurgeoVesselColor("Serosal vessel colour (linear)", Vector) = (0.5, 0.016, 0.014, 0)
         _SurgeoPrep("Prep stain: colour multiplier (linear RGB), strength", Vector) = (0.75, 0.38, 0.14, 0)
         _SurgeoPrepNoise("Prep stain: streaks per m, unevenness, dried film smoothness", Vector) = (60, 0.5, 0.48, 0)
         _SurgeoPrepArea("Prep stain area: centre (rest frame, m), radius (m; 0 everywhere)", Vector) = (0, 0, 0, 0)

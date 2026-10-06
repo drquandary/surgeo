@@ -308,6 +308,8 @@ float4 _SurgeoPrep;
 float4 _SurgeoPrepNoise;
 float4 _SurgeoPrepArea;
 float4 _SurgeoTint;
+float4 _SurgeoVessels;
+float4 _SurgeoVesselColor;
 
 // Mipmap Streaming Debug
 UNITY_TEXTURE_STREAMING_DEBUG_VARS;

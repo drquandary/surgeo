@@ -42,6 +42,24 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void SerosalVesselsShowOnFatSerosaAndFasciaNotOnSkin()
+        {
+            Vector4 fat = HdrpMaterials.VesselsFor("Fat"), bowel = HdrpMaterials.VesselsFor("Bowel"), liver = HdrpMaterials.VesselsFor("Liver");
+            Assert.Greater(fat.x, bowel.x, "fat shows its vessels most");
+            Assert.Greater(bowel.x, liver.x, "serosa more than a solid organ");
+            Assert.AreEqual(0f, HdrpMaterials.VesselsFor("Skin").x, "no serosal vessels on skin");
+            Assert.AreEqual(0f, HdrpMaterials.VesselsFor("Bone").x, "nor on bone");
+            // Widths of real small serosal vessels: a few tenths of a millimetre; a few per centimetre of surface.
+            foreach (Vector4 v in new[] { fat, bowel, liver })
+            {
+                Assert.That(v.z, Is.InRange(0.0002f, 0.001f), "vessel width (m)");
+                Assert.That(v.y, Is.InRange(20f, 80f), "vessels per metre (largest size)");
+                Assert.Greater(v.w, 1.5f, "the finer sizes are finer");
+            }
+            Assert.Greater(HdrpMaterials.VesselColor.x, 10f * HdrpMaterials.VesselColor.y, "vessel colour is red");
+        }
+
+        [Test]
         public void TissueMaterialsHaveNoClearCoatAndThePreppedSkinIsStained()
         {
             if (!SurgeoHdrpSetup.IsActive) Assert.Ignore("HDRP is not the active pipeline.");

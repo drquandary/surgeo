@@ -7,6 +7,8 @@
 //   Skin (_SurgeoSkin): pores (small dull dips, _SurgeoSkin.y per metre, _SurgeoSkin.x deep), the fine furrows of the
 //           skin surface (two crossing families of lines a few millimetres apart, _SurgeoSkin.z deep)
 //           and colour variation over a few centimetres and millimetres (_SurgeoSkin.w: redder and darker spots).
+//   Vessels (_SurgeoVessels, _SurgeoVesselColor): the fine net of small vessels seen through serosa, peritoneum, fat and
+//           fascia: strength, vessels per metre, width (m), finer net frequency ratio; colour (linear RGB).
 //   Prep stain (_SurgeoPrep, _SurgeoPrepNoise, _SurgeoPrepArea): povidone iodine painted on the skin before the
 //           incision. The colour is multiplied by _SurgeoPrep.rgb (linear) with strength _SurgeoPrep.w, uneven in
 //           sponge streaks (_SurgeoPrepNoise.x features per metre, .y how uneven), and the dried film is a little
@@ -104,6 +106,41 @@ void SurgeoApplySurface(FragInputs input, inout SurfaceData surfaceData)
         float a1 = _SurgeoWet.w * wet * SurgeoFeatureFade(1.0 / rf1, footprint);
         float a2 = 0.5 * _SurgeoWet.w * wet * SurgeoFeatureFade(1.0 / rf2, footprint);
         gradM += a1 * r1.yzw * rf1 + a2 * r2.yzw * rf2;
+    }
+
+    // ---- serosal vessels: the fine net of small vessels under the thin surface layer of fat, peritoneum, serosa and
+    // fascia (the red lines of every laparoscopic picture). Three sizes (_SurgeoVessels.w apart in frequency); each is
+    // a line of constant width (m) along an iso line of domain warped noise (distance to the line = |n - 0.5| / |grad
+    // n|), its width tapering and the line fading in and out along its course (vessels dive under the surface), so
+    // the lines are tortuous segments, not closed cells. A line thinner than the pixel is widened to it and made fainter
+    // by the same share (no shimmer); where the noise is flat (its gradient small) no line is drawn.
+    if (_SurgeoVessels.x > 0.0)
+    {
+        float vf = max(_SurgeoVessels.y, 1.0);
+        float vw = max(_SurgeoVessels.z, 1e-6);
+        float ratio = max(_SurgeoVessels.w, 1.0);
+        float3 vq0 = positionM * vf;
+        float3 warp = float3(SurgeoNoiseD(vq0 * 0.45 + 1.7).x, SurgeoNoiseD(vq0 * 0.45 + 8.3).x, SurgeoNoiseD(vq0 * 0.45 + 4.1).x) - 0.5;
+        float3 kink = float3(SurgeoNoiseD(vq0 * 2.3 + 3.7).x, SurgeoNoiseD(vq0 * 2.3 + 9.1).x, SurgeoNoiseD(vq0 * 2.3 + 5.9).x) - 0.5;
+        float vessel = 0.0;
+        [unroll] for (int k = 0; k < 3; k++)
+        {
+            float fm = k == 0 ? 1.0 : (k == 1 ? ratio : ratio * ratio);
+            float wm = k == 0 ? 1.0 : (k == 1 ? 0.6 : 0.38);
+            float am = k == 0 ? 1.0 : (k == 1 ? 0.85 : 0.7);
+            float seed = k == 0 ? 5.3 : (k == 1 ? 21.7 : 47.9);
+            float f = vf * fm;
+            float3 q = positionM * f + warp * (k == 0 ? 1.6 : 1.12) + kink * (0.22 * fm);
+            float4 v = SurgeoNoiseD(q + seed);
+            float gn = length(v.yzw);
+            float d = abs(v.x - 0.5) / max(gn * f, 1e-3 * f);
+            float wid = vw * wm * (0.55 + 0.45 * SurgeoNoiseD(positionM * f * 0.9 + seed * 0.37).x);
+            float w = max(wid, 1.5 * footprint);
+            float lineK = (1.0 - smoothstep(0.3 * w, w, d)) * (wid / w);
+            float course = smoothstep(0.42, 0.62, SurgeoNoiseD(positionM * f * 0.55 + seed * 1.3).x);
+            vessel = max(vessel, lineK * course * am * smoothstep(0.25, 0.7, gn));
+        }
+        surfaceData.baseColor = lerp(surfaceData.baseColor, _SurgeoVesselColor.rgb, saturate(vessel) * _SurgeoVessels.x);
     }
 
     // ---- skin

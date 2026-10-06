@@ -265,7 +265,8 @@ namespace Surgeo.Runtime
             run.BeginScriptedRun();
             Debug.Log("Surgeo: demo surgery started.");
             // Recording renders and saves every frame again (seconds per frame with ray tracing): the run may take much longer.
-            float limit = string.IsNullOrEmpty(recordFolder) ? 240f : 3600f;
+            // The laparoscopic appendectomy plays about 4 minutes; 7 leaves room for slow frames.
+            float limit = string.IsNullOrEmpty(recordFolder) ? 420f : 3600f;
             while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < limit)
             {
                 frames++;

@@ -51,6 +51,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// </summary>
         public const float LapMinWall = 0.018f;
         public const string MesoappendixId = "FJ3397";
+        /// <summary>BodyParts3D "pubic hair" (hair of the trunk), clipped before a laparoscopy.</summary>
+        public const string ClippedHairId = "FJ2815";
         public const int MesoAlong = 28, MesoAcross = 8;
 
         /// <summary>
@@ -177,7 +179,8 @@ namespace Surgeo.Editor.BodyParts3D
 
             // ---- static parts (all but the soft bodies)
             EditorUtility.DisplayProgressBar("Surgeo", "Placing the anatomy", 0.1f);
-            var soft = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppendixId, MesoappendixId };
+            // The pubic hair (hair of the trunk) is clipped before the prep: not placed.
+            var soft = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppendixId, MesoappendixId, ClippedHairId };
             foreach (string id in IleumIds) soft.Add(id);
             var staticParts = new List<(BodyPartEntry part, GameObject go)>();
             foreach (BodyPartEntry part in catalog.Parts.Where(p => p.Mesh != null).OrderBy(p => p.Look).ThenBy(p => p.Id))
@@ -413,6 +416,16 @@ namespace Surgeo.Editor.BodyParts3D
             director.AppendixTip = plan.AppendixTip;
             director.Appendix = appendixTissue;
             director.Ileum = ileumBodies.ToArray();
+            // The lens keeps clear of the lining, the organs and the soft bodies, and sees its target (ScopeClearance).
+            var clearance = directorGo.AddComponent<ScopeClearance>();
+            if (lining != null && lining.GetComponent<MeshFilter>() != null) clearance.Static.Add(lining.GetComponent<MeshFilter>());
+            foreach (var (part, go) in staticParts)
+                if (LapIsOrgan(part) && go.GetComponent<MeshFilter>() != null) clearance.Static.Add(go.GetComponent<MeshFilter>());
+            clearance.Soft.AddRange(ileumBodies);
+            if (appendixTissue != null) clearance.Layered.Add(appendixTissue);
+            if (meso != null) clearance.Layered.Add(meso);
+            director.Clearance = clearance;
+            Debug.Log("Surgeo: scope clearance over " + clearance.Static.Count + " static meshes, " + clearance.Soft.Count + " soft bodies and " + clearance.Layered.Count + " layered bodies.");
 
             var layers = root.AddComponent<AnatomyLayers>();
             layers.Patient = rootT;
@@ -875,6 +888,8 @@ namespace Surgeo.Editor.BodyParts3D
             else m.CopyPropertiesFromMaterial(serosa);
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", new Color(1.0f, 0.93f, 0.9f));
             if (m.HasProperty("_SurgeoTint")) m.SetVector("_SurgeoTint", new Vector4(1f, 1f, 0f, 0f));
+            // The parietal peritoneum shows a sparse net of small vessels (wider apart than on fat).
+            if (m.HasProperty("_SurgeoVessels")) m.SetVector("_SurgeoVessels", new Vector4(0.6f, 30f, 0.00045f, 2.3f));
             EditorUtility.SetDirty(m);
             return m;
         }

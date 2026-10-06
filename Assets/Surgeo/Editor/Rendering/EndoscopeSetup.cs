@@ -23,8 +23,12 @@ namespace Surgeo.Editor.Rendering
         public const string ScopeVolumeLayer = "ScopeVolume";
         /// <summary>Fixed exposure (EV100) of the scope picture, set against ScopeLampCandela at about 5 cm.</summary>
         public const float ScopeExposureEv100 = 9.5f;
-        /// <summary>Exposure compensation (EV) of the scope's automatic exposure.</summary>
-        public const float ScopeExposureCompensation = 0f;
+        /// <summary>
+        /// Exposure compensation (EV) of the scope's automatic exposure: +1 EV, set against 27 frames of a real
+        /// laparoscopic operation (mean luminance of the field 0.26 to 0.43, median 0.36, gamma encoded) where the
+        /// uncompensated pictures of the appendix and the pelvis measured 0.21 and 0.23 (6 October 2026, lapshots_l3).
+        /// </summary>
+        public const float ScopeExposureCompensation = 1f;
         /// <summary>The scope lamp (candela on the axis).</summary>
         public const float ScopeLampCandela = 2.5f;
 
@@ -43,6 +47,14 @@ namespace Surgeo.Editor.Rendering
             if (m.HasProperty("_UnlitColor")) m.SetColor("_UnlitColor", Color.black);
             if (m.HasProperty("_Color")) m.SetColor("_Color", Color.black);
             if (m.HasProperty("_DoubleSidedEnable")) m.SetFloat("_DoubleSidedEnable", 1f);
+            // Drawn over everything (transparent, depth test off, sorted last): tissue that comes nearer the lens than
+            // the ring (a wall the lens brushes) must not show outside the round field.
+            if (m.HasProperty("_SurfaceType")) m.SetFloat("_SurfaceType", 1f);
+            if (m.HasProperty("_BlendMode")) m.SetFloat("_BlendMode", 0f);
+            if (m.HasProperty("_ZTestTransparent")) m.SetFloat("_ZTestTransparent", (float)UnityEngine.Rendering.CompareFunction.Always);
+            if (m.HasProperty("_TransparentZWrite")) m.SetFloat("_TransparentZWrite", 0f);
+            if (m.HasProperty("_TransparentSortPriority")) m.SetFloat("_TransparentSortPriority", 100f);
+            if (m.HasProperty("_EnableFogOnTransparent")) m.SetFloat("_EnableFogOnTransparent", 0f);
             if (unlit != null) HDMaterial.ValidateMaterial(m);
             EditorUtility.SetDirty(m);
             return m;

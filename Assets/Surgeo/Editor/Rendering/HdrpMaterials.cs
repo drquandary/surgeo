@@ -73,6 +73,8 @@ namespace Surgeo.Editor.Rendering
             material.SetFloat("_CoatMask", 0f);
             material.SetVector("_SurgeoWet", surface.Wet);
             material.SetVector("_SurgeoSkin", surface.Skin);
+            material.SetVector("_SurgeoVessels", surface.Vessels);
+            material.SetVector("_SurgeoVesselColor", VesselColor);
             material.SetVector("_SurgeoPrep", new Vector4(TissueMaterialLibrary.PrepStain.x, TissueMaterialLibrary.PrepStain.y, TissueMaterialLibrary.PrepStain.z, 0f));
             material.SetVector("_SurgeoPrepNoise", new Vector4(60f, 0.5f, 0.48f, 0f));
             material.SetVector("_SurgeoPrepArea", Vector4.zero);
@@ -91,6 +93,35 @@ namespace Surgeo.Editor.Rendering
         {
             public float Smoothness;
             public Vector4 Wet, Skin;
+            /// <summary>Serosal vessels (SurgeoSurface.hlsl _SurgeoVessels): strength, per metre, width (m), size ratio.</summary>
+            public Vector4 Vessels;
+        }
+
+        /// <summary>Colour (linear) of the small vessels seen through serosa, fat and fascia: a saturated mid red.</summary>
+        public static readonly Vector4 VesselColor = new Vector4(0.5f, 0.016f, 0.014f, 0f);
+
+        /// <summary>
+        /// The serosal vessel net of a look: strength, vessels per metre (the largest size; the finer two are 2.3 and 5.3
+        /// times as many), width of the largest (m). Fat (mesentery, omentum, mesoappendix) shows them most, then fascia,
+        /// the bowel's serosa and the peritoneum; solid organs a little; elsewhere none. Set against 27 frames of a
+        /// laparoscopic operation (fine red lines one or two pixels wide over fat and fascia).
+        /// </summary>
+        public static Vector4 VesselsFor(string look)
+        {
+            switch (look)
+            {
+                case "Fat": return new Vector4(0.9f, 40f, 0.0005f, 2.3f);
+                case "Fascia":
+                case "Dermis": return new Vector4(0.7f, 35f, 0.0004f, 2.3f);
+                case "Bowel": return new Vector4(0.6f, 40f, 0.0004f, 2.3f);
+                case "Muscle":
+                case "Heart": return new Vector4(0.2f, 35f, 0.0004f, 2.3f);
+                case "Liver":
+                case "Spleen":
+                case "Kidney":
+                case "Gland": return new Vector4(0.15f, 40f, 0.0003f, 2.3f);
+                default: return Vector4.zero;
+            }
         }
 
         /// <summary>
@@ -102,7 +133,7 @@ namespace Surgeo.Editor.Rendering
         public static SurfaceLook SurfaceFor(string look, TissueMaterialLibrary.TissueLook l)
         {
             const float wetSmoothness = 0.86f, patchesPerMetre = 450f, ripple = 0.00002f;
-            var s = new SurfaceLook { Smoothness = Mathf.Max(0.25f, l.Smoothness - 0.12f), Skin = new Vector4(0f, 1400f, 0f, 0f) };
+            var s = new SurfaceLook { Smoothness = Mathf.Max(0.25f, l.Smoothness - 0.12f), Skin = new Vector4(0f, 1400f, 0f, 0f), Vessels = VesselsFor(look) };
             float cover = Mathf.Clamp(l.Wetness * 0.7f, 0f, 0.9f);
             switch (look)
             {
@@ -205,6 +236,7 @@ namespace Surgeo.Editor.Rendering
             target.SetFloat("_SurgeoBloodAmount", 0f);
             target.SetVector("_SurgeoWet", Vector4.zero);
             target.SetVector("_SurgeoSkin", new Vector4(0f, 1400f, 0f, 0f));
+            target.SetVector("_SurgeoVessels", Vector4.zero);
             target.SetVector("_SurgeoPrep", new Vector4(TissueMaterialLibrary.PrepStain.x, TissueMaterialLibrary.PrepStain.y, TissueMaterialLibrary.PrepStain.z, 0f));
             ResetBloodLook(target);
             Validate(target);
