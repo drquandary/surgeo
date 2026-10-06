@@ -225,5 +225,26 @@ namespace Surgeo.Runtime
             }
             return true;
         }
+
+        /// <summary>
+        /// Where the line of sight of Sees is blocked: the distance (m) from the lens of the first point nearer a surface
+        /// than margin, or -1 when it is clear (for logs).
+        /// </summary>
+        public float BlockedAt(Vector3 lens, Vector3 target, float margin, float near, bool soft = true)
+        {
+            Vector3 d = target - lens;
+            float length = d.magnitude;
+            if (length <= near) return -1f;
+            Vector3 dir = d / length;
+            float step = Mathf.Max(0.004f, margin);
+            Ensure();
+            for (float s = 0f; s < length - near; s += step)
+            {
+                Vector3 p = lens + dir * s;
+                float c = soft ? Distance(p, margin) : StaticDistance(p, margin);
+                if (c < margin) return s;
+            }
+            return -1f;
+        }
     }
 }

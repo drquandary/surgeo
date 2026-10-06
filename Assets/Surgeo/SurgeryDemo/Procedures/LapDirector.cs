@@ -334,7 +334,18 @@ namespace Surgeo.Demo
                 }
             }
             shaft = bestShaft; lens = bestLens; inside = bestInside;
+            // No clear pose: say why (at most every 2 s), in the catalog frame, to look at offline.
+            if (Patient != null && Time.unscaledTime - _lastPoseLog > 2f)
+            {
+                _lastPoseLog = Time.unscaledTime;
+                float blocked = Clearance.BlockedAt(lens, target, SightMargin, near, false);
+                Vector3 tl = Patient.InverseTransformPoint(target), ll = Patient.InverseTransformPoint(lens);
+                string at = blocked >= 0f ? "blocked " + (blocked * 1000f).ToString("0") + " mm from the lens at " + Patient.InverseTransformPoint(lens + (target - lens).normalized * blocked).ToString("F4") : "open";
+                Debug.Log("[Surgeo] Scope: no clear pose for " + tl.ToString("F4") + " at " + (distance * 1000f).ToString("0") + " mm; lens at " + ll.ToString("F4") + ", " + (Clearance.Distance(lens, 0.03f) * 1000f).ToString("0") + " mm from the tissue, sight " + at + " (catalog).");
+            }
         }
+
+        float _lastPoseLog = -10f;
 
         /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>
         public void ParkScope()
