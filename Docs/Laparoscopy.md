@@ -71,18 +71,29 @@ higher (centre 0.975 m, 0.17 m up). Table head up, left side down: the transvers
 and the duodenum slide 45 mm down and to the left. "Liver lift": the liver's lower right edge lifts 20 mm when the
 fundus is pushed up over it.
 
-Soft bodies (`BiliaryTree`): the gall bladder and its cystic duct as one hollow organ, swept along one centre line from
-the junction with the common hepatic duct (its open, held end) along the duct (laid as a gentle curve, 3.6 mm across)
-to the neck and along the BodyParts3D gall bladder to the fundus (closed); held in its bed on the liver
+Soft bodies (`BiliaryTree` gives the centre line from the junction with the common hepatic duct along the duct, laid
+as a gentle curve, to the neck and along the BodyParts3D gall bladder to the fundus): the gall bladder, a hollow organ
+from just before the neck (open, round the duct's end) to the fundus (closed), held in its bed on the liver
 (`TissueBed`: the particles within 4.5 mm of the liver's surface under it, in 12 bands from the neck to the fundus,
-following the liver lift); the cystic artery (from the top of the hepatic artery proper to the neck, its end following
-the gall bladder); the peritoneum over Calot's triangle (a sheet of peritoneum and fat from the duct up to the hilum).
+following the liver lift) and on a soft hold on its rest shape until it comes off the bed; the cystic duct, its own fine
+tube (3.6 mm across, rings 0.9 mm apart: one tube for both had the same number of vertices on every ring, so the duct's
+triangles were long slivers the scissors could not divide), its open end held at the junction, its closed end inside
+the neck following the gall bladder; the cystic artery (from the top of the hepatic artery proper to the neck, its end
+following the gall bladder); the peritoneum over Calot's triangle (a sheet of peritoneum and fat from the duct up to
+the hilum, its edge following the duct).
+
+The table tilt moves what would cover the gall bladder: the small bowel, the transverse colon with its mesocolon and its
+taeniae, the hepatic flexure (the top of the ascending colon), the duodenum and the stomach. The vessels and ducts of
+the hepatoduodenal ligament and the hilum (portal vein, common hepatic artery, hepatic artery proper, hepatic ducts,
+gastroduodenal and pancreaticoduodenal vessels; `LapCovered`) lie under the lining, as under a real peritoneum, and the
+omental, gastric, colic and marginal vessels, bare tubes in BodyParts3D, are left out.
 
 Steps: 1 to 4 opening; 5 epigastric port and 6 the two subcostal ports under vision; 7 table tilted; 8 the fundus
 grasped and pushed up over the liver (the liver's edge lifts); 9 Hartmann's pouch drawn out and down (Calot's triangle
 opens); 10 the peritoneum over the triangle divided with the hook in short strokes (it whitens and smokes); 11 the
 critical view of safety; 12 the cystic artery clipped twice on the patient's side and once on the gall bladder's and
-divided; 13 the cystic duct clipped and divided the same way (each clip squeezes the tube flat, `Ligature.TieClip`);
+divided; 13 the cystic duct clipped and divided the same way, close to the gall bladder (each clip squeezes the tube flat,
+`Ligature.TieClip`; the stump on the gall bladder's side goes with it);
 14 the gall bladder dissected off its bed from the neck up (the bed released band by band, the liver's raw bed shown);
 15 into the bag and out through the epigastric port; 16 the bed checked, irrigation and suction; 17 to 19 closing.
 

@@ -129,16 +129,16 @@ namespace Surgeo.Editor.BodyParts3D
                 //  * the gall bladder from one point before the neck (its open rim round the duct, a little wider) to the
                 //    fundus (closed).
                 int neck = line.Neck;
-                var ductPts = line.Points.Take(Math.Min(line.Points.Length, neck + 2)).ToList();
-                var ductRadii = line.Radii.Take(ductPts.Count).ToList();
-                for (int i = neck; i < ductRadii.Count; i++) ductRadii[i] = line.Radii[neck - 1] * 0.85f;
-                _ductLine = ductPts.Select(p => CoreConvert.ToVector3(p)).ToArray();
-                var gbPts = line.Points.Skip(neck - 1).ToList();
-                var gbRadii = line.Radii.Skip(neck - 1).ToList();
-                gbRadii[0] = Math.Max(gbRadii[0], line.Radii[neck - 1] * 1.12f);
-                gbRadii[1] = Math.Max(gbRadii[1], line.Radii[neck - 1] * 1.12f);
-                MeshData ductWall = HollowOrganMesh.Sweep(ductPts, ductRadii, 0.0009f, true, "CysticDuctWall");
-                MeshData wall = HollowOrganMesh.Sweep(gbPts, gbRadii, 0.002f, true, "GallbladderWall");
+                var ductTubePts = line.Points.Take(Math.Min(line.Points.Length, neck + 2)).ToList();
+                var ductTubeRadii = line.Radii.Take(ductTubePts.Count).ToList();
+                for (int i = neck; i < ductTubeRadii.Count; i++) ductTubeRadii[i] = line.Radii[neck - 1] * 0.85f;
+                _ductLine = ductTubePts.Select(p => CoreConvert.ToVector3(p)).ToArray();
+                var gbTubePts = line.Points.Skip(neck - 1).ToList();
+                var gbTubeRadii = line.Radii.Skip(neck - 1).ToList();
+                gbTubeRadii[0] = Math.Max(gbTubeRadii[0], line.Radii[neck - 1] * 1.12f);
+                gbTubeRadii[1] = Math.Max(gbTubeRadii[1], line.Radii[neck - 1] * 1.12f);
+                MeshData ductWall = HollowOrganMesh.Sweep(ductTubePts, ductTubeRadii, 0.0009f, true, "CysticDuctWall");
+                MeshData wall = HollowOrganMesh.Sweep(gbTubePts, gbTubeRadii, 0.002f, true, "GallbladderWall");
                 Debug.Log("Surgeo: biliary tube: junction " + _junction.ToString("F3") + ", cystic duct " + (line.DuctLength * 1000f).ToString("0") + " mm (" + ductWall.VertexCount + " vertices), neck " + _neck.ToString("F3") + ", fundus " + _fundus.ToString("F3") + "; gall bladder wall " + wall.VertexCount + " vertices.");
 
                 // ---- the gall bladder wall (its neck rim free: the duct goes into it)
