@@ -424,18 +424,43 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- the organs that slide when the table is tilted for the operation (MeshBlend "Table tilt"), and the
             // case's other organ moves (a part moves in one blend only: the first that takes it)
             var movedFilters = new HashSet<MeshFilter>();
+            // A bowel part that runs on into one of the case's soft bodies (touching it: the ileum next to the soft
+            // terminal ileum) does not move with a blend: the soft body does not, and the bowel would come
+            // apart there and show the soft body's open end.
+            var softEnds = new Dictionary<string, HashSet<long>>();
+            const float joinReach = 0.003f;
+            long Cell(Vector3 v) => ((long)Mathf.FloorToInt(v.x / joinReach) & 0x1FFFFF) << 42 | ((long)Mathf.FloorToInt(v.y / joinReach) & 0x1FFFFF) << 21 | ((long)Mathf.FloorToInt(v.z / joinReach) & 0x1FFFFF);
+            foreach (string id in c.NotStatic)
+            {
+                BodyPartEntry e = catalog.Find(id);
+                // Bowel only: a tube that comes apart shows its open end; a fold of fat next to a soft fold does not.
+                if (e?.Mesh == null || e.Look != "Bowel") continue;
+                if (!softEnds.TryGetValue(e.Look, out HashSet<long> cells)) softEnds[e.Look] = cells = new HashSet<long>();
+                foreach (Vector3 v in e.Mesh.vertices) cells.Add(Cell(v));
+            }
+            bool JoinsSoft(BodyPartEntry part, Mesh mesh)
+            {
+                if (!softEnds.TryGetValue(part.Look, out HashSet<long> cells)) return false;
+                foreach (Vector3 v in mesh.vertices)
+                    for (int dx = -1; dx <= 1; dx++)
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dz = -1; dz <= 1; dz++)
+                                if (cells.Contains(Cell(v + new Vector3(dx, dy, dz) * joinReach))) return true;
+                return false;
+            }
             MeshBlend OrganBlend(string label, OrganSlide slide, Func<BodyPartEntry, bool> moves)
             {
                 var blend = new GameObject(label).AddComponent<MeshBlend>();
                 blend.transform.SetParent(rootT, false);
                 blend.Label = label;
-                int slidParts = 0;
+                int slidParts = 0, held = 0;
                 string folder = c.AssetFolder + "/" + label.Replace(' ', '_');
                 foreach (var (part, go) in staticParts)
                 {
                     if (!LapIsOrgan(part) || !moves(part)) continue;
                     var filter = go.GetComponent<MeshFilter>();
                     if (movedFilters.Contains(filter)) continue;
+                    if (JoinsSoft(part, filter.sharedMesh)) { held++; Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + part.Name + " (" + part.Id + ") joins a soft body: stays."); continue; }
                     Mesh from = filter.sharedMesh;
                     Vector3[] v = from.vertices;
                     bool any = false;
@@ -457,7 +482,7 @@ namespace Surgeo.Editor.BodyParts3D
                     MakeBlendable(go);
                     slidParts++;
                 }
-                Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + slidParts + " organ parts move, up to " + (slide.Distance * 1000f).ToString("0") + " mm.");
+                Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + slidParts + " organ parts move, up to " + (slide.Distance * 1000f).ToString("0") + " mm; " + held + " stay with the soft bodies they join.");
                 return blend;
             }
             MeshBlend tilt = OrganBlend("Table tilt", c.Tilt, c.Tilts);

@@ -26,7 +26,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   skin), blended by the "Insufflation" `MeshBlend` from 0 (flat) to 1 (12 mmHg).
 * The table tilt: the case's organs that slide when the table is tilted for the operation (`OrganSlide`: a direction,
   a distance and a region), blended by the "Table tilt" `MeshBlend`. A case may add other organ moves (the
-  cholecystectomy's "Liver lift").
+  cholecystectomy's "Liver lift"). A bowel part that runs on into one of the case's soft bodies (within 3 mm of it)
+  stays, as the soft body does, so the bowel does not come apart there.
 * The lining of the gas filled cavity (parietal peritoneum, `CavityLining`): voxels of the domed wall and the tilted
   organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
   closed cavity instead of the gaps and muscles of the model. Where an organ lies within the closing radius of the

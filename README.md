@@ -153,6 +153,22 @@ iodine and two surgical lamps light it. A step panel shows what the simulation
 recognised. Desktop only (HDRP ray tracing by default). Details, keys, command line options and limits:
 `Docs/FullBodySurgery.md`.
 
+## Laparoscopic surgery (appendectomy, cholecystectomy)
+
+**Surgeo > BodyParts3D > Create Laparoscopic Appendectomy Scene** and **Create Laparoscopic Cholecystectomy Scene**
+put the full body patient on the table for a whole laparoscopic operation, seen through a 30 degree laparoscope: skin
+incision at the umbilicus, Veress needle with its two clicks, the abdomen filled with gas (the wall rises), the
+camera trocar twisted in, the scope in and a survey, the working ports placed under vision (the peritoneum tents),
+the table tilted (the bowel slides away), the operation itself, the specimen in a bag and out through a port, the
+ports out under vision, the gas out and the skin closed. Appendectomy: the ileum lifted off the appendix, the
+appendix grasped and lifted, the mesoappendix sealed and cut, three endoloops tied, the appendix divided between them.
+Cholecystectomy: the fundus pushed up over the liver (the liver's edge lifts), Hartmann's pouch drawn out, the
+peritoneum over Calot's triangle divided with the hook, the critical view of safety, the cystic artery and the cystic
+duct clipped (each clip squeezes the tube flat) and divided, the gall bladder taken off its bed on the liver. The
+tissue the operation works on is soft (hollow organ walls, folds of fat and peritoneum, a tissue bed); the
+instrument paths are scripted and every instrument moves as a lever about its port. A new operation is a `LapCase`
+plus a surgeon and a step recogniser; everything else is shared. Details: `Docs/Laparoscopy.md`.
+
 ## Layered tissue cutting (prototype)
 
 **Surgeo > Tissue > Create Layered Cutting Lab Scene** builds a test scene with a 100 x 80 mm patch of abdominal
