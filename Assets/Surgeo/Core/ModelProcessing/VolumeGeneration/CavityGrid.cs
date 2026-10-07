@@ -23,6 +23,8 @@ namespace Surgeo.Core.Processing
         public readonly bool[] Surface;
         /// <summary>Voxels inside a closed organ.</summary>
         public readonly bool[] OrganInside;
+        /// <summary>Which organ (the order AddOrgan was called in, from 1) a voxel is inside; 0 none.</summary>
+        public readonly int[] OrganOwner;
         readonly bool[] _lining;
         readonly Vec3[] _liningNormal;
         int[] _nearest;
@@ -39,6 +41,7 @@ namespace Surgeo.Core.Processing
             int n = nx * ny * nz;
             Surface = new bool[n];
             OrganInside = new bool[n];
+            OrganOwner = new int[n];
             _lining = new bool[n];
             _liningNormal = new Vec3[n];
         }
@@ -94,8 +97,8 @@ namespace Surgeo.Core.Processing
         public void AddOrgan(Vec3[] positions, int[] triangles, int count = -1)
         {
             int n = count < 0 ? triangles.Length : count;
-            if (n < 3) return;
             Organs++;
+            if (n < 3) return;
             Vec3 lo = new Vec3(float.MaxValue, float.MaxValue, float.MaxValue), hi = -lo;
             for (int t = 0; t < n; t++) { Vec3 p = positions[triangles[t]]; lo = Vec3.Min(lo, p); hi = Vec3.Max(hi, p); }
             int x0 = Math.Max(0, (int)Math.Floor((lo.x - Origin.x) / Voxel)), y0 = Math.Max(0, (int)Math.Floor((lo.y - Origin.y) / Voxel)), z0 = Math.Max(0, (int)Math.Floor((lo.z - Origin.z) / Voxel));
@@ -123,7 +126,9 @@ namespace Surgeo.Core.Processing
                     {
                         int i = (x * my + y) * mz + z;
                         if (own[i] || outside[i]) continue;
-                        OrganInside[Index(x + x0 - 1, y + y0 - 1, z + z0 - 1)] = true;
+                        int at = Index(x + x0 - 1, y + y0 - 1, z + z0 - 1);
+                        OrganInside[at] = true;
+                        OrganOwner[at] = Organs;
                         any = true;
                     }
             if (any) ClosedOrgans++;
@@ -171,6 +176,9 @@ namespace Surgeo.Core.Processing
             if (q < 0) return Tissue;
             return Vec3.Dot(Centre(i) - Centre(q), _liningNormal[q]) * _side >= 0f ? Gas : Tissue;
         }
+
+        /// <summary>The organ (from 1, in the order added) the point is inside, 0 none or out of the grid.</summary>
+        public int OrganAt(Vec3 p) => Cell(p, out int i) ? OrganOwner[i] : 0;
 
         /// <summary>How many voxels are of the class (for logs).</summary>
         public int Count(int cls)

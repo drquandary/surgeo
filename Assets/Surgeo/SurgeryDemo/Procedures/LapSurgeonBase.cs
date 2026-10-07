@@ -345,7 +345,8 @@ namespace Surgeo.Demo
             {
                 MovesBlocked++;
                 InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
-                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(CoreConvert.ToVector3(at), to) * 1000f).ToString("0") + " mm behind the tip); it goes straight.");
+                Vector3 atW = CoreConvert.ToVector3(at), atC = Patient != null ? Patient.InverseTransformPoint(atW) : atW, toC = Patient != null ? Patient.InverseTransformPoint(to) : to;
+                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog); it goes straight.");
                 return null;
             }
             MovesAround++;
@@ -440,7 +441,11 @@ namespace Surgeo.Demo
                     inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootOutside, s) + lift, Quaternion.Slerp(start.rotation, along, s));
                 });
             else yield return Transit(inst.transform, tipOffset, new Pose(rootOutside, along), seconds * 0.6f);
-            yield return Tween(seconds * 0.55f, s => Through(inst, port, pivot + axis * Mathf.Lerp(-0.14f, depth, s), roll));
+            if (StraightPaths) { yield return Tween(seconds * 0.55f, s => Through(inst, port, pivot + axis * Mathf.Lerp(-0.14f, depth, s), roll)); yield break; }
+            // In along the axis, turned the same way all the way: placed through the pivot while its tip was still
+            // outside, the instrument pointed out of the body (its handle 30 cm into the patient) until the tip passed it.
+            inst.Port = port;
+            yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * Mathf.Lerp(-0.14f, depth, s) - along * tipOffset, along));
         }
 
         /// <summary>Out of the port along its axis and back to the table (up, across and down, <see cref="Transit"/>).</summary>
@@ -453,7 +458,15 @@ namespace Surgeo.Demo
                 Vector3 axis = inst.transform.forward, pivot = port.transform.position;
                 Vector3 from = inst.Tip.position;
                 float d0 = Vector3.Dot(from - pivot, axis);
-                yield return Tween(seconds * 0.5f, s => inst.PlaceTip(pivot + axis * Mathf.Lerp(d0, -0.14f, s), pivot, Anterior));
+                if (StraightPaths) yield return Tween(seconds * 0.5f, s => inst.PlaceTip(pivot + axis * Mathf.Lerp(d0, -0.14f, s), pivot, Anterior));
+                else
+                {
+                    // Out along its axis, turned the same way: placed through the pivot once its tip was out, it turned
+                    // round and its handle went into the patient.
+                    Quaternion rot = inst.transform.rotation;
+                    Vector3 tipLocal = inst.Tip.localPosition;
+                    yield return Tween(seconds * 0.5f, s => inst.transform.SetPositionAndRotation(pivot + axis * Mathf.Lerp(d0, -0.14f, s) - rot * tipLocal, rot));
+                }
             }
             inst.Port = null;
             if (_rest.TryGetValue(inst.transform, out Pose rest))

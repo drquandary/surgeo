@@ -71,7 +71,7 @@ namespace Surgeo.Demo
             {
                 Directory.CreateDirectory(OutputFolder);
                 _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_tool_check.csv"), false, new UTF8Encoding(false));
-                _csv.WriteLine("time,step,tool,in_tissue_mm,in_soft_mm,outside_mm,x,y,z");
+                _csv.WriteLine("time,step,tool,in_tissue_mm,in_soft_mm,outside_mm,tx,ty,tz,sx,sy,sz,ox,oy,oz,pivot_x,pivot_y,pivot_z,tip_x,tip_y,tip_z,tissue_part");
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Tool probe: no csv (" + e.Message + ")."); }
         }
@@ -93,15 +93,22 @@ namespace Surgeo.Demo
             foreach (LapInstrument inst in Surgeon.Tools)
             {
                 if (inst == null || !inst.gameObject.activeInHierarchy || inst.Tool == LapTool.VeressNeedle || inst.Tip == null) continue;
-                Measure(inst, clear, out float inTissue, out float inSoft, out float outsideMm, out Vector3 first);
+                Measure(inst, clear, out float inTissue, out float inSoft, out float outsideMm, out Vector3 firstT, out Vector3 firstS, out Vector3 firstO);
                 if (inTissue > 0f) { tissue = true; if (inTissue > _step.WorstTissue) { _step.WorstTissue = inTissue; _step.WorstTissueTool = inst.name; } }
                 if (inSoft > 0f) { soft = true; if (inSoft > _step.WorstSoft) { _step.WorstSoft = inSoft; _step.WorstSoftTool = inst.name; } }
                 if (outsideMm > 0f) { outside = true; if (outsideMm > _step.WorstOutside) { _step.WorstOutside = outsideMm; _step.WorstOutsideTool = inst.name; } }
                 if ((inTissue > 0f || inSoft > 0f || outsideMm > 0f) && _csv != null)
                 {
-                    Vector3 c = Surgeon.Director.Patient != null ? Surgeon.Director.Patient.InverseTransformPoint(first) : first;
+                    Transform patient = Surgeon.Director.Patient;
+                    string P(Vector3 w, bool has)
+                    {
+                        if (!has) return ",,";
+                        Vector3 c = patient != null ? patient.InverseTransformPoint(w) : w;
+                        return c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4");
+                    }
                     _csv.WriteLine(Time.time.ToString("F2") + "," + _phase + "," + inst.name.Replace(',', ' ') + "," + (inTissue * 1000f).ToString("F0") + "," + (inSoft * 1000f).ToString("F0") + "," + (outsideMm * 1000f).ToString("F0") + "," +
-                                   c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4"));
+                                   P(firstT, inTissue > 0f) + "," + P(firstS, inSoft > 0f) + "," + P(firstO, outsideMm > 0f) + "," + P(inst.Port != null ? inst.Port.transform.position : Vector3.zero, inst.Port != null) + "," + P(inst.Tip.position, true) + "," +
+                                   (inTissue > 0f ? clear.OrganAt(firstT).Replace(',', ' ') : ""));
                 }
             }
             if (tissue) _step.StepsInTissue++;
@@ -109,12 +116,11 @@ namespace Surgeo.Demo
             if (outside) _step.StepsOutside++;
         }
 
-        /// <summary>The shaft (m) of one instrument in each class now, and the first point counted (world).</summary>
-        void Measure(LapInstrument inst, ScopeClearance clear, out float inTissue, out float inSoft, out float outside, out Vector3 first)
+        /// <summary>The shaft (m) of one instrument in each class now, and the first point counted in each (world, from the handle).</summary>
+        void Measure(LapInstrument inst, ScopeClearance clear, out float inTissue, out float inSoft, out float outside, out Vector3 firstT, out Vector3 firstS, out Vector3 firstO)
         {
             inTissue = inSoft = outside = 0f;
-            first = inst.Tip.position;
-            bool any = false;
+            firstT = firstS = firstO = inst.Tip.position;
             Vector3 root = inst.transform.position, tip = inst.Tip.position;
             float length = Vector3.Distance(root, tip);
             if (length < 1e-4f) return;
@@ -131,13 +137,13 @@ namespace Surgeo.Demo
                 int where = clear.Where(p);
                 if (port == null)
                 {
-                    if (where == 0) { outside += Spacing; if (!any) { first = p; any = true; } }
+                    if (where == 0) { if (outside == 0f) firstO = p; outside += Spacing; }
                     continue;
                 }
                 float depth = Vector3.Dot(p - pivot, axis);
                 if (depth < -0.03f)
                 {
-                    if (where == 0) { outside += Spacing; if (!any) { first = p; any = true; } }
+                    if (where == 0) { if (outside == 0f) firstO = p; outside += Spacing; }
                     continue;
                 }
                 if (depth <= 0f) continue;
@@ -147,8 +153,8 @@ namespace Surgeo.Demo
                     else if (depth < 0.06f) continue;
                     else pastWall = true;
                 }
-                if (where == 2 && fromTip > 0.008f) { inTissue += Spacing; if (!any) { first = p; any = true; } }
-                else if (where == 0 && fromTip > 0.015f && clear.SoftClearance(p, 0.002f) <= 0f) { inSoft += Spacing; if (!any) { first = p; any = true; } }
+                if (where == 2 && fromTip > 0.008f) { if (inTissue == 0f) firstT = p; inTissue += Spacing; }
+                else if (where == 0 && fromTip > 0.015f && clear.SoftClearance(p, 0.002f) <= 0f) { if (inSoft == 0f) firstS = p; inSoft += Spacing; }
             }
         }
 

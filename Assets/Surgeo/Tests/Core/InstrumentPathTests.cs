@@ -169,6 +169,9 @@ namespace Surgeo.Tests
                 Assert.AreEqual(CavityGrid.Tissue, g.Where(new Vec3(-0.13f, 0.02f, 0f)), "beside it");
                 Assert.AreEqual(CavityGrid.OnSurface, g.Where(new Vec3(-0.025f, 0f, 0.0205f)), "on an organ's surface");
                 Assert.AreEqual(2, g.ClosedOrgans, "the open organ has no inside");
+                Assert.AreEqual(1, g.OrganAt(new Vec3(-0.025f, 0f, 0.05f)), "inside the first organ");
+                Assert.AreEqual(2, g.OrganAt(new Vec3(0.035f, 0f, 0.05f)), "inside the second");
+                Assert.AreEqual(0, g.OrganAt(lens));
                 Assert.AreEqual(3, g.Organs);
                 // The gas: the box less the organs (and what lies behind its open back, as behind the organs in the
                 // abdomen); none in front of it or beside it.

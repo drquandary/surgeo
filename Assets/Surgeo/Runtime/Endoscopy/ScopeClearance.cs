@@ -44,6 +44,7 @@ namespace Surgeo.Runtime
         int _softFrame = -1;
         readonly List<Vector3> _v = new List<Vector3>(65536);
         CavityGrid _grid;
+        readonly List<string> _organNames = new List<string>();
         Vec3[] _p = new Vec3[0];
         int[] _tri = new int[0];
         readonly List<int> _all = new List<int>(131072);
@@ -90,6 +91,7 @@ namespace Surgeo.Runtime
             _nz = Mathf.Max(1, Mathf.CeilToInt(box.size.z / v));
             Voxel = v;
             var grid = new CavityGrid(CoreConvert.ToVec3(_origin), v, _nx, _ny, _nz);
+            _organNames.Clear();
             bool first = true;
             foreach (MeshFilter f in Static)
             {
@@ -106,7 +108,7 @@ namespace Surgeo.Runtime
                 _all.CopyTo(_tri);
                 // The first static mesh is the lining of the cavity (it faces into it); the others are the organs.
                 if (first) grid.AddLining(_p, _tri, _all.Count);
-                else grid.AddOrgan(_p, _tri, _all.Count);
+                else { grid.AddOrgan(_p, _tri, _all.Count); _organNames.Add(f.name); }
                 first = false;
             }
             grid.Finish();
@@ -237,6 +239,14 @@ namespace Surgeo.Runtime
             Ensure();
             EnsureGas();
             return _grid != null ? _grid.Where(CoreConvert.ToVec3(p)) : -1;
+        }
+
+        /// <summary>The name of the organ the point is inside (for logs), or "" (not inside one, or the wall).</summary>
+        public string OrganAt(Vector3 p)
+        {
+            if (_grid == null) return "";
+            int k = _grid.OrganAt(CoreConvert.ToVec3(p));
+            return k > 0 && k <= _organNames.Count ? _organNames[k - 1] : "";
         }
 
         /// <summary>
