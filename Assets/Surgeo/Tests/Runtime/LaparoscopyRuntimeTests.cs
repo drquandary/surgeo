@@ -270,5 +270,63 @@ namespace Surgeo.Tests
             Assert.Greater(clear.ToolClearance(c + new Vector3(0f, 0f, -0.04f), 0.01f), 0.005f, "in the gas, clear of the organ by about 3.5 cm");
             Assert.Greater(clear.GasVoxels * clear.Voxel * clear.Voxel * clear.Voxel * 1000f, 6f, "litres of gas");
         }
+
+        [UnityTest]
+        public IEnumerator OrganGivesWayToAShaftAndComesBack()
+        {
+            // A round organ 6 cm across at (0, 1, 0.1) and a grasper through a port at (0, 1, 0) whose shaft goes right
+            // through it 8 mm to the right of its middle: the organ goes left (its nearer side is the right), off the
+            // shaft, and comes back when the grasper is drawn back.
+            MeshData sphere = ProceduralMeshes.IcoSphere(0.03f, 3);
+            Vector3 at = new Vector3(0f, 1f, 0.1f);
+            var sp = new Vector3[sphere.Positions.Length];
+            for (int i = 0; i < sp.Length; i++) sp[i] = CoreConvert.ToVector3(sphere.Positions[i]) + at;
+            MeshFilter organ = Static("organ", sp, sphere.Triangles);
+            Mesh built = organ.sharedMesh;
+            var portGo = new GameObject("port");
+            _created.Add(portGo);
+            portGo.transform.SetPositionAndRotation(new Vector3(0f, 1f, 0f), Quaternion.LookRotation(Vector3.forward, Vector3.up));
+            var port = portGo.AddComponent<Trocar>();
+            var toolGo = new GameObject("grasper");
+            _created.Add(toolGo);
+            var tip = new GameObject("tip").transform;
+            tip.SetParent(toolGo.transform, false);
+            tip.localPosition = new Vector3(0f, 0f, 0.3f);
+            var tool = toolGo.AddComponent<LapInstrument>();
+            tool.Tip = tip;
+            tool.Port = port;
+            Vector3 pivot = portGo.transform.position;
+            tool.PlaceTip(new Vector3(0.008f, 1f, 0.14f), pivot, Vector3.up);
+            var giveGo = new GameObject("give");
+            _created.Add(giveGo);
+            var give = giveGo.AddComponent<OrganGive>();
+            give.Organs.Add(organ);
+            give.Tools.Add(tool);
+            give.Back = Vector3.down;
+            yield return new WaitForSeconds(1f);
+            Assert.AreNotSame(built, organ.sharedMesh, "pushed: a copy of the mesh is shown");
+            Vector3[] v = organ.sharedMesh.vertices;
+            float r = tool.ShaftRadius + give.Gap;
+            Vector3 a = pivot + tool.transform.forward * give.WallDepth, b = tool.Tip.position;
+            float least = float.MaxValue;
+            Vector3 centre = Vector3.zero;
+            foreach (Vector3 p in v)
+            {
+                Vector3 ab = b - a;
+                float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / ab.sqrMagnitude);
+                least = Mathf.Min(least, (p - (a + ab * t)).magnitude);
+                centre += p;
+            }
+            centre /= v.Length;
+            Debug.Log("[Surgeo] OrganGive test: least distance from the shaft " + (least * 1000f).ToString("0.0") + " mm (shaft radius and gap " + (r * 1000f).ToString("0.0") + " mm), organ moved " + ((centre - at) * 1000f).ToString("F1") + " mm, push " + (give.LargestPush * 1000f).ToString("0.0") + " mm, left " + (give.LargestLeft * 1000f).ToString("0.0") + " mm.");
+            Assert.Greater(least, r - 0.0015f, "no part of the organ in the shaft");
+            Assert.Less(centre.x - at.x, -0.006f, "the organ went left, off its nearer side");
+            Assert.Less(give.LargestLeft, 0.001f);
+            // Drawn back in front of the organ: it comes back and the built mesh is shown again.
+            tool.PlaceTip(new Vector3(0.008f, 1f, 0.04f), pivot, Vector3.up);
+            yield return new WaitForSeconds(3f);
+            Assert.AreSame(built, organ.sharedMesh, "given back");
+            Assert.AreEqual(0, give.PushedOrgans);
+        }
     }
 }

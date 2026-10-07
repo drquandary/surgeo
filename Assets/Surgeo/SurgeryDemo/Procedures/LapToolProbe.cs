@@ -17,7 +17,9 @@ namespace Surgeo.Demo
     ///     more than 15 mm from the tip (the jaws work on them);
     ///   * in the cavity outside its port: a point of an instrument in no port, or of the outside part of one in a port
     ///     (more than 3 cm out from the pivot), in the gas: a shaft swung through the wall or the patient.
-    /// The Veress needle (it goes in without a port) is not counted. Writes lap_tool_check.csv (one row per instrument
+    /// The organs give way to the shafts (<see cref="OrganGive"/>): it also logs how often and how far they were pushed
+    /// and the most tissue left in a shaft after the push (what the picture shows; the counts above are against the
+    /// organs as built). The Veress needle (it goes in without a port) is not counted. Writes lap_tool_check.csv (one row per instrument
     /// and step with a count) and logs, at the end of every step of the operation and at the end, the physics steps
     /// with a count and the most shaft (mm) in each class.
     /// </summary>
@@ -29,17 +31,19 @@ namespace Surgeo.Demo
 
         sealed class Tally
         {
-            public int StepsInTissue, StepsInSoft, StepsOutside, StepsUnknown, StepsChecked;
-            public float WorstTissue, WorstSoft, WorstOutside;
+            public int StepsInTissue, StepsInSoft, StepsOutside, StepsUnknown, StepsChecked, StepsLeft, StepsPushed;
+            public float WorstTissue, WorstSoft, WorstOutside, WorstLeft, WorstPush;
             public string WorstTissueTool = "", WorstSoftTool = "", WorstOutsideTool = "";
             public void Add(Tally t)
             {
                 StepsInTissue += t.StepsInTissue; StepsInSoft += t.StepsInSoft; StepsOutside += t.StepsOutside; StepsUnknown += t.StepsUnknown; StepsChecked += t.StepsChecked;
+                StepsLeft += t.StepsLeft; StepsPushed += t.StepsPushed; WorstLeft = Mathf.Max(WorstLeft, t.WorstLeft); WorstPush = Mathf.Max(WorstPush, t.WorstPush);
                 if (t.WorstTissue > WorstTissue) { WorstTissue = t.WorstTissue; WorstTissueTool = t.WorstTissueTool; }
                 if (t.WorstSoft > WorstSoft) { WorstSoft = t.WorstSoft; WorstSoftTool = t.WorstSoftTool; }
                 if (t.WorstOutside > WorstOutside) { WorstOutside = t.WorstOutside; WorstOutsideTool = t.WorstOutsideTool; }
             }
             public string Line() =>
+                "organs pushed aside " + StepsPushed + " (most " + (WorstPush * 1000f).ToString("0") + " mm), tissue left in a shaft after the push " + StepsLeft + " (more than 1 mm; most " + (WorstLeft * 1000f).ToString("0") + " mm); against the organs as built: " +
                 "in tissue " + StepsInTissue + " (most " + (WorstTissue * 1000f).ToString("0") + " mm" + (WorstTissueTool.Length > 0 ? ", " + WorstTissueTool : "") + "), " +
                 "in a soft body " + StepsInSoft + " (most " + (WorstSoft * 1000f).ToString("0") + " mm" + (WorstSoftTool.Length > 0 ? ", " + WorstSoftTool : "") + "), " +
                 "in the cavity outside a port " + StepsOutside + " (most " + (WorstOutside * 1000f).ToString("0") + " mm" + (WorstOutsideTool.Length > 0 ? ", " + WorstOutsideTool : "") + "); " +
@@ -110,6 +114,14 @@ namespace Surgeo.Demo
                                    P(firstT, inTissue > 0f) + "," + P(firstS, inSoft > 0f) + "," + P(firstO, outsideMm > 0f) + "," + P(inst.Port != null ? inst.Port.transform.position : Vector3.zero, inst.Port != null) + "," + P(inst.Tip.position, true) + "," +
                                    (inTissue > 0f ? clear.OrganAt(firstT).Replace(',', ' ') : ""));
                 }
+            }
+            OrganGive give = Surgeon.Give;
+            if (give != null && give.isActiveAndEnabled)
+            {
+                if (give.LargestPush > 0.0005f) _step.StepsPushed++;
+                if (give.LargestLeft > 0.001f) _step.StepsLeft++;
+                _step.WorstPush = Mathf.Max(_step.WorstPush, give.LargestPush);
+                _step.WorstLeft = Mathf.Max(_step.WorstLeft, give.LargestLeft);
             }
             if (tissue) _step.StepsInTissue++;
             if (soft) _step.StepsInSoft++;

@@ -565,6 +565,19 @@ namespace Surgeo.Editor.BodyParts3D
             clearance.Layered.AddRange(x.LayeredBodies.Where(b => b != null));
             director.Clearance = clearance;
             Debug.Log("Surgeo: scope clearance over " + clearance.Static.Count + " static meshes, " + clearance.Soft.Count + " soft bodies and " + clearance.Layered.Count + " layered bodies.");
+            // The organs give way to the instruments' shafts (the surgeon gives it its instruments). Their renderers are
+            // not batched (a batched mesh cannot change).
+            var give = directorGo.AddComponent<OrganGive>();
+            give.Clearance = clearance;
+            give.Back = rootT.TransformDirection(Vector3.forward).normalized;
+            foreach (MeshFilter f in clearance.Static)
+            {
+                if (f == null) continue;
+                give.Organs.Add(f);
+                StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(f.gameObject);
+                GameObjectUtility.SetStaticEditorFlags(f.gameObject, flags & ~StaticEditorFlags.BatchingStatic);
+            }
+            Debug.Log("Surgeo: organs that give way to the instruments: " + give.Organs.Count + ".");
 
             var layers = root.AddComponent<AnatomyLayers>();
             layers.Patient = rootT;

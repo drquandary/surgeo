@@ -61,6 +61,8 @@ namespace Surgeo.Demo
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
         public int MovesAround { get; private set; }
         public int MovesBlocked { get; private set; }
+        /// <summary>The organs that give way to the instruments (OrganGive), when the scene has them.</summary>
+        public OrganGive Give { get; private set; }
         readonly InstrumentPathSettings _pathSettings = new InstrumentPathSettings();
         readonly List<Vec3> _way = new List<Vec3>(32);
 
@@ -107,6 +109,12 @@ namespace Surgeo.Demo
         {
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
             if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
+            Give = FindAnyObjectByType<OrganGive>();
+            if (Give != null)
+            {
+                if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
+                else foreach (LapInstrument i in Tools) if (i != null && !Give.Tools.Contains(i)) Give.Tools.Add(i);
+            }
             ResetScene();
         }
 
@@ -183,6 +191,7 @@ namespace Surgeo.Demo
             _scopeOn = false;
             MovesAround = 0;
             MovesBlocked = 0;
+            if (Give != null) Give.ReleaseAll();
             foreach (var kv in _fullScale) if (kv.Key != null) kv.Key.localScale = kv.Value;
             ResetCase();
             if (Recogniser != null) Recogniser.Restart();
