@@ -5,13 +5,14 @@ namespace Surgeo.Runtime
 {
     /// <summary>
     /// The static organs give way to the laparoscopic instruments: where a shaft (or the jaws) would pass into an organ,
-    /// the part of the organ round it is pushed off the shaft, fully within Core of where it presses and less out to
+    /// the part of the organ round it is pushed off the shaft, fully within Core of the pressed stretch and less out to
     /// Reach beyond (a bowel loop pushed aside, the liver dented under an instrument), and comes back when the
     /// instrument goes. The push is across the shaft, the way that needs the least (the organ leaves the shaft through
     /// its nearest side). Without it the instruments, moved on scripted paths among organs that do not move, went
     /// through the small bowel and into the liver.
-    /// An organ mesh is copied when it is first pushed (its renderer then becomes dynamic for ray tracing) and is given
-    /// back when the push is gone.
+    /// Cost: an organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not
+    /// moved is not looked at again, and an organ's mesh is written only when its push changed. A pushed organ shows a
+    /// copy of its mesh (kept for the next time) and its renderer is dynamic for ray tracing while it is pushed.
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Organ Give")]
     [DefaultExecutionOrder(200)]
@@ -19,20 +20,20 @@ namespace Surgeo.Runtime
     {
         public List<MeshFilter> Organs = new List<MeshFilter>();
         public List<LapInstrument> Tools = new List<LapInstrument>();
-        [Tooltip("For the first point of a shaft in the cavity (else WallDepth past the pivot).")]
+        [Tooltip("For the first point of a shaft in the cavity and the inside of the organs (else WallDepth past the pivot, and the vertices near the shaft only).")]
         public ScopeClearance Clearance;
         [Tooltip("The patient's back (world): of two ways that need about the same push, the one nearer this.")]
         public Vector3 Back = new Vector3(0f, 0f, 1f);
         [Tooltip("Tissue keeps this far (m) from a shaft's surface.")]
         public float Gap = 0.0015f;
-        [Tooltip("The organ moves fully within this distance (m) of where the shaft presses (and of the pressed stretch of shaft).")]
+        [Tooltip("The organ moves fully within this distance (m) of the pressed stretch of shaft.")]
         public float Core = 0.008f;
         [Tooltip("Beyond Core the push fades out over this distance (m).")]
         public float Reach = 0.03f;
         [Tooltip("The most an organ is pushed (m).")]
-        public float MaxPush = 0.035f;
+        public float MaxPush = 0.045f;
         [Tooltip("How fast the push grows and comes back (per second).")]
-        public float Grow = 30f, Relax = 4f;
+        public float Grow = 60f, Relax = 4f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
 
@@ -41,29 +42,66 @@ namespace Surgeo.Runtime
         public float LargestLeft { get; private set; }
         public int PushedOrgans => _pushed.Count;
 
-        sealed class Contact { public Vector3 Push, TargetDir, From, To; public float Target, Need; public bool Seen; }
+        const float CellSize = 0.02f;
+        const int Ways = 12;
+
+        /// <summary>An organ's vertices as built (world) in cells.</summary>
+        sealed class Basis
+        {
+            public Mesh Mesh;
+            public Vector3[] Local, World;
+            public Bounds Bounds;
+            public Vector3 Origin;
+            public int Nx, Ny, Nz;
+            public int[] Start, Index;
+
+            /// <summary>The vertices of the cells that overlap the box.</summary>
+            public void Gather(Bounds box, List<int> into)
+            {
+                into.Clear();
+                Vector3 lo = box.min - Origin, hi = box.max - Origin;
+                int x0 = Mathf.Max(0, Mathf.FloorToInt(lo.x / CellSize)), y0 = Mathf.Max(0, Mathf.FloorToInt(lo.y / CellSize)), z0 = Mathf.Max(0, Mathf.FloorToInt(lo.z / CellSize));
+                int x1 = Mathf.Min(Nx - 1, Mathf.FloorToInt(hi.x / CellSize)), y1 = Mathf.Min(Ny - 1, Mathf.FloorToInt(hi.y / CellSize)), z1 = Mathf.Min(Nz - 1, Mathf.FloorToInt(hi.z / CellSize));
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                        {
+                            int c = (x * Ny + y) * Nz + z;
+                            for (int k = Start[c]; k < Start[c + 1]; k++) into.Add(Index[k]);
+                        }
+            }
+        }
+
+        sealed class Contact { public Vector3 Push, TargetDir, From, To, LastA, LastB; public float Target, Need; public bool Seen, Pressing; }
+
         sealed class Pushed
         {
             public MeshFilter Filter;
             public MeshRenderer Renderer;
             public UnityEngine.Experimental.Rendering.RayTracingMode Mode;
-            public Mesh Base, Work;
-            public Vector3[] Local, World, Current;
-            public Bounds BaseBounds;
+            public Basis Basis;
+            public Mesh Work;
+            public Vector3[] Current;
+            public readonly List<int> Touched = new List<int>();
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
+            public float AppliedSum = -1f;
         }
 
         readonly Dictionary<MeshFilter, Pushed> _pushed = new Dictionary<MeshFilter, Pushed>();
-        readonly Dictionary<MeshFilter, (Mesh mesh, Vector3[] world, Bounds bounds)> _base = new Dictionary<MeshFilter, (Mesh, Vector3[], Bounds)>();
+        readonly Dictionary<MeshFilter, Basis> _bases = new Dictionary<MeshFilter, Basis>();
+        readonly Dictionary<MeshFilter, Mesh> _works = new Dictionary<MeshFilter, Mesh>();
+        readonly Dictionary<(MeshFilter, LapInstrument), (Vector3 a, Vector3 b)> _clearPose = new Dictionary<(MeshFilter, LapInstrument), (Vector3 a, Vector3 b)>();
         readonly List<MeshFilter> _drop = new List<MeshFilter>();
         readonly List<Vector3> _tmp = new List<Vector3>(16384);
+        readonly List<int> _near = new List<int>(16384);
         readonly List<LapInstrument> _gone = new List<LapInstrument>();
+        readonly Vector3[] _dirs = new Vector3[Ways];
+        readonly float[] _need = new float[Ways];
 
         void LateUpdate()
         {
             long cost = FrameCost.Begin();
             float dt = Mathf.Max(1e-4f, Time.deltaTime);
-            LargestLeft = 0f;
             foreach (Pushed p in _pushed.Values) foreach (Contact c in p.Contacts.Values) c.Seen = false;
             foreach (LapInstrument tool in Tools)
             {
@@ -76,38 +114,41 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter f in Organs)
                 {
                     if (f == null || !f.gameObject.activeInHierarchy) continue;
-                    var basis = Basis(f);
-                    if (basis.world == null || !basis.bounds.Intersects(box)) continue;
-                    Press(f, basis.world, tool, a, b, r);
+                    Basis basis = BasisOf(f);
+                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                    Press(f, basis, tool, a, b, r);
                 }
             }
             // Follow the targets (fast in, slow out) and apply.
             LargestPush = 0f;
+            LargestLeft = 0f;
             _drop.Clear();
             foreach (var kv in _pushed)
             {
                 Pushed p = kv.Value;
                 bool any = false;
                 _gone.Clear();
+                float sum = 0f;
                 foreach (var ck in p.Contacts)
                 {
                     Contact c = ck.Value;
-                    if (!c.Seen) { c.Target = 0f; c.Need = 0f; }
+                    if (!c.Seen) { c.Target = 0f; c.Need = 0f; c.Pressing = false; }
                     float now = c.Push.magnitude;
                     float k = 1f - Mathf.Exp(-dt * (c.Target > now ? Grow : Relax));
-                    Vector3 dir = c.Push.sqrMagnitude > 1e-12f ? c.Push / now : Vector3.zero;
-                    if (c.Seen && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
+                    Vector3 dir = now > 1e-6f ? c.Push / now : c.TargetDir;
+                    if (c.Pressing && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
                     float m = Mathf.Lerp(now, c.Target, k);
                     c.Push = dir * m;
-                    if (c.Seen) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
+                    if (c.Pressing) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
                     LargestPush = Mathf.Max(LargestPush, m);
-                    if (m > 2e-5f || c.Seen) any = true; else _gone.Add(ck.Key);
+                    sum += m * 7.3f + Vector3.Dot(c.Push, new Vector3(1f, 2.1f, 3.7f)) + c.From.sqrMagnitude + c.To.sqrMagnitude * 1.7f;
+                    if (m > 2e-5f || c.Pressing) any = true; else _gone.Add(ck.Key);
                 }
                 foreach (LapInstrument g in _gone) p.Contacts.Remove(g);
                 if (!any || p.Contacts.Count == 0) { _drop.Add(kv.Key); continue; }
-                Apply(p);
+                if (Mathf.Abs(sum - p.AppliedSum) > 1e-5f) { Apply(p); p.AppliedSum = sum; }
             }
-            foreach (MeshFilter f in _drop) Release(f);
+            foreach (MeshFilter f in _drop) Release(f, true);
             FrameCost.End("OrganGive", cost);
         }
 
@@ -115,11 +156,10 @@ namespace Surgeo.Runtime
         bool Shaft(LapInstrument tool, out Vector3 a, out Vector3 b)
         {
             Vector3 pivot = tool.Port.transform.position, tip = tool.Tip.position;
-            Vector3 d = tip - pivot;
-            float len = Vector3.Dot(d, tool.transform.forward);
+            Vector3 axis = tool.transform.forward;
+            float len = Vector3.Dot(tip - pivot, axis);
             a = b = tip;
             if (len <= WallDepth) return false;
-            Vector3 axis = tool.transform.forward;
             float start = WallDepth;
             if (Clearance != null && Clearance.GasKnown)
             {
@@ -134,24 +174,45 @@ namespace Surgeo.Runtime
             return true;
         }
 
-        (Mesh mesh, Vector3[] world, Bounds bounds) Basis(MeshFilter f)
+        /// <summary>The organ as built (or as a blend left it): its vertices in cells. A pushed organ keeps its basis.</summary>
+        Basis BasisOf(MeshFilter f)
         {
             Mesh shown = f.sharedMesh;
             if (_pushed.TryGetValue(f, out Pushed p))
             {
-                if (shown == p.Work) return (p.Base, p.World, p.BaseBounds);
+                if (shown == p.Work) return p.Basis;
                 // Something else changed the mesh (a blend): start again from it.
                 Release(f, false);
             }
-            if (shown == null || !shown.isReadable) return (null, null, default);
-            if (_base.TryGetValue(f, out var b) && b.mesh == shown) return b;
+            if (shown == null || !shown.isReadable) return null;
+            if (_works.TryGetValue(f, out Mesh w) && shown == w) return null;
+            if (_bases.TryGetValue(f, out Basis b) && b.Mesh == shown) return b;
             shown.GetVertices(_tmp);
-            var world = new Vector3[_tmp.Count];
+            int n = _tmp.Count;
+            b = new Basis { Mesh = shown, Local = _tmp.ToArray(), World = new Vector3[n] };
             Matrix4x4 m = f.transform.localToWorldMatrix;
-            var bounds = new Bounds(m.MultiplyPoint3x4(_tmp.Count > 0 ? _tmp[0] : Vector3.zero), Vector3.zero);
-            for (int i = 0; i < world.Length; i++) { world[i] = m.MultiplyPoint3x4(_tmp[i]); bounds.Encapsulate(world[i]); }
-            b = (shown, world, bounds);
-            _base[f] = b;
+            var bounds = new Bounds(n > 0 ? m.MultiplyPoint3x4(_tmp[0]) : f.transform.position, Vector3.zero);
+            for (int i = 0; i < n; i++) { b.World[i] = m.MultiplyPoint3x4(_tmp[i]); bounds.Encapsulate(b.World[i]); }
+            b.Bounds = bounds;
+            b.Origin = bounds.min;
+            b.Nx = Mathf.Max(1, Mathf.CeilToInt(bounds.size.x / CellSize) + 1);
+            b.Ny = Mathf.Max(1, Mathf.CeilToInt(bounds.size.y / CellSize) + 1);
+            b.Nz = Mathf.Max(1, Mathf.CeilToInt(bounds.size.z / CellSize) + 1);
+            int cells = b.Nx * b.Ny * b.Nz;
+            b.Start = new int[cells + 1];
+            var cellOf = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 q = b.World[i] - b.Origin;
+                int c = (Mathf.Min(b.Nx - 1, (int)(q.x / CellSize)) * b.Ny + Mathf.Min(b.Ny - 1, (int)(q.y / CellSize))) * b.Nz + Mathf.Min(b.Nz - 1, (int)(q.z / CellSize));
+                cellOf[i] = c;
+                b.Start[c + 1]++;
+            }
+            for (int c = 0; c < cells; c++) b.Start[c + 1] += b.Start[c];
+            b.Index = new int[n];
+            var fill = (int[])b.Start.Clone();
+            for (int i = 0; i < n; i++) b.Index[fill[cellOf[i]]++] = i;
+            _bases[f] = b;
             return b;
         }
 
@@ -160,15 +221,27 @@ namespace Surgeo.Runtime
         /// organ: where its surface's vertices come within r of the axis, and where the shaft is inside it (a closed
         /// organ, from the clearance field). Of twelve ways across the shaft the one that needs the least push is taken
         /// (the organ leaves the shaft through its nearest side), the patient's back and the last way taken a little
-        /// preferred (so the push does not swing between ways that need about the same).
+        /// preferred (so the push does not swing between ways that need about the same). Only the vertices within the
+        /// most push of the shaft are looked at: a way the organ reaches farther than that needs at least the most push.
         /// </summary>
-        void Press(MeshFilter f, Vector3[] world, LapInstrument tool, Vector3 a, Vector3 b, float r)
+        void Press(MeshFilter f, Basis basis, LapInstrument tool, Vector3 a, Vector3 b, float r)
         {
+            Pushed p = _pushed.TryGetValue(f, out Pushed q) ? q : null;
+            Contact c = p != null && p.Contacts.TryGetValue(tool, out Contact cc) ? cc : null;
+            // Not moved since the last look: the same answer.
+            if (c != null && (a - c.LastA).sqrMagnitude < 4e-8f && (b - c.LastB).sqrMagnitude < 4e-8f) { c.Seen = true; return; }
+            if (c == null && _clearPose.TryGetValue((f, tool), out var last) && (a - last.a).sqrMagnitude < 4e-8f && (b - last.b).sqrMagnitude < 4e-8f) return;
             Vector3 ab = b - a;
             float l2 = Mathf.Max(1e-10f, ab.sqrMagnitude), len = Mathf.Sqrt(l2);
             Vector3 axis = ab / len;
+            float lim = r + MaxPush + 0.005f;
+            Bounds box = new Bounds(a, Vector3.zero);
+            box.Encapsulate(b);
+            box.Expand(2f * lim);
+            basis.Gather(box, _near);
+            Vector3[] world = basis.World;
             float tMin = float.MaxValue, tMax = float.MinValue;
-            for (int i = 0; i < world.Length; i++)
+            foreach (int i in _near)
             {
                 Vector3 v = world[i];
                 float t = Mathf.Clamp01(Vector3.Dot(v - a, ab) / l2);
@@ -186,28 +259,22 @@ namespace Surgeo.Runtime
                     tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t);
                 }
             }
-            Pushed p = _pushed.TryGetValue(f, out Pushed q) ? q : null;
-            Contact c = p != null && p.Contacts.TryGetValue(tool, out Contact cc) ? cc : null;
-            if (tMax < tMin)
-            {
-                if (c != null) { c.Seen = true; c.Target = 0f; c.Need = 0f; }
-                return;
-            }
+            if (tMax < tMin) { NoPress(f, tool, c, a, b); return; }
             float pad = r / len;
             float lo = tMin - pad, hi = tMax + pad;
-            // Twelve ways across the shaft.
             Vector3 back = Back - axis * Vector3.Dot(Back, axis);
             if (back.sqrMagnitude < 1e-6f) back = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.9f ? Vector3.up : Vector3.right);
             back.Normalize();
             Vector3 side = Vector3.Cross(axis, back);
             for (int k = 0; k < Ways; k++) { float ang = k * Mathf.PI * 2f / Ways; _dirs[k] = back * Mathf.Cos(ang) + side * Mathf.Sin(ang); _need[k] = 0f; }
-            for (int i = 0; i < world.Length; i++)
+            foreach (int i in _near)
             {
                 Vector3 v = world[i];
                 float t = Vector3.Dot(v - a, ab) / l2;
                 if (t < lo || t > hi) continue;
                 Vector3 radial = v - (a + ab * Mathf.Clamp01(t));
                 radial -= axis * Vector3.Dot(radial, axis);
+                if (radial.sqrMagnitude > lim * lim) continue;
                 for (int k = 0; k < Ways; k++)
                 {
                     float sk = Vector3.Dot(radial, _dirs[k]);
@@ -225,33 +292,40 @@ namespace Surgeo.Runtime
                 if (score < bestScore) { bestScore = score; best = k; }
             }
             float need = _need[best];
-            if (need <= 0f) { if (c != null) { c.Seen = true; c.Target = 0f; c.Need = 0f; } return; }
-            if (p == null) p = Take(f);
+            if (need <= 0f) { NoPress(f, tool, c, a, b); return; }
+            if (p == null) p = Take(f, basis);
             if (p == null) return;
             if (c == null) { c = new Contact(); p.Contacts[tool] = c; }
             c.Seen = true;
+            c.Pressing = true;
             c.Target = Mathf.Min(MaxPush, need);
             c.Need = need;
             c.TargetDir = _dirs[best];
             c.From = a + ab * Mathf.Clamp01(tMin);
             c.To = a + ab * Mathf.Clamp01(tMax);
+            c.LastA = a;
+            c.LastB = b;
+            _clearPose.Remove((f, tool));
         }
 
-        const int Ways = 12;
-        readonly Vector3[] _dirs = new Vector3[Ways];
-        readonly float[] _need = new float[Ways];
-
-        Pushed Take(MeshFilter f)
+        void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b)
         {
-            var b = Basis(f);
-            if (b.mesh == null) return null;
-            var p = new Pushed { Filter = f, Base = b.mesh, World = b.world, BaseBounds = b.bounds };
-            p.Local = b.mesh.vertices;
-            p.Current = (Vector3[])p.Local.Clone();
-            p.Work = Instantiate(b.mesh);
-            p.Work.name = b.mesh.name + " (pushed)";
-            p.Work.MarkDynamic();
-            f.sharedMesh = p.Work;
+            if (c != null) { c.Seen = true; c.Pressing = false; c.Target = 0f; c.Need = 0f; c.LastA = a; c.LastB = b; }
+            else _clearPose[(f, tool)] = (a, b);
+        }
+
+        Pushed Take(MeshFilter f, Basis basis)
+        {
+            if (!_works.TryGetValue(f, out Mesh work) || work == null)
+            {
+                work = Instantiate(basis.Mesh);
+                work.name = basis.Mesh.name + " (pushed)";
+                work.MarkDynamic();
+                _works[f] = work;
+            }
+            else work.SetVertices(basis.Local);
+            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone() };
+            f.sharedMesh = work;
             p.Renderer = f.GetComponent<MeshRenderer>();
             if (p.Renderer != null)
             {
@@ -262,11 +336,14 @@ namespace Surgeo.Runtime
             return p;
         }
 
+        /// <summary>The pushes on the organ's mesh: only the vertices near a pressed stretch move (and those moved before go back).</summary>
         void Apply(Pushed p)
         {
+            Basis basis = p.Basis;
+            foreach (int i in p.Touched) p.Current[i] = basis.Local[i];
+            p.Touched.Clear();
             Matrix4x4 toLocal = p.Filter.transform.worldToLocalMatrix;
-            float grow = 0f;
-            System.Array.Copy(p.Local, p.Current, p.Local.Length);
+            float grow = 0f, far = Core + Reach;
             foreach (Contact c in p.Contacts.Values)
             {
                 float m = c.Push.magnitude;
@@ -275,43 +352,53 @@ namespace Surgeo.Runtime
                 Vector3 local = toLocal.MultiplyVector(c.Push);
                 Vector3 ab = c.To - c.From;
                 float l2 = ab.sqrMagnitude;
-                float far = Core + Reach;
-                for (int i = 0; i < p.World.Length; i++)
+                Bounds box = new Bounds(c.From, Vector3.zero);
+                box.Encapsulate(c.To);
+                box.Expand(2f * far);
+                basis.Gather(box, _near);
+                foreach (int i in _near)
                 {
-                    Vector3 v = p.World[i];
+                    Vector3 v = basis.World[i];
                     float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(v - c.From, ab) / l2) : 0f;
                     float d = (v - (c.From + ab * t)).magnitude;
                     if (d >= far) continue;
                     float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
                     w = w * w * (3f - 2f * w);
+                    if (p.Current[i] == basis.Local[i]) p.Touched.Add(i);
                     p.Current[i] += local * w;
                 }
             }
             p.Work.SetVertices(p.Current);
-            Bounds bb = p.Base.bounds;
+            Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
             p.Work.bounds = bb;
         }
 
-        void Release(MeshFilter f) => Release(f, true);
-
         void Release(MeshFilter f, bool restore)
         {
             if (!_pushed.TryGetValue(f, out Pushed p)) return;
-            if (restore && f != null && f.sharedMesh == p.Work) f.sharedMesh = p.Base;
+            if (restore && f != null && f.sharedMesh == p.Work) f.sharedMesh = p.Basis.Mesh;
             if (p.Renderer != null) p.Renderer.rayTracingMode = p.Mode;
-            if (p.Work != null) Destroy(p.Work);
+            if (!restore && p.Work != null) { _works.Remove(f); Destroy(p.Work); }
             _pushed.Remove(f);
+            foreach (LapInstrument t in Tools) _clearPose.Remove((f, t));
         }
 
         /// <summary>Gives every organ back at once (a reset).</summary>
         public void ReleaseAll()
         {
             var all = new List<MeshFilter>(_pushed.Keys);
-            foreach (MeshFilter f in all) Release(f);
+            foreach (MeshFilter f in all) Release(f, true);
+            _clearPose.Clear();
             LargestPush = LargestLeft = 0f;
         }
 
         void OnDisable() => ReleaseAll();
+
+        void OnDestroy()
+        {
+            foreach (Mesh m in _works.Values) if (m != null) Destroy(m);
+            _works.Clear();
+        }
     }
 }

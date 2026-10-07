@@ -69,6 +69,38 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   (skin incision, Veress needle with its two clicks, insufflation with the needle riding on the rising wall, the
   camera trocar twisted in with the wall tenting and giving, the scope in and a survey) and the closing (working ports
   out under vision, the scope out, the gas out, the camera port out, the skin closed) are the same for every case.
+* Where the instruments go (`LapSurgeonBase`). In and out of a port an instrument slides along the port's axis turned
+  the same way all the way: placed through the pivot while its tip was still outside, it pointed out of the body with
+  its handle 30 cm in the patient until the tip passed the pivot (0.6 to 0.8 s at every insertion and withdrawal: the
+  large grey shape that popped into the scope's picture). Between the tray and a port it goes straight up until its
+  lowest point is 15 cm above the highest port site (`ClearAbove`), across, and straight down (`Transit`; the scope
+  goes back to the tray the same way instead of vanishing from its port). Inside, a move whose shaft would pass tissue
+  is drawn back along the shaft, turned about the pivot in the gas and pushed in along the new line (Core
+  `InstrumentPath`), unless the instrument holds tissue (the tissue goes with it); a goal whose own shaft passes tissue
+  is logged ("no clear way"). The retrieval bag unfolds out of its introducer instead of appearing whole.
+* The organs give way to the instruments (`OrganGive`): where a shaft or the jaws would pass into a static organ (or
+  the lining), the part of it round the shaft is pushed off it, the way across the shaft that needs the least push
+  (the organ leaves the shaft through its nearest side), fully within 8 mm of the pressed stretch and fading over
+  3 cm beyond, at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
+  goes. An organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved
+  is not looked at again, and a mesh is written only when its push changed (the first version, which looked at every
+  vertex of every organ near a shaft on every frame, took the mean frame from 23 to 41 ms). The scripted paths run among organs that do not move, and the straight lines from the ports to the work went
+  through small bowel loops in the appendectomy and into the liver in the cholecystectomy (a surgeon's instrument
+  pushes them aside). The pushed organ is a copy of its mesh while it is pushed (dynamic for ray tracing), given back
+  after.
+* Which side of the tissue a point is on (`ScopeClearance.Where`, Core `CavityGrid`): inside a closed organ (what a
+  flood from outside the organ's own box cannot reach), behind the lining (the side its nearest lining voxel does not
+  face, found from the lens), on a surface, or in the gas. The lining is open at the back, where the organs close the
+  cavity, so a flood of the free voxels from the lens leaked out (50 litres in the offline check) and the side of the
+  nearest surface of any kind put the inside of organs lying against each other into the gas; this way the gas came
+  to 3.1 litres (cholecystectomy) and 2.1 litres (appendectomy) offline, 2.5 to 3.2 litres in the player.
+* The tool probe (`-surgeo-lap-tool-check folder`, `LapToolProbe`): every physics step each instrument is sampled
+  every 5 mm from the handle to the tip and counted when a point past the wall and more than 8 mm from the tip is in
+  tissue (with the organ's name), when a point more than 15 mm from the tip is within the skin of a soft body, and
+  when a point of an instrument outside a port (or of the outside part of one in a port) is in the gas; with
+  `OrganGive` also the pushes and the tissue left in a shaft after them (what the picture shows). It writes
+  `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths` plays the old paths (and no organ give) for
+  comparison.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
