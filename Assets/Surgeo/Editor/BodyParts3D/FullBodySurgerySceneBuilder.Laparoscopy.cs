@@ -572,7 +572,8 @@ namespace Surgeo.Editor.BodyParts3D
             give.Back = rootT.TransformDirection(Vector3.forward).normalized;
             foreach (MeshFilter f in clearance.Static)
             {
-                if (f == null) continue;
+                // Not the lining: the wall dents round the ports work on it (the two took turns copying its mesh).
+                if (f == null || (lining != null && f == lining.GetComponent<MeshFilter>())) continue;
                 give.Organs.Add(f);
                 StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(f.gameObject);
                 GameObjectUtility.SetStaticEditorFlags(f.gameObject, flags & ~StaticEditorFlags.BatchingStatic);

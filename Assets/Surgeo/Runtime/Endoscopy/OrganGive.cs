@@ -98,6 +98,13 @@ namespace Surgeo.Runtime
         readonly Vector3[] _dirs = new Vector3[Ways];
         readonly float[] _need = new float[Ways];
 
+        void Start()
+        {
+            // A mesh the wall dents work on is theirs: both copying it in turn cost a copy of it every frame.
+            foreach (WallDent d in FindObjectsByType<WallDent>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                foreach (MeshFilter f in d.Targets) Organs.Remove(f);
+        }
+
         void LateUpdate()
         {
             long cost = FrameCost.Begin();
@@ -138,15 +145,17 @@ namespace Surgeo.Runtime
                     Vector3 dir = now > 1e-6f ? c.Push / now : c.TargetDir;
                     if (c.Pressing && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
                     float m = Mathf.Lerp(now, c.Target, k);
+                    // The last fraction of a millimetre on the way back is let go at once (the tail cost a mesh write a frame).
+                    if (!c.Pressing && m < 3e-4f) m = 0f;
                     c.Push = dir * m;
                     if (c.Pressing) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
                     LargestPush = Mathf.Max(LargestPush, m);
                     sum += m * 7.3f + Vector3.Dot(c.Push, new Vector3(1f, 2.1f, 3.7f)) + c.From.sqrMagnitude + c.To.sqrMagnitude * 1.7f;
-                    if (m > 2e-5f || c.Pressing) any = true; else _gone.Add(ck.Key);
+                    if (m > 0f || c.Pressing) any = true; else _gone.Add(ck.Key);
                 }
                 foreach (LapInstrument g in _gone) p.Contacts.Remove(g);
                 if (!any || p.Contacts.Count == 0) { _drop.Add(kv.Key); continue; }
-                if (Mathf.Abs(sum - p.AppliedSum) > 1e-5f) { Apply(p); p.AppliedSum = sum; }
+                if (Mathf.Abs(sum - p.AppliedSum) > 5e-5f) { Apply(p); p.AppliedSum = sum; }
             }
             foreach (MeshFilter f in _drop) Release(f, true);
             FrameCost.End("OrganGive", cost);
