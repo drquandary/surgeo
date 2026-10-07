@@ -143,6 +143,8 @@ namespace Surgeo.Demo
                     i.AddShaftCollider(0.1f, i.JawA != null ? 0.004f : 0.003f);
                     n++;
                 }
+                // The cannulas too (a cannula 18 mm into the gas pushed into the gall bladder as the pouch came by).
+                foreach (Trocar t in AllPorts()) if (t != null) t.AddCannulaCollider();
                 Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts the soft bodies keep off.");
             }
             ResetScene();
@@ -600,6 +602,126 @@ namespace Surgeo.Demo
         }
 
         // ------------------------------------------------------------------ holds
+
+        /// <summary>
+        /// Where jaws take hold of a soft body: of the points on its surface within reach of the point aimed at (often
+        /// inside the body: a tube's centre), the nearest one the shaft reaches from the pivot without passing through
+        /// the body (the segment from the pivot to 1.5 mm outside it crosses none of the surface's triangles). surface: the
+        /// point; outward: the surface's normal there. False (surface = aim) when none is found. The grasps had aimed at
+        /// the gall bladder's centre line 4 to 6 mm to the front: the jaws went into its lumen and the shaft after them.
+        /// </summary>
+        protected static bool SurfaceGrip(SoftBodyObject body, Vector3 aim, Vector3 pivot, float reach, out Vector3 surface, out Vector3 outward)
+        {
+            surface = aim;
+            outward = (pivot - aim).sqrMagnitude > 1e-10f ? (pivot - aim).normalized : Vector3.up;
+            if (body == null || body.State == null) return false;
+            SoftBodyState s = body.State;
+            int n = s.ParticleCount;
+            int[] tris = s.Surface.RawTriangles;
+            int slots = s.Surface.TriangleSlotCount;
+            if (n == 0 || slots == 0) return false;
+            Matrix4x4 m = body.SimToWorld;
+            var world = new Vector3[n];
+            var normal = new Vector3[n];
+            var on = new bool[n];
+            Vector3 centre = Vector3.zero;
+            for (int i = 0; i < n; i++) { world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i])); centre += world[i]; }
+            centre /= n;
+            // Area weighted normals at the surface's particles, turned to face out of the body (the outer surface has the
+            // most area, so the sum over all triangles of normal . (triangle - centre) is positive when they face out).
+            double facing = 0.0;
+            for (int t = 0; t < slots; t++)
+            {
+                int a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
+                if (a < 0 || b < 0 || c < 0 || a >= n || b >= n || c >= n) continue;
+                Vector3 nn = Vector3.Cross(world[b] - world[a], world[c] - world[a]);
+                normal[a] += nn; normal[b] += nn; normal[c] += nn;
+                on[a] = on[b] = on[c] = true;
+                facing += Vector3.Dot(nn, (world[a] + world[b] + world[c]) / 3f - centre);
+            }
+            float sign = facing >= 0.0 ? 1f : -1f;
+            var candidates = new List<int>();
+            for (int i = 0; i < n; i++) if (on[i] && (world[i] - aim).sqrMagnitude <= reach * reach) candidates.Add(i);
+            candidates.Sort((x, y) => (world[x] - aim).sqrMagnitude.CompareTo((world[y] - aim).sqrMagnitude));
+            int tried = 0;
+            foreach (int i in candidates)
+            {
+                Vector3 nn = normal[i] * sign;
+                if (nn.sqrMagnitude < 1e-20f) continue;
+                nn.Normalize();
+                Vector3 p = world[i], toPivot = pivot - p;
+                // It faces the pivot (else the shaft would reach it through the body).
+                if (Vector3.Dot(nn, toPivot) <= 0.2f * toPivot.magnitude) continue;
+                if (++tried > 400) break;
+                Vector3 q = p + nn * 0.0015f;
+                if (SegmentCrosses(pivot, q, world, tris, slots)) continue;
+                surface = p;
+                outward = nn;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>True when the segment p0 p1 crosses one of the triangles (world corners).</summary>
+        static bool SegmentCrosses(Vector3 p0, Vector3 p1, Vector3[] world, int[] tris, int slots)
+        {
+            Vector3 lo = Vector3.Min(p0, p1), hi = Vector3.Max(p0, p1), d = p1 - p0;
+            int n = world.Length;
+            for (int t = 0; t < slots; t++)
+            {
+                int ia = tris[3 * t], ib = tris[3 * t + 1], ic = tris[3 * t + 2];
+                if (ia < 0 || ib < 0 || ic < 0 || ia >= n || ib >= n || ic >= n) continue;
+                Vector3 a = world[ia], b = world[ib], c = world[ic];
+                if (Mathf.Max(a.x, Mathf.Max(b.x, c.x)) < lo.x || Mathf.Min(a.x, Mathf.Min(b.x, c.x)) > hi.x) continue;
+                if (Mathf.Max(a.y, Mathf.Max(b.y, c.y)) < lo.y || Mathf.Min(a.y, Mathf.Min(b.y, c.y)) > hi.y) continue;
+                if (Mathf.Max(a.z, Mathf.Max(b.z, c.z)) < lo.z || Mathf.Min(a.z, Mathf.Min(b.z, c.z)) > hi.z) continue;
+                // Moller and Trumbore, the segment as a ray with t in [0, 1].
+                Vector3 e1 = b - a, e2 = c - a, pv = Vector3.Cross(d, e2);
+                float det = Vector3.Dot(e1, pv);
+                if (Mathf.Abs(det) < 1e-14f) continue;
+                float inv = 1f / det;
+                Vector3 tv = p0 - a;
+                float u = Vector3.Dot(tv, pv) * inv;
+                if (u < 0f || u > 1f) continue;
+                Vector3 qv = Vector3.Cross(tv, e1);
+                float v = Vector3.Dot(d, qv) * inv;
+                if (v < 0f || u + v > 1f) continue;
+                float tt = Vector3.Dot(e2, qv) * inv;
+                if (tt >= 0f && tt <= 1f) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The tip's goal for jaws that take hold at a point on a surface: on the line from the pivot, short of the point by
+        /// how far the jaws reach past the tip less 1 mm, so the jaws' ends touch the surface instead of going into it.
+        /// </summary>
+        protected static Vector3 TipToGrip(LapInstrument inst, Trocar port, Vector3 surface)
+        {
+            if (inst == null || port == null) return surface;
+            Vector3 axis = surface - port.transform.position;
+            if (axis.sqrMagnitude < 1e-10f) return surface;
+            axis.Normalize();
+            return surface - axis * Mathf.Max(0.001f, inst.JawReach() - 0.001f);
+        }
+
+        /// <summary>
+        /// The jaws take hold of the body near the point aimed at: the grip point on its surface the shaft reaches from the
+        /// port (<see cref="SurfaceGrip"/>), the tip moved there with the jaws open, the jaws closed to a bite, the tissue
+        /// there held. Returns the grip point (the aim when none is found: the old way, logged).
+        /// </summary>
+        protected IEnumerator GripSurface(LapInstrument inst, Trocar port, SoftBodyObject body, Vector3 aim, float reach, float radius, int owner, float seconds, Action<Vector3, int> done)
+        {
+            if (inst == null || port == null || body == null) { done?.Invoke(aim, 0); yield break; }
+            bool found = SurfaceGrip(body, aim, port.transform.position, reach, out Vector3 surface, out _);
+            if (!found) Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " found no point of " + body.name + " it reaches from its port without passing through it; aims at " + aim.ToString("F3") + ".");
+            else Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " takes " + body.name + " on its surface " + (Vector3.Distance(surface, aim) * 1000f).ToString("0") + " mm from the point aimed at.");
+            yield return Jaws(inst, 1f, 0.4f);
+            yield return MoveTip(inst, port, found ? TipToGrip(inst, port, surface) : aim, seconds);
+            yield return Jaws(inst, 0.15f, 0.4f);
+            int held = Grab(body, found ? surface : inst.Tip.position, radius, owner, inst.Tip);
+            done?.Invoke(found ? surface : aim, held);
+        }
 
         /// <summary>The particles of the body within radius of the point are held and follow the transform (a grasper's tip).</summary>
         protected int Grab(SoftBodyObject body, Vector3 point, float radius, int owner, Transform follow)

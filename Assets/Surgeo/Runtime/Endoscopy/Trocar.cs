@@ -33,6 +33,27 @@ namespace Surgeo.Runtime
 
         Vector3 _obturatorRest;
         bool _rest;
+        CapsuleCollider _cannula;
+
+        /// <summary>
+        /// A capsule collider round the part of the cannula past the pivot (its outer radius; kinematic): the soft bodies
+        /// (the gall bladder, the bowel) are pushed off it as off a shaft. It follows the cannula as it goes in, out and
+        /// deeper (<see cref="Apply"/>). Returns the collider (the one there already, when called again).
+        /// </summary>
+        public CapsuleCollider AddCannulaCollider()
+        {
+            if (_cannula != null) return _cannula;
+            var go = new GameObject("Cannula collider");
+            go.transform.SetParent(transform, false);
+            _cannula = go.AddComponent<CapsuleCollider>();
+            _cannula.direction = 2;
+            _cannula.radius = 0.5f * Diameter + 0.0016f;
+            var rb = go.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            rb.useGravity = false;
+            Apply();
+            return _cannula;
+        }
 
         void Awake() { if (Obturator != null) { _obturatorRest = Obturator.localPosition; _rest = true; } }
 
@@ -50,6 +71,18 @@ namespace Surgeo.Runtime
         public void Apply()
         {
             if (Body != null) Body.localPosition = new Vector3(0f, 0f, Deeper - (1f - Insertion) * Travel);
+            if (_cannula != null)
+            {
+                // From 5 mm past the pivot (the wall round it is static) to the cannula's end, where it is now.
+                float back = (1f - Insertion) * Travel, z0 = 0.005f, z1 = Inside - back;
+                bool on = z1 > z0 + 0.002f;
+                if (_cannula.enabled != on) _cannula.enabled = on;
+                if (on)
+                {
+                    _cannula.center = new Vector3(0f, 0f, 0.5f * (z0 + z1));
+                    _cannula.height = (z1 - z0) + 2f * _cannula.radius;
+                }
+            }
             if (Obturator != null)
             {
                 if (!_rest) { _obturatorRest = Obturator.localPosition; _rest = true; }

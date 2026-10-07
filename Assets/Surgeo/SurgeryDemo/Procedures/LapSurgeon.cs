@@ -121,15 +121,31 @@ namespace Surgeo.Demo
             if (GrasperLeft != null && PortLeftLower != null)
             {
                 yield return InsertInto(GrasperLeft, PortLeftLower, 0.06f, 2.4f);
+                // The jaws take the ileum on its surface where the shaft reaches it from the port (the soft part nearest
+                // the point aimed at, 4 mm in front of its centre line), not inside it.
+                Vector3 aim = ileum + Anterior * 0.004f;
+                SoftBodyObject near = null;
+                float nearest = float.MaxValue;
+                foreach (SoftBodyObject b in Ileum)
+                {
+                    if (b == null || b.State == null) continue;
+                    for (int i = 0; i < b.State.ParticleCount; i++)
+                    {
+                        float d = (b.GetParticleWorldPosition(i) - aim).sqrMagnitude;
+                        if (d < nearest) { nearest = d; near = b; }
+                    }
+                }
+                bool found = SurfaceGrip(near, aim, PortLeftLower.transform.position, 0.02f, out Vector3 grip, out _);
+                Debug.Log("[Surgeo] Lap surgeon: " + GrasperLeft.name + (found ? " takes the ileum on its surface " + (Vector3.Distance(grip, aim) * 1000f).ToString("0") + " mm from the point aimed at." : " found no point of the ileum it reaches without passing through it."));
                 yield return Jaws(GrasperLeft, 1f, 0.4f);
-                yield return MoveTip(GrasperLeft, PortLeftLower, ileum + Anterior * 0.004f, 2.0f);
+                yield return MoveTip(GrasperLeft, PortLeftLower, found ? TipToGrip(GrasperLeft, PortLeftLower, grip) : aim, 2.0f);
                 yield return Jaws(GrasperLeft, 0.2f, 0.4f);
                 int held = 0;
-                foreach (SoftBodyObject b in Ileum) held += Grab(b, GrasperLeft.Tip.position, IleumGrabRadius, _ownerLeft, GrasperLeft.Tip);
+                foreach (SoftBodyObject b in Ileum) held += Grab(b, found ? grip : GrasperLeft.Tip.position, IleumGrabRadius, _ownerLeft, GrasperLeft.Tip);
                 Debug.Log("[Surgeo] Lap surgeon: terminal ileum held at " + held + " particles.");
                 Moment("08a_ileum_held");
                 // The terminal ileum lies in front of the appendix's medial half: it goes up and in, out of the way.
-                yield return MoveTip(GrasperLeft, PortLeftLower, ileum + PatientLeft * 0.02f + Cranial * 0.035f + Anterior * 0.015f, 2.6f);
+                yield return MoveTip(GrasperLeft, PortLeftLower, GrasperLeft.Tip.position + PatientLeft * 0.02f + Cranial * 0.035f + Anterior * 0.011f, 2.6f);
             }
             // The camera on the appendix where it lies now (the ileum moved off it).
             Scope(CurrentAxisPoint(0.5f) + Anterior * 0.008f, 0.07f);
@@ -142,12 +158,10 @@ namespace Surgeo.Demo
             {
                 yield return InsertInto(GrasperRight, PortSuprapubic, 0.05f, 2.2f);
                 Vector3 grasp = Vector3.Lerp(appBase, appTip, 0.8f);
-                yield return Jaws(GrasperRight, 1f, 0.4f);
-                yield return MoveTip(GrasperRight, PortSuprapubic, grasp + Anterior * 0.003f, 2.0f);
-                yield return Jaws(GrasperRight, 0.15f, 0.4f);
-                int held = Appendix != null ? Grab(Appendix.Body, GrasperRight.Tip.position, AppendixGrabRadius, _ownerRight, GrasperRight.Tip) : 0;
+                int held = 0;
+                if (Appendix != null) yield return GripSurface(GrasperRight, PortSuprapubic, Appendix.Body, grasp + Anterior * 0.003f, 0.012f, AppendixGrabRadius, _ownerRight, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: appendix held at " + held + " particles.");
-                yield return MoveTip(GrasperRight, PortSuprapubic, grasp + Anterior * 0.03f - PatientLeft * 0.01f, 2.4f);
+                yield return MoveTip(GrasperRight, PortSuprapubic, GrasperRight.Tip.position + Anterior * 0.027f - PatientLeft * 0.01f, 2.4f);
             }
             // The lifted appendix with its fold fanned out under it.
             Scope(CurrentAxisPoint(0.55f) + Anterior * 0.006f, 0.065f);

@@ -285,13 +285,13 @@ namespace Surgeo.Demo
                 yield return InsertInto(GrasperLateral, PortLateral, 0.06f, 2.2f);
                 Vector3 fundus = TubeNow(Gallbladder, BiliaryLine, GB(0.92f), out Vector3 fAxis, 0.003f, 0.016f);
                 Scope(Vector3.Lerp(fundus, gbMid, 0.4f), 0.09f);
-                yield return Jaws(GrasperLateral, 1f, 0.4f);
-                yield return MoveTip(GrasperLateral, PortLateral, fundus + Anterior * 0.006f, 2.0f);
-                yield return Jaws(GrasperLateral, 0.15f, 0.4f);
-                int held = Grab(Gallbladder.Body, GrasperLateral.Tip.position, FundusGrabRadius, _ownerFundus, GrasperLateral.Tip);
+                // The jaws take the fundus on its surface, where the shaft reaches it from the port (they had aimed 6 mm in
+                // front of its centre, inside it).
+                int held = 0;
+                yield return GripSurface(GrasperLateral, PortLateral, Gallbladder.Body, fundus + Anterior * 0.006f, 0.02f, FundusGrabRadius, _ownerFundus, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: fundus held at " + held + " particles.");
                 Moment("08a_fundus_held");
-                Vector3 up = fundus + Cranial * 0.035f + Anterior * 0.018f - PatientLeft * 0.006f;
+                Vector3 up = GrasperLateral.Tip.position + Cranial * 0.035f + Anterior * 0.012f - PatientLeft * 0.006f;
                 if (LiverLift != null) LiverLift.AnimateTo(1f, 3.0f / Mathf.Max(0.05f, Speed));
                 yield return MoveTip(GrasperLateral, PortLateral, up, 3.0f);
             }
@@ -304,12 +304,12 @@ namespace Surgeo.Demo
                 yield return InsertInto(GrasperMedial, PortMedial, 0.05f, 2.2f);
                 Vector3 pouch = TubeNow(Gallbladder, BiliaryLine, GB(0.12f), out _, 0.002f, 0.012f);
                 Scope(DuctNow(0.5f, out _) + Anterior * 0.004f, 0.07f);
-                yield return Jaws(GrasperMedial, 1f, 0.4f);
-                yield return MoveTip(GrasperMedial, PortMedial, pouch + Anterior * 0.004f, 2.0f);
-                yield return Jaws(GrasperMedial, 0.15f, 0.4f);
-                int held = Grab(Gallbladder.Body, GrasperMedial.Tip.position, PouchGrabRadius, _ownerPouch, GrasperMedial.Tip);
+                // On the pouch's surface where the shaft reaches it from the port (aimed 4 mm in front of its centre, the
+                // jaws and the end of the shaft went into the gall bladder).
+                int held = 0;
+                yield return GripSurface(GrasperMedial, PortMedial, Gallbladder.Body, pouch + Anterior * 0.004f, 0.016f, PouchGrabRadius, _ownerPouch, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: Hartmann's pouch held at " + held + " particles.");
-                Vector3 drawn = pouch - PatientLeft * 0.018f - Cranial * 0.012f + Anterior * 0.006f;
+                Vector3 drawn = GrasperMedial.Tip.position - PatientLeft * 0.018f - Cranial * 0.012f + Anterior * 0.002f;
                 yield return MoveTip(GrasperMedial, PortMedial, drawn, 2.4f);
             }
             Done("09_triangle_opened");

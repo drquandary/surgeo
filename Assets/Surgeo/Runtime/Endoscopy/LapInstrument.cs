@@ -52,6 +52,29 @@ namespace Surgeo.Runtime
             if (JawB != null && !SingleAction) JawB.localRotation = _restB * Quaternion.Euler(-a, 0f, 0f);
         }
 
+        /// <summary>How far (m) the jaws reach past the tip along the shaft now (their meshes' bounds; 0 without jaws).</summary>
+        public float JawReach()
+        {
+            if (Tip == null || (JawA == null && JawB == null)) return 0f;
+            float best = 0f;
+            Vector3 axis = transform.forward, tip = Tip.position;
+            foreach (Transform jaw in new[] { JawA, JawB })
+            {
+                if (jaw == null) continue;
+                foreach (MeshFilter f in jaw.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (f.sharedMesh == null) continue;
+                    Bounds b = f.sharedMesh.bounds;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        Vector3 corner = new Vector3((k & 1) == 0 ? b.min.x : b.max.x, (k & 2) == 0 ? b.min.y : b.max.y, (k & 4) == 0 ? b.min.z : b.max.z);
+                        best = Mathf.Max(best, Vector3.Dot(f.transform.TransformPoint(corner) - tip, axis));
+                    }
+                }
+            }
+            return best;
+        }
+
         /// <summary>Distance (m) from the instrument's origin to the tip along the shaft.</summary>
         public float TipDistance => Tip != null ? Tip.localPosition.z : 0.35f;
 

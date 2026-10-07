@@ -15,8 +15,9 @@ namespace Surgeo.Demo
     ///     ducts, the appendix, the bowel): how far the drawn surface comes inside the capsule (the capsule's radius
     ///     less the least distance from its axis to a triangle; the radius when the axis crosses the surface). The
     ///     jaws against the tissue they hold are counted apart (a grasp pinches it);
-    ///   * each soft body's drawn vertices against the static anatomy (from the clearance field, to about a voxel): how
-    ///     deep inside a static organ, or behind the lining, the soft body is drawn.
+    ///   * each soft body's drawn vertices against the static anatomy as drawn: the clearance field (the organs as built,
+    ///     to about a voxel) finds the vertices in an organ or behind the lining, and the organ's or the lining's drawn
+    ///     mesh (pushed by the organ give, dented, blended) says how deep: behind its nearest triangle, along its normal.
     /// The tool probe's own counts check the shafts against the clearance field (particles, organs as built), which
     /// did not see a shaft in a hollow organ's lumen (far from every particle) nor the jaws: a grasper's shaft went
     /// through the gall bladder with "in a soft body 0". Logs at the end of every step and at the end; writes
@@ -83,6 +84,22 @@ namespace Surgeo.Demo
         readonly List<SoftBodyObject> _held = new List<SoftBodyObject>(4);
         readonly Dictionary<Transform, (Vector3 a, Vector3 b, float r)> _jawShape = new Dictionary<Transform, (Vector3, Vector3, float)>();
         float _nextFind;
+        // The static meshes as drawn, per sample when a soft body's vertex is found in them (world triangles in 1 cm cells).
+        sealed class StaticDrawn
+        {
+            public MeshFilter Filter;
+            public int Sample = -1;
+            public Vector3[] World = new Vector3[0];
+            public int[] Tris = new int[0];
+            public Mesh TriMesh;
+            public int TriVersion = -1;
+            public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
+            public readonly List<Vector3> Local = new List<Vector3>(8192);
+        }
+        readonly Dictionary<string, StaticDrawn> _static = new Dictionary<string, StaticDrawn>();
+        StaticDrawn _lining;
+        int _sampleIndex;
+        const float StaticCell = 0.01f;
 
         void Start()
         {
@@ -167,6 +184,8 @@ namespace Surgeo.Demo
 
             // The soft bodies against the static anatomy.
             if (clear == null || !clear.GasKnown) return;
+            _sampleIndex++;
+            MapStatic(clear);
             float inOrgan = 0f, behind = 0f;
             string nOrgan = "", nBehind = "";
             foreach (Drawn d in _drawn)
@@ -179,8 +198,10 @@ namespace Surgeo.Demo
                 {
                     Vector3 p = d.World[i];
                     if (clear.Where(p) != 2) continue;
-                    float depth = clear.StaticSurfaceDistance(p, 0.05f);
                     string o = clear.OrganAt(p);
+                    StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
+                    if (sd == null) continue;
+                    float depth = Behind(sd, p);
                     if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; } }
                     else if (depth > wb) { wb = depth; atB = p; }
                 }
@@ -194,6 +215,74 @@ namespace Surgeo.Demo
             Tally.Max(ref _step.WInOrgan, ref _step.NInOrgan, inOrgan, nOrgan);
             Tally.Max(ref _step.WBehind, ref _step.NBehind, behind, nBehind);
         }
+
+        void MapStatic(ScopeClearance clear)
+        {
+            if (_static.Count > 0 || clear.Static.Count == 0) return;
+            for (int i = 0; i < clear.Static.Count; i++)
+            {
+                MeshFilter f = clear.Static[i];
+                if (f == null) continue;
+                var sd = new StaticDrawn { Filter = f };
+                if (i == 0) _lining = sd;
+                else _static[f.name] = sd;
+            }
+        }
+
+        /// <summary>How far (m) the point lies behind the static mesh as drawn now: along the normal of its nearest triangle within 2 cm (0 in front of it or with none near).</summary>
+        float Behind(StaticDrawn sd, Vector3 p)
+        {
+            if (sd.Filter == null) return 0f;
+            if (sd.Sample != _sampleIndex)
+            {
+                sd.Sample = _sampleIndex;
+                Mesh m = sd.Filter.sharedMesh;
+                if (m == null || !m.isReadable) { sd.Tris = new int[0]; return 0f; }
+                int version = m.vertexCount;
+                for (int k = 0; k < m.subMeshCount; k++) version += 7919 * (int)m.GetIndexCount(k);
+                if (m != sd.TriMesh || version != sd.TriVersion) { sd.TriMesh = m; sd.TriVersion = version; sd.Tris = m.triangles; }
+                m.GetVertices(sd.Local);
+                int n = sd.Local.Count;
+                if (sd.World.Length < n) sd.World = new Vector3[n];
+                Matrix4x4 w = sd.Filter.transform.localToWorldMatrix;
+                for (int k = 0; k < n; k++) sd.World[k] = w.MultiplyPoint3x4(sd.Local[k]);
+                foreach (List<int> list in sd.Cells.Values) list.Clear();
+                for (int t = 0; t + 2 < sd.Tris.Length; t += 3)
+                {
+                    int a = sd.Tris[t], b = sd.Tris[t + 1], c = sd.Tris[t + 2];
+                    if (a >= n || b >= n || c >= n) continue;
+                    Vector3 lo = Vector3.Min(sd.World[a], Vector3.Min(sd.World[b], sd.World[c])), hi = Vector3.Max(sd.World[a], Vector3.Max(sd.World[b], sd.World[c]));
+                    for (int x = Mathf.FloorToInt(lo.x / StaticCell); x <= Mathf.FloorToInt(hi.x / StaticCell); x++)
+                        for (int y = Mathf.FloorToInt(lo.y / StaticCell); y <= Mathf.FloorToInt(hi.y / StaticCell); y++)
+                            for (int z = Mathf.FloorToInt(lo.z / StaticCell); z <= Mathf.FloorToInt(hi.z / StaticCell); z++)
+                            {
+                                long key = Key(x, y, z);
+                                if (!sd.Cells.TryGetValue(key, out List<int> list)) sd.Cells[key] = list = new List<int>(8);
+                                list.Add(t);
+                            }
+                }
+            }
+            float best = float.MaxValue, depth = 0f;
+            int cx = Mathf.FloorToInt(p.x / StaticCell), cy = Mathf.FloorToInt(p.y / StaticCell), cz = Mathf.FloorToInt(p.z / StaticCell);
+            for (int x = cx - 2; x <= cx + 2; x++)
+                for (int y = cy - 2; y <= cy + 2; y++)
+                    for (int z = cz - 2; z <= cz + 2; z++)
+                    {
+                        if (!sd.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                        foreach (int t in list)
+                        {
+                            Vector3 a = sd.World[sd.Tris[t]], b = sd.World[sd.Tris[t + 1]], c = sd.World[sd.Tris[t + 2]];
+                            float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                            if (d2 >= best) continue;
+                            best = d2;
+                            Vector3 nrm = Vector3.Cross(b - a, c - a);
+                            depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+                        }
+                    }
+            return best < float.MaxValue ? Mathf.Max(0f, depth) : 0f;
+        }
+
+        static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
         void Row(string kind, string what, string inName, float depth, Vector3 at)
         {
