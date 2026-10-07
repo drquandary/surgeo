@@ -17,7 +17,8 @@ namespace Surgeo.Demo
     ///     jaws against the tissue they hold are counted apart (a grasp pinches it);
     ///   * each soft body's drawn vertices against the static anatomy as drawn: the clearance field (the organs as built,
     ///     to about a voxel) finds the vertices in an organ or behind the lining, and the organ's or the lining's drawn
-    ///     mesh (pushed by the organ give, dented, blended) says how deep: behind its nearest triangle, along its normal.
+    ///     mesh (pushed by the organ give, dented, blended) says how deep: behind its nearest triangle, along its normal;
+    ///     less how deep the same vertex lay at the first look (the body as built: a fold's root under the lining).
     /// The tool probe's own counts check the shafts against the clearance field (particles, organs as built), which
     /// did not see a shaft in a hollow organ's lumen (far from every particle) nor the jaws: a grasper's shaft went
     /// through the gall bladder with "in a soft body 0". Logs at the end of every step and at the end; writes
@@ -72,6 +73,9 @@ namespace Surgeo.Demo
             public Vector3[] World = new Vector3[0];
             public int Count;
             public Bounds Box;
+            // How deep each vertex lay in the static anatomy at the first look (the body as built: a fold's root under
+            // the lining, a duct's end at its junction): only what goes deeper than that counts.
+            public float[] Base;
         }
 
         Tally _step = new Tally(), _total = new Tally();
@@ -196,9 +200,11 @@ namespace Surgeo.Demo
             foreach (Drawn d in _drawn)
             {
                 if (d.Count == 0) continue;
-                float wo = 0f, wb = 0f;
+                float wo = 0f, wb = 0f, built = 0f;
                 string organ = "";
                 Vector3 atO = Vector3.zero, atB = Vector3.zero;
+                bool first = d.Base == null;
+                if (first) d.Base = new float[d.Count];
                 for (int i = 0; i < d.Count; i++)
                 {
                     Vector3 p = d.World[i];
@@ -207,9 +213,12 @@ namespace Surgeo.Demo
                     StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
                     if (sd == null) continue;
                     float depth = Behind(sd, p);
+                    if (first) { d.Base[i] = depth; built = Mathf.Max(built, depth); continue; }
+                    if (i < d.Base.Length) depth -= d.Base[i];
                     if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; } }
                     else if (depth > wb) { wb = depth; atB = p; }
                 }
+                if (first) Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " as built lies at most " + (built * 1000f).ToString("0.0") + " mm in the static anatomy (left out; only deeper than that counts).");
                 if (wo > inOrgan) { inOrgan = wo; nOrgan = d.Body.name + " in " + organ; }
                 if (wb > behind) { behind = wb; nBehind = d.Body.name; }
                 if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO);
