@@ -508,6 +508,34 @@ namespace Surgeo.Tests
             Assert.AreSame(cap, inst.AddShaftCollider(), "one collider");
         }
 
+        [Test]
+        public void CannulaGoesDeeperAndStillStartsAtTheSkin()
+        {
+            // A trocar fully in with its cannula 12 mm deeper than its InsideLength: the body (and the cannula's end) is
+            // 12 mm farther in, the tip 52 mm past the pivot; at Insertion 0 the obturator's tip is at the skin as before.
+            var go = new GameObject("port");
+            _created.Add(go);
+            var body = new GameObject("Body").transform;
+            body.SetParent(go.transform, false);
+            var port = go.AddComponent<Trocar>();
+            port.Body = body;
+            port.InsideLength = 0.04f;
+            port.PivotDepth = 0.015f;
+            port.ObturatorTip = 0.012f;
+            port.Deeper = 0.012f;
+            port.Insertion = 1f;
+            port.ObturatorOut = 1f;
+            port.Apply();
+            Assert.AreEqual(0.052f, port.Inside, 1e-6f);
+            Assert.AreEqual(0.012f, body.localPosition.z, 1e-6f, "the body 12 mm farther in");
+            Assert.AreEqual(0.052f, Vector3.Dot(port.TipPosition - go.transform.position, go.transform.forward), 1e-5f, "the cannula's end");
+            port.Insertion = 0f;
+            port.ObturatorOut = 0f;
+            port.Apply();
+            Assert.AreEqual(-0.015f, Vector3.Dot(port.TipPosition - go.transform.position, go.transform.forward), 1e-5f, "the obturator's tip at the skin");
+            Assert.AreEqual(-(0.04f + 0.012f + 0.015f), body.localPosition.z, 1e-5f, "the body where it started without Deeper");
+        }
+
         [UnityTest]
         public IEnumerator OrganGivesWayToAShaftAndComesBack()
         {

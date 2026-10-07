@@ -6,7 +6,7 @@ namespace Surgeo.Runtime
     /// A laparoscopic port (trocar): a cannula with a valve head, placed through the abdominal wall. The transform sits
     /// at the pivot (the middle of the wall, where instruments lever), its +Z along the cannula into the abdomen. Body
     /// (cannula and head) slides along the axis while the trocar goes in (<see cref="Insertion"/> 0: the obturator's
-    /// tip touches the skin, 1: fully in, InsideLength of cannula beyond the pivot). The obturator (the pointed inner
+    /// tip touches the skin, 1: fully in, <see cref="Inside"/> of cannula beyond the pivot). The obturator (the pointed inner
     /// rod used to place it) comes out after placement. An instrument in the port turns the trocar with it about the
     /// pivot (<see cref="AlignWith"/>).
     /// </summary>
@@ -18,8 +18,10 @@ namespace Surgeo.Runtime
         public float Diameter = 0.012f;
         public Transform Body;
         public Transform Obturator;
-        [Tooltip("Cannula beyond the pivot when fully in (m).")]
+        [Tooltip("Cannula beyond the pivot when fully in (m), before Deeper.")]
         public float InsideLength = 0.04f;
+        [Tooltip("How much farther in (m) the cannula sits when fully in: set from the wall's thickness along its axis, so its end shows in the gas (from a thick or slanted wall a 4 cm cannula ended in the wall and the instruments came out of the lining).")]
+        public float Deeper;
         [Tooltip("Depth of the pivot under the skin (m).")]
         public float PivotDepth = 0.015f;
         [Tooltip("How far the obturator's tip stands out of the cannula (m).")]
@@ -36,15 +38,18 @@ namespace Surgeo.Runtime
 
         void LateUpdate() => Apply();
 
-        /// <summary>The distance the body is back along the axis at Insertion 0.</summary>
-        public float Travel => InsideLength + ObturatorTip + PivotDepth;
+        /// <summary>The cannula beyond the pivot when fully in (m).</summary>
+        public float Inside => InsideLength + Deeper;
+
+        /// <summary>The distance the body is back along the axis at Insertion 0 (from where it is when fully in).</summary>
+        public float Travel => Inside + ObturatorTip + PivotDepth;
 
         /// <summary>World position of the pointed tip (the obturator's while it is in, else the cannula's).</summary>
-        public Vector3 TipPosition => transform.position + transform.forward * (InsideLength + (ObturatorOut < 0.5f ? ObturatorTip : 0f) - (1f - Insertion) * Travel);
+        public Vector3 TipPosition => transform.position + transform.forward * (Inside + (ObturatorOut < 0.5f ? ObturatorTip : 0f) - (1f - Insertion) * Travel);
 
         public void Apply()
         {
-            if (Body != null) Body.localPosition = new Vector3(0f, 0f, -(1f - Insertion) * Travel);
+            if (Body != null) Body.localPosition = new Vector3(0f, 0f, Deeper - (1f - Insertion) * Travel);
             if (Obturator != null)
             {
                 if (!_rest) { _obturatorRest = Obturator.localPosition; _rest = true; }

@@ -23,9 +23,11 @@ namespace Surgeo.Demo
     ///   * deep under the lining: a shaft point under the lining farther than OrganGive.LiningDepth from it, split into
     ///     in a closed gap (within 6 mm of an organ's surface: a gap between organs the lining's voxels closed, where no
     ///     lining is there to see and the organs round it give way) and in the wall (farther from every surface);
-    ///   * in the wall past its cannula: of an instrument in a port, the shaft between the cannula's end (InsideLength
+    ///   * in the wall past its cannula: of an instrument in a port, the shaft between the cannula's end (Trocar.Inside
     ///     past the pivot) and where it leaves the wall (its first point in the gas, on a surface or in an organ), more
-    ///     than 5 mm (the shaft comes out of the lining away from the cannula).
+    ///     than 5 mm (the shaft comes out of the lining away from the cannula);
+    ///   * cannulas showing less than 10 mm in the gas: of an instrument out of its cannula's end, how much of the
+    ///     cannula lies past where its axis leaves the wall (less: the instrument seems to come out of the lining).
     /// The Veress needle (it goes in without a port) is not counted. Writes lap_tool_check.csv (one row per instrument
     /// and step with a count) and logs, at the end of every step of the operation and at the end, the physics steps
     /// with a count and the most shaft (mm) in each class.
@@ -38,7 +40,9 @@ namespace Surgeo.Demo
 
         sealed class Tally
         {
-            public int StepsInTissue, StepsInSoft, StepsOutside, StepsUnknown, StepsChecked, StepsLeft, StepsPushed, StepsLiningPushed, StepsLiningLeft, StepsDeep, StepsPast, StepsGap, StepsSight;
+            public int StepsInTissue, StepsInSoft, StepsOutside, StepsUnknown, StepsChecked, StepsLeft, StepsPushed, StepsLiningPushed, StepsLiningLeft, StepsDeep, StepsPast, StepsGap, StepsSight, StepsShort;
+            public float LeastShow = float.MaxValue;
+            public string LeastShowTool = "";
             public float WorstTissue, WorstSoft, WorstOutside, WorstLeft, WorstPush, WorstLiningPush, WorstLiningLeft, WorstDeep, WorstPast, WorstGap;
             public string WorstPastTool = "";
             public string WorstTissueTool = "", WorstSoftTool = "", WorstOutsideTool = "";
@@ -49,6 +53,8 @@ namespace Surgeo.Demo
                 StepsLiningPushed += t.StepsLiningPushed; StepsLiningLeft += t.StepsLiningLeft; StepsDeep += t.StepsDeep; StepsPast += t.StepsPast; StepsGap += t.StepsGap; WorstGap = Mathf.Max(WorstGap, t.WorstGap); StepsSight += t.StepsSight;
                 WorstLiningPush = Mathf.Max(WorstLiningPush, t.WorstLiningPush); WorstLiningLeft = Mathf.Max(WorstLiningLeft, t.WorstLiningLeft); WorstDeep = Mathf.Max(WorstDeep, t.WorstDeep);
                 if (t.WorstPast > WorstPast) { WorstPast = t.WorstPast; WorstPastTool = t.WorstPastTool; }
+                StepsShort += t.StepsShort;
+                if (t.LeastShow < LeastShow) { LeastShow = t.LeastShow; LeastShowTool = t.LeastShowTool; }
                 if (t.WorstTissue > WorstTissue) { WorstTissue = t.WorstTissue; WorstTissueTool = t.WorstTissueTool; }
                 if (t.WorstSoft > WorstSoft) { WorstSoft = t.WorstSoft; WorstSoftTool = t.WorstSoftTool; }
                 if (t.WorstOutside > WorstOutside) { WorstOutside = t.WorstOutside; WorstOutsideTool = t.WorstOutsideTool; }
@@ -57,7 +63,8 @@ namespace Surgeo.Demo
             public string Line() =>
                 "organs pushed aside " + StepsPushed + " (most " + Mm(WorstPush) + " mm), tissue left in a shaft after the push " + StepsLeft + " (more than 1 mm; most " + Mm(WorstLeft) + " mm); organs put off the camera's line of sight " + StepsSight + "; " +
                 "lining pushed " + StepsLiningPushed + " (most " + Mm(WorstLiningPush) + " mm), lining left in a shaft " + StepsLiningLeft + " (more than 1 mm; most " + Mm(WorstLiningLeft) + " mm); " +
-                "deep under the lining: in a closed gap " + StepsGap + " (most " + Mm(WorstGap) + " mm), in the wall " + StepsDeep + " (most " + Mm(WorstDeep) + " mm); in the wall past its cannula " + StepsPast + " (more than 5 mm; most " + Mm(WorstPast) + " mm" + (WorstPastTool.Length > 0 ? ", " + WorstPastTool : "") + "); against the organs as built: " +
+                "deep under the lining: in a closed gap " + StepsGap + " (most " + Mm(WorstGap) + " mm), in the wall " + StepsDeep + " (most " + Mm(WorstDeep) + " mm); in the wall past its cannula " + StepsPast + " (more than 5 mm; most " + Mm(WorstPast) + " mm" + (WorstPastTool.Length > 0 ? ", " + WorstPastTool : "") + "); " +
+                "cannulas showing less than 10 mm in the gas " + StepsShort + " (least " + (LeastShow < float.MaxValue ? Mm(LeastShow) + " mm" + (LeastShowTool.Length > 0 ? ", " + LeastShowTool : "") : "none measured") + "); against the organs as built: " +
                 "in tissue " + StepsInTissue + " (most " + (WorstTissue * 1000f).ToString("0") + " mm" + (WorstTissueTool.Length > 0 ? ", " + WorstTissueTool : "") + "), " +
                 "in a soft body " + StepsInSoft + " (most " + (WorstSoft * 1000f).ToString("0") + " mm" + (WorstSoftTool.Length > 0 ? ", " + WorstSoftTool : "") + "), " +
                 "in the cavity outside a port " + StepsOutside + " (most " + (WorstOutside * 1000f).ToString("0") + " mm" + (WorstOutsideTool.Length > 0 ? ", " + WorstOutsideTool : "") + "); " +
@@ -107,14 +114,19 @@ namespace Surgeo.Demo
             if (clear == null) return;
             _step.StepsChecked++;
             if (!clear.GasKnown) { _step.StepsUnknown++; return; }
-            bool tissue = false, soft = false, outside = false, deep = false, past = false, gap = false;
+            bool tissue = false, soft = false, outside = false, deep = false, past = false, gap = false, shortCannula = false;
             OrganGive give0 = Surgeon.Give;
             float liningDepth = give0 != null ? give0.LiningDepth : 0.012f;
             foreach (LapInstrument inst in Surgeon.Tools)
             {
                 if (inst == null || !inst.gameObject.activeInHierarchy || inst.Tool == LapTool.VeressNeedle || inst.Tip == null) continue;
                 Measure(inst, clear, out float inTissue, out float inSoft, out float outsideMm, out Vector3 firstT, out Vector3 firstS, out Vector3 firstO);
-                MeasureWall(inst, clear, liningDepth, out float deepMm, out float gapMm, out float pastMm);
+                MeasureWall(inst, clear, liningDepth, out float deepMm, out float gapMm, out float pastMm, out float showMm);
+                if (!float.IsNaN(showMm))
+                {
+                    if (showMm < 0.01f) shortCannula = true;
+                    if (showMm < _step.LeastShow) { _step.LeastShow = showMm; _step.LeastShowTool = inst.name; }
+                }
                 if (deepMm > 0f) { deep = true; _step.WorstDeep = Mathf.Max(_step.WorstDeep, deepMm); }
                 if (gapMm > 0f) { gap = true; _step.WorstGap = Mathf.Max(_step.WorstGap, gapMm); }
                 if (pastMm > 0.005f) { past = true; if (pastMm > _step.WorstPast) { _step.WorstPast = pastMm; _step.WorstPastTool = inst.name; } }
@@ -151,6 +163,7 @@ namespace Surgeo.Demo
             if (deep) _step.StepsDeep++;
             if (gap) _step.StepsGap++;
             if (past) _step.StepsPast++;
+            if (shortCannula) _step.StepsShort++;
             if (tissue) _step.StepsInTissue++;
             if (soft) _step.StepsInSoft++;
             if (outside) _step.StepsOutside++;
@@ -200,17 +213,19 @@ namespace Surgeo.Demo
 
         /// <summary>
         /// Of an instrument in a port: the shaft deep under the lining (m: in tissue, in no organ, farther than depth from
-        /// the lining; from its first point in the gas to the tip) in the wall and in a closed gap between organs, and the
-        /// shaft in the wall past the cannula's end (m).
+        /// the lining; from its first point in the gas to the tip) in the wall and in a closed gap between organs, the
+        /// shaft in the wall past the cannula's end (m), and how much of the cannula shows past the wall (m; NaN when the
+        /// instrument is not out of its cannula).
         /// </summary>
-        void MeasureWall(LapInstrument inst, ScopeClearance clear, float depth, out float deep, out float gap, out float past)
+        void MeasureWall(LapInstrument inst, ScopeClearance clear, float depth, out float deep, out float gap, out float past, out float show)
         {
             deep = gap = past = 0f;
+            show = float.NaN;
             Trocar port = inst.Port;
-            if (port == null) return;
+            if (port == null || port.Insertion < 0.999f) return;
             Vector3 pivot = port.transform.position, axis = inst.transform.forward;
             float len = Vector3.Dot(inst.Tip.position - pivot, axis);
-            if (len <= port.InsideLength + 0.005f) return;
+            if (len <= port.Inside + 0.005f) return;
             // Where the shaft leaves the wall: its first point not in the wall (in the gas, on a surface, in an organ).
             float gas = -1f;
             for (float t = 0.005f; t < Mathf.Min(len, 0.08f); t += 0.0025f)
@@ -219,7 +234,8 @@ namespace Surgeo.Demo
                 if (clear.Where(q) != 2 || clear.OrganAt(q).Length > 0) { gas = t; break; }
             }
             if (gas < 0f) gas = Mathf.Min(len, 0.08f);
-            past = Mathf.Max(0f, gas - port.InsideLength);
+            past = Mathf.Max(0f, gas - port.Inside);
+            show = port.Inside - gas;
             for (float t = gas; t <= len; t += Spacing)
             {
                 Vector3 p = pivot + axis * t;

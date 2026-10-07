@@ -58,6 +58,15 @@ namespace Surgeo.Demo
         public float ClearAbove = 0.15f;
         [Tooltip("The old paths for comparison (-surgeo-lap-straight-paths): the tip straight to its goal inside, and a direct swing between the tray and the port.")]
         public bool StraightPaths;
+
+        [Header("Cannulas")]
+        [Tooltip("A working port's cannula goes in until this much of it (m) shows in the gas along its axis (Trocar.Deeper; off with -surgeo-lap-short-cannulas): at 4 cm past the pivot the subcostal cannulas ended in the wall and the instruments came out of the lining.")]
+        public float CannulaShows = 0.018f;
+        [Tooltip("The most a cannula goes in beyond its InsideLength (m): its valve head stays clear of the skin.")]
+        public float CannulaMostDeeper = 0.03f;
+        [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument.")]
+        public float CannulaSlide = 0.02f;
+        public bool FitCannulas = true;
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
         public int MovesAround { get; private set; }
         public int MovesBlocked { get; private set; }
@@ -109,6 +118,7 @@ namespace Surgeo.Demo
         {
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
             if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-short-cannulas") || StraightPaths) { FitCannulas = false; Debug.Log("[Surgeo] Lap surgeon: the cannulas keep their length past the pivot (-surgeo-lap-short-cannulas)."); }
             Give = FindAnyObjectByType<OrganGive>();
             if (Give != null)
             {
@@ -150,6 +160,7 @@ namespace Surgeo.Demo
 
         protected virtual void LateUpdate()
         {
+            FitCannulaDepths(Time.deltaTime);
             // The port marks ride on the wall as it rises and falls.
             float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
             for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
@@ -194,7 +205,7 @@ namespace Surgeo.Demo
             foreach (var kv in _rest) kv.Key.SetPositionAndRotation(kv.Value.position, kv.Value.rotation);
             foreach (LapInstrument i in Tools) if (i != null) { i.Jaw = 0f; i.Active = false; i.Port = null; }
             foreach (Trocar t in AllPorts())
-                if (t != null) { t.Insertion = 0f; t.ObturatorOut = 0f; t.gameObject.SetActive(false); }
+                if (t != null) { t.Insertion = 0f; t.ObturatorOut = 0f; t.Deeper = 0f; t.gameObject.SetActive(false); }
             foreach (GameObject g in Incisions) if (g != null) g.SetActive(false);
             foreach (GameObject g in Closures) if (g != null) g.SetActive(false);
             if (Dent != null) Dent.ClearAll();
@@ -217,6 +228,60 @@ namespace Surgeo.Demo
             if (Recogniser != null) Recogniser.Restart();
             Phase = Titles[0];
             PhaseIndex = 0;
+        }
+
+        /// <summary>
+        /// Every placed working port's cannula goes in until CannulaShows of it lies past where its axis leaves the wall
+        /// (its first point in the gas, on a surface or in an organ; from the clearance field), at most CannulaMostDeeper
+        /// beyond its InsideLength and never less; it slides there at CannulaSlide as the axis turns with the instrument.
+        /// A port going in or out keeps its depth.
+        /// </summary>
+        void FitCannulaDepths(float dt)
+        {
+            if (!FitCannulas) return;
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null) return;
+            bool known = false, asked = false;
+            foreach (Trocar t in WorkingPorts)
+            {
+                if (t == null || !t.gameObject.activeInHierarchy || t.Insertion < 0.999f) continue;
+                // The field is asked for only once a port is in (asking makes it).
+                if (!asked) { asked = true; known = clear.GasKnown; }
+                if (!known) return;
+                float end = WallEnd(clear, t.transform.position, t.transform.forward);
+                float goal = Mathf.Clamp(end + CannulaShows - t.InsideLength, 0f, CannulaMostDeeper);
+                t.Deeper = Mathf.MoveTowards(t.Deeper, goal, CannulaSlide * Mathf.Max(0f, dt));
+                t.Apply();
+            }
+        }
+
+        /// <summary>
+        /// The point, or the first point from it along dir (2 mm steps, at most reach m) that lies in the gas at least
+        /// margin from the static tissue: where a tip can work in view (a goal under the lining, in the wall or in a gap
+        /// its voxels closed, hid the tip). The point itself when the cavity is not known or no such point is found.
+        /// </summary>
+        protected Vector3 IntoGas(Vector3 p, Vector3 dir, float margin, float reach = 0.04f)
+        {
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown || dir.sqrMagnitude < 1e-10f) return p;
+            dir = dir.normalized;
+            for (float t = 0f; t <= reach; t += 0.002f)
+            {
+                Vector3 q = p + dir * t;
+                if (clear.Where(q) == 0 && clear.ToolClearance(q, margin, false) >= margin) return q;
+            }
+            return p;
+        }
+
+        /// <summary>Where a line from a pivot in the wall leaves the wall (m along it): its first point not in the wall (in the gas, on a surface, in an organ); at most 8 cm.</summary>
+        public static float WallEnd(ScopeClearance clear, Vector3 pivot, Vector3 axis)
+        {
+            for (float t = 0.005f; t < 0.08f; t += 0.0025f)
+            {
+                Vector3 q = pivot + axis * t;
+                if (clear.Where(q) != 2 || clear.OrganAt(q).Length > 0) return t;
+            }
+            return 0.08f;
         }
 
         protected IEnumerable<Trocar> AllPorts()

@@ -64,6 +64,11 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   the camera port at the umbilicus and the case's working ports (trocars with obturators), the wall dents round a
   needle or trocar (`WallDent`), port incision and closure decals that ride on the rising wall, the gas tubing, the
   energy device's smoke.
+* The cannulas show in the gas (`LapSurgeonBase.FitCannulaDepths`, `Trocar.Deeper`): a placed working port's cannula
+  goes in until 18 mm of it lies past where its axis leaves the wall (from the clearance field), at most 3 cm more than
+  its 4 cm past the pivot and never less, sliding there at 2 cm/s as its axis turns with the instrument; a port going in
+  or out keeps its depth. With 4 cm past the pivot the subcostal cannulas of the cholecystectomy ended in the wall, and
+  the graspers seemed to come straight out of the lining. `-surgeo-lap-short-cannulas` keeps the 4 cm.
 * The surgeon (`LapSurgeonBase`): every instrument moves as a lever about its port; graspers hold soft tissue with
   attachment constraints that follow their jaws; the scope follows the work (the camera assistant). The opening
   (skin incision, Veress needle with its two clicks, insufflation with the needle riding on the rising wall, the
@@ -127,9 +132,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   `OrganGive` also the pushes and the tissue left in a shaft after them (organs and lining apart: what the picture
   shows), the steps the line of sight put an organ aside, a shaft deep under the lining (farther than 12 mm from it: in
   a closed gap within 6 mm of an organ, where the organs round it give way and no lining is there to see, or in the
-  wall), and a shaft in the wall past its cannula's end by more than 5 mm (it would come out of the lining away from
-  the cannula). It writes `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths` plays the old paths
-  (and no organ give) for comparison.
+  wall), a shaft in the wall past its cannula's end by more than 5 mm (it would come out of the lining away from
+  the cannula), and an instrument out of a cannula that shows less than 10 mm in the gas (it seems to come out of the
+  lining; with the least shown). It writes `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths`
+  plays the old paths (and no organ give) for comparison.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
@@ -148,7 +154,10 @@ sealer (coagulation whitens the tissue in the jaws, smoke); 11 three endoloops (
 side), each tied as a `Ligature` that squeezes the appendix to a waist; 12 the appendix divided between the loops; 13
 into the bag and out through the left lower port (the mesoappendix lets go of the specimen there,
 `SheetAnchors.LetGoOf`: its free edge had followed the specimen out through the port and the fold stretched into long
-pale strips across the picture in steps 13 and 14); 14 irrigation and suction; 15 to 17 closing.
+pale strips across the picture in steps 13 and 14); 14 irrigation and suction (the tip works in the gas over the
+appendix's base: its goal, 1 cm in front of the base, and its sweeps go out along the front until they lie in the gas
+3 mm from the static tissue, `IntoGas`; they had lain in the gap between the loops that the lining's voxels closed and
+in the wall behind, up to 20 and 10 mm of the suction hidden there); 15 to 17 closing.
 
 ## The cholecystectomy (`LapCholecystectomyCase`, `LapCholeSurgeon`)
 
