@@ -6,9 +6,11 @@ namespace Surgeo.Runtime
 {
     /// <summary>
     /// Holds a soft sheet (a mesentery-like fold) where it is fixed and where it meets another body: the particles near
-    /// the Pinned points stay where they are (the root), the particles near the Linked points follow the nearest
-    /// particle of Follow (the organ in the fold's free edge) at their rest offset from it, every physics step before
-    /// the soft bodies step. Points are in the Space transform's local space (the patient root). When the sheet is cut
+    /// the Pinned points stay where they are (the root), the particles near the Linked points (and the LinkedIndices
+    /// particles) follow the nearest particle of Follow (the organ in the fold's free edge) at their rest offset from
+    /// it, every physics step before the soft bodies step. With Turn the offset is kept in a frame of three particles of
+    /// Follow round that one, so it turns with the organ (a fixed offset left a sheet that followed an organ that turned
+    /// stretched into strips). Points are in the Space transform's local space (the patient root). When the sheet is cut
     /// (its topology changes) the anchors are found again from the rest positions.
     /// </summary>
     [AddComponentMenu("Surgeo/Tissue/Sheet Anchors")]
@@ -23,11 +25,15 @@ namespace Surgeo.Runtime
         [Tooltip("Particles within this distance (m, rest) of a point are anchored.")]
         public float Radius = 0.0025f;
         public float Compliance = 1e-6f;
+        [Tooltip("Particles of the sheet (by index) that follow too, besides those near the Linked points.")]
+        public List<int> LinkedIndices = new List<int>();
+        [Tooltip("The rest offset turns with the followed body (a frame of three of its particles).")]
+        public bool Turn;
 
         public int PinnedCount { get; private set; }
         public int LinkedCount { get; private set; }
 
-        struct Link { public int Sheet, Follow; public Vector3 Offset; }
+        struct Link { public int Sheet, Follow, A, B; public Vector3 Offset; }
 
         readonly List<Link> _links = new List<Link>();
         readonly List<int> _scratch = new List<int>(64);
@@ -60,7 +66,13 @@ namespace Surgeo.Runtime
                 if (k >= _links.Count) break;
                 Link l = _links[k++];
                 if (l.Follow >= Follow.State.ParticleCount) continue;
-                Vector3 target = Follow.GetParticleWorldPosition(l.Follow) + l.Offset;
+                Vector3 o = Follow.GetParticleWorldPosition(l.Follow);
+                Vector3 target = o + l.Offset;
+                if (l.A >= 0 && l.A < Follow.State.ParticleCount && l.B >= 0 && l.B < Follow.State.ParticleCount)
+                {
+                    Frame(o, Follow.GetParticleWorldPosition(l.A), Follow.GetParticleWorldPosition(l.B), out Vector3 e1, out Vector3 e2, out Vector3 n);
+                    target = o + e1 * l.Offset.x + e2 * l.Offset.y + n * l.Offset.z;
+                }
                 items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(target));
             }
         }
@@ -92,28 +104,82 @@ namespace Surgeo.Runtime
             {
                 Matrix4x4 followToWorld = Follow.SimToWorld;
                 SoftBodyState f = Follow.State;
-                foreach (Vector3 local in Linked)
+                var followRest = new Vector3[f.ParticleCount];
+                for (int j = 0; j < followRest.Length; j++) followRest[j] = followToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(f.RestPositions[j]));
+                var frames = new Dictionary<int, (int a, int b)>();
+                void LinkParticle(int p)
                 {
-                    Vector3 w = W(local);
-                    foreach (int p in RestNear(Sheet, w, Radius))
+                    if (p < 0 || p >= s.ParticleCount || !taken.Add(p)) return;
+                    Vector3 rest = sheetToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[p]));
+                    int best = -1;
+                    float bd = float.MaxValue;
+                    for (int j = 0; j < followRest.Length; j++)
                     {
-                        if (!taken.Add(p)) continue;
-                        Vector3 rest = sheetToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[p]));
-                        int best = -1;
-                        float bd = float.MaxValue;
-                        for (int j = 0; j < f.ParticleCount; j++)
-                        {
-                            float d = (followToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(f.RestPositions[j])) - rest).sqrMagnitude;
-                            if (d < bd) { bd = d; best = j; }
-                        }
-                        if (best < 0) continue;
-                        Vector3 partnerRest = followToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(f.RestPositions[best]));
-                        _links.Add(new Link { Sheet = p, Follow = best, Offset = rest - partnerRest });
-                        Sheet.AddAttachment(p, Follow.GetParticleWorldPosition(best) + (rest - partnerRest), Compliance, 1f, _ownerLink, 0f);
-                        LinkedCount++;
+                        float d = (followRest[j] - rest).sqrMagnitude;
+                        if (d < bd) { bd = d; best = j; }
                     }
+                    if (best < 0) return;
+                    Vector3 partnerRest = followRest[best];
+                    Vector3 off = rest - partnerRest;
+                    int fa = -1, fb = -1;
+                    if (Turn)
+                    {
+                        if (!frames.TryGetValue(best, out var fr)) { fr = FrameParticles(followRest, best); frames[best] = fr; }
+                        fa = fr.a; fb = fr.b;
+                        if (fa >= 0 && fb >= 0)
+                        {
+                            Frame(partnerRest, followRest[fa], followRest[fb], out Vector3 e1, out Vector3 e2, out Vector3 n);
+                            off = new Vector3(Vector3.Dot(off, e1), Vector3.Dot(off, e2), Vector3.Dot(off, n));
+                        }
+                    }
+                    var link = new Link { Sheet = p, Follow = best, A = fa, B = fb, Offset = off };
+                    _links.Add(link);
+                    Vector3 target = Follow.GetParticleWorldPosition(best) + (rest - partnerRest);
+                    Sheet.AddAttachment(p, target, Compliance, 1f, _ownerLink, 0f);
+                    LinkedCount++;
                 }
+                foreach (Vector3 local in Linked)
+                    foreach (int p in RestNear(Sheet, W(local), Radius)) LinkParticle(p);
+                foreach (int p in LinkedIndices) LinkParticle(p);
             }
+        }
+
+        /// <summary>
+        /// Two particles near particle o (rest, world) for a frame round it: the nearest at least 0.8 mm away, and of
+        /// those within 5 mm the one farthest off the line through the two. -1 when there are none.
+        /// </summary>
+        static (int a, int b) FrameParticles(Vector3[] rest, int o)
+        {
+            Vector3 p = rest[o];
+            int a = -1;
+            float ad = float.MaxValue;
+            for (int j = 0; j < rest.Length; j++)
+            {
+                if (j == o) continue;
+                float d = (rest[j] - p).sqrMagnitude;
+                if (d >= 0.0008f * 0.0008f && d < ad) { ad = d; a = j; }
+            }
+            if (a < 0) return (-1, -1);
+            Vector3 e = (rest[a] - p).normalized;
+            int b = -1;
+            float bs = 0f;
+            for (int j = 0; j < rest.Length; j++)
+            {
+                if (j == o || j == a) continue;
+                Vector3 q = rest[j] - p;
+                if (q.sqrMagnitude > 0.005f * 0.005f) continue;
+                float side = Vector3.Cross(e, q).sqrMagnitude;
+                if (side > bs) { bs = side; b = j; }
+            }
+            return bs > 1e-10f ? (a, b) : (a, -1);
+        }
+
+        /// <summary>An orthonormal frame at o from two other points: e1 towards a, n the normal of the three, e2 = n x e1.</summary>
+        static void Frame(Vector3 o, Vector3 a, Vector3 b, out Vector3 e1, out Vector3 e2, out Vector3 n)
+        {
+            e1 = (a - o).normalized;
+            n = Vector3.Cross(e1, b - o).normalized;
+            e2 = Vector3.Cross(n, e1);
         }
 
         /// <summary>Particles whose rest position (world) lies within radius of the point.</summary>

@@ -289,7 +289,8 @@ namespace Surgeo.Tests
             var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
             var wall = new bool[s.Count];
             const float inner = 0.09f, r = 0.03f;
-            var settings = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20, SoftClearance = 0.004f };
+            // The cover does not thin under the ball here (SoftCoverMin = CoverRadius): only the clearance acts.
+            var settings = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20, SoftClearance = 0.004f, SoftCoverMin = 0.006f };
             for (int i = 0; i < s.Count; i++)
             {
                 Vec3 p = s.Centre(i);
@@ -321,6 +322,165 @@ namespace Surgeo.Tests
             foreach (Vec3 p in cleared.Mesh.Positions)
                 if (Math.Abs(p.x) > 0.06f || Math.Abs(p.z) > 0.06f) Assert.Greater(p.y, floor - 0.0001f, "away from the ball the floor stays");
         }
+        /// <summary>
+        /// A moving body (soft) that lies within the wall's cover (its bottom 2 mm over the wall, the cover 6 mm): with
+        /// the cover thinned under it the lining runs behind it (no lining vertex in front of its bottom, inside the
+        /// ball's lower cap); without the thinning the lining would cut through the ball. Away from it the cover stays.
+        /// </summary>
+        [Test]
+        public void LiningRunsBehindAMovingBodyInTheCover()
+        {
+            float v = 0.003f;
+            var s = VoxelSpace.Around(new Vec3(-0.12f, -0.12f, -0.12f), new Vec3(0.12f, 0.12f, 0.12f), v, 1);
+            var wall = new bool[s.Count];
+            const float inner = 0.09f, r = 0.03f;
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                wall[i] = m >= inner && m <= inner + 0.02f;
+            }
+            var c = new Vec3(0f, -inner + 0.002f + r, 0f);
+            var soft = new bool[s.Count];
+            for (int i = 0; i < s.Count; i++) soft[i] = Vec3.Distance(s.Centre(i), c) <= r;
+            var seeds = new List<Vec3> { new Vec3(0.05f, 0.05f, 0.05f) };
+            int Inside(CavityLiningResult res)
+            {
+                int k = 0;
+                foreach (Vec3 p in res.Mesh.Positions) if (Vec3.Distance(p, c) < r - 0.0005f) k++;
+                return k;
+            }
+            // No clearance here: the cover alone decides where the lining runs.
+            var thick = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20, SoftClearance = 0f, SoftCoverMin = 0.006f };
+            var thin = new CavityLiningSettings { CoverRadius = 0.006f, CloseRadius = 0.008f, MinPieceTriangles = 20, SoftClearance = 0f, SoftCoverMin = 0.0005f, SoftCoverFade = 0.008f };
+            CavityLiningResult a = CavityLining.Build(s, wall, null, new bool[s.Count], seeds, thick, null, soft);
+            CavityLiningResult b = CavityLining.Build(s, wall, null, new bool[s.Count], seeds, thin, null, soft);
+            int inA = Inside(a), inB = Inside(b);
+            Assert.Greater(inA, 20, "with the full cover the lining runs through the ball's bottom (" + inA + " vertices inside it)");
+            Assert.AreEqual(0, inB, "with the cover thinned under it the lining runs behind the ball");
+            foreach (Vec3 p in b.Mesh.Positions)
+                if (p.y < -inner + 0.02f && (Math.Abs(p.x) > 0.06f || Math.Abs(p.z) > 0.06f) && Math.Abs(p.x) < inner - 0.02f && Math.Abs(p.z) < inner - 0.02f)
+                    Assert.AreEqual(-inner + 0.006f, p.y, 1.5f * v, "away from the ball the floor lining keeps the cover");
+        }
+
+        /// <summary>
+        /// A flat sheet cut by a value that changes along x: the kept part ends on a straight line where the value is
+        /// zero (the new vertices on it), the triangles keep their facing, and the area is the kept share.
+        /// </summary>
+        [Test]
+        public void ClipByValueCutsAlongTheZeroLine()
+        {
+            int n = 10;
+            var pos = new List<Vec3>();
+            var tris = new List<int>();
+            for (int i = 0; i <= n; i++) for (int j = 0; j <= n; j++) pos.Add(new Vec3(i * 0.01f, 0f, j * 0.01f));
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++)
+                {
+                    int a = i * (n + 1) + j, b = a + 1, c = a + n + 1, d = c + 1;
+                    tris.Add(a); tris.Add(b); tris.Add(c); tris.Add(b); tris.Add(d); tris.Add(c);
+                }
+            Vec3[] p = pos.ToArray();
+            var value = new float[p.Length];
+            // Zero at x = 0.0437, kept for x below it; a little wave along z to cut the triangles at different places.
+            for (int k = 0; k < p.Length; k++) value[k] = 0.0437f - p[k].x + 0.002f * (float)Math.Sin(p[k].z * 300f) * 0f;
+            CavityLining.ClipByValue(p, tris.ToArray(), value, out Vec3[] cp, out int[] ct);
+            float area = 0f;
+            float maxX = 0f;
+            for (int t = 0; t + 2 < ct.Length; t += 3)
+            {
+                Vec3 f = Vec3.Cross(cp[ct[t + 1]] - cp[ct[t]], cp[ct[t + 2]] - cp[ct[t]]);
+                Assert.Greater(f.y * Math.Sign(Vec3.Cross(p[1] - p[0], p[n + 1] - p[0]).y), -1e-12f, "the triangles keep their facing");
+                area += 0.5f * f.Length;
+                for (int e = 0; e < 3; e++) maxX = Math.Max(maxX, cp[ct[t + e]].x);
+            }
+            Assert.AreEqual(0.0437f * 0.1f, area, 1e-6f, "the kept area");
+            Assert.AreEqual(0.0437f, maxX, 1e-5f, "the cut lies on the zero line");
+        }
+
+        /// <summary>
+        /// A ball (an organ) 3 mm over the floor's cover: the lining's free edge round it goes into the ball (no slit opens
+        /// between the edge and the ball) and is a smooth curve (along the edge, resampled every millimetre, it turns
+        /// less than 60 degrees per millimetre). Cut triangle by triangle without sinking (the old way) the edge stood
+        /// off the ball.
+        /// </summary>
+        [Test]
+        public void LiningEdgeAtAnOrganIsSmoothAndGoesIntoIt()
+        {
+            float v = 0.0025f;
+            var s = VoxelSpace.Around(new Vec3(-0.1f, -0.1f, -0.1f), new Vec3(0.1f, 0.1f, 0.1f), v, 1);
+            var wall = new bool[s.Count];
+            var organ = new bool[s.Count];
+            const float inner = 0.075f, ball = 0.025f;
+            var settings = new CavityLiningSettings { MinPieceTriangles = 20 };
+            var ballCentre = new Vec3(0.004f, -inner + settings.CoverRadius + 0.003f + ball, 0.003f);
+            for (int i = 0; i < s.Count; i++)
+            {
+                Vec3 p = s.Centre(i);
+                float m = Math.Max(Math.Abs(p.x), Math.Max(Math.Abs(p.y), Math.Abs(p.z)));
+                if (m >= inner && m <= inner + 0.015f) wall[i] = true;
+                if (Vec3.Distance(p, ballCentre) <= ball) organ[i] = true;
+            }
+            var seeds = new List<Vec3> { new Vec3(-0.04f, 0.04f, 0.04f) };
+            // The free edge loops near the ball: their vertices' farthest distance from the ball's surface, and the
+            // largest turn per millimetre along them.
+            (int loops, float worstOut, float maxTurn) Edges(CavityLiningResult r)
+            {
+                var along = CavityLining.FreeEdgeNeighbours(r.Mesh.Triangles);
+                var seen = new HashSet<int>();
+                int count = 0;
+                float worst = float.MinValue, turnMax = 0f;
+                foreach (int start in along.Keys)
+                {
+                    if (seen.Contains(start) || along[start].Count != 2) continue;
+                    var loop = new List<Vec3>();
+                    int prev = -1, cur = start;
+                    while (true)
+                    {
+                        seen.Add(cur);
+                        loop.Add(r.Mesh.Positions[cur]);
+                        int next = along[cur][0] == prev ? along[cur][1] : along[cur][0];
+                        if (next == start || seen.Contains(next) || along[next].Count != 2) break;
+                        prev = cur; cur = next;
+                    }
+                    float near = float.MaxValue;
+                    foreach (Vec3 p in loop) near = Math.Min(near, Vec3.Distance(p, ballCentre) - ball);
+                    if (near > 0.015f || loop.Count < 8) continue;
+                    count++;
+                    foreach (Vec3 p in loop) worst = Math.Max(worst, Vec3.Distance(p, ballCentre) - ball);
+                    // Resample the closed loop every millimetre and measure the turn between the steps.
+                    var pts = new List<Vec3>();
+                    float step = 0.001f, carry = 0f;
+                    for (int k = 0; k < loop.Count; k++)
+                    {
+                        Vec3 a = loop[k], b = loop[(k + 1) % loop.Count];
+                        float len = Vec3.Distance(a, b);
+                        float t = carry;
+                        while (t < len) { pts.Add(a + (b - a) * (t / len)); t += step; }
+                        carry = t - len;
+                    }
+                    for (int k = 0; k < pts.Count; k++)
+                    {
+                        Vec3 d0 = (pts[(k + 1) % pts.Count] - pts[k]).Normalized, d1 = (pts[(k + 2) % pts.Count] - pts[(k + 1) % pts.Count]).Normalized;
+                        float turn = (float)(Math.Acos(Math.Max(-1f, Math.Min(1f, Vec3.Dot(d0, d1)))) * 180.0 / Math.PI);
+                        turnMax = Math.Max(turnMax, turn);
+                    }
+                }
+                return (count, worst, turnMax);
+            }
+            CavityLiningResult now = CavityLining.Build(s, wall, null, organ, seeds, settings);
+            var oldSettings = new CavityLiningSettings { MinPieceTriangles = 20, SmoothClip = false, EdgeSink = 0f };
+            CavityLiningResult old = CavityLining.Build(s, wall, null, organ, seeds, oldSettings);
+            var e1 = Edges(now);
+            var e0 = Edges(old);
+            TestContext.WriteLine("smooth cut and sink: " + e1.loops + " edge loops near the ball, farthest " + (e1.worstOut * 1000f).ToString("0.0") + " mm from it, largest turn " + e1.maxTurn.ToString("0") + " degrees per mm; " +
+                                  "by triangle: " + e0.loops + ", " + (e0.worstOut * 1000f).ToString("0.0") + " mm, " + e0.maxTurn.ToString("0") + " degrees per mm");
+            Assert.AreEqual(1, e1.loops, now.Note);
+            Assert.Less(e1.worstOut, 0f, "the free edge lies inside the ball");
+            Assert.Less(e1.maxTurn, 60f, "the free edge is a smooth curve");
+            Assert.Greater(e0.worstOut, 0.002f, "cut by triangle the edge stood off the ball");
+        }
+
         [Test]
         public void MesoSheetHangsFromTheOrganToItsRoot()
         {

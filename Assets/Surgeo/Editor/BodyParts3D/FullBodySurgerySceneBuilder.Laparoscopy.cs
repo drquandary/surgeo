@@ -274,6 +274,13 @@ namespace Surgeo.Editor.BodyParts3D
                 || n.Contains("gastroduodenal") || n.Contains("pancreaticoduodenal");
         }
 
+        /// <summary>
+        /// Flat fat sheets that BodyParts3D has as coarse plates with cut straight edges (the mesocolon): where the
+        /// operation does not move them, the peritoneum covers them (they count as wall for the lining, which wraps them
+        /// as a smooth fold with the fat's tint) instead of showing a flat yellow plate in the field.
+        /// </summary>
+        public static bool LapCoveredSheet(BodyPartEntry p) => p.Look == "Fat" && (p.Name ?? "").ToLowerInvariant().Contains("mesocolon");
+
         /// <summary>A catalog point inside the abdomen and pelvis (behind the front wall, in front of the spine).</summary>
         static bool InAbdomen(Vector3 p) => Mathf.Abs(p.x) < 0.2f && p.y > 0.72f && p.y < 1.25f && p.z > -0.2f && p.z < 0.02f;
 
@@ -756,7 +763,8 @@ namespace Surgeo.Editor.BodyParts3D
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.9f, 1.6f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.004f, 0.012f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.003f, 0.008f);
-            main.startColor = new Color(0.85f, 0.84f, 0.82f, 0.35f);
+            // A thin haze: puffs that overlap stay grey and see-through (stronger ones read as white crumpled shapes).
+            main.startColor = new Color(0.85f, 0.84f, 0.82f, 0.2f);
             main.gravityModifier = -0.004f;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             main.maxParticles = 400;
@@ -771,7 +779,7 @@ namespace Surgeo.Editor.BodyParts3D
             var col = ps.colorOverLifetime;
             col.enabled = true;
             var grad = new Gradient();
-            grad.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) }, new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.45f, 0.15f), new GradientAlphaKey(0f, 1f) });
+            grad.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) }, new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.25f, 0.2f), new GradientAlphaKey(0f, 1f) });
             col.color = grad;
             var noise = ps.noise;
             noise.enabled = true;
@@ -812,7 +820,7 @@ namespace Surgeo.Editor.BodyParts3D
             if (unlit != null)
             {
                 m.SetTexture("_UnlitColorMap", saved);
-                m.SetColor("_UnlitColor", new Color(0.8f, 0.8f, 0.78f, 1f));
+                m.SetColor("_UnlitColor", new Color(0.62f, 0.62f, 0.6f, 1f));
                 m.SetFloat("_SurfaceType", 1f);  // transparent
                 m.SetFloat("_BlendMode", 0f);    // alpha
                 m.SetFloat("_DoubleSidedEnable", 1f);
@@ -842,7 +850,9 @@ namespace Surgeo.Editor.BodyParts3D
         /// <summary>
         /// The parietal peritoneum: the lining of the gas filled cavity (<see cref="CavityLining"/>) over the domed wall
         /// parts and what lies behind the cavity, in the final shapes of the blends (domed wall, slid bowel); the cavity
-        /// keeps LapMinWall under the skin and stays out of the thighs (below the inguinal line). Added to the
+        /// keeps LapMinWall under the skin and stays out of the thighs (below the inguinal line). Where it ends at an
+        /// organ it is cut along a smooth line and its edge goes into the organ (CavityLining SmoothClip, EdgeSink): no
+        /// saw edge and no dark slit into the gap behind it. Added to the
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
@@ -855,6 +865,7 @@ namespace Surgeo.Editor.BodyParts3D
                     foreach (MeshBlend.Entry e in b.Entries) if (e.Filter == f) return e.To;
                 return f.sharedMesh;
             }
+            var moving = new HashSet<MeshFilter>(organBlends.SelectMany(b => b.Entries).Select(e => e.Filter));
             // The domed skin, for the depth under the skin in the final shape.
             Vec3[] skinDomed = new Vec3[skinRest.VertexCount];
             for (int i = 0; i < skinDomed.Length; i++)
@@ -881,8 +892,9 @@ namespace Surgeo.Editor.BodyParts3D
                 for (int i = 0; i < vs.Length; i++) pos[i] = CoreConvert.ToVec3(vs[i]);
                 if (!MeshVoxels.Overlaps(pos, s)) continue;
                 int[] tris = m.triangles;
-                // The peritoneum covers the vessels and ducts of the hepatoduodenal ligament (LapCovered).
-                bool isOrgan = LapIsOrgan(part) && !LapCovered(part);
+                // The peritoneum covers the vessels and ducts of the hepatoduodenal ligament (LapCovered) and the flat fat
+                // sheets the operation does not move (LapCoveredSheet).
+                bool isOrgan = LapIsOrgan(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()));
                 MeshVoxels.MarkInside(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k, out int oc);
                 MeshVoxels.MarkSurface(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k);
                 odd += oc;

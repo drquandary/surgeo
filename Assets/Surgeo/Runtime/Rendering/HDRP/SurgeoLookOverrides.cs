@@ -16,6 +16,11 @@ namespace Surgeo.Runtime
     ///   -surgeo-material-set "Name:_Prop=a/b/c/d|_Prop2=x;Name2:..."  float or vector properties (components split by
     ///       '/' or spaces) of every material called Name that a renderer in the scene uses (the shared material, so
     ///       every renderer with it changes).
+    ///   -surgeo-volume-set "Volume_Name:Component.param=value|Component.param2=a/b/c/d;..."  parameters of the volume
+    ///       components of every volume called Name (its game object; an underscore stands for a space): the component
+    ///       (by type name, for example Tonemapping, Exposure, ScreenSpaceAmbientOcclusion, LiftGammaGain) is added to
+    ///       the profile when it has none; the value is a number, true or false, an enum name or number, or a vector or
+    ///       colour split by '/'.
     /// </summary>
     public static class SurgeoLookOverrides
     {
@@ -30,6 +35,74 @@ namespace Surgeo.Runtime
             if (!string.IsNullOrEmpty(ev) || !string.IsNullOrEmpty(sky)) SetVolumes(ev, sky);
             string mats = SurgeoCommandLine.RawValue("-surgeo-material-set");
             if (!string.IsNullOrEmpty(mats)) SetMaterials(mats);
+            string vols = SurgeoCommandLine.RawValue("-surgeo-volume-set");
+            if (!string.IsNullOrEmpty(vols)) SetVolumeParameters(vols);
+        }
+
+        static System.Type VolumeComponentType(string name)
+        {
+            foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+            {
+                System.Type[] types;
+                try { types = asm.GetTypes(); } catch (System.Reflection.ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (System.Type t in types)
+                    if (t != null && t.Name == name && typeof(VolumeComponent).IsAssignableFrom(t) && !t.IsAbstract) return t;
+            }
+            return null;
+        }
+
+        static object ParseValue(System.Type type, string text)
+        {
+            string[] parts = text.Split(new[] { '/', ' ' }, System.StringSplitOptions.RemoveEmptyEntries);
+            float F(int i) => i < parts.Length && float.TryParse(parts[i], NumberStyles.Float, Inv, out float f) ? f : 0f;
+            if (type == typeof(float)) return F(0);
+            if (type == typeof(int)) return (int)F(0);
+            if (type == typeof(bool)) return text.Trim() == "1" || text.Trim().ToLowerInvariant() == "true";
+            if (type.IsEnum) return System.Enum.Parse(type, text.Trim(), true);
+            if (type == typeof(Vector2)) return new Vector2(F(0), F(1));
+            if (type == typeof(Vector3)) return new Vector3(F(0), F(1), F(2));
+            if (type == typeof(Vector4)) return new Vector4(F(0), F(1), F(2), F(3));
+            if (type == typeof(Color)) return new Color(F(0), F(1), F(2), parts.Length > 3 ? F(3) : 1f);
+            return null;
+        }
+
+        static void SetVolumeParameters(string list)
+        {
+            foreach (string entry in list.Split(';'))
+            {
+                int c = entry.IndexOf(':');
+                if (c <= 0) continue;
+                string name = entry.Substring(0, c).Trim().Replace('_', ' ');
+                int found = 0;
+                foreach (Volume v in Object.FindObjectsByType<Volume>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                {
+                    if (v.name != name || v.sharedProfile == null) continue;
+                    found++;
+                    VolumeProfile profile = v.sharedProfile;
+                    foreach (string kv in entry.Substring(c + 1).Split('|'))
+                    {
+                        int eq = kv.IndexOf('='), dot = kv.IndexOf('.');
+                        if (eq <= 0 || dot <= 0 || dot > eq) continue;
+                        string compName = kv.Substring(0, dot).Trim(), paramName = kv.Substring(dot + 1, eq - dot - 1).Trim(), text = kv.Substring(eq + 1);
+                        System.Type t = VolumeComponentType(compName);
+                        if (t == null) { Debug.LogWarning("Surgeo: -surgeo-volume-set: no volume component " + compName + "."); continue; }
+                        if (!profile.TryGet(t, out VolumeComponent comp)) comp = profile.Add(t, false);
+                        comp.active = true;
+                        var field = t.GetField(paramName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                        object param = field != null ? field.GetValue(comp) : null;
+                        System.Reflection.PropertyInfo valueProp = null;
+                        if (param != null)
+                            foreach (var pi in param.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+                                if (pi.Name == "value") { valueProp = pi; break; }
+                        object value = valueProp != null ? ParseValue(valueProp.PropertyType, text) : null;
+                        var over = param != null && value != null ? param.GetType().GetMethod("Override", new[] { valueProp.PropertyType }) : null;
+                        if (over == null) { Debug.LogWarning("Surgeo: -surgeo-volume-set: cannot set " + compName + "." + paramName + " to " + text + "."); continue; }
+                        over.Invoke(param, new[] { value });
+                        Debug.Log("Surgeo: volume '" + v.name + "': " + compName + "." + paramName + " = " + text + " (-surgeo-volume-set).");
+                    }
+                }
+                if (found == 0) Debug.LogWarning("Surgeo: -surgeo-volume-set: no volume called '" + name + "'.");
+            }
         }
 
         static void SetLights(string list)

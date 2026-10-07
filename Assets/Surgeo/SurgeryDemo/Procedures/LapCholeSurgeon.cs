@@ -76,6 +76,9 @@ namespace Surgeo.Demo
         Vector3[] _calotLinked, _calotPinned;
         SoftBodyObject _calotFollow;
         float _calotRadius;
+        // The duct's and the artery's anchors as built (their end in the neck follows the gall bladder).
+        readonly Dictionary<SheetAnchors, (Vector3[] linked, float radius)> _tubeAnchors = new Dictionary<SheetAnchors, (Vector3[] linked, float radius)>();
+        readonly List<int> _arteryFree = new List<int>();
 
         /// <summary>The bed decal's fade (set without a dependency on HDRP here: the decal is any component with a fadeFactor).</summary>
         sealed class DecalProjectorFade
@@ -104,6 +107,11 @@ namespace Surgeo.Demo
             _bedFade = new DecalProjectorFade(BedDecal);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
             if (a != null) { _calotLinked = (Vector3[])a.Linked.Clone(); _calotPinned = (Vector3[])a.Pinned.Clone(); _calotFollow = a.Follow; _calotRadius = a.Radius; }
+            foreach (LayeredTissueBody tube in new[] { Duct, Artery })
+            {
+                SheetAnchors t = tube != null ? tube.GetComponent<SheetAnchors>() : null;
+                if (t != null) _tubeAnchors[t] = ((Vector3[])t.Linked.Clone(), t.Radius);
+            }
         }
 
         protected override void ResetCase()
@@ -127,6 +135,63 @@ namespace Surgeo.Demo
                 a.Linked = (Vector3[])_calotLinked.Clone(); a.Pinned = (Vector3[])_calotPinned.Clone(); a.Follow = _calotFollow; a.Radius = _calotRadius;
                 if (a.Sheet != null && a.Sheet.State != null) a.Setup();
             }
+            foreach (var kv in _tubeAnchors)
+            {
+                if (kv.Key == null) continue;
+                kv.Key.Linked = (Vector3[])kv.Value.linked.Clone();
+                kv.Key.Radius = kv.Value.radius;
+                kv.Key.LinkedIndices.Clear();
+                if (kv.Key.Sheet != null && kv.Key.Sheet.State != null) kv.Key.Setup();
+            }
+            _arteryFree.Clear();
+        }
+
+        /// <summary>The particles of a divided tube's pieces that nothing fixes (the pieces on the gall bladder's side).</summary>
+        static List<int> FreePieces(LayeredTissueBody tube)
+        {
+            var list = new List<int>();
+            if (tube == null || tube.Model == null || tube.Body == null || tube.Body.State == null) return list;
+            SoftBodyState s = tube.Body.State;
+            var pieceOf = new List<int>();
+            int count = tube.Model.CountPieces(pieceOf);
+            if (count < 2) return list;
+            var held = new bool[count];
+            int n = Mathf.Min(s.ParticleCount, pieceOf.Count);
+            for (int i = 0; i < n; i++)
+                if ((s.Flags[i] & ParticleFlags.Pinned) != 0 || (s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f)) held[pieceOf[i]] = true;
+            for (int i = 0; i < n; i++) if (!held[pieceOf[i]]) list.Add(i);
+            return list;
+        }
+
+        /// <summary>
+        /// The pieces of a divided tube on the gall bladder's side go with it as they are (the gall bladder keeps its
+        /// end of the duct and of the artery): their rest support lets go and every particle follows the gall bladder's
+        /// wall, turning with it. Before, only the last millimetres followed and the rest of the piece stayed where it
+        /// lay, so the piece stretched into a strip as the gall bladder came off its bed.
+        /// </summary>
+        int GoWithGallbladder(LayeredTissueBody tube, List<int> particles)
+        {
+            if (tube == null || tube.Body == null || Gallbladder == null || Gallbladder.Body == null || particles.Count == 0) return 0;
+            var support = tube.GetComponent<SoftBodyRestSupport>();
+            if (support != null) support.Release(particles);
+            var a = tube.GetComponent<SheetAnchors>();
+            if (a == null) return 0;
+            a.Follow = Gallbladder.Body;
+            a.Linked = Array.Empty<Vector3>();
+            a.LinkedIndices.Clear();
+            a.LinkedIndices.AddRange(particles);
+            a.Setup();
+            return a.LinkedCount;
+        }
+
+        /// <summary>A tube's anchors let go of the gall bladder (its piece goes into the bag on its own attachments).</summary>
+        static void LetGoOfGallbladder(LayeredTissueBody tube)
+        {
+            var a = tube != null ? tube.GetComponent<SheetAnchors>() : null;
+            if (a == null || a.Sheet == null || a.Sheet.State == null) return;
+            a.Linked = Array.Empty<Vector3>();
+            a.LinkedIndices.Clear();
+            a.Setup();
         }
 
         // ------------------------------------------------------------------ geometry of the tubes
@@ -307,6 +372,10 @@ namespace Surgeo.Demo
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
                 yield return Divide(Artery, ArteryLine, 0.62f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
+                _arteryFree.Clear();
+                _arteryFree.AddRange(FreePieces(Artery));
+                int followA = GoWithGallbladder(Artery, _arteryFree);
+                Debug.Log("[Surgeo] Lap surgeon: the cystic artery's piece on the gall bladder's side (" + _arteryFree.Count + " particles, " + followA + " follow it) goes with the gall bladder.");
             }
             Done("12_artery_divided");
 
@@ -329,6 +398,9 @@ namespace Surgeo.Demo
                     return Pieces.AppendixPieces >= 2;
                 });
                 if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: cystic duct in " + Pieces.AppendixPieces + " pieces, the stump on the gall bladder's side " + Pieces.FreePieceParticles.Count + " particles."); }
+                List<int> ductFree = FreePieces(Duct);
+                int followD = GoWithGallbladder(Duct, ductFree);
+                Debug.Log("[Surgeo] Lap surgeon: the cystic duct's pieces on the gall bladder's side (" + ductFree.Count + " particles, " + followD + " follow it) go with the gall bladder.");
                 // The peritoneum left over the divided duct is divided too, from the duct up to the hilum, so the part on
                 // the gall bladder's side goes with it.
                 CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
@@ -543,10 +615,16 @@ namespace Surgeo.Demo
             var all = new List<int>(gb.State.ParticleCount);
             for (int i = 0; i < gb.State.ParticleCount; i++) all.Add(i);
             int n = Pack(gb, all, centre);
+            if (Artery != null && Artery.Body != null && _arteryFree.Count > 0)
+            {
+                LetGoOfGallbladder(Artery);
+                n += Pack(Artery.Body, _arteryFree, centre + BagPouch.up * 0.006f);
+            }
             if (Pieces != null && Duct != null && Duct.Body != null)
             {
-                Pieces.ComputePieces();
-                if (Pieces.AppendixPieces >= 2 && Pieces.FreePieceParticles.Count > 0) n += Pack(Duct.Body, Pieces.FreePieceParticles, centre + BagPouch.up * 0.012f);
+                LetGoOfGallbladder(Duct);
+                List<int> ductFree = FreePieces(Duct);
+                if (ductFree.Count > 0) n += Pack(Duct.Body, ductFree, centre + BagPouch.up * 0.012f);
             }
             return n;
         }

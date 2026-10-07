@@ -171,6 +171,7 @@ namespace Surgeo.Editor.BodyParts3D
                 dAnchors.Follow = _gb.GetComponent<SoftBodyObject>();
                 dAnchors.Space = x.Root;
                 dAnchors.Radius = 0.0025f;
+                dAnchors.Turn = true;
                 // Its last 3 mm (in the neck) follow the gall bladder.
                 Vector3 ductEnd = _ductLine[_ductLine.Length - 1];
                 dAnchors.Linked = new[] { ductEnd, Vector3.Lerp(ductEnd, _ductLine[_ductLine.Length - 2], 0.6f) };
@@ -228,6 +229,7 @@ namespace Surgeo.Editor.BodyParts3D
                 aAnchors.Follow = _gb.GetComponent<SoftBodyObject>();
                 aAnchors.Space = x.Root;
                 aAnchors.Radius = 0.002f;
+                aAnchors.Turn = true;
                 // The artery's last 4 mm go into the gall bladder's wall at the neck: they follow it.
                 aAnchors.Linked = _arteryLine.Where(p => Vector3.Distance(p, CoreConvert.ToVector3(arteryEnd)) < 0.004f).ToArray();
                 x.LayeredBodies.Add(_artery);
@@ -249,6 +251,7 @@ namespace Surgeo.Editor.BodyParts3D
                 cAnchors.Sheet = _calot.GetComponent<SoftBodyObject>();
                 cAnchors.Follow = _duct.GetComponent<SoftBodyObject>();
                 cAnchors.Space = x.Root;
+                cAnchors.Turn = true;
                 var pinned = new List<Vector3>();
                 var linked = new List<Vector3>();
                 var cuts = new List<Vector3>();
