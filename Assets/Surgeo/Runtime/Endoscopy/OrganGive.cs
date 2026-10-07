@@ -250,8 +250,8 @@ namespace Surgeo.Runtime
             if (any) foreach (Contact c in _liningContacts.Values) if (c.Push.sqrMagnitude > 1e-12f) _liningBoxes.Add(ColumnBox(c));
             if (_liningBoxes.Count > 0)
             {
-                Reach(Wall);
-                Reach(Organs);
+                ReachMeshes(Wall);
+                ReachMeshes(Organs);
             }
             // No wall dent writes the lining: it is a pushed mesh of its own.
             if (_liningOwner == null && Lining != null && any && !_pushed.ContainsKey(Lining))
@@ -261,7 +261,7 @@ namespace Surgeo.Runtime
             }
         }
 
-        void Reach(List<MeshFilter> list)
+        void ReachMeshes(List<MeshFilter> list)
         {
             foreach (MeshFilter f in list)
             {
