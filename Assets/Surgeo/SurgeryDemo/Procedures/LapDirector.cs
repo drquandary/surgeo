@@ -270,10 +270,11 @@ namespace Surgeo.Demo
             if (Clearance != null && LastLensClearance >= 0.004f) Clearance.SeedGas(lens);
             // An organ that still hides the target from the lens (a loop of bowel between them: no pose cleared it) is
             // put aside off the line of sight, as the team would hold it aside with an instrument; the target's own
-            // surroundings (the last third of the line) stay.
+            // surroundings (the last 15 %, at least 1 cm) stay. With the pose search's last third left out, the loops
+            // that lay next to the appendix's base were never put aside and hid the work in the last steps.
             if (Give != null && Clearance != null && Clearance.GasKnown)
             {
-                float near = Mathf.Max(0.02f, distance * 0.35f);
+                float near = Mathf.Max(0.01f, Vector3.Distance(lens, target) * 0.15f);
                 if (Clearance.BlockedAt(lens, target, SightMargin, near, false) >= 0f) Give.SetSight(lens, target - (target - lens).normalized * near, SightRadius);
                 else Give.ClearSight();
             }

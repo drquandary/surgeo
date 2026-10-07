@@ -88,6 +88,25 @@ namespace Surgeo.Runtime
             public bool[] Behind;
             // A finer hash of the vertices (SeamCell metres) for the distance of another mesh's vertices to this one.
             public Dictionary<long, List<int>> Fine;
+            // The triangles and the triangles of each vertex (for the normals of the moved vertices), the normals as built.
+            public int[] Tris, AdjStart, Adj;
+            public Vector3[] Normals;
+
+            public void Adjacency()
+            {
+                if (Adj != null) return;
+                Tris = Mesh.triangles;
+                Normals = Mesh.normals;
+                if (Normals == null || Normals.Length != Local.Length) Normals = new Vector3[Local.Length];
+                int n = Local.Length;
+                var count = new int[n + 1];
+                foreach (int v in Tris) count[v + 1]++;
+                for (int i = 0; i < n; i++) count[i + 1] += count[i];
+                AdjStart = count;
+                Adj = new int[Tris.Length];
+                var fill = new int[n];
+                for (int t = 0; t < Tris.Length; t++) { int v = Tris[t]; Adj[count[v] + fill[v]++] = t / 3; }
+            }
 
             /// <summary>The vertices of the cells that overlap the box.</summary>
             public void Gather(Bounds box, List<int> into)
@@ -127,7 +146,7 @@ namespace Surgeo.Runtime
             public UnityEngine.Experimental.Rendering.RayTracingMode Mode;
             public Basis Basis;
             public Mesh Work;
-            public Vector3[] Current;
+            public Vector3[] Current, CurrentNormals;
             public readonly List<int> Touched = new List<int>();
             public readonly HashSet<int> TouchedSet = new HashSet<int>();
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
@@ -853,7 +872,9 @@ namespace Surgeo.Runtime
                 _works[f] = work;
             }
             else work.SetVertices(basis.Local);
-            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone() };
+            basis.Adjacency();
+            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone(), CurrentNormals = (Vector3[])basis.Normals.Clone() };
+            work.SetNormals(basis.Normals);
             f.sharedMesh = work;
             p.Renderer = f.GetComponent<MeshRenderer>();
             if (p.Renderer != null)
@@ -869,7 +890,7 @@ namespace Surgeo.Runtime
         void Apply(Pushed p)
         {
             Basis basis = p.Basis;
-            foreach (int i in p.Touched) p.Current[i] = basis.Local[i];
+            foreach (int i in p.Touched) { p.Current[i] = basis.Local[i]; p.CurrentNormals[i] = basis.Normals[i]; }
             p.Touched.Clear();
             p.TouchedSet.Clear();
             Matrix4x4 toLocal = p.Filter.transform.worldToLocalMatrix;
@@ -886,7 +907,25 @@ namespace Surgeo.Runtime
                 if (!_seamWeights.TryGetValue((p.Filter, owner.Filter), out float[] w) || w == null || w.Length != basis.World.Length) continue;
                 grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
             }
+            // The moved vertices' normals from their triangles (moved as a column with a fade, a surface turns: with the
+            // normals as built a pushed loop showed a hard light edge).
+            foreach (int i in p.Touched)
+            {
+                Vector3 sum = Vector3.zero;
+                for (int k = basis.AdjStart[i]; k < basis.AdjStart[i + 1]; k++)
+                {
+                    int t = basis.Adj[k] * 3;
+                    Vector3 a = p.Current[basis.Tris[t]], b = p.Current[basis.Tris[t + 1]], c = p.Current[basis.Tris[t + 2]];
+                    sum += Vector3.Cross(b - a, c - a);
+                }
+                if (sum.sqrMagnitude <= 1e-24f) continue;
+                Vector3 n = sum.normalized;
+                // Facing the way the mesh's own normal does (a mesh wound the other way would turn black where pushed).
+                if (Vector3.Dot(n, basis.Normals[i]) < 0f) n = -n;
+                p.CurrentNormals[i] = n;
+            }
             p.Work.SetVertices(p.Current);
+            p.Work.SetNormals(p.CurrentNormals);
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
             p.Work.bounds = bb;
