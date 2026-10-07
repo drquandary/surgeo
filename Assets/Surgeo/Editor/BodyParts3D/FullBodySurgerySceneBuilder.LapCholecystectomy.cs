@@ -351,7 +351,9 @@ namespace Surgeo.Editor.BodyParts3D
                 if (SurgeoHdrpSetup.IsActive)
                 {
                     Material bedMat = LapDecals.LiverBed(AssetFolder + "/Decals");
-                    Vector3 c = x.W(Vector3.Lerp(_neck, _fundus, 0.5f) + new Vector3(0f, 0.006f, 0.004f));
+                    // Over the body and the fundus only: a box that reached the neck put the raw surface on the
+                    // peritoneum over the hepatoduodenal ligament next to it (a dark patch on the lining).
+                    Vector3 c = x.W(Vector3.Lerp(_neck, _fundus, 0.6f) + new Vector3(0f, 0.006f, 0.004f));
                     Vector3 along = (x.W(_fundus) - x.W(_neck)).normalized;
                     Vector3 down = x.Root.TransformDirection(new Vector3(0f, -0.6f, -0.8f)).normalized;
                     bedDecal = new GameObject("Liver bed (raw surface)");
@@ -359,7 +361,7 @@ namespace Surgeo.Editor.BodyParts3D
                     bedDecal.transform.SetPositionAndRotation(c, Quaternion.LookRotation(-down, along));
                     var d = bedDecal.AddComponent<UnityEngine.Rendering.HighDefinition.DecalProjector>();
                     d.material = bedMat;
-                    d.size = new Vector3(0.026f, Vector3.Distance(x.W(_neck), x.W(_fundus)) + 0.01f, 0.02f);
+                    d.size = new Vector3(0.026f, 0.8f * Vector3.Distance(x.W(_neck), x.W(_fundus)) + 0.004f, 0.014f);
                     d.pivot = Vector3.zero;
                     d.fadeFactor = 0f;
                 }

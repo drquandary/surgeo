@@ -444,6 +444,9 @@ namespace Surgeo.Demo
 
             // 14. The gall bladder off its bed with the hook, from the neck to the fundus; the pouch drawn up and out.
             Enter(14);
+            // The divided peritoneum over the triangle is dissected away with the specimen: it leaves the picture as the
+            // scope turns to the bed (following the gall bladder off its bed it crumpled into a pale lump).
+            if (Calot != null) Calot.gameObject.SetActive(false);
             if (Hook != null && PortEpigastric != null && Gallbladder != null)
             {
                 yield return InsertInto(Hook, PortEpigastric, 0.06f, 2.2f);

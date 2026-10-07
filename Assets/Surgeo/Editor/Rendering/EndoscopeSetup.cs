@@ -15,8 +15,13 @@ namespace Surgeo.Editor.Rendering
     ///   * no reflection probes (they hold the room);
     ///   * the camera's automatic exposure round the lamp's level at a few centimetres (ScopeExposureEv100 within -3 and
     ///     +4 EV, ScopeLampCandela), so a close surface does not burn out and a far view is not black;
-    ///   * the look of a laparoscope camera: some bloom on the wet highlights, a slight vignette inside the round field,
-    ///     a little chromatic aberration and sensor grain.
+    ///   * the look of a laparoscope camera: a neutral tone curve with the mid tones lifted (as a camera head's gain and
+    ///     gamma do: the picture of a real laparoscope has no black recesses inside the field), little ambient occlusion
+    ///     (the light comes from the lens, so the creases it does not reach are hidden behind what lights them), some
+    ///     bloom on the wet highlights, a slight vignette inside the round field, a little chromatic aberration and
+    ///     sensor grain. Set against 27 frames of a real laparoscopic operation (7 October 2026): with the room's ACES
+    ///     curve 39 % (cholecystectomy) and 16 % (appendectomy) of the field was darker than 24 of 255, against at most
+    ///     6 % (median 0.2 %) in the real frames; with these settings 2 % and 2 %.
     /// </summary>
     public static class EndoscopeSetup
     {
@@ -24,11 +29,16 @@ namespace Surgeo.Editor.Rendering
         /// <summary>Fixed exposure (EV100) of the scope picture, set against ScopeLampCandela at about 5 cm.</summary>
         public const float ScopeExposureEv100 = 9.5f;
         /// <summary>
-        /// Exposure compensation (EV) of the scope's automatic exposure: +1 EV, set against 27 frames of a real
-        /// laparoscopic operation (mean luminance of the field 0.26 to 0.43, median 0.36, gamma encoded) where the
-        /// uncompensated pictures of the appendix and the pelvis measured 0.21 and 0.23 (6 October 2026, lapshots_l3).
+        /// Exposure compensation (EV) of the scope's automatic exposure, set against 27 frames of a real laparoscopic
+        /// operation (mean luminance of the field 0.26 to 0.43, median 0.36, gamma encoded): +1 EV under the ACES curve
+        /// (6 October 2026, lapshots_l3); +0.25 EV under the neutral curve with the lifted mid tones (7 October 2026:
+        /// cholecystectomy views 0.26 to 0.39, appendectomy views 0.38 to 0.49, the bowel close up).
         /// </summary>
-        public const float ScopeExposureCompensation = 1f;
+        public const float ScopeExposureCompensation = 0.25f;
+        /// <summary>Mid tone lift of the scope picture (LiftGammaGain gamma, w).</summary>
+        public const float ScopeMidtoneLift = 0.15f;
+        /// <summary>Ambient occlusion in the scope picture (the room's is 1).</summary>
+        public const float ScopeAmbientOcclusion = 0.3f;
         /// <summary>The scope lamp (candela on the axis).</summary>
         public const float ScopeLampCandela = 2.5f;
 
@@ -91,12 +101,18 @@ namespace Surgeo.Editor.Rendering
             exposure.adaptationSpeedDarkToLight.Override(3f);
             exposure.adaptationSpeedLightToDark.Override(4f);
             exposure.histogramPercentages.Override(new Vector2(45f, 95f));
+            var tone = GetOrAdd<UnityEngine.Rendering.HighDefinition.Tonemapping>(profile);
+            tone.mode.Override(UnityEngine.Rendering.HighDefinition.TonemappingMode.Neutral);
+            var lgg = GetOrAdd<UnityEngine.Rendering.HighDefinition.LiftGammaGain>(profile);
+            lgg.gamma.Override(new Vector4(1f, 1f, 1f, ScopeMidtoneLift));
+            var ao = GetOrAdd<ScreenSpaceAmbientOcclusion>(profile);
+            ao.intensity.Override(ScopeAmbientOcclusion);
             var bloom = GetOrAdd<UnityEngine.Rendering.HighDefinition.Bloom>(profile);
             bloom.threshold.Override(0.95f);
             bloom.intensity.Override(0.3f);
             bloom.scatter.Override(0.55f);
             var vignette = GetOrAdd<UnityEngine.Rendering.HighDefinition.Vignette>(profile);
-            vignette.intensity.Override(0.3f);
+            vignette.intensity.Override(0.12f);
             vignette.smoothness.Override(0.5f);
             vignette.rounded.Override(true);
             var ca = GetOrAdd<UnityEngine.Rendering.HighDefinition.ChromaticAberration>(profile);
