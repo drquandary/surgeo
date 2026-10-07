@@ -67,6 +67,10 @@ namespace Surgeo.Demo
         [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument.")]
         public float CannulaSlide = 0.02f;
         public bool FitCannulas = true;
+
+        [Header("Soft bodies against the static anatomy")]
+        [Tooltip("The case's main soft bodies (StaticContactBodies: the gall bladder; the appendix and the ileum) collide with the static organs and the lining near them, one sided, as the blends leave them (-surgeo-lap-no-static-contact to leave it): the gall bladder had gone 9 mm into the liver and 7 to 12 mm behind the lining.")]
+        public bool StaticContacts = true;
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
         public int MovesAround { get; private set; }
         public int MovesBlocked { get; private set; }
@@ -119,6 +123,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
             if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-short-cannulas") || StraightPaths) { FitCannulas = false; Debug.Log("[Surgeo] Lap surgeon: the cannulas keep their length past the pivot (-surgeo-lap-short-cannulas)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
             if (Give != null)
             {
@@ -145,7 +150,25 @@ namespace Surgeo.Demo
                 }
                 // The cannulas too (a cannula 18 mm into the gas pushed into the gall bladder as the pouch came by).
                 foreach (Trocar t in AllPorts()) if (t != null) t.AddCannulaCollider();
-                Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts the soft bodies keep off.");
+                Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts and the cannulas the soft bodies keep off.");
+            }
+            if (StaticContacts)
+            {
+                foreach (SoftBodyObject b in StaticContactBodies())
+                {
+                    if (b == null || _staticContacts.ContainsKey(b)) continue;
+                    SoftBodySurfaceContact c = b.GetComponent<SoftBodySurfaceContact>();
+                    if (c == null) c = b.gameObject.AddComponent<SoftBodySurfaceContact>();
+                    c.StaticThickness = 0.002f;
+                    c.StaticBackReach = 0.008f;
+                    c.Reach = 0.006f;
+                    c.ActiveDistance = 0.004f;
+                    c.Friction = 0.3f;
+                    c.MaxTriangles = 4096;
+                    c.LogStatic = false;
+                    _staticContacts[b] = c;
+                }
+                Debug.Log("[Surgeo] Lap surgeon: " + _staticContacts.Count + " soft bodies collide with the static organs and the lining near them.");
             }
             ResetScene();
         }
@@ -163,6 +186,7 @@ namespace Surgeo.Demo
         protected virtual void LateUpdate()
         {
             FitCannulaDepths(Time.deltaTime);
+            RefreshStaticContacts();
             // The port marks ride on the wall as it rises and falls.
             float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
             for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
@@ -255,6 +279,112 @@ namespace Surgeo.Demo
                 t.Deeper = Mathf.MoveTowards(t.Deeper, goal, CannulaSlide * Mathf.Max(0f, dt));
                 t.Apply();
             }
+        }
+
+        /// <summary>The soft bodies that collide with the static anatomy near them (the case's: the gall bladder; the appendix and the ileum).</summary>
+        protected virtual IEnumerable<SoftBodyObject> StaticContactBodies() { yield break; }
+
+        readonly Dictionary<SoftBodyObject, SoftBodySurfaceContact> _staticContacts = new Dictionary<SoftBodyObject, SoftBodySurfaceContact>();
+        readonly Dictionary<MeshFilter, (bool oneSided, bool flip)> _sideOf = new Dictionary<MeshFilter, (bool, bool)>();
+        int _contactVersion = int.MinValue;
+
+        /// <summary>
+        /// The static triangles the soft bodies collide with are made again whenever the blends (the gas, the table tilt,
+        /// the organ moves) moved the meshes by 2.5 % of their way: the organs and the lining whose bounds come within 4 cm
+        /// of the body, as the blends leave them (not the organ give's pushes), one sided where the clearance field shows
+        /// which side is tissue.
+        /// </summary>
+        void RefreshStaticContacts()
+        {
+            if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
+            if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
+            int v = BlendVersion();
+            if (v == _contactVersion) return;
+            ScopeClearance clear = Director.Clearance;
+            if (!clear.GasKnown) return;
+            _contactVersion = v;
+            foreach (var kv in _staticContacts)
+            {
+                if (kv.Key == null || kv.Value == null) continue;
+                kv.Value.SetStatic(StaticNear(kv.Key, clear));
+            }
+        }
+
+        int BlendVersion()
+        {
+            int Q(MeshBlend m) => m != null ? Mathf.RoundToInt(m.Weight * 40f) : 0;
+            int h = Q(Director.Insufflation) * 41 + Q(Director.TableTilt);
+            foreach (MeshBlend m in Director.Moves) h = h * 41 + Q(m);
+            return h;
+        }
+
+        SoftBodySurfaceContact.StaticSurface[] StaticNear(SoftBodyObject body, ScopeClearance clear)
+        {
+            Bounds near = body.WorldBounds;
+            near.Expand(0.08f);
+            var list = new List<SoftBodySurfaceContact.StaticSurface>();
+            for (int i = 0; i < clear.Static.Count; i++)
+            {
+                MeshFilter f = clear.Static[i];
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                Renderer r = f.GetComponent<Renderer>();
+                if (r != null && !r.bounds.Intersects(near)) continue;
+                Mesh m = Give != null ? Give.BuiltMesh(f) : f.sharedMesh;
+                if (m == null || !m.isReadable) continue;
+                var side = SideOf(f, m, clear);
+                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip });
+            }
+            return list.ToArray();
+        }
+
+        /// <summary>Which side of a static mesh is tissue, from the clearance field at 4 mm on either side of up to 200 of its triangles (once per mesh): one sided when one side clearly is.</summary>
+        (bool oneSided, bool flip) SideOf(MeshFilter f, Mesh m, ScopeClearance clear)
+        {
+            if (_sideOf.TryGetValue(f, out var known)) return known;
+            Vector3[] v = m.vertices;
+            int[] t = m.triangles;
+            Matrix4x4 w = f.transform.localToWorldMatrix;
+            int tris = t.Length / 3, step = Mathf.Max(1, tris / 200), front = 0, back = 0, n = 0;
+            for (int k = 0; k < tris; k += step)
+            {
+                Vector3 a = w.MultiplyPoint3x4(v[t[3 * k]]), b = w.MultiplyPoint3x4(v[t[3 * k + 1]]), c = w.MultiplyPoint3x4(v[t[3 * k + 2]]);
+                Vector3 nn = Vector3.Cross(b - a, c - a);
+                if (nn.sqrMagnitude < 1e-20f) continue;
+                nn.Normalize();
+                Vector3 centre = (a + b + c) / 3f;
+                int wf = clear.Where(centre + nn * 0.004f), wb = clear.Where(centre - nn * 0.004f);
+                if (wf < 0 || wb < 0) continue;
+                n++;
+                if (wf == 2) front++;
+                if (wb == 2) back++;
+            }
+            (bool, bool) side = n < 10 ? (false, false) : back - front > 0.3f * n ? (true, false) : front - back > 0.3f * n ? (true, true) : (false, false);
+            _sideOf[f] = side;
+            Debug.Log("[Surgeo] Lap surgeon: static contact with " + f.name + ": " + (side.Item1 ? (side.Item2 ? "one sided, its winding faces in" : "one sided") : "two sided") + " (" + n + " triangles looked at, tissue in front " + front + ", behind " + back + ").");
+            return side;
+        }
+
+        /// <summary>
+        /// A goal for an instrument that holds tissue, out of the static anatomy: when it lies in tissue (in an organ as
+        /// built or behind the lining), the first point towards the pivot that does not, 2 mm farther out (at most 4 cm).
+        /// The tissue goes with the jaws; it was drawn into the lining.
+        /// </summary>
+        Vector3 OutOfStatic(LapInstrument inst, Trocar port, Vector3 goal)
+        {
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown || clear.Where(goal) != 2) return goal;
+            Vector3 dir = port.transform.position - goal;
+            if (dir.sqrMagnitude < 1e-10f) return goal;
+            dir.Normalize();
+            for (float t = 0.002f; t <= 0.04f; t += 0.002f)
+            {
+                Vector3 q = goal + dir * t;
+                if (clear.Where(q) == 2) continue;
+                Vector3 outGoal = q + dir * 0.002f;
+                Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " holding tissue: its goal lay " + (t * 1000f).ToString("0") + " mm in the static anatomy; taken out to the gas.");
+                return outGoal;
+            }
+            return goal;
         }
 
         /// <summary>Where a line from a pivot in the wall leaves the wall (m along it): its first point not in the wall (in the gas, on a surface, in an organ); at most 8 cm.</summary>
@@ -376,6 +506,7 @@ namespace Surgeo.Demo
         {
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
+            if (Holding(inst)) to = OutOfStatic(inst, port, to);
             List<Vector3> way = Way(inst, port, from, to);
             if (way == null) { yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll)); yield break; }
             yield return Tween(seconds * 1.3f, s => Through(inst, port, Along(from, way, s), roll));

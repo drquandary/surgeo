@@ -114,6 +114,11 @@ namespace Surgeo.Demo
             }
         }
 
+        protected override IEnumerable<SoftBodyObject> StaticContactBodies()
+        {
+            if (Gallbladder != null && Gallbladder.Body != null) yield return Gallbladder.Body;
+        }
+
         protected override void ResetCase()
         {
             if (Clip != null) Clip.gameObject.SetActive(true);

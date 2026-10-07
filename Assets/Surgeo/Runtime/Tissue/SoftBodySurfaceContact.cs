@@ -31,6 +31,9 @@ namespace Surgeo.Runtime
         {
             public Mesh Mesh;
             public Transform Transform;
+            [Tooltip("One sided: the mesh is a closed surface or a lining whose triangles' winding faces out (Flip: in); a particle that got behind a triangle, straight behind it and at most StaticBackReach deep, is pushed out to the front (two sided triangles push it on through).")]
+            public bool OneSided;
+            public bool Flip;
         }
 
         [Tooltip("Static surfaces (they do not move) whose triangles this body collides with, two sided: own mesh assets, not the drawn meshes (static batching replaces a static part's drawn mesh with a combined one in a build).")]
@@ -39,6 +42,8 @@ namespace Surgeo.Runtime
         public float Thickness = 0.001f;
         [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
         public float StaticThickness = 0.002f;
+        [Tooltip("How deep (world metres) behind a one sided static triangle a particle is still pushed out to its front.")]
+        public float StaticBackReach = 0.008f;
         [Tooltip("Friction of the contact (low: the tissue slides along the other tissue).")]
         public float Friction = 0.1f;
         [Tooltip("Extra margin (world metres) round this body's bounds when picking triangles.")]
@@ -80,15 +85,28 @@ namespace Surgeo.Runtime
         /// <summary>Static triangles found at the first step (world space).</summary>
         public int StaticTriangleCount => _staticA != null ? _staticA.Length : 0;
 
+        [Tooltip("Log the static triangles every time they are made again.")]
+        public bool LogStatic = true;
+
+        /// <summary>
+        /// Replaces the static surfaces; their triangles are made again at the next step (the meshes as they are then: a
+        /// mesh a blend moves is read again each time this is called).
+        /// </summary>
+        public void SetStatic(StaticSurface[] surfaces)
+        {
+            StaticSurfaces = surfaces ?? Array.Empty<StaticSurface>();
+            _staticA = null;
+        }
+
         private SoftBodyObject _body;
         private readonly Dictionary<int, Topology> _topologies = new Dictionary<int, Topology>();
         private readonly List<int> _scratchSub = new List<int>(4096);
-        private readonly List<(float d, Vec3 a, Vec3 b, Vec3 c)> _candidates = new List<(float, Vec3, Vec3, Vec3)>(1024);
+        private readonly List<(float d, Vec3 a, Vec3 b, Vec3 c, Vec3 n)> _candidates = new List<(float, Vec3, Vec3, Vec3, Vec3)>(1024);
         private readonly HashSet<long> _cells = new HashSet<long>();
         // Static triangles in world space and a grid of them (cells of StaticCell, each triangle in every cell its
         // bounds grown by Reach touch).
         private const float StaticCell = 0.01f;
-        private Vector3[] _staticA, _staticB, _staticC;
+        private Vector3[] _staticA, _staticB, _staticC, _staticN;
         private int[] _staticStamp;
         private int _stamp;
         private readonly Dictionary<long, List<int>> _staticGrid = new Dictionary<long, List<int>>();
@@ -171,7 +189,9 @@ namespace Surgeo.Runtime
                         Vector3 min = Vector3.Min(a, Vector3.Min(b, c)), max = Vector3.Max(a, Vector3.Max(b, c));
                         if (!NearParticles(min - Vector3.one * cell, max + Vector3.one * cell, inv)) continue;
                         float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
-                        _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c))));
+                        Vector3 fn = _staticN[t];
+                        Vec3 nSim = fn.sqrMagnitude > 0f ? CoreConvert.ToVec3(worldToSim.MultiplyVector(fn)).Normalized : Vec3.Zero;
+                        _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), nSim));
                     }
                 }
             }
@@ -208,7 +228,7 @@ namespace Surgeo.Runtime
                     if (max.x < own.min.x || min.x > own.max.x || max.y < own.min.y || min.y > own.max.y || max.z < own.min.z || min.z > own.max.z) continue;
                     if (!NearParticles(min - Vector3.one * cell, max + Vector3.one * cell, inv)) continue;
                     float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
-                    _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c))));
+                    _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), Vec3.Zero));
                 }
             }
             // Static triangles carry a negative d while sorting so a cap never drops them before the moving ones.
@@ -222,10 +242,12 @@ namespace Surgeo.Runtime
             int count = Math.Min(_candidates.Count, Math.Max(0, MaxTriangles));
             int id = GetInstanceID();
             float staticThickness = StaticThickness * body.WorldToSimScale;
+            float backReach = StaticBackReach * body.WorldToSimScale;
             for (int i = 0; i < count; i++)
             {
                 var t = _candidates[i];
-                shapes.Add(CollisionShape.Triangle(t.a, t.b, t.c, i < staticCount ? staticThickness : thickness, Friction, id));
+                if (i < staticCount && t.n.LengthSq > 0.5f) shapes.Add(CollisionShape.TriangleFront(t.a, t.b, t.c, t.n, staticThickness * 0.5f, backReach, Friction, id));
+                else shapes.Add(CollisionShape.Triangle(t.a, t.b, t.c, i < staticCount ? staticThickness : thickness, Friction, id));
                 sources.Add(null);
             }
             LastTriangleCount = count;
@@ -234,7 +256,7 @@ namespace Surgeo.Runtime
         /// <summary>World triangles of the static surfaces and their grid (once: static meshes do not move).</summary>
         private void BuildStatic()
         {
-            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>();
+            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>(); var nrm = new List<Vector3>();
             foreach (StaticSurface f in StaticSurfaces)
             {
                 Mesh m = f.Mesh;
@@ -245,10 +267,18 @@ namespace Surgeo.Runtime
                 int[] t = m.triangles;
                 for (int k = 0; k + 2 < t.Length; k += 3)
                 {
-                    a.Add(toWorld.MultiplyPoint3x4(v[t[k]])); b.Add(toWorld.MultiplyPoint3x4(v[t[k + 1]])); c.Add(toWorld.MultiplyPoint3x4(v[t[k + 2]]));
+                    Vector3 pa = toWorld.MultiplyPoint3x4(v[t[k]]), pb = toWorld.MultiplyPoint3x4(v[t[k + 1]]), pc = toWorld.MultiplyPoint3x4(v[t[k + 2]]);
+                    a.Add(pa); b.Add(pb); c.Add(pc);
+                    Vector3 fn = Vector3.zero;
+                    if (f.OneSided)
+                    {
+                        fn = Vector3.Cross(pb - pa, pc - pa);
+                        fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * (f.Flip ? -1f : 1f) : Vector3.zero;
+                    }
+                    nrm.Add(fn);
                 }
             }
-            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray();
+            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray();
             _staticStamp = new int[_staticA.Length];
             _staticGrid.Clear();
             float grow = Mathf.Max(0.001f, Reach);
@@ -269,7 +299,7 @@ namespace Surgeo.Runtime
                             list.Add(t);
                         }
             }
-            Debug.Log("Surgeo: " + name + ": " + _staticA.Length + " static triangles from " + StaticSurfaces.Length + " parts to collide with.");
+            if (LogStatic) Debug.Log("Surgeo: " + name + ": " + _staticA.Length + " static triangles from " + StaticSurfaces.Length + " parts to collide with.");
         }
 
         private static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);

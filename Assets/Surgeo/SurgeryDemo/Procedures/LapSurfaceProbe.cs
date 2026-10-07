@@ -109,7 +109,7 @@ namespace Surgeo.Demo
                 {
                     Directory.CreateDirectory(OutputFolder);
                     _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_surface_check.csv"), false, new UTF8Encoding(false));
-                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z");
+                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z,from_end_mm");
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Surface probe: no csv (" + e.Message + ")."); }
@@ -169,7 +169,12 @@ namespace Surgeo.Demo
                         else if (held) { if (depth > jawsHeld) { jawsHeld = depth; nHeld = what; } }
                         else if (depth > jawsFree) { jawsFree = depth; nFree = what; }
                         float tol = c.Kind == 1 && held ? HeldTolerance : Tolerance;
-                        if (depth > tol) Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at);
+                        if (depth > tol)
+                        {
+                            Vector3 ab = c.B - c.A;
+                            float fromEnd = ab.magnitude - Vector3.Dot(at - c.A, ab.sqrMagnitude > 1e-12f ? ab.normalized : Vector3.forward);
+                            Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at, fromEnd);
+                        }
                     }
                 }
             }
@@ -284,13 +289,13 @@ namespace Surgeo.Demo
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        void Row(string kind, string what, string inName, float depth, Vector3 at)
+        void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f)
         {
             if (_csv == null) return;
             Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
             Vector3 c = patient != null ? patient.InverseTransformPoint(at) : at;
             _csv.WriteLine(Time.time.ToString("F2") + "," + _phase + "," + kind + "," + what.Replace(',', ' ') + "," + inName.Replace(',', ' ') + "," + (depth * 1000f).ToString("F1") + "," +
-                           c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4"));
+                           c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4") + "," + (fromEnd >= 0f ? (fromEnd * 1000f).ToString("F0") : ""));
         }
 
         void Refresh(Drawn d)

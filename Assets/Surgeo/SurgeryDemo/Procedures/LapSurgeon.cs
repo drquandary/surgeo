@@ -71,6 +71,12 @@ namespace Surgeo.Demo
             _ownerBag = GrabOwnerIds.Next();
         }
 
+        protected override IEnumerable<SoftBodyObject> StaticContactBodies()
+        {
+            if (Appendix != null && Appendix.Body != null) yield return Appendix.Body;
+            foreach (SoftBodyObject b in Ileum) if (b != null) yield return b;
+        }
+
         protected override void ResetCase()
         {
             if (Loop != null) Loop.gameObject.SetActive(true);

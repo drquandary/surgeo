@@ -56,6 +56,8 @@ namespace Surgeo.Core.Deformable
                     }
                 case CollisionShapeType.Triangle:
                     return TriangleDistance(in s, p, out normal, out point);
+                case CollisionShapeType.TriangleFront:
+                    return TriangleFrontDistance(in s, p, out normal, out point);
                 default:
                     normal = Vec3.UnitY;
                     point = p;
@@ -114,6 +116,26 @@ namespace Surgeo.Core.Deformable
             }
             point = closest + normal * s.Radius;
             return len - s.Radius;
+        }
+
+        /// <summary>One sided triangle (see <see cref="CollisionShapeType.TriangleFront"/>): float.MaxValue behind it where it does not apply.</summary>
+        private static float TriangleFrontDistance(in CollisionShape s, Vec3 p, out Vec3 normal, out Vec3 point)
+        {
+            Vec3 closest = MathUtil.ClosestPointOnTriangle(p, s.Center, s.P1, s.P2, out _);
+            Vec3 d = p - closest;
+            float h = Vec3.Dot(p - s.Center, s.Axis);
+            if (h >= 0f)
+            {
+                float len = d.Length;
+                normal = len > Tiny ? d * (1f / len) : s.Axis;
+                point = closest + normal * s.Radius;
+                return len - s.Radius;
+            }
+            Vec3 lateral = d - s.Axis * Vec3.Dot(d, s.Axis);
+            normal = s.Axis;
+            if (-h > s.HalfExtents.x || lateral.LengthSq > 1e-4f * d.LengthSq + 1e-14f) { point = closest; return float.MaxValue; }
+            point = closest + s.Axis * s.Radius;
+            return h - s.Radius;
         }
     }
 }

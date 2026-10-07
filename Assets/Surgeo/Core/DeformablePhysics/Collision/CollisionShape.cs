@@ -12,7 +12,13 @@ namespace Surgeo.Core.Deformable
         /// <summary>Infinite plane: Center = point on plane, Axis = unit normal.</summary>
         Plane = 3,
         /// <summary>Triangle (P0,P1,P2) with Radius thickness. Used for mesh colliders (per triangle) and rigid submeshes.</summary>
-        Triangle = 4
+        Triangle = 4,
+        /// <summary>
+        /// One sided triangle (P0,P1,P2) of a closed surface or a lining: Axis is its front (unit), Radius the thickness in
+        /// front. A point behind it, straight behind the face (its projection falls on it) and at most HalfExtents.x deep,
+        /// is pushed out to the front; behind it elsewhere it is left alone (another face of the surface is nearer).
+        /// </summary>
+        TriangleFront = 5
     }
 
     /// <summary>
@@ -60,6 +66,9 @@ namespace Surgeo.Core.Deformable
         public static CollisionShape Triangle(Vec3 a, Vec3 b, Vec3 c, float thickness, float friction = 0.5f, int id = 0) =>
             new CollisionShape { Type = CollisionShapeType.Triangle, Center = a, P1 = b, P2 = c, Radius = thickness, Friction = friction, Id = id, Rotation = Quat.Identity, Layer = ~0 };
 
+        public static CollisionShape TriangleFront(Vec3 a, Vec3 b, Vec3 c, Vec3 front, float thickness, float backReach, float friction = 0.5f, int id = 0) =>
+            new CollisionShape { Type = CollisionShapeType.TriangleFront, Center = a, P1 = b, P2 = c, Axis = front.Normalized, Radius = thickness, HalfExtents = new Vec3(backReach, 0f, 0f), Friction = friction, Id = id, Rotation = Quat.Identity, Layer = ~0 };
+
         /// <summary>Conservative world bounds of the shape (planes return an infinite box).</summary>
         public Bounds3 GetBounds()
         {
@@ -83,6 +92,12 @@ namespace Surgeo.Core.Deformable
                     {
                         var b = Bounds3.FromTriangle(Center, P1, P2);
                         b.Expand(Radius);
+                        return b;
+                    }
+                case CollisionShapeType.TriangleFront:
+                    {
+                        var b = Bounds3.FromTriangle(Center, P1, P2);
+                        b.Expand(MathF.Max(Radius, HalfExtents.x));
                         return b;
                     }
                 default:
