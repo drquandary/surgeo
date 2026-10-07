@@ -241,6 +241,27 @@ namespace Surgeo.Runtime
             return _grid != null ? _grid.Where(CoreConvert.ToVec3(p)) : -1;
         }
 
+        /// <summary>
+        /// True when the point is under the lining (in tissue, not inside a closed organ) and within depth (m) of a static
+        /// surface: a shaft that dips under the lining there is given room by pushing the lining (<see cref="OrganGive"/>).
+        /// Deeper it is in the wall itself, or in a gap between organs that the lining's voxels closed (no lining is there
+        /// to see).
+        /// </summary>
+        public bool UnderLining(Vector3 p, float depth)
+        {
+            if (Where(p) != CavityGrid.Tissue) return false;
+            if (_grid.OrganAt(CoreConvert.ToVec3(p)) != 0) return false;
+            return StaticDistance(p, depth + Voxel) <= depth;
+        }
+
+        /// <summary>True when the point is on the lining's far side (the wall's), from its nearest lining voxel; false in front or not known.</summary>
+        public bool BehindLiningSide(Vector3 p)
+        {
+            Ensure();
+            EnsureGas();
+            return _grid != null && _grid.BehindLining(CoreConvert.ToVec3(p));
+        }
+
         /// <summary>The name of the organ the point is inside (for logs), or "" (not inside one, or the wall).</summary>
         public string OrganAt(Vector3 p)
         {

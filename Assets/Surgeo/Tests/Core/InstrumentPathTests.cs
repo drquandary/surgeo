@@ -173,6 +173,12 @@ namespace Surgeo.Tests
                 Assert.AreEqual(2, g.OrganAt(new Vec3(0.035f, 0f, 0.05f)), "inside the second");
                 Assert.AreEqual(0, g.OrganAt(lens));
                 Assert.AreEqual(3, g.Organs);
+                // The lining's side alone (what lies behind it moves with it when it gives way): the wall in front of the
+                // box, a point 5 mm behind its front face, is behind; the cavity and an organ's inside are not.
+                Assert.IsTrue(g.BehindLining(new Vec3(0f, 0f, -0.13f)), "the wall");
+                Assert.IsTrue(g.BehindLining(new Vec3(0.02f, -0.03f, -0.105f)), "5 mm behind the front face");
+                Assert.IsFalse(g.BehindLining(new Vec3(0.02f, -0.03f, -0.095f)), "5 mm in front of it, in the cavity");
+                Assert.IsFalse(g.BehindLining(new Vec3(-0.025f, 0f, 0.05f)), "an organ's inside is in front of the lining");
                 // The gas: the box less the organs (and what lies behind its open back, as behind the organs in the
                 // abdomen); none in front of it or beside it.
                 int inBox = 0, inFront = 0;

@@ -10,11 +10,37 @@ namespace Surgeo.Runtime
     /// Reach along it of the centre) along the axis by Depth times (1 - (r / Radius)^2)^2. The meshes keep their own
     /// shape otherwise: the dent works on a copy of whatever mesh the filter shows (a MeshBlend may change it; the
     /// copy is then made again), and only the vertices round a dent and their normals are rewritten.
+    /// It is the one writer of its meshes: another push on them (the lining giving way to a shaft, <see cref="OrganGive"/>)
+    /// comes in through <see cref="Extra"/> and is added on top of the dents (two writers took turns copying the lining:
+    /// 28 ms in a frame). It runs after OrganGive in a frame, so a push shows in the frame it is worked out.
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Wall Dent")]
+    [DefaultExecutionOrder(250)]
     public sealed class WallDent : MonoBehaviour
     {
+        /// <summary>Another push on a target mesh, added after the dents (local positions of the mesh as built or blended).</summary>
+        public interface IMeshPush
+        {
+            bool Pushes(MeshFilter f);
+            void AddPush(MeshFilter f, Vector3[] baseLocal, Vector3[] v, List<int> touched, HashSet<int> touchedSet);
+        }
+
         public List<MeshFilter> Targets = new List<MeshFilter>();
+        /// <summary>The other push on the targets (null none).</summary>
+        public IMeshPush Extra;
+        /// <summary>Goes up when a target's base mesh changes (a blend put another mesh or another shape on it).</summary>
+        public int Version { get; private set; }
+
+        /// <summary>The extra push on a target changed: that mesh is written again this frame (the others are not).</summary>
+        public void MarkDirty(MeshFilter f) { if (f != null) _dirtyOne.Add(f); }
+
+        /// <summary>The mesh a target shows without the dents and pushes (its base): what OrganGive works from.</summary>
+        public Mesh BaseMesh(MeshFilter f)
+        {
+            Work w = Find(f);
+            if (w != null) return f.sharedMesh == w.Copy || f.sharedMesh == w.Base ? w.Base : f.sharedMesh;
+            return f != null ? f.sharedMesh : null;
+        }
 
         struct Dent
         {
@@ -31,22 +57,33 @@ namespace Surgeo.Runtime
             public int[] AdjStart, Adj; // vertex to triangles
             public readonly List<int> Touched = new List<int>();
             public readonly HashSet<int> TouchedSet = new HashSet<int>();
+            // The dents' moves, kept until the dents change (the extra push changes far more often).
+            public readonly List<int> DentIndex = new List<int>();
+            public readonly List<Vector3> DentMove = new List<Vector3>();
+            public bool DentValid;
         }
 
         readonly Dictionary<int, Dent> _dents = new Dictionary<int, Dent>();
         readonly List<Work> _work = new List<Work>();
+        readonly HashSet<MeshFilter> _dirtyOne = new HashSet<MeshFilter>();
         bool _dirty;
 
         /// <summary>Sets (or moves) dent id: world centre on the wall, the axis it pushes along (world), radius, depth, reach (m).</summary>
         public void Set(int id, Vector3 centre, Vector3 axis, float radius, float depth, float reach = 0.035f)
         {
             _dents[id] = new Dent { Centre = centre, Axis = axis.normalized, Radius = Mathf.Max(1e-4f, radius), Depth = depth, Reach = reach };
-            _dirty = true;
+            DentsChanged();
         }
 
-        public void Clear(int id) { if (_dents.Remove(id)) _dirty = true; }
+        public void Clear(int id) { if (_dents.Remove(id)) DentsChanged(); }
 
-        public void ClearAll() { if (_dents.Count > 0) { _dents.Clear(); _dirty = true; } }
+        public void ClearAll() { if (_dents.Count > 0) { _dents.Clear(); DentsChanged(); } }
+
+        void DentsChanged()
+        {
+            _dirty = true;
+            foreach (Work w in _work) w.DentValid = false;
+        }
 
         public int Count => _dents.Count;
 
@@ -70,9 +107,16 @@ namespace Surgeo.Runtime
                 if (!Rebase(w, f.sharedMesh)) Forget(w);
                 _dirty = true;
             }
-            if (!_dirty) return;
-            _dirty = false;
-            foreach (MeshFilter f in Targets) if (f != null) Apply(f);
+            if (_dirty)
+            {
+                _dirty = false;
+                _dirtyOne.Clear();
+                foreach (MeshFilter f in Targets) if (f != null) Apply(f);
+                return;
+            }
+            if (_dirtyOne.Count == 0) return;
+            foreach (MeshFilter f in _dirtyOne) if (f != null && Targets.Contains(f)) Apply(f);
+            _dirtyOne.Clear();
         }
 
         Work Find(MeshFilter f)
@@ -93,7 +137,9 @@ namespace Surgeo.Runtime
             if (w.BaseN != null && w.BaseN.Length == w.N.Length) System.Array.Copy(w.BaseN, w.N, w.N.Length);
             w.Touched.Clear();
             w.TouchedSet.Clear();
+            w.DentValid = false;
             w.Base = m;
+            Version++;
             w.Copy.SetVertices(w.V);
             if (w.BaseN != null) w.Copy.SetNormals(w.N);
             w.Copy.bounds = m.bounds;
@@ -106,6 +152,7 @@ namespace Surgeo.Runtime
         {
             if (w.Copy != null) Destroy(w.Copy);
             _work.Remove(w);
+            Version++;
         }
 
         Work Prepare(MeshFilter f)
@@ -135,17 +182,49 @@ namespace Surgeo.Runtime
         void Apply(MeshFilter f)
         {
             Work w = Find(f);
-            if (_dents.Count == 0)
+            bool extra = Extra != null && Extra.Pushes(f);
+            if (_dents.Count == 0 && !extra)
             {
                 if (w != null) { f.sharedMesh = w.Base; Forget(w); }
                 return;
             }
             if (w == null) w = Prepare(f);
             if (w == null) return;
-            // Back to the base where the last dents were.
+            // Back to the base where the last dents and pushes were.
             foreach (int i in w.Touched) { w.V[i] = w.BaseV[i]; w.N[i] = w.BaseN != null && i < w.BaseN.Length ? w.BaseN[i] : Vector3.zero; }
             w.Touched.Clear();
             w.TouchedSet.Clear();
+            if (!w.DentValid) Dents(w, f);
+            for (int k = 0; k < w.DentIndex.Count; k++)
+            {
+                int i = w.DentIndex[k];
+                if (w.TouchedSet.Add(i)) w.Touched.Add(i);
+                w.V[i] += w.DentMove[k];
+            }
+            if (extra) Extra.AddPush(f, w.BaseV, w.V, w.Touched, w.TouchedSet);
+            // Normals of the moved vertices from all their triangles.
+            foreach (int i in w.Touched)
+            {
+                Vector3 sum = Vector3.zero;
+                for (int k = w.AdjStart[i]; k < w.AdjStart[i + 1]; k++)
+                {
+                    int t = w.Adj[k] * 3;
+                    Vector3 a = w.V[w.Tris[t]], b = w.V[w.Tris[t + 1]], cc = w.V[w.Tris[t + 2]];
+                    sum += Vector3.Cross(b - a, cc - a);
+                }
+                if (sum.sqrMagnitude > 1e-20f) w.N[i] = sum.normalized;
+            }
+            w.Copy.SetVertices(w.V);
+            w.Copy.SetNormals(w.N);
+            f.sharedMesh = w.Copy;
+        }
+
+        /// <summary>The dents' moves of a target's base vertices (worked out again only when the dents change).</summary>
+        void Dents(Work w, MeshFilter f)
+        {
+            w.DentIndex.Clear();
+            w.DentMove.Clear();
+            var at = new Dictionary<int, int>();
             Matrix4x4 toLocal = f.transform.worldToLocalMatrix;
             foreach (Dent d in _dents.Values)
             {
@@ -164,25 +243,11 @@ namespace Surgeo.Runtime
                     float r2 = (rel - axis * along).sqrMagnitude;
                     if (r2 >= radius * radius) continue;
                     float q = 1f - r2 / (radius * radius);
-                    if (w.TouchedSet.Add(i)) w.Touched.Add(i);
-                    w.V[i] += push * (q * q);
+                    if (at.TryGetValue(i, out int k)) w.DentMove[k] += push * (q * q);
+                    else { at[i] = w.DentIndex.Count; w.DentIndex.Add(i); w.DentMove.Add(push * (q * q)); }
                 }
             }
-            // Normals of the moved vertices from all their triangles.
-            foreach (int i in w.Touched)
-            {
-                Vector3 sum = Vector3.zero;
-                for (int k = w.AdjStart[i]; k < w.AdjStart[i + 1]; k++)
-                {
-                    int t = w.Adj[k] * 3;
-                    Vector3 a = w.V[w.Tris[t]], b = w.V[w.Tris[t + 1]], cc = w.V[w.Tris[t + 2]];
-                    sum += Vector3.Cross(b - a, cc - a);
-                }
-                if (sum.sqrMagnitude > 1e-20f) w.N[i] = sum.normalized;
-            }
-            w.Copy.SetVertices(w.V);
-            w.Copy.SetNormals(w.N);
-            f.sharedMesh = w.Copy;
+            w.DentValid = true;
         }
 
         void OnDestroy()

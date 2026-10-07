@@ -71,6 +71,35 @@ namespace Surgeo.Runtime
             transform.SetPositionAndRotation(tip - rot * (Tip != null ? Tip.localPosition : Vector3.forward * TipDistance), rot);
         }
 
+        /// <summary>
+        /// A capsule collider round the shaft, from shaftFrom (m along the shaft from the instrument's origin) to spare (m)
+        /// short of where the working end starts (the jaws' hinge, the hook's wire, the tip of a tube): the soft bodies
+        /// (the gall bladder, the ducts, the bowel with the appendix) collide with it and are pushed off the shaft, while
+        /// the jaws, the hook and the tip still reach the tissue they work on. Radius: the shaft's plus gap. The
+        /// instrument gets a kinematic rigidbody (the script moves it). Returns the collider (the one there already, when
+        /// called again).
+        /// </summary>
+        public CapsuleCollider AddShaftCollider(float shaftFrom = 0.1f, float spare = 0.003f, float gap = 0.0008f)
+        {
+            Transform existing = transform.Find("Shaft collider");
+            if (existing != null && existing.TryGetComponent(out CapsuleCollider have)) return have;
+            float work = JawA != null && JawA.parent != null && JawA.parent != transform ? JawA.parent.localPosition.z
+                       : Tool == LapTool.Hook && Tip != null ? Tip.localPosition.z - 0.009f
+                       : TipDistance;
+            float z1 = work - spare, z0 = Mathf.Min(shaftFrom, z1 - 0.01f);
+            var go = new GameObject("Shaft collider");
+            go.transform.SetParent(transform, false);
+            var cap = go.AddComponent<CapsuleCollider>();
+            cap.direction = 2;
+            cap.radius = ShaftRadius + gap;
+            cap.center = new Vector3(0f, 0f, 0.5f * (z0 + z1));
+            cap.height = (z1 - z0) + 2f * cap.radius;
+            if (!TryGetComponent(out Rigidbody rb)) rb = gameObject.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            rb.useGravity = false;
+            return cap;
+        }
+
         /// <summary>How far the tip lies beyond the pivot along the shaft (m); negative while the tip is outside.</summary>
         public float Depth(Vector3 pivot) => Tip != null ? Vector3.Dot(Tip.position - pivot, transform.forward) : 0f;
     }

@@ -4,22 +4,30 @@ using UnityEngine;
 namespace Surgeo.Runtime
 {
     /// <summary>
-    /// The static organs give way to the laparoscopic instruments: where a shaft (or the jaws) would pass into an organ,
+    /// The static tissue gives way to the laparoscopic instruments: where a shaft (or the jaws) would pass into an organ,
     /// the part of the organ round it is pushed off the shaft, fully within Core of the pressed stretch (measured across
     /// the push, so the organ moves as a column) and less out to Reach beyond (a bowel loop pushed aside, the liver
-    /// dented under an instrument), and comes back when the
-    /// instrument goes. The push is across the shaft, the way that needs the least (the organ leaves the shaft through
-    /// its nearest side). Without it the instruments, moved on scripted paths among organs that do not move, went
-    /// through the small bowel and into the liver.
-    /// Cost: an organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not
-    /// moved is not looked at again, and an organ's mesh is written only when its push changed. A pushed organ shows a
-    /// copy of its mesh (kept for the next time) and its renderer is dynamic for ray tracing while it is pushed.
+    /// dented under an instrument), and comes back when the instrument goes. The push is across the shaft, the way that
+    /// needs the least (the organ leaves the shaft through its nearest side). Without it the instruments, moved on
+    /// scripted paths among organs that do not move, went through the small bowel and into the liver.
+    /// The lining of the cavity gives way too, where a shaft dips under it (at most LiningDepth: the peritoneum over the
+    /// portal vein and the bile ducts, the diaphragm under the fundus grasper's jaws): its own way off the shaft (mostly a
+    /// dent into the wall), and what lies behind it in the same column (the wall's parts, the covered vessels, an organ's
+    /// back) moves with it, so the dent shows nothing that lay behind the lining. The lining's mesh is written by the wall
+    /// dents (<see cref="WallDent"/>, one writer: this push is added there).
+    /// Cost: a mesh's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not
+    /// moved is not looked at again, and a mesh is written only when its push changed. A pushed mesh shows a copy of its
+    /// mesh (kept for the next time) and its renderer is dynamic for ray tracing while it is pushed.
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Organ Give")]
     [DefaultExecutionOrder(200)]
-    public sealed class OrganGive : MonoBehaviour
+    public sealed class OrganGive : MonoBehaviour, WallDent.IMeshPush
     {
         public List<MeshFilter> Organs = new List<MeshFilter>();
+        [Tooltip("The lining of the cavity (it faces into it).")]
+        public MeshFilter Lining;
+        [Tooltip("Static meshes behind the lining (the wall's parts near the cavity): they move with the lining where it gives way.")]
+        public List<MeshFilter> Wall = new List<MeshFilter>();
         public List<LapInstrument> Tools = new List<LapInstrument>();
         [Tooltip("For the first point of a shaft in the cavity and the inside of the organs (else WallDepth past the pivot, and the vertices near the shaft only).")]
         public ScopeClearance Clearance;
@@ -37,16 +45,29 @@ namespace Surgeo.Runtime
         public float Grow = 60f, Relax = 4f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
+        [Tooltip("The lining gives way to a shaft too.")]
+        public bool GiveLining = true;
+        [Tooltip("A shaft under the lining at most this deep (m, from the nearest surface) is given room; deeper it is in the wall itself or in a gap the lining's voxels closed.")]
+        public float LiningDepth = 0.012f;
+        [Tooltip("The most the lining is pushed (m).")]
+        public float LiningMaxPush = 0.025f;
+        [Tooltip("The shaft's first this much (m) past its first point in the gas is left out for the lining (the port's own way through it).")]
+        public float LiningSkip = 0.012f;
+        [Tooltip("A pushed mesh's renderer is dynamic for ray tracing while it is pushed (its ray tracing structure made again every frame); off, ray tracing keeps the shape as built.")]
+        public bool DynamicRayTracing = true;
 
-        /// <summary>The largest push now (m), the most tissue still in a shaft after the push now (m), and the organs pushed now.</summary>
+        /// <summary>The largest push of an organ now (m), and the most organ tissue still in a shaft after the push now (m).</summary>
         public float LargestPush { get; private set; }
         public float LargestLeft { get; private set; }
+        /// <summary>The same for the lining.</summary>
+        public float LargestLiningPush { get; private set; }
+        public float LargestLiningLeft { get; private set; }
         public int PushedOrgans => _pushed.Count;
 
         const float CellSize = 0.02f;
         const int Ways = 12;
 
-        /// <summary>An organ's vertices as built (world) in cells.</summary>
+        /// <summary>A mesh's vertices as built (world) in cells, and which of them lie behind the lining.</summary>
         sealed class Basis
         {
             public Mesh Mesh;
@@ -55,6 +76,7 @@ namespace Surgeo.Runtime
             public Vector3 Origin;
             public int Nx, Ny, Nz;
             public int[] Start, Index;
+            public bool[] Behind;
 
             /// <summary>The vertices of the cells that overlap the box.</summary>
             public void Gather(Bounds box, List<int> into)
@@ -73,7 +95,8 @@ namespace Surgeo.Runtime
             }
         }
 
-        sealed class Contact { public Vector3 Push, TargetDir, From, To, LastA, LastB; public float Target, Need; public bool Seen, Pressing; }
+        /// <summary>A shaft pressing on a mesh. Ahead: the push is along the shaft, past its tip (a tent).</summary>
+        sealed class Contact { public Vector3 Push, TargetDir, From, To, LastA, LastB; public float Target, Need; public bool Seen, Pressing, Ahead; }
 
         sealed class Pushed
         {
@@ -84,26 +107,47 @@ namespace Surgeo.Runtime
             public Mesh Work;
             public Vector3[] Current;
             public readonly List<int> Touched = new List<int>();
+            public readonly HashSet<int> TouchedSet = new HashSet<int>();
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
             public float AppliedSum = -1f;
+            /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
+            public bool Lined, IsLining;
         }
 
         readonly Dictionary<MeshFilter, Pushed> _pushed = new Dictionary<MeshFilter, Pushed>();
         readonly Dictionary<MeshFilter, Basis> _bases = new Dictionary<MeshFilter, Basis>();
         readonly Dictionary<MeshFilter, Mesh> _works = new Dictionary<MeshFilter, Mesh>();
         readonly Dictionary<(MeshFilter, LapInstrument), (Vector3 a, Vector3 b)> _clearPose = new Dictionary<(MeshFilter, LapInstrument), (Vector3 a, Vector3 b)>();
+        readonly Dictionary<LapInstrument, Contact> _liningContacts = new Dictionary<LapInstrument, Contact>();
+        readonly Dictionary<LapInstrument, (Vector3 a, Vector3 b)> _liningClear = new Dictionary<LapInstrument, (Vector3 a, Vector3 b)>();
+        readonly Dictionary<MeshFilter, Bounds> _staticBounds = new Dictionary<MeshFilter, Bounds>();
+        readonly List<Bounds> _liningBoxes = new List<Bounds>();
+        readonly HashSet<MeshFilter> _lined = new HashSet<MeshFilter>();
         readonly List<MeshFilter> _drop = new List<MeshFilter>();
         readonly List<Vector3> _tmp = new List<Vector3>(16384);
         readonly List<int> _near = new List<int>(16384);
         readonly List<LapInstrument> _gone = new List<LapInstrument>();
         readonly Vector3[] _dirs = new Vector3[Ways];
         readonly float[] _need = new float[Ways];
+        WallDent _liningOwner;
+        Basis _liningBasis;
+        int _liningVersion = -1;
+        float _liningSum, _liningApplied = -1f;
+        bool _liningOn;
 
         void Start()
         {
-            // A mesh the wall dents work on is theirs: both copying it in turn cost a copy of it every frame.
+            // A mesh the wall dents work on is theirs: both copying it in turn cost a copy of it every frame. The lining's
+            // push goes to its wall dent (added there).
             foreach (WallDent d in FindObjectsByType<WallDent>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                foreach (MeshFilter f in d.Targets) Organs.Remove(f);
+                foreach (MeshFilter f in d.Targets)
+                {
+                    Organs.Remove(f);
+                    Wall.Remove(f);
+                    if (f != null && f == Lining) { _liningOwner = d; d.Extra = this; }
+                }
+            Wall.Remove(Lining);
+            Organs.Remove(Lining);
         }
 
         void LateUpdate()
@@ -111,6 +155,8 @@ namespace Surgeo.Runtime
             long cost = FrameCost.Begin();
             float dt = Mathf.Max(1e-4f, Time.deltaTime);
             foreach (Pushed p in _pushed.Values) foreach (Contact c in p.Contacts.Values) c.Seen = false;
+            foreach (Contact c in _liningContacts.Values) c.Seen = false;
+            bool lining = GiveLining && Lining != null && Lining.gameObject.activeInHierarchy;
             foreach (LapInstrument tool in Tools)
             {
                 if (tool == null || tool.Port == null || tool.Tip == null || !tool.gameObject.activeInHierarchy) continue;
@@ -124,42 +170,154 @@ namespace Surgeo.Runtime
                     if (f == null || !f.gameObject.activeInHierarchy) continue;
                     Basis basis = BasisOf(f);
                     if (basis == null || !basis.Bounds.Intersects(box)) continue;
-                    Press(f, basis, tool, a, b, r);
+                    Press(f, basis, tool, a, b, r, false);
+                }
+                if (lining)
+                {
+                    Basis lb = LiningBasis();
+                    if (lb != null && lb.Bounds.Intersects(box)) Press(Lining, lb, tool, a, b, r, true);
                 }
             }
-            // Follow the targets (fast in, slow out) and apply.
-            LargestPush = 0f;
-            LargestLeft = 0f;
+
+            // The lining's contacts follow their targets; the meshes its push reaches.
+            LargestLiningPush = LargestLiningLeft = 0f;
+            _liningSum = Follow(_liningContacts, dt, true, out bool liningAny);
+            bool liningChanged = Mathf.Abs(_liningSum - _liningApplied) > 5e-5f;
+            if (liningChanged) Reached(liningAny);
+
+            // Every pushed mesh: its own contacts follow, then it is written when its push changed.
+            LargestPush = LargestLeft = 0f;
             _drop.Clear();
             foreach (var kv in _pushed)
             {
                 Pushed p = kv.Value;
-                bool any = false;
-                _gone.Clear();
-                float sum = 0f;
-                foreach (var ck in p.Contacts)
-                {
-                    Contact c = ck.Value;
-                    if (!c.Seen) { c.Target = 0f; c.Need = 0f; c.Pressing = false; }
-                    float now = c.Push.magnitude;
-                    float k = 1f - Mathf.Exp(-dt * (c.Target > now ? Grow : Relax));
-                    Vector3 dir = now > 1e-6f ? c.Push / now : c.TargetDir;
-                    if (c.Pressing && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
-                    float m = Mathf.Lerp(now, c.Target, k);
-                    // The last fraction of a millimetre on the way back is let go at once (the tail cost a mesh write a frame).
-                    if (!c.Pressing && m < 3e-4f) m = 0f;
-                    c.Push = dir * m;
-                    if (c.Pressing) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
-                    LargestPush = Mathf.Max(LargestPush, m);
-                    sum += m * 7.3f + Vector3.Dot(c.Push, new Vector3(1f, 2.1f, 3.7f)) + c.From.sqrMagnitude + c.To.sqrMagnitude * 1.7f;
-                    if (m > 0f || c.Pressing) any = true; else _gone.Add(ck.Key);
-                }
-                foreach (LapInstrument g in _gone) p.Contacts.Remove(g);
-                if (!any || p.Contacts.Count == 0) { _drop.Add(kv.Key); continue; }
-                if (Mathf.Abs(sum - p.AppliedSum) > 5e-5f) { Apply(p); p.AppliedSum = sum; }
+                float sum = Follow(p.Contacts, dt, false, out bool any);
+                bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
+                if (!any && !lined) { _drop.Add(kv.Key); continue; }
+                float total = sum + (lined ? 1.37f * _liningSum + 0.5f : 0f);
+                if (Mathf.Abs(total - p.AppliedSum) > 5e-5f || lined != p.Lined) { p.Lined = lined; Apply(p); p.AppliedSum = total; }
             }
             foreach (MeshFilter f in _drop) Release(f, true);
+            if (liningChanged)
+            {
+                _liningApplied = _liningSum;
+                _liningOn = liningAny;
+                if (_liningOwner != null) _liningOwner.MarkDirty(Lining);
+            }
             FrameCost.End("OrganGive", cost);
+        }
+
+        /// <summary>The contacts follow their targets (fast in, slow out); the ones let go are removed. A sum that changes when any push changes.</summary>
+        float Follow(Dictionary<LapInstrument, Contact> contacts, float dt, bool lining, out bool any)
+        {
+            any = false;
+            _gone.Clear();
+            float sum = 0f;
+            foreach (var ck in contacts)
+            {
+                Contact c = ck.Value;
+                if (!c.Seen) { c.Target = 0f; c.Need = 0f; c.Pressing = false; }
+                float now = c.Push.magnitude;
+                float k = 1f - Mathf.Exp(-dt * (c.Target > now ? Grow : Relax));
+                Vector3 dir = now > 1e-6f ? c.Push / now : c.TargetDir;
+                if (c.Pressing && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
+                float m = Mathf.Lerp(now, c.Target, k);
+                // The last fraction of a millimetre on the way back is let go at once (the tail cost a mesh write a frame).
+                if (!c.Pressing && m < 3e-4f) m = 0f;
+                c.Push = dir * m;
+                if (lining)
+                {
+                    if (c.Pressing) LargestLiningLeft = Mathf.Max(LargestLiningLeft, c.Need - m);
+                    LargestLiningPush = Mathf.Max(LargestLiningPush, m);
+                }
+                else
+                {
+                    if (c.Pressing) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
+                    LargestPush = Mathf.Max(LargestPush, m);
+                }
+                sum += m * 7.3f + Vector3.Dot(c.Push, new Vector3(1f, 2.1f, 3.7f)) + c.From.sqrMagnitude + c.To.sqrMagnitude * 1.7f;
+                if (m > 0f || c.Pressing) any = true; else _gone.Add(ck.Key);
+            }
+            foreach (LapInstrument g in _gone) contacts.Remove(g);
+            return sum;
+        }
+
+        /// <summary>The meshes the lining's push reaches now (their bounds meet a contact's column): they get a working copy.</summary>
+        void Reached(bool any)
+        {
+            _lined.Clear();
+            _liningBoxes.Clear();
+            if (any) foreach (Contact c in _liningContacts.Values) if (c.Push.sqrMagnitude > 1e-12f) _liningBoxes.Add(ColumnBox(c));
+            if (_liningBoxes.Count > 0)
+            {
+                Reach(Wall);
+                Reach(Organs);
+            }
+            // No wall dent writes the lining: it is a pushed mesh of its own.
+            if (_liningOwner == null && Lining != null && any && !_pushed.ContainsKey(Lining))
+            {
+                Basis lb = LiningBasis();
+                if (lb != null) { Pushed lp = Take(Lining, lb); if (lp != null) lp.IsLining = true; }
+            }
+        }
+
+        void Reach(List<MeshFilter> list)
+        {
+            foreach (MeshFilter f in list)
+            {
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                if (!_staticBounds.TryGetValue(f, out Bounds wb))
+                {
+                    Renderer rr = f.GetComponent<Renderer>();
+                    wb = rr != null && rr.enabled ? rr.bounds : MeshWorldBounds(f);
+                    _staticBounds[f] = wb;
+                }
+                bool meets = false;
+                foreach (Bounds b in _liningBoxes) if (b.Intersects(wb)) { meets = true; break; }
+                if (!meets) continue;
+                if (!_pushed.ContainsKey(f))
+                {
+                    Basis basis = BasisOf(f);
+                    if (basis == null || !Behind(basis)) continue;
+                    // Only a mesh with vertices behind the lining in a column is taken.
+                    bool some = false;
+                    foreach (Bounds b in _liningBoxes)
+                    {
+                        basis.Gather(b, _near);
+                        foreach (int i in _near) if (basis.Behind[i] && b.Contains(basis.World[i])) { some = true; break; }
+                        if (some) break;
+                    }
+                    if (!some) continue;
+                    if (Take(f, basis) == null) continue;
+                }
+                _lined.Add(f);
+            }
+        }
+
+        static Bounds MeshWorldBounds(MeshFilter f)
+        {
+            if (f.sharedMesh == null) return new Bounds(f.transform.position, Vector3.zero);
+            Bounds b = f.sharedMesh.bounds;
+            Matrix4x4 m = f.transform.localToWorldMatrix;
+            var w = new Bounds(m.MultiplyPoint3x4(b.center), Vector3.zero);
+            for (int i = 0; i < 8; i++)
+                w.Encapsulate(m.MultiplyPoint3x4(b.center + Vector3.Scale(b.extents, new Vector3((i & 1) != 0 ? 1f : -1f, (i & 2) != 0 ? 1f : -1f, (i & 4) != 0 ? 1f : -1f))));
+            return w;
+        }
+
+        /// <summary>The box a contact's column can move vertices in: the pressed stretch moved both ways along the push, grown by the fade across it.</summary>
+        Bounds ColumnBox(Contact c)
+        {
+            float m = c.Push.magnitude;
+            Vector3 along = m > 1e-6f ? c.Push / m : c.TargetDir;
+            float far = Core + Reach;
+            Vector3 reach = along * (m + Core + Reach);
+            Bounds box = new Bounds(c.From, Vector3.zero);
+            box.Encapsulate(c.To);
+            box.Encapsulate(c.From + reach); box.Encapsulate(c.From - reach);
+            box.Encapsulate(c.To + reach); box.Encapsulate(c.To - reach);
+            box.Expand(2f * far);
+            return box;
         }
 
         /// <summary>The stretch of the shaft in the cavity: from its first point in the gas (or WallDepth past the pivot) to the tip.</summary>
@@ -184,7 +342,7 @@ namespace Surgeo.Runtime
             return true;
         }
 
-        /// <summary>The organ as built (or as a blend left it): its vertices in cells. A pushed organ keeps its basis.</summary>
+        /// <summary>A mesh as built (or as a blend left it): its vertices in cells. A pushed mesh keeps its basis.</summary>
         Basis BasisOf(MeshFilter f)
         {
             Mesh shown = f.sharedMesh;
@@ -197,11 +355,33 @@ namespace Surgeo.Runtime
             if (shown == null || !shown.isReadable) return null;
             if (_works.TryGetValue(f, out Mesh w) && shown == w) return null;
             if (_bases.TryGetValue(f, out Basis b) && b.Mesh == shown) return b;
+            b = MakeBasis(shown, f.transform);
+            _bases[f] = b;
+            return b;
+        }
+
+        /// <summary>The lining as its wall dent has it (without the dents), or as shown when no dent writes it.</summary>
+        Basis LiningBasis()
+        {
+            if (Lining == null) return null;
+            if (_liningOwner == null) return _pushed.TryGetValue(Lining, out Pushed lp) ? lp.Basis : BasisOf(Lining);
+            Mesh m = _liningOwner.BaseMesh(Lining);
+            if (m == null || !m.isReadable) return null;
+            if (_liningBasis != null && _liningBasis.Mesh == m && _liningVersion == _liningOwner.Version) return _liningBasis;
+            _liningBasis = MakeBasis(m, Lining.transform);
+            _liningVersion = _liningOwner.Version;
+            _liningContacts.Clear();
+            _liningClear.Clear();
+            return _liningBasis;
+        }
+
+        Basis MakeBasis(Mesh shown, Transform t)
+        {
             shown.GetVertices(_tmp);
             int n = _tmp.Count;
-            b = new Basis { Mesh = shown, Local = _tmp.ToArray(), World = new Vector3[n] };
-            Matrix4x4 m = f.transform.localToWorldMatrix;
-            var bounds = new Bounds(n > 0 ? m.MultiplyPoint3x4(_tmp[0]) : f.transform.position, Vector3.zero);
+            var b = new Basis { Mesh = shown, Local = _tmp.ToArray(), World = new Vector3[n] };
+            Matrix4x4 m = t.localToWorldMatrix;
+            var bounds = new Bounds(n > 0 ? m.MultiplyPoint3x4(_tmp[0]) : t.position, Vector3.zero);
             for (int i = 0; i < n; i++) { b.World[i] = m.MultiplyPoint3x4(_tmp[i]); bounds.Encapsulate(b.World[i]); }
             b.Bounds = bounds;
             b.Origin = bounds.min;
@@ -222,32 +402,57 @@ namespace Surgeo.Runtime
             b.Index = new int[n];
             var fill = (int[])b.Start.Clone();
             for (int i = 0; i < n; i++) b.Index[fill[cellOf[i]]++] = i;
-            _bases[f] = b;
             return b;
         }
 
-        /// <summary>
-        /// How far, and which way, the organ must go off the shaft from a to b (radius r) now. The stretch of shaft in the
-        /// organ: where its surface's vertices come within r of the axis, and where the shaft is inside it (a closed
-        /// organ, from the clearance field). Of twelve ways across the shaft the one that needs the least push is taken
-        /// (the organ leaves the shaft through its nearest side), the patient's back and the last way taken a little
-        /// preferred (so the push does not swing between ways that need about the same). Only the vertices within the
-        /// most push of the shaft are looked at: a way the organ reaches farther than that needs at least the most push.
-        /// </summary>
-        void Press(MeshFilter f, Basis basis, LapInstrument tool, Vector3 a, Vector3 b, float r)
+        /// <summary>Which of the mesh's vertices lie behind the lining (once the cavity is known); false when it is not.</summary>
+        bool Behind(Basis b)
         {
-            Pushed p = _pushed.TryGetValue(f, out Pushed q) ? q : null;
-            Contact c = p != null && p.Contacts.TryGetValue(tool, out Contact cc) ? cc : null;
+            if (b.Behind != null) return true;
+            if (Clearance == null || !Clearance.GasKnown) return false;
+            b.Behind = new bool[b.World.Length];
+            for (int i = 0; i < b.World.Length; i++) b.Behind[i] = Clearance.BehindLiningSide(b.World[i]);
+            return true;
+        }
+
+        /// <summary>
+        /// How far, and which way, the organ (or the lining) must go off the shaft from a to b (radius r) now. The stretch
+        /// of shaft in it: where its surface's vertices come within r of the axis, and where the shaft is inside it (a
+        /// closed organ, from the clearance field; for the lining, under it at most LiningDepth, and past the shaft's
+        /// first LiningSkip, its way in through the port). Of twelve ways across the shaft the one that needs the least
+        /// push is taken (the organ leaves the shaft through its nearest side; the lining mostly dents into the wall), the
+        /// patient's back and the last way taken a little preferred (so the push does not swing between ways that need
+        /// about the same). Only the vertices within the most push of the shaft are looked at: a way the organ reaches
+        /// farther than that needs at least the most push.
+        /// </summary>
+        void Press(MeshFilter f, Basis basis, LapInstrument tool, Vector3 a, Vector3 b, float r, bool lining)
+        {
+            Contact c;
+            Pushed p = null;
+            if (lining) c = _liningContacts.TryGetValue(tool, out Contact lc) ? lc : null;
+            else
+            {
+                p = _pushed.TryGetValue(f, out Pushed q) ? q : null;
+                c = p != null && p.Contacts.TryGetValue(tool, out Contact cc) ? cc : null;
+            }
             // Not moved since the last look: the same answer.
             if (c != null && (a - c.LastA).sqrMagnitude < 4e-8f && (b - c.LastB).sqrMagnitude < 4e-8f) { c.Seen = true; return; }
-            if (c == null && _clearPose.TryGetValue((f, tool), out var last) && (a - last.a).sqrMagnitude < 4e-8f && (b - last.b).sqrMagnitude < 4e-8f) return;
+            if (c == null)
+            {
+                bool cached = lining ? _liningClear.TryGetValue(tool, out var lastL) && (a - lastL.a).sqrMagnitude < 4e-8f && (b - lastL.b).sqrMagnitude < 4e-8f
+                                     : _clearPose.TryGetValue((f, tool), out var last) && (a - last.a).sqrMagnitude < 4e-8f && (b - last.b).sqrMagnitude < 4e-8f;
+                if (cached) return;
+            }
             Vector3 ab = b - a;
             float l2 = Mathf.Max(1e-10f, ab.sqrMagnitude), len = Mathf.Sqrt(l2);
             Vector3 axis = ab / len;
-            float lim = r + MaxPush + 0.005f;
+            float most = lining ? LiningMaxPush : MaxPush;
+            float lim = r + most + 0.005f;
+            float t0 = lining ? Mathf.Clamp01(LiningSkip / len) : 0f;
+            if (t0 >= 1f) { NoPress(f, tool, c, a, b, lining); return; }
             // First the vertices close round the shaft (where it crosses the surface), then, for the push, those within
             // the most push of the stretch it crosses only.
-            Bounds box = new Bounds(a, Vector3.zero);
+            Bounds box = new Bounds(a + ab * t0, Vector3.zero);
             box.Encapsulate(b);
             box.Expand(2f * (r + 0.002f));
             basis.Gather(box, _near);
@@ -257,9 +462,10 @@ namespace Surgeo.Runtime
             {
                 Vector3 v = world[i];
                 float t = Mathf.Clamp01(Vector3.Dot(v - a, ab) / l2);
+                if (t < t0) continue;
                 if ((v - (a + ab * t)).sqrMagnitude < r * r) { tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t); }
             }
-            // Inside the organ (a closed one): the shaft points the clearance field puts in it.
+            // Inside: the shaft points the clearance field puts in the organ (a closed one), or under the lining.
             if (Clearance != null && Clearance.GasKnown)
             {
                 string name = f.name;
@@ -267,11 +473,13 @@ namespace Surgeo.Runtime
                 for (int i = 0; i <= n; i++)
                 {
                     float t = (float)i / n;
-                    if (Clearance.OrganAt(a + ab * t) != name) continue;
+                    if (t < t0) continue;
+                    Vector3 pt = a + ab * t;
+                    if (lining ? !Clearance.UnderLining(pt, LiningDepth) : Clearance.OrganAt(pt) != name) continue;
                     tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t);
                 }
             }
-            if (tMax < tMin) { NoPress(f, tool, c, a, b); return; }
+            if (tMax < tMin) { NoPress(f, tool, c, a, b, lining); return; }
             float pad = r / len;
             float lo = tMin - pad, hi = tMax + pad;
             box = new Bounds(a + ab * Mathf.Clamp01(lo), Vector3.zero);
@@ -299,6 +507,17 @@ namespace Surgeo.Runtime
                     _need[k] = Mathf.Max(_need[k], r - sk);
                 }
             }
+            // Ahead: along the shaft, past its tip (a tent round the tip): what a shaft end on to a surface needs (across
+            // it, the whole surface would have to slide off the shaft).
+            float needAhead = 0f;
+            foreach (int i in _near)
+            {
+                Vector3 rel = world[i] - a;
+                float sa = Vector3.Dot(rel, axis);
+                if (sa < lo * len - r) continue;
+                if ((rel - axis * sa).sqrMagnitude >= r * r) continue;
+                needAhead = Mathf.Max(needAhead, len + r - sa);
+            }
             int best = 0;
             float bestScore = float.MaxValue;
             for (int k = 0; k < Ways; k++)
@@ -308,30 +527,48 @@ namespace Surgeo.Runtime
                 if (score < bestScore) { bestScore = score; best = k; }
             }
             float need = _need[best];
-            if (need <= 0f) { NoPress(f, tool, c, a, b); return; }
-            if (p == null) p = Take(f, basis);
-            if (p == null) return;
-            if (c == null) { c = new Contact(); p.Contacts[tool] = c; }
+            Vector3 dir = _dirs[best];
+            bool ahead = false;
+            if (needAhead > 0f)
+            {
+                float score = needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? 0.003f * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f);
+                if (score < bestScore) { need = needAhead; dir = axis; ahead = true; }
+            }
+            if (need <= 0f) { NoPress(f, tool, c, a, b, lining); return; }
+            if (c == null)
+            {
+                c = new Contact();
+                if (lining) _liningContacts[tool] = c;
+                else
+                {
+                    if (p == null) p = Take(f, basis);
+                    if (p == null) return;
+                    p.Contacts[tool] = c;
+                }
+            }
             c.Seen = true;
             c.Pressing = true;
-            c.Target = Mathf.Min(MaxPush, need);
+            c.Target = Mathf.Min(most, need);
             c.Need = need;
-            c.TargetDir = _dirs[best];
+            c.TargetDir = dir;
+            c.Ahead = ahead;
             c.From = a + ab * Mathf.Clamp01(tMin);
             c.To = a + ab * Mathf.Clamp01(tMax);
             c.LastA = a;
             c.LastB = b;
-            _clearPose.Remove((f, tool));
+            if (lining) _liningClear.Remove(tool); else _clearPose.Remove((f, tool));
         }
 
-        void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b)
+        void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b, bool lining)
         {
             if (c != null) { c.Seen = true; c.Pressing = false; c.Target = 0f; c.Need = 0f; c.LastA = a; c.LastB = b; }
+            else if (lining) _liningClear[tool] = (a, b);
             else _clearPose[(f, tool)] = (a, b);
         }
 
         Pushed Take(MeshFilter f, Basis basis)
         {
+            if (_pushed.TryGetValue(f, out Pushed have)) return have;
             if (!_works.TryGetValue(f, out Mesh work) || work == null)
             {
                 work = Instantiate(basis.Mesh);
@@ -346,63 +583,86 @@ namespace Surgeo.Runtime
             if (p.Renderer != null)
             {
                 p.Mode = p.Renderer.rayTracingMode;
-                p.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
+                if (DynamicRayTracing) p.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
             }
             _pushed[f] = p;
             return p;
         }
 
-        /// <summary>The pushes on the organ's mesh: only the vertices near a pressed stretch move (and those moved before go back).</summary>
+        /// <summary>The pushes on a mesh: its own contacts, and the lining's on its vertices behind the lining (all of the lining's own); only the vertices near a pressed stretch move (and those moved before go back).</summary>
         void Apply(Pushed p)
         {
             Basis basis = p.Basis;
             foreach (int i in p.Touched) p.Current[i] = basis.Local[i];
             p.Touched.Clear();
+            p.TouchedSet.Clear();
             Matrix4x4 toLocal = p.Filter.transform.worldToLocalMatrix;
-            float grow = 0f, far = Core + Reach;
-            foreach (Contact c in p.Contacts.Values)
+            float grow = 0f;
+            foreach (Contact c in p.Contacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet));
+            if (p.IsLining || p.Lined)
             {
-                float m = c.Push.magnitude;
-                if (m < 1e-6f) continue;
-                grow = Mathf.Max(grow, m);
-                Vector3 local = toLocal.MultiplyVector(c.Push);
-                Vector3 along = c.Push / m;
-                Vector3 ab = c.To - c.From;
-                float l2 = ab.sqrMagnitude;
-                // Along the push the column is whole out to the push and Core either side, then fades over Reach.
-                float column = m + Core;
-                // The column's box: the pressed stretch moved both ways along the push, grown by the fade across it.
-                Vector3 reach = along * (column + Reach);
-                Bounds box = new Bounds(c.From, Vector3.zero);
-                box.Encapsulate(c.To);
-                box.Encapsulate(c.From + reach); box.Encapsulate(c.From - reach);
-                box.Encapsulate(c.To + reach); box.Encapsulate(c.To - reach);
-                box.Expand(2f * far);
-                basis.Gather(box, _near);
-                foreach (int i in _near)
-                {
-                    Vector3 v = basis.World[i];
-                    float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(v - c.From, ab) / l2) : 0f;
-                    // Distance across the push: the organ moves as a column along the push (all of it in the shaft's
-                    // way moves the whole way; fading by the distance from the pressed stretch, the far side of a loop
-                    // moved less and swept back through the shaft).
-                    Vector3 off = v - (c.From + ab * t);
-                    float sm = Vector3.Dot(off, along);
-                    float d = (off - along * sm).magnitude;
-                    if (d >= far) continue;
-                    float dm = Mathf.Abs(sm) - column;
-                    if (dm >= Reach) continue;
-                    float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
-                    w = w * w * (3f - 2f * w);
-                    if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
-                    if (p.Current[i] == basis.Local[i]) p.Touched.Add(i);
-                    p.Current[i] += local * w;
-                }
+                bool[] only = p.IsLining ? null : (Behind(basis) ? basis.Behind : null);
+                if (p.IsLining || only != null)
+                    foreach (Contact c in _liningContacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, only, p.Current, p.Touched, p.TouchedSet));
             }
             p.Work.SetVertices(p.Current);
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
             p.Work.bounds = bb;
+        }
+
+        /// <summary>
+        /// One contact's column on a mesh's vertices (only those marked in only, when given): moved by the push times the
+        /// weight, into v (local), the moved ones added to touched. Returns the push (m).
+        /// </summary>
+        float Field(Basis basis, Contact c, Matrix4x4 toLocal, bool[] only, Vector3[] v, List<int> touched, HashSet<int> touchedSet)
+        {
+            float m = c.Push.magnitude;
+            if (m < 1e-6f) return 0f;
+            float far = Core + Reach;
+            Vector3 local = toLocal.MultiplyVector(c.Push);
+            Vector3 along = c.Push / m;
+            Vector3 ab = c.To - c.From;
+            float l2 = ab.sqrMagnitude;
+            // Along the push the column is whole out to the push and Core either side, then fades over Reach.
+            float column = m + Core;
+            basis.Gather(ColumnBox(c), _near);
+            foreach (int i in _near)
+            {
+                if (only != null && !only[i]) continue;
+                Vector3 w0 = basis.World[i];
+                float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(w0 - c.From, ab) / l2) : 0f;
+                // Distance across the push: the tissue moves as a column along the push (all of it in the shaft's way
+                // moves the whole way; fading by the distance from the pressed stretch, the far side of a loop moved less
+                // and swept back through the shaft).
+                Vector3 off = w0 - (c.From + ab * t);
+                float sm = Vector3.Dot(off, along);
+                float d = (off - along * sm).magnitude;
+                if (d >= far) continue;
+                // A tent (the push along the shaft) is whole from Core behind the pressed stretch on and fades over Core
+                // behind that (the shaft's way in, the port's crossing of the lining, stays).
+                float dm = c.Ahead && sm < 0f ? -sm - Core : Mathf.Abs(sm) - column;
+                float fade = c.Ahead && sm < 0f ? Core : Reach;
+                if (dm >= fade) continue;
+                float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
+                w = w * w * (3f - 2f * w);
+                if (dm > 0f) { float w2 = 1f - dm / fade; w *= w2 * w2 * (3f - 2f * w2); }
+                if (touchedSet.Add(i)) touched.Add(i);
+                v[i] += local * w;
+            }
+            return m;
+        }
+
+        // ------------------------------------------------------------------ the lining's wall dent asks for the push
+
+        public bool Pushes(MeshFilter f) => f != null && f == Lining && _liningOn && isActiveAndEnabled;
+
+        public void AddPush(MeshFilter f, Vector3[] baseLocal, Vector3[] v, List<int> touched, HashSet<int> touchedSet)
+        {
+            Basis basis = _liningBasis;
+            if (basis == null || basis.Local.Length != baseLocal.Length) return;
+            Matrix4x4 toLocal = f.transform.worldToLocalMatrix;
+            foreach (Contact c in _liningContacts.Values) Field(basis, c, toLocal, null, v, touched, touchedSet);
         }
 
         void Release(MeshFilter f, bool restore)
@@ -415,19 +675,28 @@ namespace Surgeo.Runtime
             foreach (LapInstrument t in Tools) _clearPose.Remove((f, t));
         }
 
-        /// <summary>Gives every organ back at once (a reset).</summary>
+        /// <summary>Gives every organ and the lining back at once (a reset).</summary>
         public void ReleaseAll()
         {
             var all = new List<MeshFilter>(_pushed.Keys);
             foreach (MeshFilter f in all) Release(f, true);
             _clearPose.Clear();
-            LargestPush = LargestLeft = 0f;
+            _liningContacts.Clear();
+            _liningClear.Clear();
+            _lined.Clear();
+            bool was = _liningOn;
+            _liningOn = false;
+            _liningSum = 0f;
+            _liningApplied = -1f;
+            if (was && _liningOwner != null) _liningOwner.MarkDirty(Lining);
+            LargestPush = LargestLeft = LargestLiningPush = LargestLiningLeft = 0f;
         }
 
         void OnDisable() => ReleaseAll();
 
         void OnDestroy()
         {
+            if (_liningOwner != null && ReferenceEquals(_liningOwner.Extra, this)) _liningOwner.Extra = null;
             foreach (Mesh m in _works.Values) if (m != null) Destroy(m);
             _works.Clear();
         }

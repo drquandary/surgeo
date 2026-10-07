@@ -114,6 +114,22 @@ namespace Surgeo.Demo
             {
                 if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
                 else foreach (LapInstrument i in Tools) if (i != null && !Give.Tools.Contains(i)) Give.Tools.Add(i);
+                if (Give.enabled && SurgeoCommandLine.Has("-surgeo-lap-no-lining-give")) { Give.GiveLining = false; Debug.Log("[Surgeo] Lap surgeon: the lining does not give way to the instruments."); }
+                if (SurgeoCommandLine.Has("-surgeo-lap-give-rt-static")) { Give.DynamicRayTracing = false; Debug.Log("[Surgeo] Lap surgeon: pushed meshes keep their ray tracing mode (ray tracing sees them as built)."); }
+            }
+            // The soft bodies (the gall bladder, the ducts, the bowel with the appendix) are pushed off the shafts: a
+            // capsule round each shaft, short of its working end. Without, the shafts went through them.
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-shaft-colliders") || StraightPaths) Debug.Log("[Surgeo] Lap surgeon: the shafts have no colliders (the soft bodies do not keep off them).");
+            else
+            {
+                int n = 0;
+                foreach (LapInstrument i in Tools)
+                {
+                    if (i == null || i.Tip == null || i.Tool == LapTool.VeressNeedle || i.Tool == LapTool.Scalpel || i.Tool == LapTool.Scope) continue;
+                    i.AddShaftCollider(0.1f, i.JawA != null ? 0.004f : 0.003f);
+                    n++;
+                }
+                Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts the soft bodies keep off.");
             }
             ResetScene();
         }

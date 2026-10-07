@@ -578,7 +578,26 @@ namespace Surgeo.Editor.BodyParts3D
                 StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(f.gameObject);
                 GameObjectUtility.SetStaticEditorFlags(f.gameObject, flags & ~StaticEditorFlags.BatchingStatic);
             }
-            Debug.Log("Surgeo: organs that give way to the instruments: " + give.Organs.Count + ".");
+            // The lining gives way too where a shaft dips under it, and the wall's parts behind it near the cavity move
+            // with it (they lie behind the lining; its dent would show them otherwise).
+            MeshFilter liningFilter = lining != null ? lining.GetComponent<MeshFilter>() : null;
+            give.Lining = liningFilter;
+            if (liningFilter != null && liningFilter.GetComponent<MeshRenderer>() != null)
+            {
+                Bounds near = liningFilter.GetComponent<MeshRenderer>().bounds;
+                near.Expand(0.04f);
+                foreach (var (part, go) in staticParts)
+                {
+                    if (LapIsOrgan(part) || part.Look == "Hair") continue;
+                    MeshFilter f = go.GetComponent<MeshFilter>();
+                    MeshRenderer r = go.GetComponent<MeshRenderer>();
+                    if (f == null || f.sharedMesh == null || r == null || !r.bounds.Intersects(near)) continue;
+                    give.Wall.Add(f);
+                    StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(go);
+                    GameObjectUtility.SetStaticEditorFlags(go, flags & ~StaticEditorFlags.BatchingStatic);
+                }
+            }
+            Debug.Log("Surgeo: organs that give way to the instruments: " + give.Organs.Count + "; the lining " + (liningFilter != null ? "too" : "not (none)") + ", with " + give.Wall.Count + " parts of the wall behind it.");
 
             var layers = root.AddComponent<AnatomyLayers>();
             layers.Patient = rootT;

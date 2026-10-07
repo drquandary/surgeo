@@ -271,6 +271,141 @@ namespace Surgeo.Tests
             Assert.Greater(clear.GasVoxels * clear.Voxel * clear.Voxel * clear.Voxel * 1000f, 6f, "litres of gas");
         }
 
+        /// <summary>A flat grid of quads (cells about step metres) from p0 along u and v (unit) for lu and lv metres.</summary>
+        static void Grid(List<Vector3> pos, List<int> tris, Vector3 p0, Vector3 u, Vector3 v, float lu, float lv, float step)
+        {
+            int nu = Mathf.Max(1, Mathf.CeilToInt(lu / step)), nv = Mathf.Max(1, Mathf.CeilToInt(lv / step));
+            int b = pos.Count;
+            for (int i = 0; i <= nu; i++) for (int j = 0; j <= nv; j++) pos.Add(p0 + u * (lu * i / nu) + v * (lv * j / nv));
+            for (int i = 0; i < nu; i++)
+                for (int j = 0; j < nv; j++)
+                {
+                    int a0 = b + i * (nv + 1) + j, a1 = a0 + nv + 1, a2 = a0 + 1, a3 = a1 + 1;
+                    tris.AddRange(new[] { a0, a1, a2, a2, a1, a3 });
+                }
+        }
+
+        [UnityTest]
+        public IEnumerator LiningGivesWayToAShaftEndOnAndWhatLiesBehindGoesWithIt()
+        {
+            // A lining 20 cm across round (0, 1, 0) (its floor and roof in 4 mm cells), a part of the wall under its floor
+            // (a slab 5 mm behind it), and a grasper down through a port in the roof whose tip goes 4 mm under the floor,
+            // end on: the floor is pushed ahead of the tip (a tent, not slid across the shaft), the slab goes with it (it
+            // still lies behind the floor), the roof where the shaft comes in through the port stays, and all comes back
+            // when the grasper is drawn up.
+            var pos = new List<Vector3>();
+            var tris = new List<int>();
+            Vector3 c = new Vector3(0f, 1f, 0f);
+            Grid(pos, tris, c + new Vector3(-0.1f, -0.1f, -0.1f), Vector3.right, Vector3.forward, 0.2f, 0.2f, 0.004f); // floor
+            Grid(pos, tris, c + new Vector3(-0.1f, 0.1f, -0.1f), Vector3.right, Vector3.forward, 0.2f, 0.2f, 0.004f);  // roof
+            Grid(pos, tris, c + new Vector3(-0.1f, -0.1f, -0.1f), Vector3.right, Vector3.up, 0.2f, 0.2f, 0.02f);
+            Grid(pos, tris, c + new Vector3(-0.1f, -0.1f, 0.1f), Vector3.right, Vector3.up, 0.2f, 0.2f, 0.02f);
+            Grid(pos, tris, c + new Vector3(-0.1f, -0.1f, -0.1f), Vector3.forward, Vector3.up, 0.2f, 0.2f, 0.02f);
+            Grid(pos, tris, c + new Vector3(0.1f, -0.1f, -0.1f), Vector3.forward, Vector3.up, 0.2f, 0.2f, 0.02f);
+            MeshFilter lining = Static("lining", pos.ToArray(), tris.ToArray());
+            Mesh liningBuilt = lining.sharedMesh;
+            Vector3[] liningAt = liningBuilt.vertices;
+            var wp = new List<Vector3>();
+            var wt = new List<int>();
+            Grid(wp, wt, c + new Vector3(-0.05f, -0.105f, -0.05f), Vector3.right, Vector3.forward, 0.1f, 0.1f, 0.004f); // its top, 5 mm under the floor
+            Grid(wp, wt, c + new Vector3(-0.05f, -0.14f, -0.05f), Vector3.right, Vector3.forward, 0.1f, 0.1f, 0.02f);
+            MeshFilter wall = Static("wall part", wp.ToArray(), wt.ToArray());
+            Mesh wallBuilt = wall.sharedMesh;
+            Vector3[] wallAt = wallBuilt.vertices;
+            var clearGo = new GameObject("clearance");
+            _created.Add(clearGo);
+            var clear = clearGo.AddComponent<ScopeClearance>();
+            clear.Static.Add(lining);
+            clear.SeedGas(c);
+            Assert.IsTrue(clear.GasKnown);
+            Assert.IsTrue(clear.BehindLiningSide(c + new Vector3(0f, -0.105f, 0f)), "the slab lies behind the lining");
+            var portGo = new GameObject("port");
+            _created.Add(portGo);
+            portGo.transform.SetPositionAndRotation(c + new Vector3(0f, 0.103f, 0f), Quaternion.LookRotation(Vector3.down, Vector3.forward));
+            var port = portGo.AddComponent<Trocar>();
+            var toolGo = new GameObject("grasper");
+            _created.Add(toolGo);
+            var tip = new GameObject("tip").transform;
+            tip.SetParent(toolGo.transform, false);
+            tip.localPosition = new Vector3(0f, 0f, 0.3f);
+            var tool = toolGo.AddComponent<LapInstrument>();
+            tool.Tip = tip;
+            tool.Port = port;
+            Vector3 pivot = portGo.transform.position;
+            Vector3 tipAt = c + new Vector3(0.002f, -0.104f, 0.001f);
+            tool.PlaceTip(tipAt, pivot, Vector3.forward);
+            var giveGo = new GameObject("give");
+            _created.Add(giveGo);
+            var give = giveGo.AddComponent<OrganGive>();
+            give.Clearance = clear;
+            give.Lining = lining;
+            give.Wall.Add(wall);
+            give.Tools.Add(tool);
+            give.Back = Vector3.forward;
+            yield return new WaitForSeconds(1f);
+            Assert.AreNotSame(liningBuilt, lining.sharedMesh, "the lining pushed: a copy of its mesh is shown");
+            Assert.AreNotSame(wallBuilt, wall.sharedMesh, "the slab behind it too");
+            float r = tool.ShaftRadius + give.Gap;
+            Vector3 a = pivot + Vector3.down * 0.015f, b = tool.Tip.position;
+            Vector3[] lv = lining.sharedMesh.vertices, wv = wall.sharedMesh.vertices;
+            float least = float.MaxValue, roofMoved = 0f, floorUnder = float.MaxValue, slabUnder = float.MaxValue;
+            for (int i = 0; i < lv.Length; i++)
+            {
+                Vector3 ab = b - a;
+                float t = Mathf.Clamp01(Vector3.Dot(lv[i] - a, ab) / ab.sqrMagnitude);
+                least = Mathf.Min(least, (lv[i] - (a + ab * t)).magnitude);
+                if (liningAt[i].y > c.y + 0.05f) roofMoved = Mathf.Max(roofMoved, (lv[i] - liningAt[i]).magnitude);
+                Vector2 off = new Vector2(lv[i].x - b.x, lv[i].z - b.z);
+                if (liningAt[i].y < c.y - 0.05f && off.magnitude < 0.003f) floorUnder = Mathf.Min(floorUnder, lv[i].y);
+            }
+            float slabMoved = 0f;
+            for (int i = 0; i < wv.Length; i++)
+            {
+                Vector2 off = new Vector2(wv[i].x - b.x, wv[i].z - b.z);
+                if (wallAt[i].y > c.y - 0.11f && off.magnitude < 0.003f) { slabUnder = Mathf.Min(slabUnder, wv[i].y); slabMoved = Mathf.Max(slabMoved, wallAt[i].y - wv[i].y); }
+            }
+            Debug.Log("[Surgeo] Lining give test: least distance of the lining from the shaft " + (least * 1000f).ToString("0.0") + " mm (radius and gap " + (r * 1000f).ToString("0.0") + " mm), the floor under the tip " + ((b.y - floorUnder) * 1000f).ToString("0.0") + " mm below it, the slab " + ((floorUnder - slabUnder) * 1000f).ToString("0.0") + " mm under the floor (moved " + (slabMoved * 1000f).ToString("0.0") + " mm), the roof moved " + (roofMoved * 1000f).ToString("0.0") + " mm; push " + (give.LargestLiningPush * 1000f).ToString("0.0") + " mm, left " + (give.LargestLiningLeft * 1000f).ToString("0.0") + " mm.");
+            Assert.Greater(least, r - 0.0015f, "no part of the lining in the shaft");
+            Assert.Greater(b.y - floorUnder, r - 0.0015f, "the floor is pushed ahead of the tip");
+            Assert.Greater(floorUnder - slabUnder, 0.003f, "the slab still lies behind the floor");
+            Assert.Greater(slabMoved, 0.006f, "the slab went with the floor");
+            Assert.Less(roofMoved, 0.0005f, "the roof where the shaft comes in stays");
+            Assert.Less(give.LargestLiningLeft, 0.001f);
+            // Drawn up into the cavity: the lining and the slab come back, their built meshes shown again.
+            tool.PlaceTip(c + new Vector3(0.002f, 0.05f, 0.001f), pivot, Vector3.forward);
+            yield return new WaitForSeconds(3f);
+            Assert.AreSame(liningBuilt, lining.sharedMesh, "the lining given back");
+            Assert.AreSame(wallBuilt, wall.sharedMesh, "the slab given back");
+            Assert.AreEqual(0, give.PushedOrgans);
+        }
+
+        [Test]
+        public void ShaftColliderStopsShortOfTheJaws()
+        {
+            // A grasper's shaft from 10 cm to its hinge at 43 cm: the capsule round it ends 4 mm short of the hinge and is
+            // the shaft's radius and a little more; the instrument is a kinematic body.
+            var go = new GameObject("grasper");
+            _created.Add(go);
+            var hinge = new GameObject("Jaws").transform;
+            hinge.SetParent(go.transform, false);
+            hinge.localPosition = new Vector3(0f, 0f, 0.43f);
+            var jaw = new GameObject("Jaw A").transform;
+            jaw.SetParent(hinge, false);
+            var tip = new GameObject("Tip").transform;
+            tip.SetParent(go.transform, false);
+            tip.localPosition = new Vector3(0f, 0f, 0.439f);
+            var inst = go.AddComponent<LapInstrument>();
+            inst.Tip = tip;
+            inst.JawA = jaw;
+            CapsuleCollider cap = inst.AddShaftCollider(0.1f, 0.004f);
+            Assert.AreEqual(2, cap.direction);
+            Assert.AreEqual(0.43f - 0.004f, cap.center.z + 0.5f * cap.height - cap.radius, 1e-5f, "ends 4 mm short of the hinge");
+            Assert.AreEqual(0.1f, cap.center.z - 0.5f * cap.height + cap.radius, 1e-5f, "from 10 cm");
+            Assert.Greater(cap.radius, inst.ShaftRadius);
+            Assert.IsTrue(go.GetComponent<Rigidbody>().isKinematic);
+            Assert.AreSame(cap, inst.AddShaftCollider(), "one collider");
+        }
+
         [UnityTest]
         public IEnumerator OrganGivesWayToAShaftAndComesBack()
         {

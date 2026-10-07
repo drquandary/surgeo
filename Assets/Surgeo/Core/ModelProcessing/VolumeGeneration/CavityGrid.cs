@@ -177,6 +177,19 @@ namespace Surgeo.Core.Processing
             return Vec3.Dot(Centre(i) - Centre(q), _liningNormal[q]) * _side >= 0f ? Gas : Tissue;
         }
 
+        /// <summary>
+        /// True when the point lies on the far side of its nearest lining voxel (behind the lining: the wall, the outside
+        /// of the body), whatever else is there (a surface, an organ); false in front of it, out of the grid or before
+        /// Orient. The parts that lie behind the lining (and move with it when it gives way) are told by this.
+        /// </summary>
+        public bool BehindLining(Vec3 p)
+        {
+            if (!_oriented || !Cell(p, out int i)) return false;
+            int q = _nearest[i];
+            if (q < 0) return false;
+            return Vec3.Dot(p - Centre(q), _liningNormal[q]) * _side < 0f;
+        }
+
         /// <summary>The organ (from 1, in the order added) the point is inside, 0 none or out of the grid.</summary>
         public int OrganAt(Vec3 p) => Cell(p, out int i) ? OrganOwner[i] : 0;
 
