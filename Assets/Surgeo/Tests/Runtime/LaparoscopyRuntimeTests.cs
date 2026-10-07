@@ -509,6 +509,19 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void SurfaceProbeMeasuresASegmentAgainstATriangle()
+        {
+            // A triangle in the plane z = 0; a segment through it, one 3 mm above it, one beside its edge, one past a corner.
+            Vector3 a = new Vector3(0f, 0f, 0f), b = new Vector3(0.01f, 0f, 0f), c = new Vector3(0f, 0.01f, 0f);
+            Assert.AreEqual(0f, Demo.SurfaceGeometry.SegmentTriangleDistanceSq(new Vector3(0.002f, 0.002f, -0.01f), new Vector3(0.002f, 0.002f, 0.01f), a, b, c, out Vector3 at), 1e-12f, "crosses");
+            Assert.AreEqual(0f, at.z, 1e-6f);
+            Assert.AreEqual(0.003f * 0.003f, Demo.SurfaceGeometry.SegmentTriangleDistanceSq(new Vector3(-0.01f, 0.002f, 0.003f), new Vector3(0.02f, 0.002f, 0.003f), a, b, c, out _), 1e-10f, "parallel, 3 mm above");
+            Assert.AreEqual(0.002f * 0.002f, Demo.SurfaceGeometry.SegmentTriangleDistanceSq(new Vector3(0.002f, -0.002f, -0.01f), new Vector3(0.002f, -0.002f, 0.01f), a, b, c, out _), 1e-10f, "beside the edge y = 0");
+            float d = Mathf.Sqrt(Demo.SurfaceGeometry.SegmentTriangleDistanceSq(new Vector3(0.013f, -0.004f, 0f), new Vector3(0.013f, -0.004f, 0.01f), a, b, c, out _));
+            Assert.AreEqual(0.005f, d, 1e-6f, "past the corner b (3 and 4 mm off it)");
+        }
+
+        [Test]
         public void CannulaGoesDeeperAndStillStartsAtTheSkin()
         {
             // A trocar fully in with its cannula 12 mm deeper than its InsideLength: the body (and the cannula's end) is

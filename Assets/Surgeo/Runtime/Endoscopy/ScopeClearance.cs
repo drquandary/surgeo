@@ -179,6 +179,13 @@ namespace Surgeo.Runtime
             }
         }
 
+        /// <summary>Distance (m, at most max) from the point to the nearest static surface (the organs as built and the lining; from the field, to about a voxel).</summary>
+        public float StaticSurfaceDistance(Vector3 p, float max)
+        {
+            Ensure();
+            return StaticDistance(p, max);
+        }
+
         float StaticDistance(Vector3 p, float max)
         {
             if (_field == null) return max;

@@ -396,6 +396,15 @@ namespace Surgeo.Demo
         }
 
         /// <summary>True when one of the holds follows this instrument (its jaws hold tissue).</summary>
+        /// <summary>Adds to into the soft bodies the instrument's jaws hold now.</summary>
+        public void HeldBy(LapInstrument inst, List<SoftBodyObject> into)
+        {
+            into.Clear();
+            if (inst == null || inst.Tip == null) return;
+            foreach (Hold h in _holds)
+                if (h.Body != null && h.Point != null && (h.Point == inst.Tip || h.Point.IsChildOf(inst.transform)) && !into.Contains(h.Body)) into.Add(h.Body);
+        }
+
         protected bool Holding(LapInstrument inst)
         {
             foreach (Hold h in _holds) if (h.Point != null && (h.Point == inst.Tip || h.Point.IsChildOf(inst.transform))) return true;

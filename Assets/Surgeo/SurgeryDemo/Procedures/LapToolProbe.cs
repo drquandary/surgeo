@@ -88,6 +88,9 @@ namespace Surgeo.Demo
             string folder = SurgeoCommandLine.RawValue("-surgeo-lap-tool-check");
             probe.OutputFolder = string.IsNullOrEmpty(folder) || folder.StartsWith("-") ? Application.persistentDataPath : folder;
             Debug.Log("[Surgeo] Tool probe on (" + probe.OutputFolder + ").");
+            var surface = surgeon.gameObject.AddComponent<LapSurfaceProbe>();
+            surface.Surgeon = surgeon;
+            surface.OutputFolder = probe.OutputFolder;
         }
 
         void Start()

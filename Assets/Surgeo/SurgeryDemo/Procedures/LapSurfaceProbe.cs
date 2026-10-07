@@ -1,0 +1,428 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Surgeo.Runtime;
+using UnityEngine;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// What the picture shows passing through what (with the tool probe, player flag -surgeo-lap-tool-check [folder]).
+    /// Every SampleEvery physics steps it measures, against the surfaces as they are drawn now:
+    ///   * each instrument in a port as capsules: its cannula past the wall, its shaft from the cannula's end to where the
+    ///     working end starts (the jaws' hinge, the hook's wire, the last 3 mm of a tube), and its working end (each jaw
+    ///     from the hinge to its tip, the hook's wire), against every soft body's drawn mesh (the gall bladder, the
+    ///     ducts, the appendix, the bowel): how far the drawn surface comes inside the capsule (the capsule's radius
+    ///     less the least distance from its axis to a triangle; the radius when the axis crosses the surface). The
+    ///     jaws against the tissue they hold are counted apart (a grasp pinches it);
+    ///   * each soft body's drawn vertices against the static anatomy (from the clearance field, to about a voxel): how
+    ///     deep inside a static organ, or behind the lining, the soft body is drawn.
+    /// The tool probe's own counts check the shafts against the clearance field (particles, organs as built), which
+    /// did not see a shaft in a hollow organ's lumen (far from every particle) nor the jaws: a grasper's shaft went
+    /// through the gall bladder with "in a soft body 0". Logs at the end of every step and at the end; writes
+    /// lap_surface_check.csv (one row per event deeper than 1 mm).
+    /// </summary>
+    public sealed class LapSurfaceProbe : MonoBehaviour
+    {
+        public LapSurgeonBase Surgeon;
+        public string OutputFolder;
+        [Tooltip("Measure every this many physics steps.")]
+        public int SampleEvery = 5;
+        [Tooltip("A shaft, jaw or cannula counts when the drawn surface comes more than this (m) inside it.")]
+        public float Tolerance = 0.001f;
+        [Tooltip("The jaws in the tissue they hold count beyond this (m).")]
+        public float HeldTolerance = 0.002f;
+        [Tooltip("A soft body counts inside a static organ or behind the lining beyond this (m; the field's voxel).")]
+        public float StaticTolerance = 0.003f;
+
+        sealed class Tally
+        {
+            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining;
+            public float WShaft, WJawsFree, WJawsHeld, WCannula, WInOrgan, WBehind;
+            public string NShaft = "", NJawsFree = "", NJawsHeld = "", NCannula = "", NInOrgan = "", NBehind = "";
+
+            public void Add(Tally t)
+            {
+                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining;
+                Max(ref WShaft, ref NShaft, t.WShaft, t.NShaft); Max(ref WJawsFree, ref NJawsFree, t.WJawsFree, t.NJawsFree); Max(ref WJawsHeld, ref NJawsHeld, t.WJawsHeld, t.NJawsHeld);
+                Max(ref WCannula, ref NCannula, t.WCannula, t.NCannula); Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind);
+            }
+
+            public static void Max(ref float w, ref string n, float v, string what) { if (v > w) { w = v; n = what; } }
+            static string W(float m, string n) => (m * 1000f).ToString("0.0") + " mm" + (n.Length > 0 ? ", " + n : "");
+            public string Line() =>
+                Samples + " samples: a shaft in a soft body's drawn surface " + Shaft + " (most " + W(WShaft, NShaft) + "); jaws in soft tissue they do not hold " + JawsFree +
+                " (most " + W(WJawsFree, NJawsFree) + "); jaws in the tissue they hold, more than 2 mm, " + JawsHeld + " (most " + W(WJawsHeld, NJawsHeld) + "); a cannula in a soft body " + Cannula +
+                " (most " + W(WCannula, NCannula) + "); a soft body drawn inside a static organ, more than 3 mm, " + InOrgan + " (most " + W(WInOrgan, NInOrgan) + "); behind the lining, more than 3 mm, " +
+                BehindLining + " (most " + W(WBehind, NBehind) + ")";
+        }
+
+        struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
+
+        sealed class Drawn
+        {
+            public SoftBodyObject Body;
+            public MeshFilter Filter;
+            public Renderer Renderer;
+            public Mesh Mesh;
+            public int[] Tris = new int[0];
+            public int TriVersion = -1;
+            public readonly List<Vector3> Local = new List<Vector3>(4096);
+            public Vector3[] World = new Vector3[0];
+            public int Count;
+            public Bounds Box;
+        }
+
+        Tally _step = new Tally(), _total = new Tally();
+        int _phase = -1, _tick;
+        string _phaseName = "";
+        bool _done;
+        StreamWriter _csv;
+        readonly List<Drawn> _drawn = new List<Drawn>();
+        readonly List<Capsule> _caps = new List<Capsule>(8);
+        readonly List<SoftBodyObject> _held = new List<SoftBodyObject>(4);
+        readonly Dictionary<Transform, (Vector3 a, Vector3 b, float r)> _jawShape = new Dictionary<Transform, (Vector3, Vector3, float)>();
+        float _nextFind;
+
+        void Start()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(OutputFolder))
+                {
+                    Directory.CreateDirectory(OutputFolder);
+                    _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_surface_check.csv"), false, new UTF8Encoding(false));
+                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z");
+                }
+            }
+            catch (System.Exception e) { Debug.LogWarning("[Surgeo] Surface probe: no csv (" + e.Message + ")."); }
+        }
+
+        void FixedUpdate()
+        {
+            if (Surgeon == null || _done) return;
+            if (!Surgeon.ScriptedRunActive)
+            {
+                if (Surgeon.ScriptedRunFinished) Finish();
+                return;
+            }
+            if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
+            if (++_tick % Mathf.Max(1, SampleEvery) != 0) return;
+            if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
+            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            Sample(clear);
+        }
+
+        void Find()
+        {
+            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+            {
+                bool have = false;
+                foreach (Drawn d in _drawn) if (d.Body == b) { have = true; break; }
+                if (have) continue;
+                MeshFilter f = b.GetComponent<MeshFilter>();
+                Renderer r = b.GetComponent<Renderer>();
+                if (f == null || r == null) continue;
+                _drawn.Add(new Drawn { Body = b, Filter = f, Renderer = r });
+            }
+        }
+
+        void Sample(ScopeClearance clear)
+        {
+            _step.Samples++;
+            // The drawn soft bodies now (world).
+            foreach (Drawn d in _drawn) Refresh(d);
+            float shaft = 0f, jawsFree = 0f, jawsHeld = 0f, cannula = 0f;
+            string nShaft = "", nFree = "", nHeld = "", nCannula = "";
+            foreach (LapInstrument inst in Surgeon.Tools)
+            {
+                if (!Capsules(inst)) continue;
+                Surgeon.HeldBy(inst, _held);
+                foreach (Drawn d in _drawn)
+                {
+                    if (d.Count == 0) continue;
+                    bool held = _held.Contains(d.Body);
+                    foreach (Capsule c in _caps)
+                    {
+                        float depth = Depth(c, d, out Vector3 at);
+                        if (depth <= 0f) continue;
+                        string what = inst.name + " in " + d.Body.name;
+                        if (c.Kind == 0) { if (depth > shaft) { shaft = depth; nShaft = what; } }
+                        else if (c.Kind == 2) { if (depth > cannula) { cannula = depth; nCannula = (inst.Port != null ? inst.Port.name : "cannula") + " in " + d.Body.name; } }
+                        else if (held) { if (depth > jawsHeld) { jawsHeld = depth; nHeld = what; } }
+                        else if (depth > jawsFree) { jawsFree = depth; nFree = what; }
+                        float tol = c.Kind == 1 && held ? HeldTolerance : Tolerance;
+                        if (depth > tol) Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at);
+                    }
+                }
+            }
+            if (shaft > Tolerance) _step.Shaft++;
+            if (jawsFree > Tolerance) _step.JawsFree++;
+            if (jawsHeld > HeldTolerance) _step.JawsHeld++;
+            if (cannula > Tolerance) _step.Cannula++;
+            Tally.Max(ref _step.WShaft, ref _step.NShaft, shaft, nShaft);
+            Tally.Max(ref _step.WJawsFree, ref _step.NJawsFree, jawsFree, nFree);
+            Tally.Max(ref _step.WJawsHeld, ref _step.NJawsHeld, jawsHeld, nHeld);
+            Tally.Max(ref _step.WCannula, ref _step.NCannula, cannula, nCannula);
+
+            // The soft bodies against the static anatomy.
+            if (clear == null || !clear.GasKnown) return;
+            float inOrgan = 0f, behind = 0f;
+            string nOrgan = "", nBehind = "";
+            foreach (Drawn d in _drawn)
+            {
+                if (d.Count == 0) continue;
+                float wo = 0f, wb = 0f;
+                string organ = "";
+                Vector3 atO = Vector3.zero, atB = Vector3.zero;
+                for (int i = 0; i < d.Count; i++)
+                {
+                    Vector3 p = d.World[i];
+                    if (clear.Where(p) != 2) continue;
+                    float depth = clear.StaticSurfaceDistance(p, 0.05f);
+                    string o = clear.OrganAt(p);
+                    if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; } }
+                    else if (depth > wb) { wb = depth; atB = p; }
+                }
+                if (wo > inOrgan) { inOrgan = wo; nOrgan = d.Body.name + " in " + organ; }
+                if (wb > behind) { behind = wb; nBehind = d.Body.name; }
+                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO);
+                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB);
+            }
+            if (inOrgan > StaticTolerance) _step.InOrgan++;
+            if (behind > StaticTolerance) _step.BehindLining++;
+            Tally.Max(ref _step.WInOrgan, ref _step.NInOrgan, inOrgan, nOrgan);
+            Tally.Max(ref _step.WBehind, ref _step.NBehind, behind, nBehind);
+        }
+
+        void Row(string kind, string what, string inName, float depth, Vector3 at)
+        {
+            if (_csv == null) return;
+            Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
+            Vector3 c = patient != null ? patient.InverseTransformPoint(at) : at;
+            _csv.WriteLine(Time.time.ToString("F2") + "," + _phase + "," + kind + "," + what.Replace(',', ' ') + "," + inName.Replace(',', ' ') + "," + (depth * 1000f).ToString("F1") + "," +
+                           c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4"));
+        }
+
+        void Refresh(Drawn d)
+        {
+            d.Count = 0;
+            if (d.Body == null || d.Filter == null || d.Renderer == null || !d.Body.isActiveAndEnabled || !d.Renderer.enabled || !d.Renderer.gameObject.activeInHierarchy) return;
+            Mesh m = d.Filter.sharedMesh;
+            if (m == null || !m.isReadable) return;
+            int version = m.vertexCount;
+            for (int s = 0; s < m.subMeshCount; s++) version += 7919 * (int)m.GetIndexCount(s);
+            if (m != d.Mesh || d.TriVersion != version)
+            {
+                d.Mesh = m;
+                d.Tris = m.triangles;
+                d.TriVersion = version;
+            }
+            m.GetVertices(d.Local);
+            int n = d.Local.Count;
+            if (d.World.Length < n) d.World = new Vector3[n + n / 4];
+            Matrix4x4 toWorld = d.Filter.transform.localToWorldMatrix;
+            Bounds box = new Bounds(n > 0 ? toWorld.MultiplyPoint3x4(d.Local[0]) : Vector3.zero, Vector3.zero);
+            for (int i = 0; i < n; i++) { Vector3 w = toWorld.MultiplyPoint3x4(d.Local[i]); d.World[i] = w; box.Encapsulate(w); }
+            d.Count = n;
+            d.Box = box;
+        }
+
+        /// <summary>The instrument's capsules now (false when it is not in a port fully in).</summary>
+        bool Capsules(LapInstrument inst)
+        {
+            _caps.Clear();
+            if (inst == null || inst.Tip == null || !inst.gameObject.activeInHierarchy || inst.Tool == LapTool.VeressNeedle || inst.Tool == LapTool.Scope) return false;
+            Trocar port = inst.Port;
+            if (port == null || port.Insertion < 0.999f) return false;
+            Vector3 pivot = port.transform.position, axis = inst.transform.forward;
+            float depth = Vector3.Dot(inst.Tip.position - pivot, axis);
+            float inside = port.Inside;
+            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            float wall = clear != null && clear.GasKnown ? LapSurgeonBase.WallEnd(clear, pivot, port.transform.forward) : 0.03f;
+            if (inside > wall + 0.001f)
+                _caps.Add(new Capsule { A = pivot + port.transform.forward * wall, B = pivot + port.transform.forward * inside, R = 0.5f * port.Diameter + 0.0016f, Kind = 2 });
+            if (depth <= inside) return _caps.Count > 0;
+            // Where the working end starts, along the axis from the pivot.
+            float work;
+            Transform hinge = inst.JawA != null ? inst.JawA.parent : null;
+            if (hinge != null && hinge != inst.transform) work = Vector3.Dot(hinge.position - pivot, axis);
+            else if (inst.Tool == LapTool.Hook) work = depth - 0.009f;
+            else work = depth - 0.003f;
+            float from = Mathf.Max(inside, wall);
+            if (work > from + 0.001f) _caps.Add(new Capsule { A = pivot + axis * from, B = pivot + axis * work, R = inst.ShaftRadius, Kind = 0 });
+            if (inst.JawA != null) AddJaw(inst.JawA);
+            if (inst.JawB != null) AddJaw(inst.JawB);
+            if (inst.JawA == null)
+            {
+                float r = inst.Tool == LapTool.Hook ? 0.0006f : inst.ShaftRadius;
+                _caps.Add(new Capsule { A = pivot + axis * Mathf.Max(work, from), B = inst.Tip.position, R = r, Kind = 1 });
+            }
+            return true;
+        }
+
+        void AddJaw(Transform jaw)
+        {
+            if (!_jawShape.TryGetValue(jaw, out var s))
+            {
+                // The jaw's meshes in its own space: a capsule along its +Z from its pivot to its far end.
+                float zMax = 0f, xMin = float.MaxValue, xMax = float.MinValue, yMin = float.MaxValue, yMax = float.MinValue;
+                bool any = false;
+                foreach (MeshFilter f in jaw.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (f.sharedMesh == null) continue;
+                    Bounds b = f.sharedMesh.bounds;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        Vector3 corner = new Vector3((k & 1) == 0 ? b.min.x : b.max.x, (k & 2) == 0 ? b.min.y : b.max.y, (k & 4) == 0 ? b.min.z : b.max.z);
+                        Vector3 q = jaw.InverseTransformPoint(f.transform.TransformPoint(corner));
+                        zMax = Mathf.Max(zMax, q.z); xMin = Mathf.Min(xMin, q.x); xMax = Mathf.Max(xMax, q.x); yMin = Mathf.Min(yMin, q.y); yMax = Mathf.Max(yMax, q.y);
+                        any = true;
+                    }
+                }
+                if (!any) { s = (Vector3.zero, new Vector3(0f, 0f, 0.015f), 0.001f); }
+                else
+                {
+                    float r = Mathf.Clamp(0.5f * Mathf.Min(xMax - xMin, yMax - yMin), 0.0006f, 0.0018f);
+                    Vector3 mid = new Vector3(0.5f * (xMin + xMax), 0.5f * (yMin + yMax), 0f);
+                    s = (mid + new Vector3(0f, 0f, r), mid + new Vector3(0f, 0f, Mathf.Max(r, zMax - r)), r);
+                }
+                _jawShape[jaw] = s;
+            }
+            _caps.Add(new Capsule { A = jaw.TransformPoint(s.a), B = jaw.TransformPoint(s.b), R = s.r * jaw.lossyScale.x, Kind = 1 });
+        }
+
+        /// <summary>How far (m) the drawn surface comes inside the capsule: its radius less the least distance from its axis to a triangle (0 when none comes inside).</summary>
+        static float Depth(Capsule c, Drawn d, out Vector3 at)
+        {
+            at = c.B;
+            Bounds box = new Bounds(c.A, Vector3.zero);
+            box.Encapsulate(c.B);
+            box.Expand(2f * c.R);
+            if (!box.Intersects(d.Box)) return 0f;
+            float best = c.R * c.R;
+            bool hit = false;
+            Vector3 lo = box.min, hi = box.max;
+            int[] t = d.Tris;
+            Vector3[] w = d.World;
+            int n = d.Count;
+            for (int i = 0; i + 2 < t.Length; i += 3)
+            {
+                int ia = t[i], ib = t[i + 1], ic = t[i + 2];
+                if (ia >= n || ib >= n || ic >= n) continue;
+                Vector3 a = w[ia], b = w[ib], cc = w[ic];
+                if (Mathf.Max(a.x, Mathf.Max(b.x, cc.x)) < lo.x || Mathf.Min(a.x, Mathf.Min(b.x, cc.x)) > hi.x) continue;
+                if (Mathf.Max(a.y, Mathf.Max(b.y, cc.y)) < lo.y || Mathf.Min(a.y, Mathf.Min(b.y, cc.y)) > hi.y) continue;
+                if (Mathf.Max(a.z, Mathf.Max(b.z, cc.z)) < lo.z || Mathf.Min(a.z, Mathf.Min(b.z, cc.z)) > hi.z) continue;
+                float d2 = SurfaceGeometry.SegmentTriangleDistanceSq(c.A, c.B, a, b, cc, out Vector3 near);
+                if (d2 < best) { best = d2; hit = true; at = near; }
+            }
+            return hit ? c.R - Mathf.Sqrt(best) : 0f;
+        }
+
+        void Flush()
+        {
+            if (_phase < 0) return;
+            Debug.Log("[Surgeo] Surface probe step " + _phase + " '" + _phaseName + "': " + _step.Line() + ".");
+            _total.Add(_step);
+            _step = new Tally();
+        }
+
+        void Finish()
+        {
+            if (_done) return;
+            _done = true;
+            Flush();
+            Debug.Log("[Surgeo] Surface probe total: " + _total.Line() + ".");
+            if (_csv != null) { _csv.Flush(); _csv.Dispose(); _csv = null; }
+        }
+
+        void OnDestroy() => Finish();
+        void OnApplicationQuit() => Finish();
+    }
+
+    /// <summary>Closest point and distance helpers for the surface probe (and its test).</summary>
+    public static class SurfaceGeometry
+    {
+        /// <summary>Squared least distance between the segment p0 p1 and the triangle a b c (0 when the segment crosses it); near: the point on the triangle.</summary>
+        public static float SegmentTriangleDistanceSq(Vector3 p0, Vector3 p1, Vector3 a, Vector3 b, Vector3 c, out Vector3 near)
+        {
+            // Crossing: the segment passes through the triangle.
+            Vector3 n = Vector3.Cross(b - a, c - a);
+            float nn = n.sqrMagnitude;
+            if (nn > 1e-20f)
+            {
+                float d0 = Vector3.Dot(p0 - a, n), d1 = Vector3.Dot(p1 - a, n);
+                if ((d0 <= 0f && d1 >= 0f) || (d0 >= 0f && d1 <= 0f))
+                {
+                    float den = d0 - d1;
+                    float s = Mathf.Abs(den) > 1e-30f ? d0 / den : 0f;
+                    Vector3 x = p0 + (p1 - p0) * s;
+                    if (Inside(x, a, b, c, n)) { near = x; return 0f; }
+                }
+            }
+            float best = PointTriangleDistanceSq(p0, a, b, c, out near);
+            float e = PointTriangleDistanceSq(p1, a, b, c, out Vector3 q);
+            if (e < best) { best = e; near = q; }
+            e = SegmentSegmentDistanceSq(p0, p1, a, b, out q); if (e < best) { best = e; near = q; }
+            e = SegmentSegmentDistanceSq(p0, p1, b, c, out q); if (e < best) { best = e; near = q; }
+            e = SegmentSegmentDistanceSq(p0, p1, c, a, out q); if (e < best) { best = e; near = q; }
+            return best;
+        }
+
+        static bool Inside(Vector3 x, Vector3 a, Vector3 b, Vector3 c, Vector3 n)
+        {
+            return Vector3.Dot(Vector3.Cross(b - a, x - a), n) >= 0f && Vector3.Dot(Vector3.Cross(c - b, x - b), n) >= 0f && Vector3.Dot(Vector3.Cross(a - c, x - c), n) >= 0f;
+        }
+
+        /// <summary>Squared distance from p to the triangle a b c; near: the closest point on it (Ericson, Real-Time Collision Detection 5.1.5).</summary>
+        public static float PointTriangleDistanceSq(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out Vector3 near)
+        {
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) { near = a; return ap.sqrMagnitude; }
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) { near = b; return bp.sqrMagnitude; }
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f) { float v = d1 / (d1 - d3); near = a + ab * v; return (p - near).sqrMagnitude; }
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) { near = c; return cp.sqrMagnitude; }
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f) { float w = d2 / (d2 - d6); near = a + ac * w; return (p - near).sqrMagnitude; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) { float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); near = b + (c - b) * w; return (p - near).sqrMagnitude; }
+            float den = 1f / (va + vb + vc);
+            float vv = vb * den, ww = vc * den;
+            near = a + ab * vv + ac * ww;
+            return (p - near).sqrMagnitude;
+        }
+
+        /// <summary>Squared distance between segments p1 q1 and p2 q2; near: the closest point on the second (Ericson 5.1.9).</summary>
+        public static float SegmentSegmentDistanceSq(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2, out Vector3 near)
+        {
+            Vector3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+            float a = d1.sqrMagnitude, e = d2.sqrMagnitude, f = Vector3.Dot(d2, r);
+            float s, t;
+            if (a <= 1e-20f && e <= 1e-20f) { near = p2; return r.sqrMagnitude; }
+            if (a <= 1e-20f) { s = 0f; t = Mathf.Clamp01(f / e); }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= 1e-20f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2), den = a * e - b * b;
+                    s = den > 1e-20f ? Mathf.Clamp01((b * f - c * e) / den) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                    else if (t > 1f) { t = 1f; s = Mathf.Clamp01((b - c) / a); }
+                }
+            }
+            Vector3 c1 = p1 + d1 * s;
+            near = p2 + d2 * t;
+            return (c1 - near).sqrMagnitude;
+        }
+    }
+}
