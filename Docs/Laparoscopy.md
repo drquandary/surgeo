@@ -78,20 +78,42 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   is drawn back along the shaft, turned about the pivot in the gas and pushed in along the new line (Core
   `InstrumentPath`), unless the instrument holds tissue (the tissue goes with it); a goal whose own shaft passes tissue
   is logged ("no clear way"). The retrieval bag unfolds out of its introducer instead of appearing whole.
-* The organs give way to the instruments (`OrganGive`): where a shaft or the jaws would pass into a static organ, the
-  part of it round the shaft is pushed off it, the way across the shaft that needs the least push
-  (the organ leaves the shaft through its nearest side), as a column along the push: fully within 8 mm of the pressed
-  stretch across the push and out to the push and 8 mm along it, fading over 3 cm beyond (faded by the plain distance
-  from the pressed stretch, the far side of a loop moved less and swept back into the shaft: 0.9 mm from its axis in
-  the PlayMode test; with the column 4.0 mm, the shaft's radius and gap), at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
-  goes. An organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved
-  is not looked at again, the push is worked out from the vertices close round the shaft and then only round the
-  stretch it crosses, and a mesh is written only when its push changed (the first version, which looked at every
-  vertex of every organ near a shaft on every frame, took the mean frame from 23 to 41 ms). The lining is left to the
-  wall dents round the ports (`WallDent`): both copying its mesh in turn cost 28 ms in a frame. The scripted paths run among organs that do not move, and the straight lines from the ports to the work went
-  through small bowel loops in the appendectomy and into the liver in the cholecystectomy (a surgeon's instrument
-  pushes them aside). The pushed organ is a copy of its mesh while it is pushed (dynamic for ray tracing), given back
-  after.
+* The tissue gives way to the instruments (`OrganGive`): where a shaft or the jaws would pass into a static organ, the
+  part of it round the shaft is pushed off it, the way that needs the least push, as a column along the push: fully
+  within 8 mm of the pressed stretch across the push and out to the push and 8 mm along it, fading over 3 cm beyond, at
+  most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument goes. The ways
+  are twelve across the shaft (the organ leaves the shaft through its nearest side) and one along it, past the tip (a
+  tent: a shaft end on to a surface would have to slide the whole surface off it across; the tent is whole from 8 mm
+  behind the pressed stretch on, so the shaft's way in stays). What it presses:
+  * every instrument's shaft and jaws from where it leaves the wall (its first point that is not wall: in the gas, on a
+    surface or in an organ; it had been the first point in the gas, and an organ right behind the wall, the liver's
+    segment IV under the epigastric port, was taken for the wall and the shaft went through it untouched), and every
+    placed port's cannula past the wall (its own radius);
+  * the lining of the cavity too, where a shaft dips under it within 12 mm of it (the peritoneum over the portal vein
+    and the bile ducts, the diaphragm's under the fundus grasper's jaws), at most 25 mm, leaving out the shaft's first
+    12 mm (the port's own way through it); what lies behind the lining within 3 cm of it in the same column (the wall's
+    parts, the covered vessels, an organ's back) moves with it, so the dent shows nothing that lay behind the lining.
+    The lining's mesh is written by the wall dents round the ports (`WallDent`, one writer; this push is added there:
+    two writers took turns copying it, 28 ms in a frame);
+  * the organs that touch a pushed organ (the next section of the bowel, a liver segment, a vessel on it or in it) move
+    with it where they touch, fully within 2 mm of it and less out to 6 mm (seams: else a gap opened between the parts);
+  * the camera's line of sight: when no pose of the scope sees its target (the director logs "no clear pose"), an organ
+    across the line from the lens to the target, short of the target's own surroundings, is put off it as off a shaft of
+    6 mm (across only), as the team would hold a loop of bowel aside (`LapDirector`, `-surgeo-lap-no-sight-give` to
+    leave it).
+  A mesh's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved is not
+  looked at again, and a mesh is written again only when a push on it moved more than 0.4 mm; the bases of the wall's
+  parts and the organs are made ahead, about 1 ms a frame, once the cavity is known (a first push that made many at once
+  took 75 ms in a frame). A pushed organ shows a copy of its mesh, dynamic for ray tracing while it is pushed; the
+  wall's parts behind the lining stay static for ray tracing (they are not seen). The clearance field (below) is made
+  from the meshes as built, not as pushed. `-surgeo-lap-no-lining-give` leaves the lining, `-surgeo-lap-give-rt-static`
+  keeps every pushed mesh static for ray tracing.
+* The soft bodies keep off the shafts: every instrument (not the scalpel, the Veress needle or the scope) has a capsule
+  collider round its shaft, from 10 cm along it to 3 mm short of its working end (4 mm short of the jaws' hinge, the
+  hook's wire, a tube's tip), the shaft's radius and 0.8 mm, on a kinematic body; the gall bladder, the ducts, the
+  artery, Calot's peritoneum, the appendix, the mesoappendix and the soft ileum collide with it
+  (`LapInstrument.AddShaftCollider`; `-surgeo-lap-no-shaft-colliders` to leave it). Before, the shafts went through them
+  (the Hartmann's pouch grasper's shaft through the gall bladder).
 * Which side of the tissue a point is on (`ScopeClearance.Where`, Core `CavityGrid`): inside a closed organ (what a
   flood from outside the organ's own box cannot reach), behind the lining (the side its nearest lining voxel does not
   face, found from the lens), on a surface, or in the gas. The lining is open at the back, where the organs close the
@@ -102,9 +124,12 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   every 5 mm from the handle to the tip and counted when a point past the wall and more than 8 mm from the tip is in
   tissue (with the organ's name), when a point more than 15 mm from the tip is within the skin of a soft body, and
   when a point of an instrument outside a port (or of the outside part of one in a port) is in the gas; with
-  `OrganGive` also the pushes and the tissue left in a shaft after them (what the picture shows). It writes
-  `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths` plays the old paths (and no organ give) for
-  comparison.
+  `OrganGive` also the pushes and the tissue left in a shaft after them (organs and lining apart: what the picture
+  shows), the steps the line of sight put an organ aside, a shaft deep under the lining (farther than 12 mm from it: in
+  a closed gap within 6 mm of an organ, where the organs round it give way and no lining is there to see, or in the
+  wall), and a shaft in the wall past its cannula's end by more than 5 mm (it would come out of the lining away from
+  the cannula). It writes `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths` plays the old paths
+  (and no organ give) for comparison.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
@@ -126,7 +151,12 @@ into the bag and out through the left lower port; 14 irrigation and suction; 15 
 ## The cholecystectomy (`LapCholecystectomyCase`, `LapCholeSurgeon`)
 
 Ports: umbilicus 12 mm (scope), epigastric 10 mm (the working hand, right of the falciform ligament), right subcostal
-5 mm in the midclavicular line (Hartmann's pouch) and in the anterior axillary line (the fundus). The dome reaches
+5 mm in the midclavicular line (Hartmann's pouch) and in the anterior axillary line (the fundus). They sit lower than
+the usual marks (catalog x, y: epigastric -0.012, 1.07; midclavicular -0.071, 1.015; anterior axillary -0.116, 0.99):
+the BodyParts3D liver hangs low (its edge about 9 cm under the xiphoid), and from the higher sites first used (1.13,
+1.075, 1.01) the shafts went through its segments IV and V (offline, over the 52 goals of the epigastric instruments in
+a run: 17 mm of shaft in the liver on average, 46 goals with more than 4 mm; from 1.07, 0 mm and 2 goals; the
+midclavicular grasper's 8 goals 7 mm and 8, now 0 mm and 1). The dome reaches
 higher (centre 0.975 m, 0.17 m up). Table head up, left side down: the transverse colon, the small bowel, the stomach
 and the duodenum slide 45 mm down and to the left. "Liver lift": the liver's lower right edge lifts 20 mm when the
 fundus is pushed up over it.

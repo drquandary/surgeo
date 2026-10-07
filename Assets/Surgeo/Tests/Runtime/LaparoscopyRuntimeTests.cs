@@ -421,6 +421,66 @@ namespace Surgeo.Tests
             Assert.AreSame(built, organ.sharedMesh, "given back");
         }
 
+        /// <summary>A box from lo to hi, its faces in cells of about step metres.</summary>
+        MeshFilter Box(string name, Vector3 lo, Vector3 hi, float step)
+        {
+            var pos = new List<Vector3>();
+            var tris = new List<int>();
+            Vector3 d = hi - lo;
+            Grid(pos, tris, lo, Vector3.right, Vector3.up, d.x, d.y, step);
+            Grid(pos, tris, new Vector3(lo.x, lo.y, hi.z), Vector3.right, Vector3.up, d.x, d.y, step);
+            Grid(pos, tris, lo, Vector3.right, Vector3.forward, d.x, d.z, step);
+            Grid(pos, tris, new Vector3(lo.x, hi.y, lo.z), Vector3.right, Vector3.forward, d.x, d.z, step);
+            Grid(pos, tris, lo, Vector3.up, Vector3.forward, d.y, d.z, step);
+            Grid(pos, tris, new Vector3(hi.x, lo.y, lo.z), Vector3.up, Vector3.forward, d.y, d.z, step);
+            return Static(name, pos.ToArray(), tris.ToArray());
+        }
+
+        [UnityTest]
+        public IEnumerator AnOrganNextToAPushedOneMovesWithItAtTheSeam()
+        {
+            // Two sections of an organ side by side, touching at x = 0, and a shaft through the left one 8 mm from the
+            // seam: the left one goes left (its nearer side), and the right one's face at the seam goes with it (no gap
+            // opens between them), while its far side stays.
+            MeshFilter a = Box("left section", new Vector3(-0.03f, 0.97f, 0.08f), new Vector3(0f, 1.03f, 0.14f), 0.003f);
+            MeshFilter b = Box("right section", new Vector3(0f, 0.97f, 0.08f), new Vector3(0.03f, 1.03f, 0.14f), 0.003f);
+            Vector3[] bAt = b.sharedMesh.vertices;
+            var portGo = new GameObject("port");
+            _created.Add(portGo);
+            portGo.transform.SetPositionAndRotation(new Vector3(-0.008f, 1f, 0f), Quaternion.LookRotation(Vector3.forward, Vector3.up));
+            var port = portGo.AddComponent<Trocar>();
+            var toolGo = new GameObject("grasper");
+            _created.Add(toolGo);
+            var tip = new GameObject("tip").transform;
+            tip.SetParent(toolGo.transform, false);
+            tip.localPosition = new Vector3(0f, 0f, 0.3f);
+            var tool = toolGo.AddComponent<LapInstrument>();
+            tool.Tip = tip;
+            tool.Port = port;
+            tool.PlaceTip(new Vector3(-0.008f, 1f, 0.16f), portGo.transform.position, Vector3.up);
+            var giveGo = new GameObject("give");
+            _created.Add(giveGo);
+            var give = giveGo.AddComponent<OrganGive>();
+            give.Organs.Add(a);
+            give.Organs.Add(b);
+            give.Tools.Add(tool);
+            give.Back = Vector3.down;
+            yield return new WaitForSeconds(1f);
+            Vector3[] av = a.sharedMesh.vertices, bv = b.sharedMesh.vertices;
+            // The seam near the shaft: the left section's right face and the right section's left face at y 1, z 0.11.
+            float aRight = float.MinValue, bLeft = float.MaxValue, bFar = 0f;
+            foreach (Vector3 v in av) if (Mathf.Abs(v.y - 1f) < 0.002f && Mathf.Abs(v.z - 0.11f) < 0.002f) aRight = Mathf.Max(aRight, v.x);
+            for (int i = 0; i < bv.Length; i++)
+            {
+                if (Mathf.Abs(bAt[i].y - 1f) < 0.002f && Mathf.Abs(bAt[i].z - 0.11f) < 0.002f && bAt[i].x < 0.001f) bLeft = Mathf.Min(bLeft, bv[i].x);
+                if (bAt[i].x > 0.029f) bFar = Mathf.Max(bFar, (bv[i] - bAt[i]).magnitude);
+            }
+            Debug.Log("[Surgeo] Seam test: the left section's face at the seam " + (aRight * 1000f).ToString("0.0") + " mm, the right section's " + (bLeft * 1000f).ToString("0.0") + " mm (gap " + ((bLeft - aRight) * 1000f).ToString("0.0") + " mm), its far side moved " + (bFar * 1000f).ToString("0.0") + " mm; push " + (give.LargestPush * 1000f).ToString("0.0") + " mm.");
+            Assert.Less(aRight, -0.008f, "the left section went left, off the shaft");
+            Assert.Less(bLeft - aRight, 0.0015f, "no gap at the seam");
+            Assert.Less(bFar, 0.0005f, "the right section's far side stays");
+        }
+
         [Test]
         public void ShaftColliderStopsShortOfTheJaws()
         {
