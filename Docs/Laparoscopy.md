@@ -83,7 +83,7 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   (the organ leaves the shaft through its nearest side), as a column along the push: fully within 8 mm of the pressed
   stretch across the push and out to the push and 8 mm along it, fading over 3 cm beyond (faded by the plain distance
   from the pressed stretch, the far side of a loop moved less and swept back into the shaft: 0.9 mm from its axis in
-  the PlayMode test), at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
+  the PlayMode test; with the column 4.0 mm, the shaft's radius and gap), at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
   goes. An organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved
   is not looked at again, the push is worked out from the vertices close round the shaft and then only round the
   stretch it crosses, and a mesh is written only when its push changed (the first version, which looked at every
@@ -266,35 +266,46 @@ videos); frames looked at one by one.
 
 ## Verified (7 October 2026): the instruments keep out of the patient
 
-Builds: appendectomy l18 and cholecystectomy c15 (git 9112a68). Each was played twice with the tool probe
-(`-surgeo-lap-tool-check`): once as it is, once with the old paths (`-surgeo-lap-straight-paths`, no organ give).
-Counts are physics steps (50 per second) with at least one instrument in the class; "most" is the longest stretch of
-one shaft in it.
+Builds: appendectomy l20 and cholecystectomy c17 (git 00847e1), played with the tool probe (`-surgeo-lap-tool-check`);
+the old paths are builds l18 and c15 (git 9112a68) played with `-surgeo-lap-straight-paths` (the old inserts and
+withdrawals, no organ give). Counts are physics steps (50 per second) with at least one instrument in the class;
+"most" is the longest stretch of one shaft in it.
 
 | | appendectomy old | appendectomy now | cholecystectomy old | cholecystectomy now |
 |---|---|---|---|---|
 | instrument in the gas outside its port (turned round in its port) | 632 (175 mm) | 0 | 699 (170 mm) | 0 |
 | shaft in an organ or behind the lining, against the organs as built | 2,599 (65 mm) | 2,250 (40 mm) | 5,687 (70 mm) | 5,973 (30 mm) |
-| organs pushed aside by a shaft | | 2,808 (17 mm) | | 3,952 (20 mm) |
-| tissue left in a shaft after the push, more than 1 mm | | 24 (6 mm) | | 67 (6 mm) |
-| steps of the run, mean frame | 176.9 s, 23.0 ms | 186.3 s, 23.8 ms | 216.5 s, 26.5 ms | 227.8 s, 28.6 ms |
+| organs pushed aside by a shaft | | 2,803 (17 mm) | | 3,966 (21 mm) |
+| tissue left in a shaft after the push, more than 1 mm | | 7 (2 mm) | | 35 (5 mm) |
+| run; mean and median frame | 176.9 s; 23.0, 16.7 ms | 186.6 s; 30.6, 33.4 ms | 216.5 s; 26.5, 16.7 ms | 228.2 s; 35.4, 33.4 ms |
 
 * The pop-ins: in the cholecystectomy video before this (c10) a large grey shape filled 25 to 40 % of the scope's
   field in one frame and left it 0.6 to 0.8 s later, 9 times (2 times in the appendectomy, l13); found frame by frame
   (the share of grey pixels in the field jumping with the tissue still). It was the instrument turned round in its port
   (its handle in the patient), counted by the probe as an instrument in the gas outside its port: 632 and 699 steps
   before, 0 now.
+* The videos (appendectomy l20, 186.0 s; cholecystectomy c17, 226.5 s), by the same frame by frame count: a change of
+  more than 5 % of the field in grey pixels with the tissue still happened 25 times in c10 and 6 times in l13; in c17
+  2 times (the scope going in at 30.8 s, and hook smoke at 88.9 s, seen frame by frame), in l20 once (the scope going
+  in at 31.0 s).
 * Against the organs as built the shafts still cross organs (the paths are the same lines; a goal whose shaft passes
   tissue is logged: 17 times in the appendectomy, 33 in the cholecystectomy; 3 moves went round tissue): the organs
   give way instead, and the tissue left in a shaft after the push is what the picture shows.
 * Behind the lining (not pushed: the lining is the wall, `WallDent` works on it): appendectomy 1,278 csv rows, a
-  median 20 mm of shaft about 7 cm from the tip, across the lower midline next to the small bowel, where the side of
-  the nearest lining is not certain (near the lining's edges at the organs); cholecystectomy 5,920 rows, a median
-  10 mm of shaft 15 mm from the tip: the fundus grasper's jaws against the peritoneum under the diaphragm while they
-  hold the fundus up over the liver.
-* Frame time: the mean frame was 23.0 and 26.5 ms with the old paths and no organ give, 23.8 and 28.6 ms now (the
-  first organ give, which looked at every vertex near a shaft every frame and copied the lining in turn with the wall
-  dents, took the appendectomy to 41.1 ms).
+  median 20 mm of shaft about 7 cm from the tip (most from the endoloop, the bag and the suction), across the lower
+  midline next to the small bowel, where the side of the nearest lining is not certain (near the lining's edges at the
+  organs); cholecystectomy 5,917 rows, a median 10 mm of shaft 15 mm from the tip (5,598 of them the fundus grasper):
+  its jaws against the peritoneum under the diaphragm while they hold the fundus up over the liver.
+* Frame time: the mean frame was 23.0 and 26.5 ms with the old paths and no organ give, 23.8 and 28.6 ms with the
+  organ give before the column push (l18, c15), and 30.6 and 35.4 ms now; the median frame went from 16.7 to 33.4 ms
+  (more frames just over 16.7 ms, so they wait for the next one). OrganGive's own work was at most 0.2 ms in the long
+  frames; where the rest goes is not located yet (it may be the ray tracing structures of the moved organs, which are
+  rebuilt while they are pushed). The first organ give, which looked at every vertex near a shaft every frame and
+  copied the lining in turn with the wall dents, took the appendectomy to 41.1 ms.
+* Tests: Core 322 of 322 (plain .NET 8); Unity EditMode 23 of 23 and PlayMode 383 of 386 (3 skipped, 0 failed) on
+  git 00847e1, with the organ give test (a 6 cm sphere and a shaft 8 mm off its centre: the centre of its vertices moved 21 mm, its
+  least distance from the shaft 4.0 mm, the shaft's radius and gap, nothing left in the shaft, and its mesh given back
+  after 3 s) and the scope clearance test (the gas, an organ and the wall told apart).
 
 ## Limits
 
@@ -308,6 +319,13 @@ one shaft in it.
 * The look is checked against statistics of real frames of another operation (a nephrectomy), not of these two.
 * A few frames per run still take 0.4 to 0.9 s. The measured parts (scope aim, clearance grid, wall dents, blends)
   explain only a few milliseconds of them; the rest is not located yet.
-* The step pictures have fewer small white wet highlights than the real frames; the instruments are simple shapes and
-  one passes close in front of the lens for a moment (a large grey shape); the smoke is soft blobs; the bag is a plain
-  white cylinder. In the appendectomy the mesoappendix fat shows a few straight polygon edges where it meets the lining.
+* The step pictures have fewer small white wet highlights than the real frames; the instruments are simple shapes;
+  the smoke is soft blobs; the bag is a plain white cylinder. In the appendectomy the mesoappendix fat shows a few
+  straight polygon edges where it meets the lining.
+* The organ give pushes the static organs only: a shaft behind the lining stays there (the appendectomy's lower
+  midline, the fundus grasper's jaws under the diaphragm), and the soft bodies (the gall bladder, the ducts, the
+  appendix, the soft ileum) are not pushed off a shaft: a shaft within 2 mm of a soft body's surface more than 15 mm from its tip, 361
+  and 769 physics steps (358 and 735 with the old paths). The organ give costs frame time (the median frame went from
+  16.7 to 33.4 ms); the cause is not located yet.
+* In the cholecystectomy, while the gall bladder comes off the liver bed (about 163 to 168 s in c17, the same in c15),
+  it is lumpy where the grasper holds it and a pale strip stretches from it down to the clips.
