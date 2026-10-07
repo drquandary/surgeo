@@ -245,9 +245,11 @@ namespace Surgeo.Runtime
             float l2 = Mathf.Max(1e-10f, ab.sqrMagnitude), len = Mathf.Sqrt(l2);
             Vector3 axis = ab / len;
             float lim = r + MaxPush + 0.005f;
+            // First the vertices close round the shaft (where it crosses the surface), then, for the push, those within
+            // the most push of the stretch it crosses only.
             Bounds box = new Bounds(a, Vector3.zero);
             box.Encapsulate(b);
-            box.Expand(2f * lim);
+            box.Expand(2f * (r + 0.002f));
             basis.Gather(box, _near);
             Vector3[] world = basis.World;
             float tMin = float.MaxValue, tMax = float.MinValue;
@@ -272,6 +274,10 @@ namespace Surgeo.Runtime
             if (tMax < tMin) { NoPress(f, tool, c, a, b); return; }
             float pad = r / len;
             float lo = tMin - pad, hi = tMax + pad;
+            box = new Bounds(a + ab * Mathf.Clamp01(lo), Vector3.zero);
+            box.Encapsulate(a + ab * Mathf.Clamp01(hi));
+            box.Expand(2f * lim);
+            basis.Gather(box, _near);
             Vector3 back = Back - axis * Vector3.Dot(Back, axis);
             if (back.sqrMagnitude < 1e-6f) back = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.9f ? Vector3.up : Vector3.right);
             back.Normalize();
@@ -365,9 +371,13 @@ namespace Surgeo.Runtime
                 float l2 = ab.sqrMagnitude;
                 // Along the push the column is whole out to the push and Core either side, then fades over Reach.
                 float column = m + Core;
+                // The column's box: the pressed stretch moved both ways along the push, grown by the fade across it.
+                Vector3 reach = along * (column + Reach);
                 Bounds box = new Bounds(c.From, Vector3.zero);
                 box.Encapsulate(c.To);
-                box.Expand(2f * Mathf.Max(far, column + Reach));
+                box.Encapsulate(c.From + reach); box.Encapsulate(c.From - reach);
+                box.Encapsulate(c.To + reach); box.Encapsulate(c.To - reach);
+                box.Expand(2f * far);
                 basis.Gather(box, _near);
                 foreach (int i in _near)
                 {

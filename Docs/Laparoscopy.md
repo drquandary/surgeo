@@ -80,10 +80,13 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   is logged ("no clear way"). The retrieval bag unfolds out of its introducer instead of appearing whole.
 * The organs give way to the instruments (`OrganGive`): where a shaft or the jaws would pass into a static organ, the
   part of it round the shaft is pushed off it, the way across the shaft that needs the least push
-  (the organ leaves the shaft through its nearest side), fully within 8 mm of the pressed stretch and fading over
-  3 cm beyond, at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
+  (the organ leaves the shaft through its nearest side), as a column along the push: fully within 8 mm of the pressed
+  stretch across the push and out to the push and 8 mm along it, fading over 3 cm beyond (faded by the plain distance
+  from the pressed stretch, the far side of a loop moved less and swept back into the shaft: 0.9 mm from its axis in
+  the PlayMode test), at most 45 mm; it follows fast (60 per second) and comes back slowly (4 per second) when the instrument
   goes. An organ's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved
-  is not looked at again, and a mesh is written only when its push changed (the first version, which looked at every
+  is not looked at again, the push is worked out from the vertices close round the shaft and then only round the
+  stretch it crosses, and a mesh is written only when its push changed (the first version, which looked at every
   vertex of every organ near a shaft on every frame, took the mean frame from 23 to 41 ms). The lining is left to the
   wall dents round the ports (`WallDent`): both copying its mesh in turn cost 28 ms in a frame. The scripted paths run among organs that do not move, and the straight lines from the ports to the work went
   through small bowel loops in the appendectomy and into the liver in the cholecystectomy (a surgeon's instrument
