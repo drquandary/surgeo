@@ -113,7 +113,11 @@ namespace Surgeo.Demo
             if (Give != null)
             {
                 if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
-                else foreach (LapInstrument i in Tools) if (i != null && !Give.Tools.Contains(i)) Give.Tools.Add(i);
+                else
+                {
+                    foreach (LapInstrument i in Tools) if (i != null && !Give.Tools.Contains(i)) Give.Tools.Add(i);
+                    foreach (Trocar t in AllPorts()) if (t != null && !Give.Ports.Contains(t)) Give.Ports.Add(t);
+                }
                 if (Give.enabled && SurgeoCommandLine.Has("-surgeo-lap-no-lining-give")) { Give.GiveLining = false; Debug.Log("[Surgeo] Lap surgeon: the lining does not give way to the instruments."); }
                 if (SurgeoCommandLine.Has("-surgeo-lap-give-rt-static")) { Give.DynamicRayTracing = false; Debug.Log("[Surgeo] Lap surgeon: pushed meshes keep their ray tracing mode (ray tracing sees them as built)."); }
             }

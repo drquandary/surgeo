@@ -179,6 +179,7 @@ namespace Surgeo.Tests
                 Assert.IsTrue(g.BehindLining(new Vec3(0.02f, -0.03f, -0.105f)), "5 mm behind the front face");
                 Assert.IsFalse(g.BehindLining(new Vec3(0.02f, -0.03f, -0.095f)), "5 mm in front of it, in the cavity");
                 Assert.IsFalse(g.BehindLining(new Vec3(-0.025f, 0f, 0.05f)), "an organ's inside is in front of the lining");
+                Assert.AreEqual(0.03f, g.LiningDistance(new Vec3(0.02f, -0.03f, -0.13f)), 0.003f, "3 cm in front of the front face");
                 // The gas: the box less the organs (and what lies behind its open back, as behind the organs in the
                 // abdomen); none in front of it or beside it.
                 int inBox = 0, inFront = 0;

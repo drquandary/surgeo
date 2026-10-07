@@ -52,6 +52,8 @@ namespace Surgeo.Demo
 
         void Start()
         {
+            if (Give == null) Give = FindAnyObjectByType<OrganGive>();
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-sight-give")) { Give = null; Debug.Log("[Surgeo] Lap director: organs that hide the target stay (-surgeo-lap-no-sight-give)."); }
             string state = SurgeoCommandLine.Value("-surgeo-lap-state");
             if (state == "insufflated" || state == "ready") { if (Insufflation != null) Insufflation.SetWeight(1f); }
             if (state == "ready") { if (TableTilt != null) TableTilt.SetWeight(1f); }
@@ -266,6 +268,15 @@ namespace Surgeo.Demo
             LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
             // The lens is in the gas: the cavity the instruments keep to is the region round it.
             if (Clearance != null && LastLensClearance >= 0.004f) Clearance.SeedGas(lens);
+            // An organ that still hides the target from the lens (a loop of bowel between them: no pose cleared it) is
+            // put aside off the line of sight, as the team would hold it aside with an instrument; the target's own
+            // surroundings (the last third of the line) stay.
+            if (Give != null && Clearance != null && Clearance.GasKnown)
+            {
+                float near = Mathf.Max(0.02f, distance * 0.35f);
+                if (Clearance.BlockedAt(lens, target, SightMargin, near, false) >= 0f) Give.SetSight(lens, target - (target - lens).normalized * near, SightRadius);
+                else Give.ClearSight();
+            }
             Vector3 view = (target - lens).normalized;
             Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
             Vector3 post = perp.sqrMagnitude > 1e-6f ? -perp.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized;
@@ -279,6 +290,10 @@ namespace Surgeo.Demo
         public float LensClearance = 0.015f;
         [Tooltip("The line from the lens to the target keeps this far (m) from the tissue, except near the target.")]
         public float SightMargin = 0.003f;
+        [Tooltip("Organs that hide the target are put this far (m) off the line of sight (OrganGive).")]
+        public float SightRadius = 0.006f;
+        /// <summary>The organs that give way (to the instruments and to the line of sight); found at start.</summary>
+        public OrganGive Give;
         bool _hasPose;
         Vector3 _poseTarget, _posePivot, _poseShaft;
         float _poseInside, _poseTime, _poseClear;

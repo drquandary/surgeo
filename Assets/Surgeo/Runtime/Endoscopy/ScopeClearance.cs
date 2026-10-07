@@ -242,16 +242,17 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>
-        /// True when the point is under the lining (in tissue, not inside a closed organ) and within depth (m) of a static
-        /// surface: a shaft that dips under the lining there is given room by pushing the lining (<see cref="OrganGive"/>).
-        /// Deeper it is in the wall itself, or in a gap between organs that the lining's voxels closed (no lining is there
-        /// to see).
+        /// True when the point is under the lining (in tissue, not inside a closed organ) and within depth (m) of the
+        /// lining: a shaft that dips under the lining there is given room by pushing the lining (<see cref="OrganGive"/>).
+        /// Farther from it the point is in the wall itself, or in a gap between organs that the lining's voxels closed
+        /// (no lining is there to see, and pushing the lining 2 cm away would only move it for nothing).
         /// </summary>
         public bool UnderLining(Vector3 p, float depth)
         {
             if (Where(p) != CavityGrid.Tissue) return false;
-            if (_grid.OrganAt(CoreConvert.ToVec3(p)) != 0) return false;
-            return StaticDistance(p, depth + Voxel) <= depth;
+            Vec3 q = CoreConvert.ToVec3(p);
+            if (_grid.OrganAt(q) != 0) return false;
+            return _grid.LiningDistance(q) <= depth + 0.5f * Voxel;
         }
 
         /// <summary>True when the point is on the lining's far side (the wall's), from its nearest lining voxel; false in front or not known.</summary>
@@ -260,6 +261,19 @@ namespace Surgeo.Runtime
             Ensure();
             EnsureGas();
             return _grid != null && _grid.BehindLining(CoreConvert.ToVec3(p));
+        }
+
+        /// <summary>For each point: on the lining's far side (the wall's) and within reach (m) of the lining (false when the cavity is not known).</summary>
+        public void BehindLining(Vector3[] points, float reach, bool[] into)
+        {
+            Ensure();
+            EnsureGas();
+            for (int i = 0; i < points.Length; i++)
+            {
+                if (_grid == null) { into[i] = false; continue; }
+                Vec3 q = CoreConvert.ToVec3(points[i]);
+                into[i] = _grid.BehindLining(q) && _grid.LiningDistance(q) <= reach;
+            }
         }
 
         /// <summary>The name of the organ the point is inside (for logs), or "" (not inside one, or the wall).</summary>

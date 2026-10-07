@@ -190,6 +190,15 @@ namespace Surgeo.Core.Processing
             return Vec3.Dot(p - Centre(q), _liningNormal[q]) * _side < 0f;
         }
 
+        /// <summary>Distance (m) from the point to the centre of its nearest lining voxel; float.MaxValue out of the grid or with no lining.</summary>
+        public float LiningDistance(Vec3 p)
+        {
+            if (!Cell(p, out int i)) return float.MaxValue;
+            if (_nearest == null) Finish();
+            int q = _nearest[i];
+            return q < 0 ? float.MaxValue : (p - Centre(q)).Length;
+        }
+
         /// <summary>The organ (from 1, in the order added) the point is inside, 0 none or out of the grid.</summary>
         public int OrganAt(Vec3 p) => Cell(p, out int i) ? OrganOwner[i] : 0;
 

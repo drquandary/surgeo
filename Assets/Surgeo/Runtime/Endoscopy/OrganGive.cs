@@ -29,6 +29,8 @@ namespace Surgeo.Runtime
         [Tooltip("Static meshes behind the lining (the wall's parts near the cavity): they move with the lining where it gives way.")]
         public List<MeshFilter> Wall = new List<MeshFilter>();
         public List<LapInstrument> Tools = new List<LapInstrument>();
+        [Tooltip("The ports: the part of a placed cannula past the wall presses like a shaft (of the cannula's radius).")]
+        public List<Trocar> Ports = new List<Trocar>();
         [Tooltip("For the first point of a shaft in the cavity and the inside of the organs (else WallDepth past the pivot, and the vertices near the shaft only).")]
         public ScopeClearance Clearance;
         [Tooltip("The patient's back (world): of two ways that need about the same push, the one nearer this.")]
@@ -53,8 +55,12 @@ namespace Surgeo.Runtime
         public float LiningMaxPush = 0.025f;
         [Tooltip("The shaft's first this much (m) past its first point in the gas is left out for the lining (the port's own way through it).")]
         public float LiningSkip = 0.012f;
-        [Tooltip("A pushed mesh's renderer is dynamic for ray tracing while it is pushed (its ray tracing structure made again every frame); off, ray tracing keeps the shape as built.")]
+        [Tooltip("A pushed mesh's renderer is dynamic for ray tracing while it is pushed (its ray tracing structure made again every frame); off, ray tracing keeps the shape as built. The wall's parts behind the lining are never (they are not seen).")]
         public bool DynamicRayTracing = true;
+        [Tooltip("A mesh is written again when a push on it moved more than this (m) since its last write (every frame cost a copy of the lining and of the wall's parts behind it).")]
+        public float WriteStep = 0.0004f;
+        [Tooltip("Of the wall's parts behind the lining only the vertices this near the lining (m) move with it (the push is at most LiningMaxPush).")]
+        public float BehindReach = 0.03f;
 
         /// <summary>The largest push of an organ now (m), and the most organ tissue still in a shaft after the push now (m).</summary>
         public float LargestPush { get; private set; }
@@ -96,7 +102,18 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>A shaft pressing on a mesh. Ahead: the push is along the shaft, past its tip (a tent).</summary>
-        sealed class Contact { public Vector3 Push, TargetDir, From, To, LastA, LastB; public float Target, Need; public bool Seen, Pressing, Ahead; }
+        sealed class Contact
+        {
+            public Vector3 Push, TargetDir, From, To, LastA, LastB;
+            public float Target, Need;
+            public bool Seen, Pressing, Ahead;
+            // What the mesh shows (the last write): a mesh is written again only when a push moved more than WriteStep.
+            public Vector3 ShownPush, ShownFrom, ShownTo;
+            public bool ShownAhead;
+
+            public float MovedSinceShown() => Mathf.Max((Push - ShownPush).magnitude, Mathf.Max((From - ShownFrom).magnitude, (To - ShownTo).magnitude)) + (ShownAhead != Ahead ? 1f : 0f);
+            public void Shown() { ShownPush = Push; ShownFrom = From; ShownTo = To; ShownAhead = Ahead; }
+        }
 
         sealed class Pushed
         {
@@ -109,9 +126,9 @@ namespace Surgeo.Runtime
             public readonly List<int> Touched = new List<int>();
             public readonly HashSet<int> TouchedSet = new HashSet<int>();
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
-            public float AppliedSum = -1f;
+            public int ShownCount = -1, ShownLining = -1;
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
-            public bool Lined, IsLining;
+            public bool Lined, IsLining, IsWall;
         }
 
         readonly Dictionary<MeshFilter, Pushed> _pushed = new Dictionary<MeshFilter, Pushed>();
@@ -129,11 +146,20 @@ namespace Surgeo.Runtime
         readonly List<LapInstrument> _gone = new List<LapInstrument>();
         readonly Vector3[] _dirs = new Vector3[Ways];
         readonly float[] _need = new float[Ways];
+        // The ports' cannulas: pressed like shafts, each under a key of its own.
+        readonly Dictionary<Trocar, LapInstrument> _portKeys = new Dictionary<Trocar, LapInstrument>();
+        // The camera's line of sight (SetSight): pressed on the organs like a shaft, under its own key.
+        LapInstrument _sightKey;
+        bool _sightOn;
+        Vector3 _sightA, _sightB;
+        float _sightR;
         WallDent _liningOwner;
         Basis _liningBasis;
         int _liningVersion = -1;
-        float _liningSum, _liningApplied = -1f;
+        int _liningVersion2, _liningShownCount = -1;
         bool _liningOn;
+        // Bases made ahead (a few a frame) so a first push does not make many at once (a big muscle took 5 ms).
+        int _warm;
 
         void Start()
         {
@@ -179,32 +205,115 @@ namespace Surgeo.Runtime
                 }
             }
 
-            // The lining's contacts follow their targets; the meshes its push reaches.
-            LargestLiningPush = LargestLiningLeft = 0f;
-            _liningSum = Follow(_liningContacts, dt, true, out bool liningAny);
-            bool liningChanged = Mathf.Abs(_liningSum - _liningApplied) > 5e-5f;
-            if (liningChanged) Reached(liningAny);
+            foreach (Trocar port in Ports)
+            {
+                if (port == null || !port.gameObject.activeInHierarchy || port.Insertion < 0.99f) continue;
+                Vector3 pivot = port.transform.position, axis = port.transform.forward;
+                float inside = Vector3.Dot(port.TipPosition - pivot, axis);
+                if (!WallEnd(pivot, axis, inside, out float start) || inside - start < 0.003f) continue;
+                if (!_portKeys.TryGetValue(port, out LapInstrument key) || key == null)
+                {
+                    var go = new GameObject("Cannula of " + port.name + " (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
+                    key = go.AddComponent<LapInstrument>();
+                    key.Tool = LapTool.Scope;
+                    _portKeys[port] = key;
+                }
+                Vector3 a = pivot + axis * start, b = pivot + axis * inside;
+                float r = 0.5f * port.Diameter + 0.0016f + Gap;
+                Bounds box = new Bounds(a, Vector3.zero);
+                box.Encapsulate(b);
+                box.Expand(2f * (r + 0.002f));
+                foreach (MeshFilter f in Organs)
+                {
+                    if (f == null || !f.gameObject.activeInHierarchy) continue;
+                    Basis basis = BasisOf(f);
+                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                    Press(f, basis, key, a, b, r, false);
+                }
+            }
 
-            // Every pushed mesh: its own contacts follow, then it is written when its push changed.
+            if (_sightOn && (_sightB - _sightA).sqrMagnitude > 1e-4f)
+            {
+                if (_sightKey == null)
+                {
+                    var go = new GameObject("Line of sight (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
+                    _sightKey = go.AddComponent<LapInstrument>();
+                    _sightKey.Tool = LapTool.Scope;
+                }
+                Bounds box = new Bounds(_sightA, Vector3.zero);
+                box.Encapsulate(_sightB);
+                box.Expand(2f * (_sightR + 0.002f));
+                foreach (MeshFilter f in Organs)
+                {
+                    if (f == null || !f.gameObject.activeInHierarchy) continue;
+                    Basis basis = BasisOf(f);
+                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                    Press(f, basis, _sightKey, _sightA, _sightB, _sightR, false, false);
+                }
+            }
+
+            FrameCost.End("OrganGive press", cost);
+            long cost2 = FrameCost.Begin();
+            // The lining's contacts follow their targets; when one moved more than WriteStep since the lining was last
+            // written (or one came or went), the lining and the meshes its push reaches are written again.
+            LargestLiningPush = LargestLiningLeft = 0f;
+            Follow(_liningContacts, dt, true, out bool liningAny);
+            bool liningChanged = _liningContacts.Count != _liningShownCount;
+            if (!liningChanged) foreach (Contact c in _liningContacts.Values) if (c.MovedSinceShown() > WriteStep) { liningChanged = true; break; }
+            if (liningChanged)
+            {
+                foreach (Contact c in _liningContacts.Values) c.Shown();
+                _liningShownCount = _liningContacts.Count;
+                _liningVersion2++;
+                long cr = FrameCost.Begin();
+                Reached(liningAny);
+                FrameCost.End("OrganGive reach", cr);
+            }
+
+            // Every pushed mesh: its own contacts follow, then it is written when a push on it moved.
             LargestPush = LargestLeft = 0f;
+            SightPushing = false;
             _drop.Clear();
             foreach (var kv in _pushed)
             {
                 Pushed p = kv.Value;
-                float sum = Follow(p.Contacts, dt, false, out bool any);
+                Follow(p.Contacts, dt, false, out bool any);
                 bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
                 if (!any && !lined) { _drop.Add(kv.Key); continue; }
-                float total = sum + (lined ? 1.37f * _liningSum + 0.5f : 0f);
-                if (Mathf.Abs(total - p.AppliedSum) > 5e-5f || lined != p.Lined) { p.Lined = lined; Apply(p); p.AppliedSum = total; }
+                bool write = lined != p.Lined || p.Contacts.Count != p.ShownCount || (lined && p.ShownLining != _liningVersion2);
+                if (!write) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { write = true; break; }
+                if (!write) continue;
+                foreach (Contact c in p.Contacts.Values) c.Shown();
+                p.ShownCount = p.Contacts.Count;
+                p.ShownLining = _liningVersion2;
+                p.Lined = lined;
+                Apply(p);
             }
             foreach (MeshFilter f in _drop) Release(f, true);
             if (liningChanged)
             {
-                _liningApplied = _liningSum;
                 _liningOn = liningAny;
                 if (_liningOwner != null) _liningOwner.MarkDirty(Lining);
             }
-            FrameCost.End("OrganGive", cost);
+            FrameCost.End("OrganGive write", cost2);
+            Warm();
+        }
+
+        /// <summary>Makes the bases (and which vertices lie behind the lining) of the wall's parts and the organs ahead, within about 1 ms a frame, once the cavity is known.</summary>
+        void Warm()
+        {
+            if (Clearance == null || !Clearance.GasKnown || _warm >= Wall.Count + Organs.Count) return;
+            long cost = FrameCost.Begin();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (_warm < Wall.Count + Organs.Count && clock.Elapsed.TotalMilliseconds < 1.0)
+            {
+                MeshFilter f = _warm < Wall.Count ? Wall[_warm] : Organs[_warm - Wall.Count];
+                _warm++;
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                Basis b = BasisOf(f);
+                if (b != null) Behind(b);
+            }
+            FrameCost.End("OrganGive warm", cost);
         }
 
         /// <summary>The contacts follow their targets (fast in, slow out); the ones let go are removed. A sum that changes when any push changes.</summary>
@@ -230,6 +339,7 @@ namespace Surgeo.Runtime
                     if (c.Pressing) LargestLiningLeft = Mathf.Max(LargestLiningLeft, c.Need - m);
                     LargestLiningPush = Mathf.Max(LargestLiningPush, m);
                 }
+                else if (_sightKey != null && ck.Key == _sightKey) { if (m > 0.0005f) SightPushing = true; }
                 else
                 {
                     if (c.Pressing) LargestLeft = Mathf.Max(LargestLeft, c.Need - m);
@@ -288,7 +398,9 @@ namespace Surgeo.Runtime
                         if (some) break;
                     }
                     if (!some) continue;
-                    if (Take(f, basis) == null) continue;
+                    Pushed taken = Take(f, basis, !Wall.Contains(f));
+                    if (taken == null) continue;
+                    taken.IsWall = Wall.Contains(f);
                 }
                 _lined.Add(f);
             }
@@ -320,27 +432,42 @@ namespace Surgeo.Runtime
             return box;
         }
 
-        /// <summary>The stretch of the shaft in the cavity: from its first point in the gas (or WallDepth past the pivot) to the tip.</summary>
+        /// <summary>
+        /// The stretch of the shaft in the cavity: from where it leaves the wall (its first point that is not wall: in the
+        /// gas, on a surface or in an organ; else WallDepth past the pivot) to the tip. Not from its first point in the
+        /// gas: an organ right behind the wall (the liver's segment IV under the epigastric port) was taken for the wall
+        /// and the shaft went through it untouched.
+        /// </summary>
         bool Shaft(LapInstrument tool, out Vector3 a, out Vector3 b)
         {
             Vector3 pivot = tool.Port.transform.position, tip = tool.Tip.position;
             Vector3 axis = tool.transform.forward;
             float len = Vector3.Dot(tip - pivot, axis);
             a = b = tip;
-            if (len <= WallDepth) return false;
-            float start = WallDepth;
-            if (Clearance != null && Clearance.GasKnown)
-            {
-                start = -1f;
-                for (float t = 0.005f; t < Mathf.Min(len, 0.06f); t += 0.003f)
-                    if (Clearance.Where(pivot + axis * t) == 0) { start = t; break; }
-                if (start < 0f) start = Mathf.Min(len, 0.06f);
-            }
-            if (start >= len) return false;
+            if (!WallEnd(pivot, axis, len, out float start) || start >= len) return false;
             a = pivot + axis * start;
             b = tip;
             return true;
         }
+
+        /// <summary>Where a line from a pivot in the wall leaves the wall (m along it): its first point that is not wall (WallDepth when the cavity is not known; at most 6 cm). False when the line is no longer than that.</summary>
+        bool WallEnd(Vector3 pivot, Vector3 axis, float len, out float start)
+        {
+            start = WallDepth;
+            if (Clearance != null && Clearance.GasKnown)
+            {
+                start = -1f;
+                for (float t = 0.005f; t < Mathf.Min(len, 0.06f); t += 0.003f)
+                {
+                    Vector3 p = pivot + axis * t;
+                    if (Clearance.Where(p) != CavityGridTissue || Clearance.OrganAt(p).Length > 0) { start = t; break; }
+                }
+                if (start < 0f) start = Mathf.Min(len, 0.06f);
+            }
+            return len > start;
+        }
+
+        const int CavityGridTissue = 2;
 
         /// <summary>A mesh as built (or as a blend left it): its vertices in cells. A pushed mesh keeps its basis.</summary>
         Basis BasisOf(MeshFilter f)
@@ -377,6 +504,14 @@ namespace Surgeo.Runtime
 
         Basis MakeBasis(Mesh shown, Transform t)
         {
+            long cost = FrameCost.Begin();
+            Basis made = MakeBasisNow(shown, t);
+            FrameCost.End("OrganGive basis", cost);
+            return made;
+        }
+
+        Basis MakeBasisNow(Mesh shown, Transform t)
+        {
             shown.GetVertices(_tmp);
             int n = _tmp.Count;
             var b = new Basis { Mesh = shown, Local = _tmp.ToArray(), World = new Vector3[n] };
@@ -410,8 +545,10 @@ namespace Surgeo.Runtime
         {
             if (b.Behind != null) return true;
             if (Clearance == null || !Clearance.GasKnown) return false;
+            long cost = FrameCost.Begin();
             b.Behind = new bool[b.World.Length];
-            for (int i = 0; i < b.World.Length; i++) b.Behind[i] = Clearance.BehindLiningSide(b.World[i]);
+            Clearance.BehindLining(b.World, BehindReach, b.Behind);
+            FrameCost.End("OrganGive behind", cost);
             return true;
         }
 
@@ -425,7 +562,7 @@ namespace Surgeo.Runtime
         /// about the same). Only the vertices within the most push of the shaft are looked at: a way the organ reaches
         /// farther than that needs at least the most push.
         /// </summary>
-        void Press(MeshFilter f, Basis basis, LapInstrument tool, Vector3 a, Vector3 b, float r, bool lining)
+        void Press(MeshFilter f, Basis basis, LapInstrument tool, Vector3 a, Vector3 b, float r, bool lining, bool ahead = true)
         {
             Contact c;
             Pushed p = null;
@@ -510,7 +647,7 @@ namespace Surgeo.Runtime
             // Ahead: along the shaft, past its tip (a tent round the tip): what a shaft end on to a surface needs (across
             // it, the whole surface would have to slide off the shaft).
             float needAhead = 0f;
-            foreach (int i in _near)
+            if (ahead) foreach (int i in _near)
             {
                 Vector3 rel = world[i] - a;
                 float sa = Vector3.Dot(rel, axis);
@@ -528,11 +665,11 @@ namespace Surgeo.Runtime
             }
             float need = _need[best];
             Vector3 dir = _dirs[best];
-            bool ahead = false;
+            bool tent = false;
             if (needAhead > 0f)
             {
                 float score = needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? 0.003f * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f);
-                if (score < bestScore) { need = needAhead; dir = axis; ahead = true; }
+                if (score < bestScore) { need = needAhead; dir = axis; tent = true; }
             }
             if (need <= 0f) { NoPress(f, tool, c, a, b, lining); return; }
             if (c == null)
@@ -551,7 +688,7 @@ namespace Surgeo.Runtime
             c.Target = Mathf.Min(most, need);
             c.Need = need;
             c.TargetDir = dir;
-            c.Ahead = ahead;
+            c.Ahead = tent;
             c.From = a + ab * Mathf.Clamp01(tMin);
             c.To = a + ab * Mathf.Clamp01(tMax);
             c.LastA = a;
@@ -566,7 +703,7 @@ namespace Surgeo.Runtime
             else _clearPose[(f, tool)] = (a, b);
         }
 
-        Pushed Take(MeshFilter f, Basis basis)
+        Pushed Take(MeshFilter f, Basis basis, bool seen = true)
         {
             if (_pushed.TryGetValue(f, out Pushed have)) return have;
             if (!_works.TryGetValue(f, out Mesh work) || work == null)
@@ -583,7 +720,7 @@ namespace Surgeo.Runtime
             if (p.Renderer != null)
             {
                 p.Mode = p.Renderer.rayTracingMode;
-                if (DynamicRayTracing) p.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
+                if (DynamicRayTracing && seen) p.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.DynamicGeometry;
             }
             _pushed[f] = p;
             return p;
@@ -665,6 +802,24 @@ namespace Surgeo.Runtime
             foreach (Contact c in _liningContacts.Values) Field(basis, c, toLocal, null, v, touched, touchedSet);
         }
 
+        /// <summary>
+        /// The camera's line of sight from the lens to a point short of its target (the target's own surroundings left
+        /// out): an organ across it (a loop of bowel that hid the target from every pose of the scope) is pushed off it as
+        /// off a shaft of the radius (m), the way a team holds a loop aside; not the lining. Cleared by ClearSight.
+        /// </summary>
+        public void SetSight(Vector3 lens, Vector3 to, float radius)
+        {
+            _sightOn = true;
+            _sightA = lens;
+            _sightB = to;
+            _sightR = radius;
+        }
+
+        public void ClearSight() => _sightOn = false;
+
+        /// <summary>The line of sight is pushing an organ now.</summary>
+        public bool SightPushing { get; private set; }
+
         void Release(MeshFilter f, bool restore)
         {
             if (!_pushed.TryGetValue(f, out Pushed p)) return;
@@ -686,8 +841,8 @@ namespace Surgeo.Runtime
             _lined.Clear();
             bool was = _liningOn;
             _liningOn = false;
-            _liningSum = 0f;
-            _liningApplied = -1f;
+            _liningShownCount = -1;
+            _liningVersion2++;
             if (was && _liningOwner != null) _liningOwner.MarkDirty(Lining);
             LargestPush = LargestLeft = LargestLiningPush = LargestLiningLeft = 0f;
         }
@@ -696,6 +851,8 @@ namespace Surgeo.Runtime
 
         void OnDestroy()
         {
+            if (_sightKey != null) Destroy(_sightKey.gameObject);
+            foreach (LapInstrument k in _portKeys.Values) if (k != null) Destroy(k.gameObject);
             if (_liningOwner != null && ReferenceEquals(_liningOwner.Extra, this)) _liningOwner.Extra = null;
             foreach (Mesh m in _works.Values) if (m != null) Destroy(m);
             _works.Clear();

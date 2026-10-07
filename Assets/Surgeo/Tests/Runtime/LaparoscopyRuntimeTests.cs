@@ -379,6 +379,48 @@ namespace Surgeo.Tests
             Assert.AreEqual(0, give.PushedOrgans);
         }
 
+        [UnityTest]
+        public IEnumerator AnOrganThatHidesTheTargetIsPutOffTheLineOfSight()
+        {
+            // A round organ 6 cm across between the lens at (0, 1, 0) and a point 20 cm on, 5 mm off the line: it goes off
+            // the line of sight (across it, not on along it towards the target), and back when the sight is cleared.
+            MeshData sphere = ProceduralMeshes.IcoSphere(0.03f, 3);
+            Vector3 at = new Vector3(0.005f, 1f, 0.1f);
+            var sp = new Vector3[sphere.Positions.Length];
+            for (int i = 0; i < sp.Length; i++) sp[i] = CoreConvert.ToVector3(sphere.Positions[i]) + at;
+            MeshFilter organ = Static("organ", sp, sphere.Triangles);
+            Mesh built = organ.sharedMesh;
+            var giveGo = new GameObject("give");
+            _created.Add(giveGo);
+            var give = giveGo.AddComponent<OrganGive>();
+            give.Organs.Add(organ);
+            give.Back = Vector3.down;
+            Vector3 lens = new Vector3(0f, 1f, 0f), to = new Vector3(0f, 1f, 0.2f);
+            give.SetSight(lens, to, 0.006f);
+            yield return new WaitForSeconds(1f);
+            Assert.AreNotSame(built, organ.sharedMesh, "pushed");
+            Assert.IsTrue(give.SightPushing);
+            Vector3[] v = organ.sharedMesh.vertices;
+            float least = float.MaxValue, alongMoved = 0f;
+            Vector3 centre = Vector3.zero;
+            for (int i = 0; i < v.Length; i++)
+            {
+                Vector3 ab = to - lens;
+                float t = Mathf.Clamp01(Vector3.Dot(v[i] - lens, ab) / ab.sqrMagnitude);
+                least = Mathf.Min(least, (v[i] - (lens + ab * t)).magnitude);
+                centre += v[i];
+                alongMoved = Mathf.Max(alongMoved, Mathf.Abs(v[i].z - sp[i].z));
+            }
+            centre /= v.Length;
+            Debug.Log("[Surgeo] Sight test: least distance from the line of sight " + (least * 1000f).ToString("0.0") + " mm, organ moved " + ((centre - at) * 1000f).ToString("F1") + " mm, most along the line " + (alongMoved * 1000f).ToString("0.0") + " mm.");
+            Assert.Greater(least, 0.006f - 0.0015f, "off the line of sight");
+            Assert.Greater(centre.x - at.x, 0.01f, "across it, off its nearer side (+x)");
+            Assert.Less(alongMoved, 0.002f, "not on along it towards the target");
+            give.ClearSight();
+            yield return new WaitForSeconds(3f);
+            Assert.AreSame(built, organ.sharedMesh, "given back");
+        }
+
         [Test]
         public void ShaftColliderStopsShortOfTheJaws()
         {
