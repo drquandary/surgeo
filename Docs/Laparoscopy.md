@@ -201,6 +201,33 @@ offline against the BodyParts3D parts and the lining (see "Checking a view offli
   PlayMode 371 of 374 (3 skipped, 0 failed) on git 3aa0bb9 (PlayMode includes the clip, loop, tissue bed and mesh blend tests: a clip took a 6.0 x 6.0 mm
   band of a 3 mm tube to 0.3 x 8.0 mm, a loop to a 1.18 mm waist).
 
+## Verified (7 October 2026): lining edges, dark recesses, the gall bladder carried whole
+
+Builds: appendectomy l13 (git 2c09568), cholecystectomy c10 (git bee43ef; the later commit changes only the gall
+bladder's hold after step 14 and adds tests). Measured from the builds' own outputs (the lining OBJ, the step runs, the
+videos); frames looked at one by one.
+
+* Lining edges (the lining OBJ each build writes; free edge vertices whose inner angle is under 70 degrees, and
+  triangles with two or three free edges): cholecystectomy 192 of 2,068 free edge vertices and 317 such triangles
+  before, 41 of 3,384 and 0 now; appendectomy 93 of 1,028 and 171 before, 44 of 2,028 and 0 now. Every free edge
+  vertex has two free edges (no fans); the cholecystectomy lining has 3 edges shared by more than two triangles.
+* Dark recesses (share of the scope field darker than 24 of 255, one frame every 5 s of the video, scope frames only;
+  the real frames: at most 5.9 %, median 0.2 %): cholecystectomy video 27.4 % before (c7), 3.9 % now (c10), largest dark
+  patch 22.5 % to 3.0 % of the field, mean brightness 0.258 to 0.354; appendectomy 12.7 % (l11) to 4.2 % (l13), largest
+  patch 10.8 % to 3.2 %, brightness 0.333 to 0.390.
+* Cholecystectomy run (c10): all 19 steps in 213.9 s (7,938 frames, mean 26.9 ms, worst 434 ms); 3 artery and 3 duct
+  clips, the artery's piece on the gall bladder's side (258 particles) and the peritoneum over the triangle (2,075
+  points) go with the gall bladder; 5,976 particles of it in the bag. In the video run (214.4 s) the gall bladder keeps
+  its shape from the end of step 14 until it goes into the bag (frames at 150 to 168 s); in c9, with no hold after step
+  14, it had crumpled into a ribbon at 163.5 to 166 s.
+* Appendectomy run (l13): all 17 steps in 174.7 s (worst frame 317 ms); video 175.7 s.
+* Tests: Core .NET 8 318 of 318 (new: `RigidFitTests`: a turn of up to 179 degrees found for a flat sheet and a blob to
+  10 micrometres; a 4 cm hollow body gripped at one side and carried 44.7 mm: held at rest its far half comes 1.5 mm and
+  is 8.5 mm out of shape, with no hold it sags 6.4 mm out of shape, following the fit it comes 43.1 mm and stays 0.6 mm
+  out of shape); Unity EditMode 23 of 23 and PlayMode 377 of 380 (3 skipped, 0 failed) on git bee43ef
+  (new: `RestSupportFollowShapeCarriesTheBodyWhole`, the same carry with the component in Unity: held at rest the far
+  half came 0.0 mm and was 3.7 mm out of shape, following the fit it came 35.8 mm and stayed 1.3 mm out of shape).
+
 ## Limits
 
 * The instrument paths are scripted (the tissue they act on is simulated); the camera assistant is a search over
@@ -213,5 +240,6 @@ offline against the BodyParts3D parts and the lining (see "Checking a view offli
 * The look is checked against statistics of real frames of another operation (a nephrectomy), not of these two.
 * A few frames per run still take 0.4 to 0.9 s. The measured parts (scope aim, clearance grid, wall dents, blends)
   explain only a few milliseconds of them; the rest is not located yet.
-* The step pictures are darker (cholecystectomy) and have fewer small white wet highlights than the real frames; the
-  instruments are simple shapes.
+* The step pictures have fewer small white wet highlights than the real frames; the instruments are simple shapes and
+  one passes close in front of the lens for a moment (a large grey shape); the smoke is soft blobs; the bag is a plain
+  white cylinder. In the appendectomy the mesoappendix fat shows a few straight polygon edges where it meets the lining.
