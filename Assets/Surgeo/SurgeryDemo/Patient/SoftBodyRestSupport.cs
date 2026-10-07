@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using Surgeo.Core;
 using Surgeo.Core.Deformable;
 using Surgeo.Runtime;
 
@@ -31,6 +32,8 @@ namespace Surgeo.Demo
         public float CutRadius = 0.02f;
         [Tooltip("Compliance multiplier near a cut. 5 with Compliance 0.1: gravity sags a skin particle about 1.5 mm, a 0.02 N pull opens it 1 cm.")]
         public float CutComplianceScale = 5f;
+        [Tooltip("The held places go with the body as a whole (the rest shape moved by the body's best rigid fit every physics step): it keeps its shape where it is carried instead of being held where it lay. For an organ taken out (a gall bladder off its bed): without any hold its hollow wall crumpled.")]
+        public bool FollowShape;
 
         public int SupportedCount { get; private set; }
         public int SoftenedCount => _softened.Count;
@@ -63,7 +66,32 @@ namespace Surgeo.Demo
             Unpin();
         }
 
-        public void OnPatientReset() { _softened.Clear(); _released.Clear(); Pin(); }
+        public void OnPatientReset() { _softened.Clear(); _released.Clear(); FollowShape = false; _turn = Quat.Identity; Pin(); }
+
+        private void FixedUpdate()
+        {
+            if (FollowShape) Follow();
+            else _turn = Quat.Identity;
+        }
+
+        private Quat _turn = Quat.Identity;
+
+        /// <summary>Moves the held places with the body: each to its rest position under the held particles' best rigid fit (<see cref="RigidFit"/>, started from the last one).</summary>
+        private void Follow()
+        {
+            if (_body == null || _body.State == null || SupportedCount == 0) return;
+            SoftBodyState s = _body.State;
+            if (s.RestPositions == null) return;
+            int n = s.ParticleCount;
+            if (!RigidFit.Fit(s.Positions, s.RestPositions, _supported, n, ref _turn, out Vec3 c, out Vec3 c0)) return;
+            var items = s.Attachments.Items;
+            for (int i = 0; i < s.Attachments.Count; i++)
+            {
+                if (items[i].Owner != _owner) continue;
+                int p = items[i].Particle;
+                if (p >= 0 && p < n) items[i].Target = RigidFit.Place(s.RestPositions[p], _turn, c, c0);
+            }
+        }
 
         /// <summary>Stops supporting these particles (until a reset) and pins the rest again.</summary>
         public void Release(IEnumerable<int> particles)
@@ -91,6 +119,8 @@ namespace Surgeo.Demo
                 SupportLoosePieces();
             }
             _known = state.ParticleCount;
+            // Pinned again (a cut) while it follows the body: straight to the followed places, not back to where it lay.
+            if (FollowShape) Follow();
         }
 
         /// <summary>Cut edge particles without an inside neighbour that got support at the last pin (narrow strips).</summary>

@@ -31,9 +31,18 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   organs, flooded from points in the cavity, its surface smoothed and tinted by what lies under it. The scope sees a
   closed cavity instead of the gaps and muscles of the model. Where an organ lies within the closing radius of the
   wall, the lining reaches over the closed gap to within `OrganContact` (4.5 mm) of the organ (`BridgeReach` 20 mm
-  from the wall), so the gap does not open onto the wall's muscles. The vessels and ducts of the hepatoduodenal
-  ligament and the hilum count as wall here (`LapCovered`), as under a real peritoneum. The editor writes the lining
-  as an OBJ (catalog frame) to the project's `Logs` folder (`<scene>_lining.obj`).
+  from the wall), so the gap does not open onto the wall's muscles. Where it ends at an organ, the lining is cut along
+  a smooth line (`SmoothClip`: the zero line of a keep value at its vertices, read between the voxels and smoothed over
+  the surface) and its edge goes 1 mm into the organ, the three rings of vertices next to it part of the way
+  (`EdgeSink`): cut triangle by triangle, its edges had saw teeth one triangle wide and stood off the organ (up to
+  3.9 mm in the Core test), and through that slit the scope saw the dark gap behind (the teeth and slits of the first
+  videos). Under the moving
+  bodies the cover thins (`SoftCoverMin`), and the lining moves back from them smoothly (a move vertex by vertex had
+  left a stepped crease). The vessels and ducts of the hepatoduodenal ligament and the hilum count as wall here
+  (`LapCovered`), as under a real peritoneum, and so does the mesocolon where the operation does not move it
+  (`LapCoveredSheet`: BodyParts3D has it as a coarse flat plate with straight cut edges, a yellow plate in the
+  appendectomy's field). The editor writes the lining as an OBJ (catalog frame) to the project's `Logs` folder
+  (`<scene>_lining.obj`).
 * What the model has bare and a laparoscope does not see bare is left out inside the abdomen (`BehindPeritoneum`):
   nerves, ureters, deferent ducts, the colon's taeniae (bands standing off the colon in BodyParts3D), and the omental,
   gastric, colic and marginal vessels (they run in fat BodyParts3D does not have).
@@ -95,7 +104,8 @@ tube (3.6 mm across, rings 0.9 mm apart: one tube for both had the same number o
 triangles were long slivers the scissors could not divide), its open end held at the junction, its closed end inside
 the neck following the gall bladder; the cystic artery (from the top of the hepatic artery proper to the neck, its end
 following the gall bladder); the peritoneum over Calot's triangle (a sheet of peritoneum and fat from the duct up to
-the hilum, its edge following the duct).
+the hilum, its edge following the duct). What follows the gall bladder keeps its rest offset in a frame of three of its
+particles (`SheetAnchors.Turn`), so it turns with it.
 
 The table tilt moves what would cover the gall bladder: the small bowel, the transverse colon with its mesocolon, the
 hepatic flexure (the top of the ascending colon), the duodenum and the stomach. The vessels and ducts of
@@ -108,8 +118,13 @@ grasped and pushed up over the liver (the liver's edge lifts); 9 Hartmann's pouc
 opens); 10 the peritoneum over the triangle divided with the hook in short strokes (it whitens and smokes); 11 the
 critical view of safety; 12 the cystic artery clipped twice on the patient's side and once on the gall bladder's and
 divided; 13 the cystic duct clipped and divided the same way, close to the gall bladder (each clip squeezes the tube flat,
-`Ligature.TieClip`; the stump on the gall bladder's side goes with it, and the peritoneum's edge lets go of it);
-14 the gall bladder dissected off its bed from the neck up (the bed released band by band, the liver's raw bed shown);
+`Ligature.TieClip`; the pieces of the duct and of the artery on the gall bladder's side let go of their rest hold and
+follow the gall bladder whole: when only their last millimetres followed, they stretched into long strips and red rods
+as the gall bladder came off its bed); 14 the gall bladder dissected off its bed from the neck up (the bed released band
+by band, the liver's raw bed shown; the divided peritoneum over the triangle leaves the picture with the specimen as
+the scope turns to the bed; off the bed, its rest hold moves with it, `SoftBodyRestSupport.FollowShape`: the held places
+follow the best rigid fit of the gall bladder, `RigidFit`, so the graspers carry it whole and in shape, where with no
+hold at all its hollow wall crumpled into a ribbon);
 15 into the bag and out through the epigastric port; 16 the bed checked, irrigation and suction; 17 to 19 closing.
 
 ## Checking a view offline
@@ -146,6 +161,12 @@ wet highlights (0 to 2.3 %, median 0.17 %), the share in blobs of 4 pixels or mo
 `Tools/LapScore/lapscore.py` (`python3 lapscore.py tissue_real.json frame.png ...`; the real measurements
 `tissue_real.json` are in the instasurg project, `out/tissue_real.json`). The tissue shader draws the fine net of
 small serosal vessels on fat, peritoneum, serosa and fascia (`_SurgeoVessels`), as on every real frame.
+
+Dark recesses: the share of the field darker than 24 of 255 (gamma encoded) is at most 5.9 % in the 27 real frames
+(median 0.2 %; measured from the frames on the PC, statistics only). Under the room's ACES curve the scope pictures had
+39 % (cholecystectomy views) and 16 % (appendectomy views). The scope's volume now has a neutral tone curve with the
+mid tones lifted, little ambient occlusion and vignette, and +0.25 EV (`EndoscopeSetup`); tried first without a
+rebuild with `-surgeo-volume-set` (any volume component's parameter from the command line).
 
 ## Verified (6 October 2026)
 

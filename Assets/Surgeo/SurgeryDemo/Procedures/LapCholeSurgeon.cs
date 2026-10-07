@@ -126,7 +126,7 @@ namespace Surgeo.Demo
             }
             _clips.Clear();
             if (Bed != null) Bed.Restore();
-            if (GallbladderSupport != null) GallbladderSupport.enabled = true;
+            if (GallbladderSupport != null) { GallbladderSupport.FollowShape = false; GallbladderSupport.enabled = true; }
             _bedFade?.Set(0f);
             if (Calot != null && !Calot.gameObject.activeSelf) Calot.gameObject.SetActive(true);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
@@ -483,8 +483,9 @@ namespace Surgeo.Demo
                 }
                 if (Bed != null) Bed.Release(1f);
                 _bedFade?.Set(1f);
-                // Off its bed and off the duct: nothing holds the gall bladder now but the graspers.
-                if (GallbladderSupport != null) GallbladderSupport.enabled = false;
+                // Off its bed and off the duct: the graspers carry it, and it keeps its shape where they carry it (let
+                // go of altogether, its wall crumpled into a ribbon).
+                if (GallbladderSupport != null) GallbladderSupport.FollowShape = true;
                 yield return Withdraw(Hook, 1.6f);
             }
             Done("14_off_the_bed");
@@ -613,6 +614,8 @@ namespace Surgeo.Demo
         int BagSpecimen()
         {
             if (Gallbladder == null || Gallbladder.Body == null || BagPouch == null) return 0;
+            // In the bag it is squeezed together: its shape hold lets go.
+            if (GallbladderSupport != null) GallbladderSupport.enabled = false;
             Vector3 centre = BagPouch.position + BagPouch.up * -0.025f;
             SoftBodyObject gb = Gallbladder.Body;
             var all = new List<int>(gb.State.ParticleCount);

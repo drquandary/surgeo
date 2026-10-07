@@ -135,6 +135,67 @@ namespace Surgeo.Tests
         }
 
         [UnityTest]
+        public IEnumerator RestSupportFollowShapeCarriesTheBodyWhole()
+        {
+            // A hollow body 4 cm across gripped at one side and the grip carried 4.5 cm: held at rest it stays where it
+            // lay (the grip only stretches it); with FollowShape the held places go with it and it comes whole, in shape
+            // (the gall bladder carried off its bed; let go of altogether, its wall crumpled).
+            var results = new List<(float came, float outOfShape)>();
+            foreach (bool follow in new[] { false, true })
+            {
+                SoftBodyObject body = Body(follow ? "follows" : "stays", ProceduralMeshes.Sphere(0.02f, 10, 20, "gall bladder"), SimulationMode.Surface, new Vector3(follow ? 1.3f : 1f, 1f, 0f));
+                var support = body.gameObject.AddComponent<SoftBodyRestSupport>();
+                support.Compliance = 0.05f;
+                body.gameObject.SetActive(true);
+                yield return new WaitForFixedUpdate();
+                support.FollowShape = follow;
+                SoftBodyState s = body.State;
+                int n = s.ParticleCount;
+                Vector3 centre = body.WorldBounds.center;
+                int grip = GrabOwnerIds.Next();
+                var far = new List<int>();
+                var all = new List<int>();
+                for (int i = 0; i < n; i++)
+                {
+                    all.Add(i);
+                    Vector3 w = body.GetParticleWorldPosition(i);
+                    if (w.x < centre.x) far.Add(i);
+                    if (w.x > centre.x + 0.0165f) body.AddAttachment(i, w, 0f, 1f, grip);
+                }
+                Assert.Greater(far.Count, 10);
+                Vector3 farStart = MeanWorld(body, far);
+                var carry = new Vector3(0.04f, 0.02f, 0f);
+                Vector3 last = Vector3.zero;
+                for (int k = 0; k < 100; k++)
+                {
+                    float t = Mathf.Clamp01((k + 1) / 50f);
+                    Vector3 now = carry * (t * t * (3f - 2f * t));
+                    Vector3 d = now - last;
+                    last = now;
+                    body.MoveAttachments(grip, p => p + d);
+                    yield return new WaitForFixedUpdate();
+                }
+                Quat fit = Quat.Identity;
+                Assert.IsTrue(RigidFit.Fit(s.Positions, s.RestPositions, all, n, ref fit, out Vec3 c, out Vec3 c0, 40));
+                double sq = 0;
+                for (int i = 0; i < n; i++) sq += (RigidFit.Place(s.RestPositions[i], fit, c, c0) - s.Positions[i]).LengthSq;
+                results.Add((Vector3.Dot(MeanWorld(body, far) - farStart, carry.normalized), (float)System.Math.Sqrt(sq / n)));
+            }
+            Debug.Log($"[Surgeo] FollowShape: carried 44.7 mm; held at rest the far half came {results[0].came * 1000f:F1} mm ({results[0].outOfShape * 1000f:F2} mm out of shape), following {results[1].came * 1000f:F1} mm ({results[1].outOfShape * 1000f:F2} mm)");
+            Assert.Greater(results[1].came, 0.6f * 0.0447f, "with FollowShape the far side comes with the grip");
+            Assert.Less(results[1].outOfShape, 0.003f, "and the body keeps its shape");
+            Assert.Less(results[0].came, 0.3f * 0.0447f, "held at rest it stays where it lay");
+            Assert.Greater(results[0].outOfShape, results[1].outOfShape, "and the grip pulls it out of shape");
+        }
+
+        private static Vector3 MeanWorld(SoftBodyObject body, List<int> particles)
+        {
+            Vector3 sum = Vector3.zero;
+            foreach (int i in particles) sum += body.GetParticleWorldPosition(i);
+            return sum / particles.Count;
+        }
+
+        [UnityTest]
         public IEnumerator RestSupportHoldsASliverCutFreeNextToARimAnchor()
         {
             // Two blade passes across a rimmed sheet, close together and between two columns of particles: the sliver

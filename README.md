@@ -24,16 +24,17 @@ the Skin preset in surface mode, a rib is a mesh in rigid mode.
 
 What is verified, and how:
 
-* Core (`Assets/Surgeo/Core`, pure C#): 313 NUnit tests pass with plain .NET 8
+* Core (`Assets/Surgeo/Core`, pure C#): 318 NUnit tests pass with plain .NET 8
   (`Tools/DotnetTests/Tests`). They cover analysis, repair, simplification, mesh subdivision, surface and volume generation,
   render binding, the XPBD solver (hanging cloth, ground contact, friction, volume retention, tearing,
-  attachments, shape matching, self collision, determinism, momentum and energy, presets that differ) and cutting
+  attachments, held places that follow a body's rigid fit, shape matching, self collision, determinism, momentum and energy, presets that differ) and cutting
   (plane, sphere, torus, blob, organ like shape, a BodyParts3D gallbladder, render mesh cutting, tearing) and the
   layered tissue (build, exact incision paths, depth, continued strokes, deepening, gaping, retraction), the hollow
   organ wall (25 tests), the solid organs (14 tests), the wound grips (3 tests), the blood film and its stains (14
   tests), the retraction by the blades (8 tests), the gap fill between the organs (5 tests) and the laparoscopy geometry
-  (the gas filled dome, the bowel slide, the lining of the cavity and its bridges over closed gaps, the umbilicus,
-  folds, instrument shapes, the gall bladder and duct line: 14 tests).
+  (the gas filled dome, the bowel slide, the lining of the cavity, its bridges over closed gaps, its smooth cut and
+  its edges into the organs, the lining behind moving bodies, the umbilicus, folds, instrument shapes, the gall bladder
+  and duct line: 17 tests).
 * Unity: the project was opened in Unity 6000.0.80f1 (batch mode, Windows) and compiles with 0 errors. The Unity
   Test Runner (6 October 2026) passes 23 of 23 EditMode tests (editor tools) and 371 of 374 PlayMode tests (3 skipped,
   0 failed: the Core tests plus the Runtime tests: drop, cut, grabbing, rigid mode, runtime loader, the parts of the
