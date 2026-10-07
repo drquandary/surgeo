@@ -75,6 +75,7 @@ namespace Surgeo.Demo
         {
             if (Loop != null) Loop.gameObject.SetActive(true);
             if (BagPouch != null) BagPouch.gameObject.SetActive(false);
+            if (Mesoappendix != null && Mesoappendix.TryGetComponent(out SheetAnchors anchors)) anchors.HoldAll();
             foreach (Ligature tie in _ties)
             {
                 if (tie == null) continue;
@@ -347,6 +348,8 @@ namespace Surgeo.Demo
                 body.AddAttachment(p, centre + (rest - c) * 0.45f, 1e-5f, 1f, _ownerBag, 0f);
             }
             AddHold(body, _ownerBag, BagPouch);
+            // The mesoappendix lets go of the specimen (it had followed it out through the port, stretched into strips).
+            if (Mesoappendix != null && Mesoappendix.TryGetComponent(out SheetAnchors anchors)) anchors.LetGoOf(free);
             return free.Count;
         }
 

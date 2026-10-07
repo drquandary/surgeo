@@ -36,6 +36,7 @@ namespace Surgeo.Runtime
         struct Link { public int Sheet, Follow, A, B; public Vector3 Offset; }
 
         readonly List<Link> _links = new List<Link>();
+        readonly HashSet<int> _letGo = new HashSet<int>();
         readonly List<int> _scratch = new List<int>(64);
         int _ownerPin, _ownerLink;
         int _topology = int.MinValue;
@@ -75,6 +76,25 @@ namespace Surgeo.Runtime
                 }
                 items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(target));
             }
+        }
+
+        /// <summary>
+        /// Lets go of the sheet where it follows the given particles of Follow (a piece of the organ taken out: the
+        /// appendix in the bag): the sheet there stays where the rest of it holds it. Kept after a cut. (The fold had
+        /// followed the specimen out through the port and stretched into long strips across the picture.)
+        /// </summary>
+        public void LetGoOf(IReadOnlyList<int> followParticles)
+        {
+            foreach (int p in followParticles) _letGo.Add(p);
+            if (Sheet != null && Sheet.State != null) Setup();
+        }
+
+        /// <summary>Follows the whole organ again (a reset).</summary>
+        public void HoldAll()
+        {
+            if (_letGo.Count == 0) return;
+            _letGo.Clear();
+            if (Sheet != null && Sheet.State != null) Setup();
         }
 
         /// <summary>Finds the anchored particles again (after a cut) and makes their attachments.</summary>
@@ -118,7 +138,7 @@ namespace Surgeo.Runtime
                         float d = (followRest[j] - rest).sqrMagnitude;
                         if (d < bd) { bd = d; best = j; }
                     }
-                    if (best < 0) return;
+                    if (best < 0 || _letGo.Contains(best)) return;
                     Vector3 partnerRest = followRest[best];
                     Vector3 off = rest - partnerRest;
                     int fa = -1, fb = -1;
