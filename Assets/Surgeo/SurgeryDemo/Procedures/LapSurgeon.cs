@@ -310,19 +310,10 @@ namespace Surgeo.Demo
             if (Suction != null && PortLeftLower != null)
             {
                 yield return InsertInto(Suction, PortLeftLower, 0.05f, 2.0f);
-                // The tip works in the gas over the base (the goal 1 cm in front of the base, and the sweeps round it,
-                // lay in the gap between the loops the lining's voxels closed and in the wall behind: 20 and 10 mm of the
-                // suction hidden there).
-                Vector3 fossa = IntoGas(appBase - Anterior * 0.01f, Anterior, 0.003f);
+                Vector3 fossa = appBase - Anterior * 0.01f;
                 Scope(fossa, 0.08f);
                 yield return MoveTip(Suction, PortLeftLower, fossa, 1.6f);
-                Vector3 sweep = Suction.Tip.position;
-                yield return Tween(3f, s =>
-                {
-                    Vector3 goal = IntoGas(fossa + PatientLeft * 0.012f * Mathf.Sin(s * 12f) + Cranial * 0.01f * Mathf.Cos(s * 9f), Anterior, 0.002f, 0.03f);
-                    sweep = Vector3.MoveTowards(sweep, goal, 0.08f * Time.fixedDeltaTime);
-                    Through(Suction, PortLeftLower, sweep, 0f);
-                });
+                yield return Tween(3f, s => Through(Suction, PortLeftLower, fossa + PatientLeft * 0.012f * Mathf.Sin(s * 12f) + Cranial * 0.01f * Mathf.Cos(s * 9f), 0f));
                 Scope(appBase, 0.06f);
                 yield return Wait(1.6f);
                 yield return Withdraw(Suction, 1.6f);

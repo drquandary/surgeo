@@ -255,24 +255,6 @@ namespace Surgeo.Demo
             }
         }
 
-        /// <summary>
-        /// The point, or the first point from it along dir (2 mm steps, at most reach m) that lies in the gas at least
-        /// margin from the static tissue: where a tip can work in view (a goal under the lining, in the wall or in a gap
-        /// its voxels closed, hid the tip). The point itself when the cavity is not known or no such point is found.
-        /// </summary>
-        protected Vector3 IntoGas(Vector3 p, Vector3 dir, float margin, float reach = 0.04f)
-        {
-            ScopeClearance clear = Director != null ? Director.Clearance : null;
-            if (clear == null || !clear.GasKnown || dir.sqrMagnitude < 1e-10f) return p;
-            dir = dir.normalized;
-            for (float t = 0f; t <= reach; t += 0.002f)
-            {
-                Vector3 q = p + dir * t;
-                if (clear.Where(q) == 0 && clear.ToolClearance(q, margin, false) >= margin) return q;
-            }
-            return p;
-        }
-
         /// <summary>Where a line from a pivot in the wall leaves the wall (m along it): its first point not in the wall (in the gas, on a surface, in an organ); at most 8 cm.</summary>
         public static float WallEnd(ScopeClearance clear, Vector3 pivot, Vector3 axis)
         {

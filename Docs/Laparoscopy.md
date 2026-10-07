@@ -154,10 +154,7 @@ sealer (coagulation whitens the tissue in the jaws, smoke); 11 three endoloops (
 side), each tied as a `Ligature` that squeezes the appendix to a waist; 12 the appendix divided between the loops; 13
 into the bag and out through the left lower port (the mesoappendix lets go of the specimen there,
 `SheetAnchors.LetGoOf`: its free edge had followed the specimen out through the port and the fold stretched into long
-pale strips across the picture in steps 13 and 14); 14 irrigation and suction (the tip works in the gas over the
-appendix's base: its goal, 1 cm in front of the base, and its sweeps go out along the front until they lie in the gas
-3 mm from the static tissue, `IntoGas`; they had lain in the gap between the loops that the lining's voxels closed and
-in the wall behind, up to 20 and 10 mm of the suction hidden there); 15 to 17 closing.
+pale strips across the picture in steps 13 and 14); 14 irrigation and suction; 15 to 17 closing.
 
 ## The cholecystectomy (`LapCholecystectomyCase`, `LapCholeSurgeon`)
 
@@ -348,6 +345,48 @@ withdrawals, no organ give). Counts are physics steps (50 per second) with at le
   least distance from the shaft 4.0 mm, the shaft's radius and gap, nothing left in the shaft, and its mesh given back
   after 3 s) and the scope clearance test (the gas, an organ and the wall told apart).
 
+## Verified (7 October 2026): the lining and the soft bodies give way to the shafts, the cannulas show
+
+Builds: appendectomy l25 and cholecystectomy c22 (git 50541e4), played with the tool probe; "base" is the same build
+played with `-surgeo-lap-no-lining-give -surgeo-lap-no-shaft-colliders -surgeo-lap-no-sight-give` (the lining, the
+soft bodies and the line of sight as in c17). Counts are physics steps (50 per second); "most" is the longest stretch
+of one shaft.
+
+| | appendectomy base | appendectomy l25 | cholecystectomy base | cholecystectomy c22 |
+|---|---|---|---|---|
+| shaft within 2 mm of a soft body's surface (more than 15 mm from the tip) | 338 (10 mm) | 0 | 1,071 (10 mm) | 0 |
+| lining pushed off a shaft | 0 | 1,984 (13 mm) | 0 | 5,877 (16 mm) |
+| lining left in a shaft after the push, more than 1 mm | (no push) | 3 (1 mm) | (no push) | 4 (1 mm) |
+| organs put off the camera's line of sight | 0 | 2,319 | 0 | 2,172 |
+| organs pushed aside; tissue left in a shaft, more than 1 mm | 6,186 (20 mm); 231 (7 mm) | 6,188 (20 mm); 230 (7 mm) | 4,368 (16 mm); 205 (5 mm) | 4,360 (16 mm); 172 (5 mm) |
+| shaft more than 12 mm under the lining: in a closed gap; in the wall | 1,284 (20 mm); 87 (10 mm) | 1,284 (20 mm); 87 (10 mm) | 46 (5 mm); 8 (5 mm) | 55 (5 mm); 8 (5 mm) |
+| mean, median and 95th percentile frame | 23.9, 16.7, 50.0 ms | 25.6, 16.7, 50.0 ms | 27.3, 21.0, 50.3 ms | 32.4, 16.7, 83.4 ms |
+
+* The videos, frame by frame in steps 12 to 17 against c17 (the one before): in c17 the clip applier's shaft was hidden
+  in the pink fold below the gall bladder's neck while the cystic artery was clipped (102 to 110 s), and the suction's
+  shaft went through the fold in the bed check (192 to 196 s: the fold's surface crossed the shaft); in c22 and c23
+  both pass in front of it. The black specks over the pushed liver (c21, when the pushed vertices' normals were worked
+  out again) are gone in c22, with the normals as built. The
+  mesoappendix's long pale strips in the appendectomy's steps 13 and 14 (it followed the specimen out through the port)
+  are gone in l25. The pop-in count (a change of more than 5 % of the field in grey pixels with the tissue still): c22
+  once (the scope going in), l25 twice (the scope going in, the vessel sealer's smoke).
+* The cholecystectomy's ports, lower (offline, as above): the epigastric instruments' shafts in the liver from 17 mm
+  on average (46 of 52 goals with more than 4 mm) to 0 mm (2 of 52).
+* The cannulas: appendectomy l26 and cholecystectomy c23 (git 227231e, the cannulas fitted to the wall) against the
+  same builds with `-surgeo-lap-short-cannulas` (4 cm past the pivot): an instrument out of a cannula that shows less
+  than 10 mm in the gas, cholecystectomy 5,723 physics steps with 4 cm cannulas (steps 8 to 15; the least 5 mm, the
+  fundus grasper's anterior axillary cannula: the grasper seemed to come out of the lining) and 0 now (the least 15 mm
+  while the first cannula slid to its depth, then 18 mm); appendectomy 0 and 0 (its cannulas showed 25 mm or more
+  already). The rest of the probe as in l25 and c22 (organs left in a shaft 215 and 161 steps; lining left 1 and 3;
+  mean frame 25.8 and 31.2 ms; the same builds with 4 cm cannulas 29.1 and 37.9 ms: the frame times vary that much
+  from run to run). The pop-in count: c23 once (the hook's smoke), l26 twice (the scope going in, the vessel sealer's
+  smoke).
+* Tests: Unity EditMode 23 of 23 and PlayMode 387 of 390 (3 skipped, 0 failed) on git 50541e4, with the new tests (the
+  lining gives way to a shaft end on and what lies behind goes with it; an organ that hides the target is put off the
+  line of sight; an organ next to a pushed one moves with it at the seam; the shaft collider stops short of the jaws);
+  EditMode 23 of 23 and PlayMode 388 of 391 (3 skipped, 0 failed) on git 227231e (with the cannula's depth: 12 mm
+  deeper, and still from the skin at Insertion 0). Core 322 of 322 (plain .NET 8).
+
 ## Limits
 
 * The instrument paths are scripted (the tissue they act on is simulated); the camera assistant is a search over
@@ -363,10 +402,12 @@ withdrawals, no organ give). Counts are physics steps (50 per second) with at le
 * The step pictures have fewer small white wet highlights than the real frames; the instruments are simple shapes;
   the smoke is soft blobs; the bag is a plain white cylinder. In the appendectomy the mesoappendix fat shows a few
   straight polygon edges where it meets the lining.
-* The organ give pushes the static organs only: a shaft behind the lining stays there (the appendectomy's lower
-  midline, the fundus grasper's jaws under the diaphragm), and the soft bodies (the gall bladder, the ducts, the
-  appendix, the soft ileum) are not pushed off a shaft: a shaft within 2 mm of a soft body's surface more than 15 mm from its tip, 361
-  and 769 physics steps (358 and 735 with the old paths). The organ give costs frame time (the median frame went from
-  16.7 to 33.4 ms); the cause is not located yet.
+* What the organ give does not mend: a shaft more than 12 mm under the lining is not given room (in the
+  appendectomy 1,280 physics steps, most 20 mm, in gaps between the loops that the lining's voxels closed, where the
+  organs round it give way instead; the suction's in step 14 lies 6 to 9 cm from its tip, across the lower midline,
+  not at its tip), and the soft bodies are kept off the shafts only: a grasper's jaws sink a little into the tissue
+  they hold (the gall bladder, the appendix). The organ give and the line of sight cost frame time, by an amount the
+  run to run spread hides (the cholecystectomy's mean frame 27.3 ms with the lining give, the shaft colliders and the
+  line of sight off; 31.2 to 37.9 ms with them on); the cause of the long frames is not located yet.
 * In the cholecystectomy, while the gall bladder comes off the liver bed (about 163 to 168 s in c17, the same in c15),
   it is lumpy where the grasper holds it and a pale strip stretches from it down to the clips.
