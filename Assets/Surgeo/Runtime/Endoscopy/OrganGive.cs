@@ -61,6 +61,9 @@ namespace Surgeo.Runtime
         public float WriteStep = 0.0004f;
         [Tooltip("Of the wall's parts behind the lining only the vertices this near the lining (m) move with it (the push is at most LiningMaxPush).")]
         public float BehindReach = 0.03f;
+        [Tooltip("An organ that touches a pushed organ (the next section of the bowel, a liver segment, a vessel on it or in it) moves with it where it touches: fully within SeamTouch (m) of it, less out to SeamFade (else a seam opened between them).")]
+        public bool Seams = true;
+        public float SeamTouch = 0.002f, SeamFade = 0.006f;
 
         /// <summary>The largest push of an organ now (m), and the most organ tissue still in a shaft after the push now (m).</summary>
         public float LargestPush { get; private set; }
@@ -83,6 +86,8 @@ namespace Surgeo.Runtime
             public int Nx, Ny, Nz;
             public int[] Start, Index;
             public bool[] Behind;
+            // A finer hash of the vertices (SeamCell metres) for the distance of another mesh's vertices to this one.
+            public Dictionary<long, List<int>> Fine;
 
             /// <summary>The vertices of the cells that overlap the box.</summary>
             public void Gather(Bounds box, List<int> into)
@@ -127,6 +132,9 @@ namespace Surgeo.Runtime
             public readonly HashSet<int> TouchedSet = new HashSet<int>();
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
             public int ShownCount = -1, ShownLining = -1;
+            /// <summary>Contacts of other organs this one touches (or lies in) where they press: it moves with them there.</summary>
+            public readonly List<(Pushed owner, Contact c)> Seams = new List<(Pushed owner, Contact c)>();
+            public bool Changed, SeamDirty;
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
             public bool Lined, IsLining, IsWall;
         }
@@ -160,6 +168,11 @@ namespace Surgeo.Runtime
         bool _liningOn;
         // Bases made ahead (a few a frame) so a first push does not make many at once (a big muscle took 5 ms).
         int _warm;
+        // Per (mesh, organ it touches): how much each of the mesh's vertices moves with that organ (0 to 1; null: none near).
+        readonly Dictionary<(MeshFilter, MeshFilter), float[]> _seamWeights = new Dictionary<(MeshFilter, MeshFilter), float[]>();
+        readonly List<Pushed> _owners = new List<Pushed>();
+        readonly List<(MeshFilter f, Pushed owner, Contact c)> _seamAdd = new List<(MeshFilter, Pushed, Contact)>();
+        const float SeamCell = 0.006f;
 
         void Start()
         {
@@ -174,6 +187,9 @@ namespace Surgeo.Runtime
                 }
             Wall.Remove(Lining);
             Organs.Remove(Lining);
+            // The clearance field is made from the meshes as built, not as pushed (made again after the table tilted
+            // while the cannulas pushed the liver, it put the lining and the liver where the pushes had them).
+            if (Clearance != null) Clearance.MeshOf = BuiltMesh;
         }
 
         void LateUpdate()
@@ -270,21 +286,31 @@ namespace Surgeo.Runtime
                 FrameCost.End("OrganGive reach", cr);
             }
 
-            // Every pushed mesh: its own contacts follow, then it is written when a push on it moved.
+            // Every pushed mesh: its own contacts follow; a mesh is written when a push on it (its own, the lining's, a
+            // seam's) moved more than WriteStep.
             LargestPush = LargestLeft = 0f;
             SightPushing = false;
             _drop.Clear();
+            bool anyChanged = false;
             foreach (var kv in _pushed)
             {
                 Pushed p = kv.Value;
                 Follow(p.Contacts, dt, false, out bool any);
+                p.Changed = p.Contacts.Count != p.ShownCount;
+                if (!p.Changed) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { p.Changed = true; break; }
+                if (p.Changed) { anyChanged = true; foreach (Contact c in p.Contacts.Values) c.Shown(); p.ShownCount = p.Contacts.Count; }
+            }
+            if (anyChanged && Seams) { long cs = FrameCost.Begin(); SeamsNow(); FrameCost.End("OrganGive seams", cs); }
+            foreach (var kv in _pushed)
+            {
+                Pushed p = kv.Value;
                 bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
-                if (!any && !lined) { _drop.Add(kv.Key); continue; }
-                bool write = lined != p.Lined || p.Contacts.Count != p.ShownCount || (lined && p.ShownLining != _liningVersion2);
-                if (!write) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { write = true; break; }
+                bool own = false;
+                foreach (Contact c in p.Contacts.Values) if (c.Pressing || c.Push.sqrMagnitude > 0f) { own = true; break; }
+                if (!own && !lined && p.Seams.Count == 0) { _drop.Add(kv.Key); continue; }
+                bool write = p.Changed || p.SeamDirty || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
+                p.SeamDirty = false;
                 if (!write) continue;
-                foreach (Contact c in p.Contacts.Values) c.Shown();
-                p.ShownCount = p.Contacts.Count;
                 p.ShownLining = _liningVersion2;
                 p.Lined = lined;
                 Apply(p);
@@ -298,6 +324,119 @@ namespace Surgeo.Runtime
             FrameCost.End("OrganGive write", cost2);
             Warm();
         }
+
+        /// <summary>
+        /// Which organs move with a pushed organ where they touch it (or lie in it): for every contact pressing now, the
+        /// other organs whose bounds meet its column and that have vertices within SeamFade of the pressed organ get the
+        /// contact as a seam (and a working copy). A mesh whose seams changed is written again.
+        /// </summary>
+        void SeamsNow()
+        {
+            _owners.Clear();
+            foreach (Pushed p in _pushed.Values)
+            {
+                bool active = false;
+                foreach (Contact c in p.Contacts.Values) if (c.Push.sqrMagnitude > 1e-12f) { active = true; break; }
+                if (active) _owners.Add(p);
+            }
+            _seamAdd.Clear();
+            foreach (Pushed o in _owners)
+                foreach (Contact c in o.Contacts.Values)
+                {
+                    if (c.Push.sqrMagnitude <= 1e-12f) continue;
+                    Bounds box = ColumnBox(c);
+                    foreach (MeshFilter f in Organs)
+                    {
+                        if (f == null || f == o.Filter || !f.gameObject.activeInHierarchy) continue;
+                        if (!_staticBounds.TryGetValue(f, out Bounds wb)) { Renderer rr = f.GetComponent<Renderer>(); wb = rr != null && rr.enabled ? rr.bounds : MeshWorldBounds(f); _staticBounds[f] = wb; }
+                        if (!wb.Intersects(box)) continue;
+                        Bounds ob = o.Basis.Bounds;
+                        ob.Expand(2f * SeamFade);
+                        if (!wb.Intersects(ob)) continue;
+                        float[] w = SeamWeights(f, o);
+                        if (w == null) continue;
+                        _seamAdd.Add((f, o, c));
+                    }
+                }
+            // The new seams against the old: a mesh whose list changed, or whose seam's owner changed, is written again.
+            foreach (Pushed p in _pushed.Values)
+            {
+                bool had = p.Seams.Count > 0;
+                foreach (var (owner, _) in p.Seams) if (owner.Changed) p.SeamDirty = true;
+                int before = p.Seams.Count;
+                p.Seams.Clear();
+                if (had && before > 0) p.SeamDirty = true;
+            }
+            foreach (var (f, owner, c) in _seamAdd)
+            {
+                Pushed m = _pushed.TryGetValue(f, out Pushed have) ? have : null;
+                if (m == null)
+                {
+                    Basis b = BasisOf(f);
+                    if (b == null) continue;
+                    m = Take(f, b);
+                    if (m == null) continue;
+                }
+                m.Seams.Add((owner, c));
+                m.SeamDirty = true;
+            }
+        }
+
+        /// <summary>
+        /// How much each vertex of the mesh moves with the organ: 1 inside it or within SeamTouch of its surface, fading to
+        /// 0 at SeamFade (null when no vertex is that near). Worked out once per pair, from the organ's vertices in cells
+        /// of SeamCell.
+        /// </summary>
+        float[] SeamWeights(MeshFilter f, Pushed owner)
+        {
+            if (_seamWeights.TryGetValue((f, owner.Filter), out float[] have)) return have;
+            long cost = FrameCost.Begin();
+            Basis mb = BasisOf(f), ob = owner.Basis;
+            float[] w = null;
+            if (mb != null && ob != null)
+            {
+                if (ob.Fine == null)
+                {
+                    ob.Fine = new Dictionary<long, List<int>>();
+                    for (int i = 0; i < ob.World.Length; i++)
+                    {
+                        long k = FineKey(ob.World[i]);
+                        if (!ob.Fine.TryGetValue(k, out List<int> list)) ob.Fine[k] = list = new List<int>(8);
+                        list.Add(i);
+                    }
+                }
+                Bounds near = ob.Bounds;
+                near.Expand(2f * SeamFade);
+                string name = owner.Filter.name;
+                bool inside = Clearance != null && Clearance.GasKnown;
+                for (int i = 0; i < mb.World.Length; i++)
+                {
+                    Vector3 v = mb.World[i];
+                    if (!near.Contains(v)) continue;
+                    float d2 = SeamFade * SeamFade;
+                    int cx = Mathf.FloorToInt(v.x / SeamCell), cy = Mathf.FloorToInt(v.y / SeamCell), cz = Mathf.FloorToInt(v.z / SeamCell);
+                    for (int x = cx - 1; x <= cx + 1; x++)
+                        for (int y = cy - 1; y <= cy + 1; y++)
+                            for (int z = cz - 1; z <= cz + 1; z++)
+                            {
+                                if (!ob.Fine.TryGetValue(Key3(x, y, z), out List<int> list)) continue;
+                                foreach (int j in list) d2 = Mathf.Min(d2, (ob.World[j] - v).sqrMagnitude);
+                            }
+                    float d = Mathf.Sqrt(d2);
+                    float k = d <= SeamTouch ? 1f : d >= SeamFade ? 0f : 1f - (d - SeamTouch) / (SeamFade - SeamTouch);
+                    if (k < 1f && inside && Clearance.OrganAt(v) == name) k = 1f;
+                    if (k <= 0f) continue;
+                    if (w == null) w = new float[mb.World.Length];
+                    w[i] = k * k * (3f - 2f * k);
+                }
+            }
+            _seamWeights[(f, owner.Filter)] = w;
+            FrameCost.End("OrganGive seam weights", cost);
+            return w;
+        }
+
+        static long Key3(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
+        static long FineKey(Vector3 p) => Key3(Mathf.FloorToInt(p.x / SeamCell), Mathf.FloorToInt(p.y / SeamCell), Mathf.FloorToInt(p.z / SeamCell));
 
         /// <summary>Makes the bases (and which vertices lie behind the lining) of the wall's parts and the organs ahead, within about 1 ms a frame, once the cavity is known.</summary>
         void Warm()
@@ -742,6 +881,11 @@ namespace Surgeo.Runtime
                 if (p.IsLining || only != null)
                     foreach (Contact c in _liningContacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, only, p.Current, p.Touched, p.TouchedSet));
             }
+            foreach (var (owner, c) in p.Seams)
+            {
+                if (!_seamWeights.TryGetValue((p.Filter, owner.Filter), out float[] w) || w == null || w.Length != basis.World.Length) continue;
+                grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
+            }
             p.Work.SetVertices(p.Current);
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
@@ -752,7 +896,7 @@ namespace Surgeo.Runtime
         /// One contact's column on a mesh's vertices (only those marked in only, when given): moved by the push times the
         /// weight, into v (local), the moved ones added to touched. Returns the push (m).
         /// </summary>
-        float Field(Basis basis, Contact c, Matrix4x4 toLocal, bool[] only, Vector3[] v, List<int> touched, HashSet<int> touchedSet)
+        float Field(Basis basis, Contact c, Matrix4x4 toLocal, bool[] only, Vector3[] v, List<int> touched, HashSet<int> touchedSet, float[] scale = null)
         {
             float m = c.Push.magnitude;
             if (m < 1e-6f) return 0f;
@@ -767,6 +911,7 @@ namespace Surgeo.Runtime
             foreach (int i in _near)
             {
                 if (only != null && !only[i]) continue;
+                if (scale != null && scale[i] <= 0f) continue;
                 Vector3 w0 = basis.World[i];
                 float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(w0 - c.From, ab) / l2) : 0f;
                 // Distance across the push: the tissue moves as a column along the push (all of it in the shaft's way
@@ -784,6 +929,7 @@ namespace Surgeo.Runtime
                 float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
                 w = w * w * (3f - 2f * w);
                 if (dm > 0f) { float w2 = 1f - dm / fade; w *= w2 * w2 * (3f - 2f * w2); }
+                if (scale != null) w *= scale[i];
                 if (touchedSet.Add(i)) touched.Add(i);
                 v[i] += local * w;
             }
@@ -791,6 +937,15 @@ namespace Surgeo.Runtime
         }
 
         // ------------------------------------------------------------------ the lining's wall dent asks for the push
+
+        /// <summary>The mesh a filter shows without this push (and without the wall dents, for the lining): what the clearance field is made from.</summary>
+        public Mesh BuiltMesh(MeshFilter f)
+        {
+            if (f == null) return null;
+            if (_pushed.TryGetValue(f, out Pushed p) && f.sharedMesh == p.Work) return p.Basis.Mesh;
+            if (f == Lining && _liningOwner != null) return _liningOwner.BaseMesh(f);
+            return f.sharedMesh;
+        }
 
         public bool Pushes(MeshFilter f) => f != null && f == Lining && _liningOn && isActiveAndEnabled;
 
@@ -835,6 +990,7 @@ namespace Surgeo.Runtime
         {
             var all = new List<MeshFilter>(_pushed.Keys);
             foreach (MeshFilter f in all) Release(f, true);
+            _seamWeights.Clear();
             _clearPose.Clear();
             _liningContacts.Clear();
             _liningClear.Clear();

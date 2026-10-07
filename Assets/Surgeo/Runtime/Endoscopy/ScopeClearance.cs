@@ -25,6 +25,8 @@ namespace Surgeo.Runtime
     public sealed class ScopeClearance : MonoBehaviour
     {
         public List<MeshFilter> Static = new List<MeshFilter>();
+        /// <summary>The mesh of a static filter to make the field from (null: what it shows). OrganGive gives the meshes as built.</summary>
+        public System.Func<MeshFilter, Mesh> MeshOf;
         public List<SoftBodyObject> Soft = new List<SoftBodyObject>();
         public List<LayeredTissueBody> Layered = new List<LayeredTissueBody>();
         [Tooltip("Voxel size (m) of the static distance field.")]
@@ -75,7 +77,7 @@ namespace Surgeo.Runtime
             bool any = false;
             foreach (MeshFilter f in Static)
             {
-                if (f == null || f.sharedMesh == null) continue;
+                if (f == null || MeshFor(f) == null) continue;
                 box = WorldBounds(f);
                 any = true;
                 break;
@@ -95,8 +97,8 @@ namespace Surgeo.Runtime
             bool first = true;
             foreach (MeshFilter f in Static)
             {
-                if (f == null || f.sharedMesh == null || !f.gameObject.activeInHierarchy) { first = false; continue; }
-                Mesh m = f.sharedMesh;
+                Mesh m = f != null ? MeshFor(f) : null;
+                if (f == null || m == null || !f.gameObject.activeInHierarchy) { first = false; continue; }
                 if (!m.isReadable || !WorldBounds(f).Intersects(box)) { first = false; continue; }
                 m.GetVertices(_v);
                 Matrix4x4 w = f.transform.localToWorldMatrix;
@@ -122,10 +124,12 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Scope clearance: field " + _nx + " x " + _ny + " x " + _nz + " voxels of " + (v * 1000f).ToString("0.0") + " mm from " + StaticSamples + " surface samples in " + LastBuildMilliseconds.ToString("0") + " ms.");
         }
 
+        Mesh MeshFor(MeshFilter f) => MeshOf != null ? (MeshOf(f) ?? f.sharedMesh) : f.sharedMesh;
+
         /// <summary>A mesh's bounds in world space (from its own bounds: a hidden renderer has none).</summary>
-        static Bounds WorldBounds(MeshFilter f)
+        Bounds WorldBounds(MeshFilter f)
         {
-            Bounds b = f.sharedMesh.bounds;
+            Bounds b = MeshFor(f).bounds;
             Matrix4x4 m = f.transform.localToWorldMatrix;
             var w = new Bounds(m.MultiplyPoint3x4(b.center), Vector3.zero);
             for (int i = 0; i < 8; i++)

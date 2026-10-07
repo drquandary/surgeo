@@ -315,9 +315,13 @@ namespace Surgeo.Editor.BodyParts3D
             public override LapPortSpec[] WorkingPorts(LapContext x) => new[]
             {
                 // Epigastric, just right of the falciform; right subcostal in the midclavicular line; anterior axillary line.
-                new LapPortSpec("Epigastric port 10 mm", -0.012f, 1.13f, 0.010f) { Incision = 0.012f },
-                new LapPortSpec("Right midclavicular port 5 mm", -0.07f, 1.075f, 0.005f) { Incision = 0.007f },
-                new LapPortSpec("Right anterior axillary port 5 mm", -0.115f, 1.01f, 0.005f) { Incision = 0.007f },
+                // Lower than the usual marks: the BodyParts3D liver hangs low (its edge about 9 cm under the xiphoid), and
+                // from higher sites (1.13, 1.075, 1.01) the instruments' shafts went through its segments IV and V
+                // (offline over the instruments' goals: 17 and 7 mm of shaft in the liver on average, 46 of 52 and 8 of 8
+                // goals; from these, 0 mm, 2 of 52 and 1 of 8, and the anterior axillary 1 of 7).
+                new LapPortSpec("Epigastric port 10 mm", -0.012f, 1.07f, 0.010f) { Incision = 0.012f },
+                new LapPortSpec("Right midclavicular port 5 mm", -0.071f, 1.015f, 0.005f) { Incision = 0.007f },
+                new LapPortSpec("Right anterior axillary port 5 mm", -0.116f, 0.99f, 0.005f) { Incision = 0.007f },
             };
 
             public override Vector3 PortAim(LapContext x) => _neck;
@@ -327,7 +331,7 @@ namespace Surgeo.Editor.BodyParts3D
                 new LapDirector.ScopeShot { Name = "Gall bladder", Target = _gbCentre + new Vector3(0f, 0f, -0.01f), Distance = 0.09f },
                 new LapDirector.ScopeShot { Name = "Calot's triangle", Target = Vector3.Lerp(_junction, _neck, 0.5f) + new Vector3(0f, 0.004f, -0.006f), Distance = 0.06f },
                 new LapDirector.ScopeShot { Name = "Liver edge", Target = _fundus + new Vector3(0.02f, 0.01f, -0.02f), Distance = 0.10f },
-                new LapDirector.ScopeShot { Name = "Epigastric port", Target = DomedFront(x.Front, x.Dome, -0.012f, 1.13f) + new Vector3(0f, 0f, 0.03f), Distance = 0.08f },
+                new LapDirector.ScopeShot { Name = "Epigastric port", Target = DomedFront(x.Front, x.Dome, -0.012f, 1.07f) + new Vector3(0f, 0f, 0.03f), Distance = 0.08f },
                 new LapDirector.ScopeShot { Name = "Left upper quadrant", Target = new Vector3(0.06f, 1.06f, -0.15f), Distance = 0.11f },
             };
 
