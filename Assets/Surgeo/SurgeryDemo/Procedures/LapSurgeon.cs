@@ -282,7 +282,8 @@ namespace Surgeo.Demo
             if (Bag != null && PortLeftLower != null)
             {
                 yield return InsertInto(Bag, PortLeftLower, 0.07f, 2.2f);
-                if (BagPouch != null) BagPouch.gameObject.SetActive(true);
+                // The bag unfolds out of its introducer (it had appeared whole).
+                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f);
                 Vector3 mouth = appCentre + Anterior * 0.02f;
                 yield return MoveTip(Bag, PortLeftLower, mouth, 1.8f);
                 if (GrasperRight != null && PortSuprapubic != null)

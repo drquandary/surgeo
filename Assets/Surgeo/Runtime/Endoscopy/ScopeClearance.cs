@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Surgeo.Core;
 using Surgeo.Core.Processing;
 using UnityEngine;
 
@@ -15,6 +16,10 @@ namespace Surgeo.Runtime
     ///   * The soft bodies' particles are put in a grid of Cell metres once per frame and searched near the point.
     /// Distances are about half a voxel short at worst (the field is measured between voxel centres and corrected by
     /// half a voxel), so margins of a few millimetres and more hold.
+    ///   * Which side of the tissue a point is on (<see cref="Where"/>, <see cref="CavityGrid"/>): inside a closed organ,
+    ///     behind the lining (the wall, the outside of the body: the side its nearest lining voxel does not face, found
+    ///     from a point known to be in the gas, the lens, <see cref="SeedGas"/>), on a surface, or in the gas. The
+    ///     distance alone cannot tell a point deep in an organ from one in the gas.
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Scope Clearance")]
     public sealed class ScopeClearance : MonoBehaviour
@@ -38,11 +43,21 @@ namespace Surgeo.Runtime
         readonly Dictionary<long, List<Vector3>> _soft = new Dictionary<long, List<Vector3>>();
         int _softFrame = -1;
         readonly List<Vector3> _v = new List<Vector3>(65536);
+        CavityGrid _grid;
+        Vec3[] _p = new Vec3[0];
+        int[] _tri = new int[0];
+        readonly List<int> _all = new List<int>(131072);
+        bool _gasStale = true, _hasSeed;
+        Vector3 _seed;
         readonly List<int> _t = new List<int>(131072);
 
         public int StaticSamples { get; private set; }
         public int SoftPoints { get; private set; }
         public float LastBuildMilliseconds { get; private set; }
+        /// <summary>Voxels of the gas at the last build (0: not known yet).</summary>
+        public int GasVoxels { get; private set; }
+        /// <summary>True when the cavity is known (the field is made and the lining's side found from the seed).</summary>
+        public bool GasKnown { get { Ensure(); EnsureGas(); return _grid != null && _grid.Oriented; } }
 
         /// <summary>The static surfaces moved: the field is made again (not more often than RebuildInterval).</summary>
         public void Invalidate() => _stale = true;
@@ -74,24 +89,33 @@ namespace Surgeo.Runtime
             _ny = Mathf.Max(1, Mathf.CeilToInt(box.size.y / v));
             _nz = Mathf.Max(1, Mathf.CeilToInt(box.size.z / v));
             Voxel = v;
-            var set = new bool[_nx * _ny * _nz];
-            StaticSamples = 0;
+            var grid = new CavityGrid(CoreConvert.ToVec3(_origin), v, _nx, _ny, _nz);
+            bool first = true;
             foreach (MeshFilter f in Static)
             {
-                if (f == null || f.sharedMesh == null || !f.gameObject.activeInHierarchy) continue;
+                if (f == null || f.sharedMesh == null || !f.gameObject.activeInHierarchy) { first = false; continue; }
                 Mesh m = f.sharedMesh;
-                if (!m.isReadable) continue;
-                if (!WorldBounds(f).Intersects(box)) continue;
+                if (!m.isReadable || !WorldBounds(f).Intersects(box)) { first = false; continue; }
                 m.GetVertices(_v);
                 Matrix4x4 w = f.transform.localToWorldMatrix;
-                for (int i = 0; i < _v.Count; i++) _v[i] = w.MultiplyPoint3x4(_v[i]);
-                for (int sub = 0; sub < m.subMeshCount; sub++)
-                {
-                    m.GetTriangles(_t, sub);
-                    for (int k = 0; k + 2 < _t.Count; k += 3) Rasterize(set, _v[_t[k]], _v[_t[k + 1]], _v[_t[k + 2]], v);
-                }
+                if (_p.Length < _v.Count) _p = new Vec3[_v.Count * 2];
+                for (int i = 0; i < _v.Count; i++) _p[i] = CoreConvert.ToVec3(w.MultiplyPoint3x4(_v[i]));
+                _all.Clear();
+                for (int sub = 0; sub < m.subMeshCount; sub++) { m.GetTriangles(_t, sub); _all.AddRange(_t); }
+                if (_tri.Length < _all.Count) _tri = new int[_all.Count * 2];
+                _all.CopyTo(_tri);
+                // The first static mesh is the lining of the cavity (it faces into it); the others are the organs.
+                if (first) grid.AddLining(_p, _tri, _all.Count);
+                else grid.AddOrgan(_p, _tri, _all.Count);
+                first = false;
             }
+            grid.Finish();
+            StaticSamples = grid.Samples;
+            bool[] set = grid.Surface;
+            _grid = grid;
             _field = GapFill.DistanceSquared(set, _nx, _ny, _nz);
+            _gasStale = true;
+            GasVoxels = 0;
             LastBuildMilliseconds = (float)clock.Elapsed.TotalMilliseconds;
             Debug.Log("[Surgeo] Scope clearance: field " + _nx + " x " + _ny + " x " + _nz + " voxels of " + (v * 1000f).ToString("0.0") + " mm from " + StaticSamples + " surface samples in " + LastBuildMilliseconds.ToString("0") + " ms.");
         }
@@ -108,23 +132,6 @@ namespace Surgeo.Runtime
                 w.Encapsulate(m.MultiplyPoint3x4(c));
             }
             return w;
-        }
-
-        /// <summary>Marks the voxels a triangle passes through (samples about half a voxel apart over it).</summary>
-        void Rasterize(bool[] set, Vector3 a, Vector3 b, Vector3 c, float v)
-        {
-            float len = Mathf.Max((b - a).magnitude, Mathf.Max((c - a).magnitude, (c - b).magnitude));
-            int n = Mathf.Clamp(Mathf.CeilToInt(len / (0.5f * v)), 1, 200);
-            for (int i = 0; i <= n; i++)
-                for (int j = 0; j <= n - i; j++)
-                {
-                    float u = (float)i / n, w = (float)j / n;
-                    Vector3 p = a + (b - a) * u + (c - a) * w;
-                    int x = (int)((p.x - _origin.x) / v), y = (int)((p.y - _origin.y) / v), z = (int)((p.z - _origin.z) / v);
-                    if (x < 0 || y < 0 || z < 0 || x >= _nx || y >= _ny || z >= _nz) continue;
-                    set[(x * _ny + y) * _nz + z] = true;
-                    StaticSamples++;
-                }
         }
 
         void BuildSoft()
@@ -194,6 +201,66 @@ namespace Surgeo.Runtime
                     }
             return Mathf.Sqrt(best);
         }
+
+        /// <summary>A point in the gas (the lens): the lining's side is found from it (again after the field is made again).</summary>
+        public void SeedGas(Vector3 p)
+        {
+            _seed = p;
+            if (!_hasSeed) _gasStale = true;
+            _hasSeed = true;
+        }
+
+        void EnsureGas()
+        {
+            if (!_gasStale || !_hasSeed || _grid == null) return;
+            _gasStale = false;
+            long cost = FrameCost.Begin();
+            if (!_grid.Orient(CoreConvert.ToVec3(_seed)))
+            {
+                Debug.LogWarning("[Surgeo] Scope clearance: the lining's side could not be found from the lens; instruments are checked by distance only.");
+                FrameCost.End("ScopeClearance cavity", cost);
+                return;
+            }
+            GasVoxels = _grid.Count(CavityGrid.Gas);
+            float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
+            Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue).");
+            FrameCost.End("ScopeClearance cavity", cost);
+        }
+
+        /// <summary>
+        /// Where the point is: 0 in the gas, 1 on a surface (a voxel a triangle passes through), 2 in tissue (inside a
+        /// closed organ, or behind the lining: the wall, the outside of the body), -1 not known (before the lining's side
+        /// is found, out of the field).
+        /// </summary>
+        public int Where(Vector3 p)
+        {
+            Ensure();
+            EnsureGas();
+            return _grid != null ? _grid.Where(CoreConvert.ToVec3(p)) : -1;
+        }
+
+        /// <summary>
+        /// How far an instrument's axis at the point is from tissue (m, at most max): 0 in tissue (Where 2), else the
+        /// distance to the nearest static surface and, with soft, to the soft bodies' particles less SoftSkin (the
+        /// particles are the nodes of their surfaces).
+        /// </summary>
+        public float ToolClearance(Vector3 p, float max, bool soft = true)
+        {
+            if (Where(p) == 2) return 0f;
+            float a = StaticDistance(p, max);
+            if (!soft) return a;
+            return Mathf.Max(0f, Mathf.Min(a, SoftDistance(p, Mathf.Min(max, a + SoftSkin)) - SoftSkin));
+        }
+
+        /// <summary>Distance (m, at most max) from the point to the soft bodies' surfaces (their particles less SoftSkin; 0 inside the skin).</summary>
+        public float SoftClearance(Vector3 p, float max)
+        {
+            Ensure();
+            return Mathf.Max(0f, SoftDistance(p, max + SoftSkin) - SoftSkin);
+        }
+
+        [Tooltip("The soft bodies' surfaces lie this far (m) round their particles, for ToolClearance.")]
+        public float SoftSkin = 0.0015f;
 
         /// <summary>Distance (m) from the point to the nearest surface, at most max.</summary>
         public float Distance(Vector3 p, float max = 0.05f)

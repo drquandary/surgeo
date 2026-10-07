@@ -495,7 +495,8 @@ namespace Surgeo.Demo
             if (Bag != null && PortEpigastric != null && Gallbladder != null)
             {
                 yield return InsertInto(Bag, PortEpigastric, 0.07f, 2.2f);
-                if (BagPouch != null) BagPouch.gameObject.SetActive(true);
+                // The bag unfolds out of its introducer (it had appeared whole).
+                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f);
                 Vector3 mouth = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f;
                 Scope(mouth, 0.09f);
                 yield return MoveTip(Bag, PortEpigastric, mouth, 1.8f);

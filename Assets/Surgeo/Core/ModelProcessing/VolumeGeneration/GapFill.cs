@@ -208,6 +208,55 @@ namespace Surgeo.Core.Processing
             return removed;
         }
 
+        /// <summary>
+        /// The 6 connected region of voxels not in the wall set that holds the seed voxel (a cavity bounded by the wall
+        /// voxels). reachesEdge: the region touches the grid's edge (the wall has a gap, or the seed is outside it).
+        /// Null when the seed is out of the grid or a wall voxel.
+        /// </summary>
+        public static bool[] FloodFrom(bool[] wall, int nx, int ny, int nz, int seed, out bool reachesEdge, out int count)
+        {
+            reachesEdge = false;
+            count = 0;
+            if (seed < 0 || seed >= wall.Length || wall[seed]) return null;
+            var reached = new bool[wall.Length];
+            var queue = new int[Math.Min(wall.Length, 1 << 20)];
+            int head = 0, tail = 0, size = 0;
+            void Push(int i)
+            {
+                if (size == queue.Length)
+                {
+                    // Grow the ring buffer (unwrapped).
+                    var bigger = new int[queue.Length * 2];
+                    for (int k = 0; k < size; k++) bigger[k] = queue[(head + k) % queue.Length];
+                    queue = bigger; head = 0; tail = size;
+                }
+                queue[tail] = i; tail = (tail + 1) % queue.Length; size++;
+            }
+            reached[seed] = true;
+            Push(seed);
+            while (size > 0)
+            {
+                int i = queue[head]; head = (head + 1) % queue.Length; size--;
+                count++;
+                int z = i % nz, y = (i / nz) % ny, x = i / (nz * ny);
+                if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) reachesEdge = true;
+                if (x > 0) Visit(i - ny * nz);
+                if (x < nx - 1) Visit(i + ny * nz);
+                if (y > 0) Visit(i - nz);
+                if (y < ny - 1) Visit(i + nz);
+                if (z > 0) Visit(i - 1);
+                if (z < nz - 1) Visit(i + 1);
+            }
+            return reached;
+
+            void Visit(int j)
+            {
+                if (wall[j] || reached[j]) return;
+                reached[j] = true;
+                Push(j);
+            }
+        }
+
         /// <summary>A field from 0 to 1: the set (1 inside, 0 outside) averaged over 3 by 3 by 3 voxels, passes times.</summary>
         public static float[] Blur(bool[] set, int nx, int ny, int nz, int passes)
         {

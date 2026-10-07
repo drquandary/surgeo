@@ -264,6 +264,8 @@ namespace Surgeo.Demo
             }
             _applied = true; _snap = false; _appliedShaft = shaft; _appliedInside = inside;
             LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
+            // The lens is in the gas: the cavity the instruments keep to is the region round it.
+            if (Clearance != null && LastLensClearance >= 0.004f) Clearance.SeedGas(lens);
             Vector3 view = (target - lens).normalized;
             Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
             Vector3 post = perp.sqrMagnitude > 1e-6f ? -perp.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized;

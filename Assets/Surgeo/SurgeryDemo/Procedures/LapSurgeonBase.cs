@@ -5,6 +5,9 @@ using UnityEngine;
 using Surgeo.Core;
 using Surgeo.Core.Deformable;
 using Surgeo.Runtime;
+using InstrumentPath = Surgeo.Core.Tissue.InstrumentPath;
+using InstrumentPathKind = Surgeo.Core.Tissue.InstrumentPathKind;
+using InstrumentPathSettings = Surgeo.Core.Tissue.InstrumentPathSettings;
 
 namespace Surgeo.Demo
 {
@@ -50,6 +53,17 @@ namespace Surgeo.Demo
         [Tooltip("Gas pressure (mmHg) of the pneumoperitoneum.")]
         public float PressureMmHg = 12f;
 
+        [Header("Instrument paths")]
+        [Tooltip("Between the tray and a port an instrument keeps this far (m) above the highest port site: lifted straight up, across, straight down (it had swung its shaft through the patient).")]
+        public float ClearAbove = 0.15f;
+        [Tooltip("The old paths for comparison (-surgeo-lap-straight-paths): the tip straight to its goal inside, and a direct swing between the tray and the port.")]
+        public bool StraightPaths;
+        /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
+        public int MovesAround { get; private set; }
+        public int MovesBlocked { get; private set; }
+        readonly InstrumentPathSettings _pathSettings = new InstrumentPathSettings();
+        readonly List<Vec3> _way = new List<Vec3>(32);
+
         /// <summary>Titles of the steps: 0 ready, 1 skin incision, 2 Veress and gas, 3 camera port, 4 scope and survey, then the case's.</summary>
         protected abstract string[] Titles { get; }
         /// <summary>The step recogniser (its pressure, specimen and closure are set here).</summary>
@@ -92,6 +106,7 @@ namespace Surgeo.Demo
         protected virtual void Start()
         {
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
+            if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
             ResetScene();
         }
 
@@ -166,6 +181,9 @@ namespace Surgeo.Demo
             if (GasTubing != null) GasTubing.gameObject.SetActive(false);
             if (Smoke != null) Smoke.Stop();
             _scopeOn = false;
+            MovesAround = 0;
+            MovesBlocked = 0;
+            foreach (var kv in _fullScale) if (kv.Key != null) kv.Key.localScale = kv.Value;
             ResetCase();
             if (Recogniser != null) Recogniser.Restart();
             Phase = Titles[0];
@@ -270,31 +288,141 @@ namespace Surgeo.Demo
             inst.Port = port;
         }
 
-        /// <summary>The tip moves in a straight line (inside the abdomen) to the point; the instrument levers about the port.</summary>
+        /// <summary>
+        /// The tip goes to the point inside the abdomen, the instrument a lever about the port: straight when the shaft
+        /// passes no tissue on the way; else drawn back along its shaft, turned in the gas and pushed in along the new
+        /// line (<see cref="InstrumentPath"/>), as a surgeon does (a straight move across an organ took the shaft and the
+        /// tip through it). An instrument holding tissue goes straight (the tissue goes with it).
+        /// </summary>
         protected IEnumerator MoveTip(LapInstrument inst, Trocar port, Vector3 to, float seconds, float roll = 0f)
         {
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
-            yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll));
+            List<Vector3> way = Way(inst, port, from, to);
+            if (way == null) { yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll)); yield break; }
+            yield return Tween(seconds * 1.3f, s => Through(inst, port, Along(from, way, s), roll));
         }
 
-        /// <summary>The tip moves to the point with the instrument's up (the jaws' opening) along the given direction.</summary>
+        /// <summary>As MoveTip, with the instrument's up (the jaws' opening) along the given direction.</summary>
         protected IEnumerator MoveTipOriented(LapInstrument inst, Trocar port, Vector3 to, Vector3 up, float seconds)
         {
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
             Vector3 pivot = port.transform.position;
-            yield return Tween(seconds, s =>
+            List<Vector3> way = Way(inst, port, from, to);
+            float time = way == null ? seconds : seconds * 1.3f;
+            yield return Tween(time, s =>
             {
-                Vector3 tip = Vector3.Lerp(from, to, s);
+                Vector3 tip = way == null ? Vector3.Lerp(from, to, s) : Along(from, way, s);
                 inst.PlaceTip(tip, pivot, up, 0f);
                 port.AlignWith(tip - pivot);
             });
         }
 
+        /// <summary>True when one of the holds follows this instrument (its jaws hold tissue).</summary>
+        protected bool Holding(LapInstrument inst)
+        {
+            foreach (Hold h in _holds) if (h.Point != null && (h.Point == inst.Tip || h.Point.IsChildOf(inst.transform))) return true;
+            return false;
+        }
+
         /// <summary>
-        /// From the table into the port: lifted to above the port on its axis (the tip 14 cm out), then in along the port
-        /// axis until the tip is depth past the pivot.
+        /// The tip's way from from to to round tissue (the points after from), or null to go straight: the straight way is
+        /// clear, the instrument holds tissue, the cavity is not known, or the old paths are asked for.
+        /// </summary>
+        List<Vector3> Way(LapInstrument inst, Trocar port, Vector3 from, Vector3 to)
+        {
+            if (StraightPaths || Director == null || Director.Clearance == null || Holding(inst)) return null;
+            ScopeClearance clear = Director.Clearance;
+            if (!clear.GasKnown) return null;
+            long cost = FrameCost.Begin();
+            Vector3 pivot = port.transform.position;
+            InstrumentPathKind kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
+                p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
+            FrameCost.End("Instrument path", cost);
+            if (kind == InstrumentPathKind.Straight) return null;
+            if (kind == InstrumentPathKind.Blocked)
+            {
+                MovesBlocked++;
+                InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
+                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(CoreConvert.ToVector3(at), to) * 1000f).ToString("0") + " mm behind the tip); it goes straight.");
+                return null;
+            }
+            MovesAround++;
+            float least = float.MaxValue;
+            var way = new List<Vector3>(_way.Count);
+            foreach (Vec3 w in _way) { Vector3 v = CoreConvert.ToVector3(w); way.Add(v); least = Mathf.Min(least, Vector3.Distance(v, pivot)); }
+            Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " goes round tissue in '" + Phase + "' (drawn back to " + (least * 1000f).ToString("0") + " mm past the pivot, " + way.Count + " points).");
+            return way;
+        }
+
+        /// <summary>The point at share s of the length of the way from from through the points.</summary>
+        static Vector3 Along(Vector3 from, List<Vector3> way, float s)
+        {
+            float total = 0f;
+            Vector3 a = from;
+            foreach (Vector3 b in way) { total += Vector3.Distance(a, b); a = b; }
+            float goal = Mathf.Clamp01(s) * total;
+            a = from;
+            foreach (Vector3 b in way)
+            {
+                float d = Vector3.Distance(a, b);
+                if (goal <= d && d > 1e-7f) return Vector3.Lerp(a, b, goal / d);
+                goal -= d;
+                a = b;
+            }
+            return way.Count > 0 ? way[way.Count - 1] : from;
+        }
+
+        // ------------------------------------------------------------------ between the tray and the ports
+
+        /// <summary>The height (world y) instruments keep above between the tray and a port: the highest port site plus ClearAbove.</summary>
+        protected float ClearHeight()
+        {
+            float top = float.MinValue;
+            foreach (Vector3 p in IncisionDomed) top = Mathf.Max(top, W(p).y);
+            foreach (Vector3 p in IncisionRest) top = Mathf.Max(top, W(p).y);
+            foreach (Trocar t in AllPorts()) if (t != null) top = Mathf.Max(top, t.transform.position.y);
+            if (top == float.MinValue) top = transform.position.y;
+            return top + ClearAbove;
+        }
+
+        /// <summary>The lowest point of an instrument at a pose: its tip or its handle (the grip reaches 6 cm below the axis).</summary>
+        static float Lowest(Vector3 tipLocal, Vector3 position, Quaternion rotation) => Mathf.Min(position.y - 0.06f, (position + rotation * tipLocal).y);
+
+        /// <summary>
+        /// An instrument (its root transform, the tip at tipLocal) from where it is to the goal pose outside the body:
+        /// lifted straight up until its lowest point is ClearHeight high, across at that height (turning on the way, lifted
+        /// more where the turn takes a part lower), straight down to the goal. A direct swing had taken the long shaft
+        /// through the patient (into the scope's picture for a moment).
+        /// </summary>
+        protected IEnumerator Transit(Transform t, Vector3 tipLocal, Pose goal, float seconds)
+        {
+            if (t == null) yield break;
+            Pose start = new Pose(t.position, t.rotation);
+            float h = ClearHeight();
+            float rise = Mathf.Max(0f, h - Lowest(tipLocal, start.position, start.rotation));
+            float fall = Mathf.Max(0f, h - Lowest(tipLocal, goal.position, goal.rotation));
+            Vector3 a = start.position + Vector3.up * rise, b = goal.position + Vector3.up * fall;
+            float across = Vector3.Distance(a, b) + 0.15f * Quaternion.Angle(start.rotation, goal.rotation) * Mathf.Deg2Rad;
+            float total = rise + across + fall + 1e-4f;
+            float tu = seconds * Mathf.Max(0.15f, rise / total), td = seconds * Mathf.Max(0.15f, fall / total), ta = Mathf.Max(0.3f * seconds, seconds - tu - td);
+            if (rise > 1e-4f) yield return Tween(tu, s => t.SetPositionAndRotation(Vector3.Lerp(start.position, a, s), start.rotation));
+            yield return Tween(ta, s =>
+            {
+                Vector3 p = Vector3.Lerp(a, b, s);
+                Quaternion r = Quaternion.Slerp(start.rotation, goal.rotation, s);
+                float low = Lowest(tipLocal, p, r);
+                if (low < h) p += Vector3.up * (h - low);
+                t.SetPositionAndRotation(p, r);
+            });
+            if (fall > 1e-4f) yield return Tween(td, s => t.SetPositionAndRotation(Vector3.Lerp(b, goal.position, s), goal.rotation));
+            t.SetPositionAndRotation(goal.position, goal.rotation);
+        }
+
+        /// <summary>
+        /// From the table into the port: up, across and down to above the port on its axis (the tip 14 cm out, <see
+        /// cref="Transit"/>), then in along the port axis until the tip is depth past the pivot.
         /// </summary>
         protected IEnumerator InsertInto(LapInstrument inst, Trocar port, float depth, float seconds, float roll = 0f)
         {
@@ -305,15 +433,17 @@ namespace Surgeo.Demo
             Quaternion along = Quaternion.AngleAxis(roll, axis) * Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Anterior, axis).normalized);
             Vector3 tipOffset = inst.Tip.localPosition;
             Vector3 rootOutside = outside - along * tipOffset;
-            yield return Tween(seconds * 0.45f, s =>
-            {
-                Vector3 lift = Vector3.up * 0.15f * Mathf.Sin(Mathf.PI * s);
-                inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootOutside, s) + lift, Quaternion.Slerp(start.rotation, along, s));
-            });
+            if (StraightPaths)
+                yield return Tween(seconds * 0.45f, s =>
+                {
+                    Vector3 lift = Vector3.up * 0.15f * Mathf.Sin(Mathf.PI * s);
+                    inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootOutside, s) + lift, Quaternion.Slerp(start.rotation, along, s));
+                });
+            else yield return Transit(inst.transform, tipOffset, new Pose(rootOutside, along), seconds * 0.6f);
             yield return Tween(seconds * 0.55f, s => Through(inst, port, pivot + axis * Mathf.Lerp(-0.14f, depth, s), roll));
         }
 
-        /// <summary>Out of the port along its axis and back to the table.</summary>
+        /// <summary>Out of the port along its axis and back to the table (up, across and down, <see cref="Transit"/>).</summary>
         protected IEnumerator Withdraw(LapInstrument inst, float seconds)
         {
             if (inst == null) yield break;
@@ -328,6 +458,7 @@ namespace Surgeo.Demo
             inst.Port = null;
             if (_rest.TryGetValue(inst.transform, out Pose rest))
             {
+                if (!StraightPaths) { yield return Transit(inst.transform, inst.Tip.localPosition, rest, seconds * 0.7f); yield break; }
                 Pose start = new Pose(inst.transform.position, inst.transform.rotation);
                 yield return Tween(seconds * 0.5f, s =>
                 {
@@ -343,9 +474,24 @@ namespace Surgeo.Demo
             if (inst == null) yield break;
             if (!_rest.TryGetValue(inst.transform, out Pose rest)) { Debug.LogWarning("[Surgeo] Lap surgeon: no place on the tray for " + inst.name + "."); yield break; }
             Pose start = new Pose(inst.transform.position, inst.transform.rotation);
-            yield return Tween(seconds, s => inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rest.position, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rest.rotation, s)));
+            if (StraightPaths) yield return Tween(seconds, s => inst.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rest.position, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rest.rotation, s)));
+            else yield return Transit(inst.transform, inst.Tip.localPosition, rest, seconds);
             inst.transform.SetPositionAndRotation(rest.position, rest.rotation);
             Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " back on the tray at " + rest.position.ToString("F2") + ".");
+        }
+
+        // ------------------------------------------------------------------ things that open
+
+        readonly Dictionary<Transform, Vector3> _fullScale = new Dictionary<Transform, Vector3>();
+
+        /// <summary>Shows a thing growing to its full size (a bag unfolding out of its introducer) instead of appearing whole.</summary>
+        protected IEnumerator ShowGrowing(Transform t, float seconds, float from = 0.12f)
+        {
+            if (t == null) yield break;
+            if (!_fullScale.TryGetValue(t, out Vector3 full)) _fullScale[t] = full = t.localScale;
+            t.localScale = full * from;
+            t.gameObject.SetActive(true);
+            yield return Tween(seconds, s => t.localScale = full * Mathf.Lerp(from, 1f, s));
         }
 
         protected IEnumerator Jaws(LapInstrument inst, float to, float seconds)
@@ -478,7 +624,8 @@ namespace Surgeo.Demo
                 Pose start = new Pose(Scalpel.transform.position, Scalpel.transform.rotation);
                 Quaternion rot = Quaternion.LookRotation(axis, -Cranial) * Quaternion.Euler(-35f, 0f, 0f);
                 Vector3 above = a - rot * Scalpel.Tip.localPosition - axis * 0.04f;
-                yield return Tween(1.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(start.position, above, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                if (StraightPaths) yield return Tween(1.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(start.position, above, s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                else yield return Transit(Scalpel.transform, Scalpel.Tip.localPosition, new Pose(above, rot), 1.6f);
                 yield return Tween(0.6f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(above, a - rot * Scalpel.Tip.localPosition, s), rot));
                 if (Incisions.Length > 0 && Incisions[0] != null) Incisions[0].SetActive(true);
                 yield return Tween(0.5f, s => Scalpel.transform.SetPositionAndRotation(Vector3.Lerp(a, b, 0.5f * s) - rot * Scalpel.Tip.localPosition, rot));
@@ -499,7 +646,8 @@ namespace Surgeo.Demo
                 Quaternion rot = Quaternion.LookRotation(inward, Vector3.ProjectOnPlane(Cranial, inward).normalized);
                 Pose start = new Pose(Veress.transform.position, Veress.transform.rotation);
                 Vector3 rootAt(float d) => entry + inward * d - rot * Veress.Tip.localPosition;
-                yield return Tween(1.6f, s => Veress.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootAt(-0.05f), s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                if (StraightPaths) yield return Tween(1.6f, s => Veress.transform.SetPositionAndRotation(Vector3.Lerp(start.position, rootAt(-0.05f), s) + Vector3.up * 0.1f * Mathf.Sin(Mathf.PI * s), Quaternion.Slerp(start.rotation, rot, s)));
+                else yield return Transit(Veress.transform, Veress.Tip.localPosition, new Pose(rootAt(-0.05f), rot), 1.6f);
                 // Pushed in: the wall dents until each layer gives (two clicks); the stylet springs forward.
                 float[] clicks = { 0.012f, 0.03f };
                 float depth = -0.002f;
@@ -578,7 +726,8 @@ namespace Surgeo.Demo
                 Quaternion rot = Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Anterior, axis).normalized);
                 Vector3 tipLocal = Director.Endoscope.Tip.localPosition;
                 Pose start = new Pose(scope.position, scope.rotation);
-                yield return Tween(1.4f, s => scope.SetPositionAndRotation(Vector3.Lerp(start.position, pivot - axis * 0.12f - rot * tipLocal, s), Quaternion.Slerp(start.rotation, rot, s)));
+                if (StraightPaths) yield return Tween(1.4f, s => scope.SetPositionAndRotation(Vector3.Lerp(start.position, pivot - axis * 0.12f - rot * tipLocal, s), Quaternion.Slerp(start.rotation, rot, s)));
+                else yield return Transit(scope, tipLocal, new Pose(pivot - axis * 0.12f - rot * tipLocal, rot), 1.6f);
                 // The view switches to the scope while it slides down the cannula into the abdomen.
                 if (DirectCamera && Director.Endoscope != null) Director.Endoscope.EnterScope();
                 yield return Tween(2.2f, s => scope.SetPositionAndRotation(pivot + axis * Mathf.Lerp(-0.12f, 0.06f, s) - rot * tipLocal, rot));
@@ -621,12 +770,24 @@ namespace Surgeo.Demo
                 yield return Wait(0.6f);
             }
             _scopeOn = false;
+            Vector3 umbFlat = UmbilicusFlat;
             if (Director != null)
             {
                 if (Director.Endoscope != null) Director.Endoscope.ExitScope();
-                Director.ParkScope();
+                if (StraightPaths || Director.Scope == null || Director.Endoscope == null || Director.Endoscope.Tip == null || CameraPort == null) Director.ParkScope();
+                else
+                {
+                    // The scope out along its port and back to the tray (it had vanished from the port at once).
+                    Look(umbFlat - Cranial * 0.02f, 0f, 6f, 0.75f, 1.2f);
+                    Transform scope = Director.Scope;
+                    Vector3 tipLocal = Director.Endoscope.Tip.localPosition, pivot = CameraPort.transform.position, axis = scope.forward;
+                    Quaternion rot = scope.rotation;
+                    float d0 = Vector3.Dot(Director.Endoscope.Tip.position - pivot, axis);
+                    yield return Tween(1.2f, s => scope.SetPositionAndRotation(pivot + axis * Mathf.Lerp(d0, -0.12f, s) - rot * tipLocal, rot));
+                    if (Director.HasScopeRest) yield return Transit(scope, tipLocal, new Pose(Director.ScopeRestPosition, Director.ScopeRestRotation), 1.6f);
+                    else Director.ParkScope();
+                }
             }
-            Vector3 umbFlat = UmbilicusFlat;
             Look(umbFlat - Cranial * 0.02f, 0f, 6f, 0.75f, 1.2f);
             yield return Wait(1.0f);
             if (Director != null && Director.Insufflation != null)

@@ -214,5 +214,61 @@ namespace Surgeo.Tests
             for (int i = 0; i < 3; i++) yield return new WaitForFixedUpdate();
             Assert.AreEqual(held, tb.HeldCount, "restored");
         }
+
+        /// <summary>A mesh object (world positions, no transform) for the clearance tests.</summary>
+        MeshFilter Static(string name, Vector3[] positions, int[] triangles)
+        {
+            var go = new GameObject(name);
+            _created.Add(go);
+            var mesh = new Mesh { vertices = positions, triangles = triangles };
+            mesh.RecalculateBounds();
+            var f = go.AddComponent<MeshFilter>();
+            f.sharedMesh = mesh;
+            return f;
+        }
+
+        [Test]
+        public void ScopeClearanceTellsTheGasFromAnOrganAndTheWall()
+        {
+            // A lining 20 cm across round (0, 1, 0), open at the back (+z), and an organ 6 cm across in it. The lining's
+            // triangles face out of the box here: its side comes from the lens, not from the winding.
+            var pos = new List<Vector3>();
+            var tris = new List<int>();
+            void Quad(Vector3 p0, Vector3 u, Vector3 v)
+            {
+                int b = pos.Count;
+                pos.Add(p0); pos.Add(p0 + u); pos.Add(p0 + v); pos.Add(p0 + u + v);
+                tris.AddRange(new[] { b, b + 2, b + 1, b + 1, b + 2, b + 3 });
+            }
+            Vector3 c = new Vector3(0f, 1f, 0f);
+            Quad(c + new Vector3(-0.1f, -0.1f, -0.1f), new Vector3(0.2f, 0f, 0f), new Vector3(0f, 0.2f, 0f));
+            Quad(c + new Vector3(-0.1f, -0.1f, -0.1f), new Vector3(0f, 0.2f, 0f), new Vector3(0f, 0f, 0.2f));
+            Quad(c + new Vector3(0.1f, -0.1f, -0.1f), new Vector3(0f, 0f, 0.2f), new Vector3(0f, 0.2f, 0f));
+            Quad(c + new Vector3(-0.1f, -0.1f, -0.1f), new Vector3(0f, 0f, 0.2f), new Vector3(0.2f, 0f, 0f));
+            Quad(c + new Vector3(-0.1f, 0.1f, -0.1f), new Vector3(0.2f, 0f, 0f), new Vector3(0f, 0f, 0.2f));
+            MeshFilter lining = Static("lining", pos.ToArray(), tris.ToArray());
+            MeshData sphere = ProceduralMeshes.IcoSphere(0.03f, 3);
+            var sp = new Vector3[sphere.Positions.Length];
+            Vector3 organAt = c + new Vector3(0f, 0f, 0.04f);
+            for (int i = 0; i < sp.Length; i++) sp[i] = CoreConvert.ToVector3(sphere.Positions[i]) + organAt;
+            MeshFilter organ = Static("organ", sp, sphere.Triangles);
+            var go = new GameObject("clearance");
+            _created.Add(go);
+            var clear = go.AddComponent<ScopeClearance>();
+            clear.Static.Add(lining);
+            clear.Static.Add(organ);
+            Assert.AreEqual(-1, clear.Where(c), "not known before a point in the gas is given");
+            Assert.IsFalse(clear.GasKnown);
+            Vector3 lens = c + new Vector3(0f, 0f, -0.06f);
+            clear.SeedGas(lens);
+            Assert.IsTrue(clear.GasKnown);
+            Assert.AreEqual(0, clear.Where(lens), "the lens is in the gas");
+            Assert.AreEqual(0, clear.Where(c + new Vector3(0.06f, -0.06f, -0.03f)), "the cavity");
+            Assert.AreEqual(2, clear.Where(organAt), "the organ's inside");
+            Assert.AreEqual(2, clear.Where(c + new Vector3(0f, 0f, -0.13f)), "in front of the lining: the wall");
+            Assert.AreEqual(0f, clear.ToolClearance(organAt, 0.01f), "an instrument in the organ is in tissue");
+            Assert.Greater(clear.ToolClearance(c + new Vector3(0f, 0f, -0.04f), 0.01f), 0.005f, "in the gas, clear of the organ by about 3.5 cm");
+            Assert.Greater(clear.GasVoxels * clear.Voxel * clear.Voxel * clear.Voxel * 1000f, 6f, "litres of gas");
+        }
     }
 }
