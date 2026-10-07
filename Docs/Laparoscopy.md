@@ -261,6 +261,38 @@ videos); frames looked at one by one.
   (new: `RestSupportFollowShapeCarriesTheBodyWhole`, the same carry with the component in Unity: held at rest the far
   half came 0.0 mm and was 3.7 mm out of shape, following the fit it came 35.8 mm and stayed 1.3 mm out of shape).
 
+## Verified (7 October 2026): the instruments keep out of the patient
+
+Builds: appendectomy l18 and cholecystectomy c15 (git 9112a68). Each was played twice with the tool probe
+(`-surgeo-lap-tool-check`): once as it is, once with the old paths (`-surgeo-lap-straight-paths`, no organ give).
+Counts are physics steps (50 per second) with at least one instrument in the class; "most" is the longest stretch of
+one shaft in it.
+
+| | appendectomy old | appendectomy now | cholecystectomy old | cholecystectomy now |
+|---|---|---|---|---|
+| instrument in the gas outside its port (turned round in its port) | 632 (175 mm) | 0 | 699 (170 mm) | 0 |
+| shaft in an organ or behind the lining, against the organs as built | 2,599 (65 mm) | 2,250 (40 mm) | 5,687 (70 mm) | 5,973 (30 mm) |
+| organs pushed aside by a shaft | | 2,808 (17 mm) | | 3,952 (20 mm) |
+| tissue left in a shaft after the push, more than 1 mm | | 24 (6 mm) | | 67 (6 mm) |
+| steps of the run, mean frame | 176.9 s, 23.0 ms | 186.3 s, 23.8 ms | 216.5 s, 26.5 ms | 227.8 s, 28.6 ms |
+
+* The pop-ins: in the cholecystectomy video before this (c10) a large grey shape filled 25 to 40 % of the scope's
+  field in one frame and left it 0.6 to 0.8 s later, 9 times (2 times in the appendectomy, l13); found frame by frame
+  (the share of grey pixels in the field jumping with the tissue still). It was the instrument turned round in its port
+  (its handle in the patient), counted by the probe as an instrument in the gas outside its port: 632 and 699 steps
+  before, 0 now.
+* Against the organs as built the shafts still cross organs (the paths are the same lines; a goal whose shaft passes
+  tissue is logged: 17 times in the appendectomy, 33 in the cholecystectomy; 3 moves went round tissue): the organs
+  give way instead, and the tissue left in a shaft after the push is what the picture shows.
+* Behind the lining (not pushed: the lining is the wall, `WallDent` works on it): appendectomy 1,278 csv rows, a
+  median 20 mm of shaft about 7 cm from the tip, across the lower midline next to the small bowel, where the side of
+  the nearest lining is not certain (near the lining's edges at the organs); cholecystectomy 5,920 rows, a median
+  10 mm of shaft 15 mm from the tip: the fundus grasper's jaws against the peritoneum under the diaphragm while they
+  hold the fundus up over the liver.
+* Frame time: the mean frame was 23.0 and 26.5 ms with the old paths and no organ give, 23.8 and 28.6 ms now (the
+  first organ give, which looked at every vertex near a shaft every frame and copied the lining in turn with the wall
+  dents, took the appendectomy to 41.1 ms).
+
 ## Limits
 
 * The instrument paths are scripted (the tissue they act on is simulated); the camera assistant is a search over

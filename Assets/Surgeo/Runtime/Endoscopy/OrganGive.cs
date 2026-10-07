@@ -5,8 +5,9 @@ namespace Surgeo.Runtime
 {
     /// <summary>
     /// The static organs give way to the laparoscopic instruments: where a shaft (or the jaws) would pass into an organ,
-    /// the part of the organ round it is pushed off the shaft, fully within Core of the pressed stretch and less out to
-    /// Reach beyond (a bowel loop pushed aside, the liver dented under an instrument), and comes back when the
+    /// the part of the organ round it is pushed off the shaft, fully within Core of the pressed stretch (measured across
+    /// the push, so the organ moves as a column) and less out to Reach beyond (a bowel loop pushed aside, the liver
+    /// dented under an instrument), and comes back when the
     /// instrument goes. The push is across the shaft, the way that needs the least (the organ leaves the shaft through
     /// its nearest side). Without it the instruments, moved on scripted paths among organs that do not move, went
     /// through the small bowel and into the liver.
@@ -359,20 +360,31 @@ namespace Surgeo.Runtime
                 if (m < 1e-6f) continue;
                 grow = Mathf.Max(grow, m);
                 Vector3 local = toLocal.MultiplyVector(c.Push);
+                Vector3 along = c.Push / m;
                 Vector3 ab = c.To - c.From;
                 float l2 = ab.sqrMagnitude;
+                // Along the push the column is whole out to the push and Core either side, then fades over Reach.
+                float column = m + Core;
                 Bounds box = new Bounds(c.From, Vector3.zero);
                 box.Encapsulate(c.To);
-                box.Expand(2f * far);
+                box.Expand(2f * Mathf.Max(far, column + Reach));
                 basis.Gather(box, _near);
                 foreach (int i in _near)
                 {
                     Vector3 v = basis.World[i];
                     float t = l2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(v - c.From, ab) / l2) : 0f;
-                    float d = (v - (c.From + ab * t)).magnitude;
+                    // Distance across the push: the organ moves as a column along the push (all of it in the shaft's
+                    // way moves the whole way; fading by the distance from the pressed stretch, the far side of a loop
+                    // moved less and swept back through the shaft).
+                    Vector3 off = v - (c.From + ab * t);
+                    float sm = Vector3.Dot(off, along);
+                    float d = (off - along * sm).magnitude;
                     if (d >= far) continue;
+                    float dm = Mathf.Abs(sm) - column;
+                    if (dm >= Reach) continue;
                     float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
                     w = w * w * (3f - 2f * w);
+                    if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
                     if (p.Current[i] == basis.Local[i]) p.Touched.Add(i);
                     p.Current[i] += local * w;
                 }
