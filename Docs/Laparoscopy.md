@@ -97,10 +97,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     two writers took turns copying it, 28 ms in a frame);
   * the organs that touch a pushed organ (the next section of the bowel, a liver segment, a vessel on it or in it) move
     with it where they touch, fully within 2 mm of it and less out to 6 mm (seams: else a gap opened between the parts);
-  * the camera's line of sight: when no pose of the scope sees its target (the director logs "no clear pose"), an organ
-    across the line from the lens to the target, short of the target's own surroundings, is put off it as off a shaft of
-    6 mm (across only), as the team would hold a loop of bowel aside (`LapDirector`, `-surgeo-lap-no-sight-give` to
-    leave it).
+  * the camera's line of sight: when the line from the lens to the target passes a static organ (`ScopeClearance`), the
+    organ is put off the line as off a shaft of 6 mm (across only), short of the target's own surroundings (the last
+    15 % of the line, at least 1 cm), as the team would hold a loop of bowel aside (`LapDirector`;
+    `-surgeo-lap-no-sight-give` to leave it).
   A mesh's vertices are kept in 2 cm cells (only those near a shaft are looked at), a shaft that has not moved is not
   looked at again, and a mesh is written again only when a push on it moved more than 0.4 mm; the bases of the wall's
   parts and the organs are made ahead, about 1 ms a frame, once the cavity is known (a first push that made many at once
@@ -146,7 +146,9 @@ Steps: 1 to 4 opening; 5 left lower port and 6 suprapubic port under vision; 7 t
 lifted out of the way; 9 the appendix grasped near its tip and lifted; 10 the mesoappendix divided with the vessel
 sealer (coagulation whitens the tissue in the jaws, smoke); 11 three endoloops (two at the base, one on the specimen
 side), each tied as a `Ligature` that squeezes the appendix to a waist; 12 the appendix divided between the loops; 13
-into the bag and out through the left lower port; 14 irrigation and suction; 15 to 17 closing.
+into the bag and out through the left lower port (the mesoappendix lets go of the specimen there,
+`SheetAnchors.LetGoOf`: its free edge had followed the specimen out through the port and the fold stretched into long
+pale strips across the picture in steps 13 and 14); 14 irrigation and suction; 15 to 17 closing.
 
 ## The cholecystectomy (`LapCholecystectomyCase`, `LapCholeSurgeon`)
 
