@@ -143,7 +143,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   by more than 1 mm (2 mm for jaws in the tissue they hold; for a body the jaws hold, the shaft is checked up to 6 mm
   short of the jaws' hinge, where the held tissue bunches at the jaws' root). Every drawn vertex of the soft bodies that the clearance
   field puts in tissue is measured against the nearest drawn triangle of that organ, or of the lining: how far behind
-  it the vertex lies, less how far its material point lay there as built (its rest place, which the renderers keep
+  it the vertex lies (where triangles share the nearest point, an edge or a corner, by their normals summed: by the
+  first one's alone, a point beside a convex edge read as inside), less how far its material point lay there as built (its rest place, which the renderers keep
   in a uv channel, against the organ's shape with the gas in, the table flat, nothing lifted and nothing pushed), counted
   over 3 mm. Kept by rest place, the baseline follows the material point whatever the drawn vertex's number and
   wherever it has moved (kept by the first look's place, a vertex that moved 0.5 mm lost it). It writes
@@ -178,7 +179,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     10 mm behind the lining. A move stopped early
     slides along what stopped it, or turns up to 40 degrees, whichever goes farthest the way it was asked. The liver's
     edge lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
-  * The main soft bodies collide with the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
+  * The main soft bodies (the gall bladder; the appendix, the mesoappendix and the soft ileum; not the cystic artery
+    and duct, which the contact pushed through the hilum's thin two sided vessels, 10 to 19 mm off their places and
+    into the liver, so the first clip took none of the artery; `-surgeo-lap-tube-contact` for the old way) collide with
+    the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
     static surfaces, read again when the organ give pushes them): an organ whose mesh is closed is one sided (its front
     from its signed volume), the lining triangle by triangle (its front the side the gas is on); a particle that got
     behind a triangle, straight behind it or beside it by up to 30 % of its depth, is pushed out to its front from up
@@ -198,10 +202,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     where the shaft meets it; pushed the least way it had come out into the cavity, over the held fundus, the gall
     bladder 15 mm behind it; at 60 to 70 degrees off, the push along the wall swept it over the gall bladder), and an organ is not pushed a way that covers a soft body's particles (a particle that, moved back by the push
     it would get there, lies in the organ as built and does not now; the ascending colon had gone 10 mm over the
-    mesoappendix). When every way would, the least push is taken, as before. Where a soft body lies within a
-    centimetre of the surface a push moves fully, the surface moves at most 120 mm/s and 6 mm a frame (`MaxPushRate`,
-    `MaxPushStep`; segment IV had come 13 mm over the gall bladder in one frame); elsewhere at once (capped everywhere,
-    segment IV was left 10 mm in the epigastric cannula as it went in).
+    mesoappendix). When every way would, the least push is taken, as before. A pushed surface follows its push at once
+    (`MaxPushRate` 0): capped at 120 mm/s and 6 mm a frame, where segment IV had come 13 mm over the gall bladder in one
+    frame, the organs and the lining were left up to 10 and 19 mm in the shafts; the static boundary (below) puts back
+    what a push carries a surface over.
   * A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn, with their blends and
     pushes (`TissueBed.Surfaces`; `-surgeo-lap-no-bed-surface` to keep the rest places and the lift): each held place
     keeps its place on its nearest triangle (its shares along two edges and its height off it), lifted out to 1 mm
@@ -236,7 +240,12 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     particle from 5 mm cells; deeper, ring by ring, where the clearance field puts the particle in that organ or the
     organ or the particle moved that far in the frame; where triangles tie for nearest at an edge or a corner, the
     deepest reading counts and the way out is their normals summed); the lining only where the clearance field puts
-    the particle in the wall's tissue, its front the gas side, as the surface probe reads it. The as built depth is the
+    the particle in the wall's tissue, its front the gas side, as the surface probe reads it. A reading deeper than the
+    organ can hold a point (3 times its volume over its area, and 2 mm: a caudate lobe duct 0.8 mm across read 35.7 mm)
+    is not taken, nor one deeper than the particle and the surface near it can have gone since they were last kept
+    apart, unless the clearance field puts the particle in that organ too (taken as the deepest of the triangles at the
+    nearest point, a point beyond the transverse mesocolon's rim read 45 mm in it and the gall bladder was thrown that
+    far). The as built depth is the
     particle's rest place against the organ's shape with the gas in, the table flat and nothing lifted or pushed (the
     surface probe's baseline). A particle is looked at again only when it and the surfaces near it moved more, together,
     than it was from the nearest surface. The contacts, beds and holds still do the work; what they miss (the contact
