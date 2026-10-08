@@ -312,8 +312,8 @@ namespace Surgeo.Demo
             // away, so the search stops when the nearest found is nearer (all 125 cells for every point in tissue had
             // cost most of the probe's 100 to 200 ms a sample, c28).
             _query++;
-            int tris = sd.Tris.Length / 3;
-            if (sd.Stamp.Length < tris) sd.Stamp = new int[tris];
+            int triCount = sd.Tris.Length / 3;
+            if (sd.Stamp.Length < triCount) sd.Stamp = new int[triCount];
             for (int r = 0; r <= 2; r++)
             {
                 for (int x = cx - r; x <= cx + r; x++)
