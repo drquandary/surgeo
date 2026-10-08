@@ -46,6 +46,9 @@ namespace Surgeo.Runtime
         /// <summary>True for a face that lies against another organ (given its centre and its front, towards the body): no held place is put on it, none is pushed off it. The faces between two liver segments meet at the gall bladder's fossa; held 1 mm off one, the bed lay inside the segment next to it (c43: 12 mm in segment V).</summary>
         [NonSerialized] public Func<Vector3, Vector3, MeshFilter, bool> Internal;
         public int InternalFaces { get; private set; }
+        /// <summary>True for a point inside an organ (the static anatomy as built): a held place found inside one (the liver's segments overlap: a place 1 mm off segment IV's face lay 9 mm inside segment V, c47) is moved out along its triangle's front until it is not.</summary>
+        [NonSerialized] public Func<Vector3, bool> InsideOrgan;
+        public int PlacesOutOfOrgans { get; private set; }
 
         public int HeldCount { get; private set; }
         public float Released { get; private set; }
@@ -326,6 +329,29 @@ namespace Surgeo.Runtime
                 LargestLift = Mathf.Max(LargestLift, lift);
             }
             BoundCount = _bind.Count;
+            // A place inside an organ as built (another segment overlapping its own) goes out along its triangle's front, in
+            // 1.5 mm steps (at most 25 mm), to Gap past where it leaves the organ.
+            PlacesOutOfOrgans = 0;
+            float mostOut = 0f;
+            if (InsideOrgan != null)
+            {
+                var keys = new List<int>(_bind.Keys);
+                foreach (int key in keys)
+                {
+                    Bind bd = _bind[key];
+                    Vector3 p0 = PlaceOf(bd);
+                    if (!InsideOrgan(p0)) continue;
+                    Vector3[] w = _surfs[bd.Surface].World;
+                    Vector3 n = Vector3.Cross(w[bd.B] - w[bd.A], w[bd.C] - w[bd.A]).normalized * bd.Sign;
+                    float o = 0f;
+                    for (o = 0.0015f; o <= 0.025f; o += 0.0015f) if (!InsideOrgan(p0 + n * o)) break;
+                    if (o > 0.025f) continue;
+                    bd.H += o + Gap;
+                    _bind[key] = bd;
+                    PlacesOutOfOrgans++;
+                    mostOut = Mathf.Max(mostOut, o + Gap);
+                }
+            }
             // The surfaces' triangles near the held places (within BindReach), each in the cells its bounds grown by 2 mm
             // touch, with its front turned to the body's middle.
             _triCells.Clear();
@@ -367,7 +393,7 @@ namespace Surgeo.Runtime
             }
             var names = new List<string>();
             foreach (Surf s in _surfs) if (s != null && s.Used.Length > 0) names.Add(s.Filter.name);
-            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + BoundCount + " of " + _items.Count + " held places on the drawn surface of " + (names.Count > 0 ? string.Join(", ", names) : "nothing") + ", the deepest " + (LargestLift * 1000f).ToString("0.0") + " mm under it as built lifted out to " + (Gap * 1000f).ToString("0.0") + " mm off it; " + InternalFaces + " faces against another organ left out.");
+            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + BoundCount + " of " + _items.Count + " held places on the drawn surface of " + (names.Count > 0 ? string.Join(", ", names) : "nothing") + ", the deepest " + (LargestLift * 1000f).ToString("0.0") + " mm under it as built lifted out to " + (Gap * 1000f).ToString("0.0") + " mm off it; " + InternalFaces + " faces against another organ left out; " + PlacesOutOfOrgans + " places that lay inside an organ moved out (at most " + (mostOut * 1000f).ToString("0.0") + " mm).");
         }
 
         readonly Dictionary<long, bool> _internal = new Dictionary<long, bool>();

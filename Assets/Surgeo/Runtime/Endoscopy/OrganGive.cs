@@ -45,6 +45,8 @@ namespace Surgeo.Runtime
         public float MaxPush = 0.045f;
         [Tooltip("How fast the push grows and comes back (per second).")]
         public float Grow = 60f, Relax = 4f;
+        [Tooltip("The most a pressed surface moves (m/s), and in one frame (m).")]
+        public float MaxPushRate = 0.04f, MaxPushStep = 0.003f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
         [Tooltip("The lining gives way to a shaft too.")]
@@ -491,7 +493,17 @@ namespace Surgeo.Runtime
                 float m = Mathf.Lerp(now, c.Target, k);
                 // The last fraction of a millimetre on the way back is let go at once (the tail cost a mesh write a frame).
                 if (!c.Pressing && m < 3e-4f) m = 0f;
-                c.Push = dir * m;
+                Vector3 want = dir * m;
+                // A pressed surface moves at most MaxPushRate, and MaxPushStep a frame: the soft bodies' contact with it
+                // pushes them on ahead of it (the clip applier's push put segment IV 13 mm over the gall bladder in one
+                // go, deeper than the contact reaches, c47).
+                if (c.Pressing && MaxPushRate > 0f)
+                {
+                    Vector3 d = want - c.Push;
+                    float cap = Mathf.Min(MaxPushRate * dt, MaxPushStep);
+                    if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; }
+                }
+                c.Push = want;
                 if (lining)
                 {
                     if (c.Pressing) LargestLiningLeft = Mathf.Max(LargestLiningLeft, c.Need - m);

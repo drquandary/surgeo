@@ -382,7 +382,9 @@ namespace Surgeo.Demo
             // The drawn organs and lining changed shape (the shafts push them): the soft bodies meet them as drawn, read
             // again at most 10 times a second (against the shapes as built, a pushed liver went 7 mm into the gall
             // bladder: c30, where every flagged point lay 0 mm in the liver as built).
-            if (!blends && OrganGive.Writes != _givesSeen && Time.time - _givesAt >= 0.1f) blends = true;
+            // Every write (OrganGive moves a pressed surface at most 3 mm a frame): read 10 times a second, a push of
+            // 13 mm went past the contact's reach before it was seen (c47).
+            if (!blends && OrganGive.Writes != _givesSeen) blends = true;
             if (blends) { _givesSeen = OrganGive.Writes; _givesAt = Time.time; }
             long cost = FrameCost.Begin();
             foreach (var kv in _staticContacts)
@@ -537,10 +539,9 @@ namespace Surgeo.Demo
                 var side = SideOf(f, m, clear, most, false);
                 // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
                 if (!side.exposed) continue;
-                // A face against another organ (between two liver segments, at the gall bladder's fossa) is left out: its
-                // front is the organ next to it, and a particle by it was pushed into that one.
-                string own = f.name;
-                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach, ReachAt = (c, n) => TissueBehind(clear, c, n, most), Front = side.oneSided ? (c, n) => AgainstOrgan(clear, c, n, own) ? SoftBodySurfaceContact.DropTriangle : 1 : (Func<Vector3, Vector3, int>)null });
+                // (Faces against another organ are kept: told by the field, 5 mm out, the liver's faces with the duodenum or a
+                // portal vein a few mm in front were left out too, and the gall bladder sank into the liver there, c47.)
+                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
             }
             return list.ToArray();
         }
@@ -548,10 +549,12 @@ namespace Surgeo.Demo
         /// <summary>True when the point 5 mm in front of a face lies inside another organ than its own (the face lies against that organ).</summary>
         static bool AgainstOrgan(ScopeClearance clear, Vector3 centre, Vector3 front, string own)
         {
-            Vector3 q = centre + front * 0.005f;
-            clear.StaticSurfaceDistance(q, 0.001f);
-            string o = clear.OrganAt(q);
-            return o.Length > 0 && o != own;
+            // In the same other organ both 3 and 6 mm in front: the organ lies right against the face (5 mm out alone took
+            // faces with an organ a few millimetres off).
+            Vector3 q1 = centre + front * 0.003f, q2 = centre + front * 0.006f;
+            clear.StaticSurfaceDistance(q1, 0.001f);
+            string o1 = clear.OrganAt(q1), o2 = clear.OrganAt(q2);
+            return o1.Length > 0 && o1 != own && o1 == o2;
         }
 
         /// <summary>
@@ -880,6 +883,7 @@ namespace Surgeo.Demo
                     names.Add(f.name);
                 }
                 bed.Internal = (c, n, f) => AgainstOrgan(clear, c, n, f != null ? f.name : "");
+                bed.InsideOrgan = q => { clear.StaticSurfaceDistance(q, 0.001f); return clear.OrganAt(q).Length > 0; };
                 Debug.Log("[Surgeo] Lap surgeon: the bed of " + bed.name + " rides on " + (names.Count > 0 ? string.Join(", ", names) : "nothing (its points lie on no static organ)") + " as drawn.");
             }
         }
@@ -1641,11 +1645,21 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The particles of the body within radius of the point are held and follow the transform (a grasper's tip).</summary>
+        readonly HashSet<int> _stiff = new HashSet<int>();
+
         protected int Grab(SoftBodyObject body, Vector3 point, float radius, int owner, Transform follow)
         {
             if (body == null || body.State == null) return 0;
             _scratch.Clear();
             body.FindParticlesNear(point, radius, _scratch);
+            // Not the particles a bed or a joint holds stiffly (taken by the pouch's grasper, the gall bladder's bed was
+            // pulled 17 mm from its place on the liver and lay 5 mm in it, c47).
+            _stiff.Clear();
+            var items = body.State.Attachments.Items;
+            for (int i = 0; i < body.State.Attachments.Count; i++) if (items[i].Compliance <= 1e-4f && items[i].Owner != owner) _stiff.Add(items[i].Particle);
+            int before = _scratch.Count;
+            _scratch.RemoveAll(p => _stiff.Contains(p));
+            if (_scratch.Count < before) Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + (before - _scratch.Count) + " of " + before + " particles near the jaws are held by its bed or a joint; the jaws take the other " + _scratch.Count + ".");
             foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
             if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
             return _scratch.Count;
