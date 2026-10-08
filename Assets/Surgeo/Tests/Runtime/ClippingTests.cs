@@ -16,7 +16,7 @@ namespace Surgeo.Tests
     /// <summary>
     /// PlayMode tests of the parts that keep tissue from passing through other things in the full body appendectomy:
     /// SoftBodySurfaceContact holds a falling soft sheet on a static mesh (no collider) and on another soft body's
-    /// surface, and the operative sweep (the space the operation uses) keeps its voxels through a save and grows as
+    /// surface, a one sided static mesh pushes a sheet that got behind it out to its front, and the operative sweep (the space the operation uses) keeps its voxels through a save and grows as
     /// asked.
     /// </summary>
     public class ClippingTests
@@ -103,6 +103,29 @@ namespace Surgeo.Tests
             }
             Assert.Greater(most, 64, "enough triangles near the sheet for the shape grid (" + most + ")");
             Assert.Greater(LowestY(held), 0.968f, "the sheet rests on the fine static mesh (lowest particle " + LowestY(held).ToString("0.0000") + " m)");
+        }
+
+        [UnityTest]
+        public IEnumerator OneSidedStaticSurfacePushesASheetBehindItOutToItsFront()
+        {
+            // A one sided floor (its front up, 10 mm back reach), only its triangles in a region round the sheet; the
+            // sheet starts 4 mm behind it: it is pushed out to the front and rests on it (a two sided floor pushes it on
+            // through, and it falls).
+            SoftBodySurfaceContact.StaticSurface floor = StaticFloor(new Vector3(0f, 0.97f, 0f), 24);
+            Vector3[] v = floor.Mesh.vertices;
+            int[] t = floor.Mesh.triangles;
+            Vector3 n = Vector3.Cross(v[t[1]] - v[t[0]], v[t[2]] - v[t[0]]);
+            floor.OneSided = true;
+            floor.Flip = n.y < 0f;
+            floor.BackReach = 0.01f;
+            SoftBodyObject behind = Sheet("behind", 0.1f, 10, new Vector3(0f, 0.966f, 0f));
+            var contact = behind.gameObject.AddComponent<SoftBodySurfaceContact>();
+            contact.SetStatic(new[] { floor }, new Bounds(new Vector3(0f, 0.97f, 0f), new Vector3(0.14f, 0.06f, 0.14f)));
+            behind.gameObject.SetActive(true);
+            for (int i = 0; i < 60; i++) yield return new WaitForFixedUpdate();
+            Assert.Greater(contact.StaticTriangleCount, 0, "the floor's triangles in the region are read");
+            Assert.Less(contact.StaticTriangleCount, t.Length / 3, "only those in the region (" + contact.StaticTriangleCount + " of " + t.Length / 3 + ")");
+            Assert.Greater(LowestY(behind), 0.968f, "pushed out to the front and resting on it (lowest particle " + LowestY(behind).ToString("0.0000") + " m)");
         }
 
         [UnityTest]

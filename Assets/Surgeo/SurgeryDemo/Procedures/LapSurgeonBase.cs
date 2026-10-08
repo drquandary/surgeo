@@ -346,7 +346,7 @@ namespace Surgeo.Demo
                 if (r != null && !r.bounds.Intersects(near)) continue;
                 Mesh m = Give != null ? Give.BuiltMesh(f) : f.sharedMesh;
                 if (m == null || !m.isReadable) continue;
-                var side = SideOf(f, m, clear, most);
+                var side = SideOf(f, m, clear, most, i == 0);
                 // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
                 if (!side.exposed) continue;
                 list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach });
@@ -355,65 +355,98 @@ namespace Surgeo.Demo
         }
 
         /// <summary>
-        /// Which side of a static mesh is tissue (once per mesh), from the clearance field on either side of up to 300 of
-        /// its triangles: at the first distance (1.5 to 4 voxels out) where neither side is on a surface, gas on one side
-        /// and tissue on the other tells the front. One sided when at least 8 triangles tell and 80 % of them agree; the
-        /// back reach is half of how deep the tissue goes behind the thinnest fifth of them (at most StaticBackReach, and
-        /// two sided when that is under 3 mm: a particle beside a thin organ must not be pushed through it).
+        /// How a soft body meets a static mesh (once per mesh). An organ is one sided when its mesh is closed (at most 1 %
+        /// of its edges, welded by position, used by one triangle): its winding faces out when its signed volume is
+        /// positive, in when negative, and the back reach is its volume over its area (a tube's half radius, a slab's
+        /// half thickness; at most StaticBackReach, and two sided under 3 mm: a particle beside a thin organ must not be
+        /// pushed through it). The lining's front is the side the clearance field's lining faces (the cavity), from 300
+        /// of its triangles. An organ whose vertices lie (90 % of them) inside another organ as built (a vessel in the
+        /// liver) is left out: the body meets the outer one first. The clearance field alone could not tell the sides:
+        /// the liver's surface lies within 12 mm of the lining and the other segments almost everywhere, so its samples
+        /// sat on surface voxels and every liver segment came out with no side and buried (c27).
         /// </summary>
-        (bool oneSided, bool flip, float reach, bool exposed) SideOf(MeshFilter f, Mesh m, ScopeClearance clear, float most)
+        (bool oneSided, bool flip, float reach, bool exposed) SideOf(MeshFilter f, Mesh m, ScopeClearance clear, float most, bool lining)
         {
             if (_sideOf.TryGetValue(f, out var known)) return known;
             Vector3[] v = m.vertices;
             int[] t = m.triangles;
             Matrix4x4 w = f.transform.localToWorldMatrix;
-            float vox = Mathf.Max(0.0015f, clear.Voxel);
-            int tris = t.Length / 3, step = Mathf.Max(1, tris / 300), gasFront = 0, gasBack = 0, n = 0, gas = 0, looked = 0;
-            var deep = new List<float>();
-            for (int k = 0; k < tris; k += step)
+            var wv = new Vector3[v.Length];
+            for (int i = 0; i < v.Length; i++) wv[i] = w.MultiplyPoint3x4(v[i]);
+            // Buried: most of its vertices inside another organ as built.
+            int inside = 0, looked = 0;
+            for (int i = 0; i < wv.Length; i += Mathf.Max(1, wv.Length / 200))
             {
-                Vector3 a = w.MultiplyPoint3x4(v[t[3 * k]]), b = w.MultiplyPoint3x4(v[t[3 * k + 1]]), c = w.MultiplyPoint3x4(v[t[3 * k + 2]]);
-                Vector3 nn = Vector3.Cross(b - a, c - a);
-                if (nn.sqrMagnitude < 1e-20f) continue;
-                nn.Normalize();
-                Vector3 centre = (a + b + c) / 3f;
                 looked++;
-                bool sawGas = false;
-                for (float s2 = 1.5f; s2 <= 4.01f; s2 += 0.5f)
-                {
-                    float o = s2 * vox;
-                    int wf = clear.Where(centre + nn * o), wb = clear.Where(centre - nn * o);
-                    if (wf < 0 || wb < 0) break;
-                    if ((wf == 0 || wb == 0) && !sawGas) { sawGas = true; gas++; }
-                    if (wf == 1 || wb == 1) continue;
-                    n++;
-                    Vector3 inward;
-                    if (wf == 0 && wb == 2) { gasFront++; inward = -nn; }
-                    else if (wf == 2 && wb == 0) { gasBack++; inward = nn; }
-                    else break;
-                    // How deep the tissue goes behind the face: to the first gas, at most 2 cm.
-                    float d = o;
-                    while (d < 0.02f && clear.Where(centre + inward * (d + vox)) != 0) d += vox;
-                    deep.Add(d);
-                    break;
-                }
+                string o = clear.OrganAt(wv[i]);
+                if (o.Length > 0 && o != f.name) inside++;
             }
-            int decided = gasFront + gasBack;
-            bool one = decided >= 8 && Mathf.Max(gasFront, gasBack) >= 0.8f * decided;
-            float reach = 0f, thin = 0f;
-            if (one)
+            bool exposed = lining || looked == 0 || inside < 0.9f * looked;
+            bool one = false, flip = false;
+            float reach = 0f;
+            string why;
+            if (lining)
             {
-                deep.Sort();
-                thin = deep[deep.Count / 5];
-                reach = Mathf.Min(most, 0.5f * thin);
-                if (reach < 0.003f) { one = false; reach = 0f; }
+                float vox = Mathf.Max(0.0015f, clear.Voxel);
+                int front = 0, back = 0, tris = t.Length / 3;
+                for (int k = 0; k < tris; k += Mathf.Max(1, tris / 300))
+                {
+                    Vector3 a = wv[t[3 * k]], b = wv[t[3 * k + 1]], c = wv[t[3 * k + 2]];
+                    Vector3 nn = Vector3.Cross(b - a, c - a);
+                    if (nn.sqrMagnitude < 1e-20f) continue;
+                    nn.Normalize();
+                    Vector3 centre = (a + b + c) / 3f;
+                    bool bf = clear.BehindLiningSide(centre + nn * (1.5f * vox)), bb = clear.BehindLiningSide(centre - nn * (1.5f * vox));
+                    if (!bf && bb) front++;
+                    else if (bf && !bb) back++;
+                }
+                int decided = front + back;
+                one = decided >= 8 && Mathf.Max(front, back) >= 0.8f * decided;
+                flip = one && back > front;
+                reach = one ? most : 0f;
+                why = "the cavity in front of " + front + " of its triangles, behind " + back;
             }
-            // Exposed: gas beside at least 2 % of the triangles looked at (a vessel buried in the liver has none).
-            bool exposed = gas >= Mathf.Max(2, Mathf.CeilToInt(0.02f * looked));
-            var side = (one, one && gasBack > gasFront, reach, exposed);
+            else
+            {
+                var weld = new Dictionary<Vector3Int, int>(v.Length);
+                var id = new int[wv.Length];
+                for (int i = 0; i < wv.Length; i++)
+                {
+                    var key = new Vector3Int(Mathf.RoundToInt(wv[i].x * 1e5f), Mathf.RoundToInt(wv[i].y * 1e5f), Mathf.RoundToInt(wv[i].z * 1e5f));
+                    if (!weld.TryGetValue(key, out int k)) weld[key] = k = weld.Count;
+                    id[i] = k;
+                }
+                var edges = new Dictionary<long, int>(t.Length);
+                double volume = 0.0, area = 0.0;
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    Vector3 a = wv[t[k]], b = wv[t[k + 1]], c = wv[t[k + 2]];
+                    volume += Vector3.Dot(a, Vector3.Cross(b, c)) / 6.0;
+                    area += 0.5 * Vector3.Cross(b - a, c - a).magnitude;
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int p = id[t[k + e]], q = id[t[k + (e + 1) % 3]];
+                        if (p == q) continue;
+                        long key = p < q ? ((long)p << 32) | (uint)q : ((long)q << 32) | (uint)p;
+                        edges[key] = edges.TryGetValue(key, out int used) ? used + 1 : 1;
+                    }
+                }
+                int open = 0;
+                foreach (int used in edges.Values) if (used == 1) open++;
+                bool closed = edges.Count > 0 && open <= 0.01f * edges.Count;
+                float half = area > 0.0 ? (float)(System.Math.Abs(volume) / area) : 0f;
+                if (closed && half > 0f)
+                {
+                    reach = Mathf.Min(most, half);
+                    one = reach >= 0.003f;
+                    flip = one && volume < 0.0;
+                    if (!one) reach = 0f;
+                }
+                why = (closed ? "closed" : "open") + " (" + open + " of " + edges.Count + " edges used once), volume " + (System.Math.Abs(volume) * 1e6).ToString("0.0") + " ml, volume over area " + (half * 1000f).ToString("0.0") + " mm";
+            }
+            var side = (one, flip, reach, exposed);
             _sideOf[f] = side;
-            Debug.Log("[Surgeo] Lap surgeon: static contact with " + f.name + ": " + (!exposed ? "left out, buried (gas beside " + gas + " of " + looked + " triangles)" : one ? (side.Item2 ? "one sided, its winding faces in" : "one sided") + ", pushed out from " + (reach * 1000f).ToString("0.0") + " mm behind" : "two sided") +
-                      " (" + n + " triangles told gas or tissue: gas in front " + gasFront + ", behind " + gasBack + "; tissue behind the thinnest fifth " + (thin * 1000f).ToString("0") + " mm).");
+            Debug.Log("[Surgeo] Lap surgeon: static contact with " + f.name + ": " + (!exposed ? "left out, buried (" + inside + " of " + looked + " vertices in another organ)" : one ? (flip ? "one sided, its winding faces in" : "one sided") + ", pushed out from " + (reach * 1000f).ToString("0.0") + " mm behind" : "two sided") + "; " + why + ".");
             return side;
         }
 
