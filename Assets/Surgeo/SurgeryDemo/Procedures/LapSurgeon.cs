@@ -317,7 +317,7 @@ namespace Surgeo.Demo
                 yield return MoveTip(Bag, PortLeftLower, mouth, 1.8f);
                 if (GrasperRight != null && PortSuprapubic != null)
                 {
-                    Vector3 into = BagPouch != null ? BagPouch.position : mouth;
+                    Vector3 into = BagPouch != null ? BagPoint(BagPouch, 0f) : mouth;
                     yield return MoveTip(GrasperRight, PortSuprapubic, into, 2.4f);
                     yield return Jaws(GrasperRight, 1f, 0.3f);
                     LetGo(_ownerRight);
@@ -376,7 +376,7 @@ namespace Surgeo.Demo
             Vector3 c = Vector3.zero;
             foreach (int p in free) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
             c /= free.Count;
-            Vector3 centre = BagPouch.position + BagPouch.up * -0.02f;
+            Vector3 centre = BagPoint(BagPouch, 0.03f);
             foreach (int p in free)
             {
                 Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));

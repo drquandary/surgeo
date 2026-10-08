@@ -237,7 +237,9 @@ namespace Surgeo.Runtime
             }
             Vec3 lateral = d - s.Axis * Vec3.Dot(d, s.Axis);
             normal = s.Axis;
-            if (-h > s.HalfExtents.x || lateral.LengthSq > 1e-4f * d.LengthSq + 1e-14f) { point = closest; return float.MaxValue; }
+            // Beside the face by up to 30 % of the depth still counts (behind a curved surface the faces' prisms leave
+            // gaps between them; a particle in one went on in).
+            if (-h > s.HalfExtents.x || lateral.LengthSq > 0.09f * h * h + 1e-14f) { point = closest; return float.MaxValue; }
             point = closest + s.Axis * s.Radius;
             return h - s.Radius;
         }

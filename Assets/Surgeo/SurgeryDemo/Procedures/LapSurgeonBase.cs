@@ -358,15 +358,33 @@ namespace Surgeo.Demo
                 {
                     // The lining, triangle by triangle: its front is the side the gas is on (it has no one winding:
                     // 6 of its 300 triangles in the field told a side from the field's lining, c29).
-                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); _liningSides[g + 1]++; return g; } });
+                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); _liningSides[g + 1]++; return g; }, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
                     continue;
                 }
                 var side = SideOf(f, m, clear, most, false);
                 // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
                 if (!side.exposed) continue;
-                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach });
+                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
             }
             return list.ToArray();
+        }
+
+        /// <summary>
+        /// How far back (m) a one sided triangle may push a particle out: half of how deep the anatomy goes behind it
+        /// (to the first gas along its back, from the clearance field, at most twice most), at most most; 0 (two sided)
+        /// under 2 mm. At the liver's thin edge the far side's gas (where the gall bladder lies) is near.
+        /// </summary>
+        static float TissueBehind(ScopeClearance clear, Vector3 centre, Vector3 front, float most)
+        {
+            float vox = Mathf.Max(0.0015f, clear.Voxel), d = 1.5f * vox;
+            for (; d <= 2f * most + 1e-5f; d += 0.5f * vox)
+            {
+                int w = clear.Where(centre - front * d);
+                if (w < 0) break;
+                if (w == 0) break;
+            }
+            float reach = Mathf.Min(most, 0.5f * d);
+            return reach < 0.002f ? 0f : reach;
         }
 
         /// <summary>
@@ -1012,6 +1030,28 @@ namespace Surgeo.Demo
         }
 
         /// <summary>True when the segment p0 p1 crosses one of the triangles (world corners); first: the crossing nearest p0.</summary>
+        /// <summary>
+        /// A point in the retrieval bag (its Bag transform, at the introducer's tip): the centre of its ring (the mouth,
+        /// 3.5 cm below the tip and 2 cm on) and depth (m) further down into the pouch. The specimen had been carried to
+        /// the tip itself and packed 2 to 2.5 cm below it, above the mouth: onto the introducer and outside the bag.
+        /// </summary>
+        protected static Vector3 BagPoint(Transform bag, float depth) => bag.TransformPoint(new Vector3(0f, -0.035f - depth, 0.02f));
+
+        /// <summary>True when a shaft from the port's pivot to the point (less spare at its end) passes no surface of the body.</summary>
+        protected bool ShaftClearOf(Trocar port, SoftBodyObject body, Vector3 point, float spare)
+        {
+            if (port == null || body == null || body.State == null) return true;
+            Vector3 pivot = port.transform.position, dir = point - pivot;
+            float len = dir.magnitude;
+            if (len <= spare + 1e-4f) return true;
+            SoftBodyState s = body.State;
+            int n = s.ParticleCount;
+            if (!_worldScratch.TryGetValue(body, out Vector3[] world) || world.Length < n) _worldScratch[body] = world = new Vector3[n];
+            Matrix4x4 m = body.SimToWorld;
+            for (int i = 0; i < n; i++) world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
+            return !SegmentCrosses(pivot, pivot + dir * ((len - spare) / len), world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out _);
+        }
+
         static bool SegmentCrosses(Vector3 p0, Vector3 p1, Vector3[] world, int[] tris, int slots, out Vector3 first)
         {
             Vector3 lo = Vector3.Min(p0, p1), hi = Vector3.Max(p0, p1), d = p1 - p0;

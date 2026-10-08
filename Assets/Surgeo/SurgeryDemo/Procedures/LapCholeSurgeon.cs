@@ -461,10 +461,22 @@ namespace Surgeo.Demo
                     float t0 = (float)i / strokes, t1 = (float)(i + 1) / strokes;
                     Vector3 c0 = TubeNow(Gallbladder, BiliaryLine, GB(t0), out Vector3 ax0, 0.003f, 0.016f);
                     Vector3 c1 = TubeNow(Gallbladder, BiliaryLine, GB(t1), out _, 0.003f, 0.016f);
-                    // The bed side of the gall bladder: towards the liver (up and back).
+                    // The bed side of the gall bladder: towards the liver (up and back), turned round the gall bladder's
+                    // axis towards the port as far as needed for the hook to reach it without its shaft through the gall
+                    // bladder (straight to the bed side, the shaft went through it in every stroke, c29): the edge of the
+                    // plane between the gall bladder and its bed, as the surgeon works it.
                     Vector3 bedSide = Vector3.ProjectOnPlane(Cranial * 0.6f - Anterior * 0.8f, ax0).normalized;
                     float r0 = TubeRadius(Gallbladder.Body, c0, ax0, 0.008f);
-                    Vector3 a = c0 + bedSide * (r0 + 0.001f), b = c1 + bedSide * (r0 + 0.001f);
+                    Vector3 toPort = Vector3.ProjectOnPlane(PortEpigastric.transform.position - c0, ax0);
+                    float turn = Vector3.SignedAngle(bedSide, toPort, ax0) >= 0f ? 1f : -1f;
+                    Vector3 side = bedSide;
+                    for (int k = 0; k <= 8; k++)
+                    {
+                        side = Quaternion.AngleAxis(turn * 15f * k, ax0) * bedSide;
+                        Vector3 sa = c0 + side * (r0 + 0.001f), sb = c1 + side * (r0 + 0.001f);
+                        if (ShaftClearOf(PortEpigastric, Gallbladder.Body, sa, 0.002f) && ShaftClearOf(PortEpigastric, Gallbladder.Body, sb, 0.002f)) break;
+                    }
+                    Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
                     Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
                     yield return MoveTip(Hook, PortEpigastric, a, 0.8f);
                     Hook.Active = true;
@@ -508,7 +520,7 @@ namespace Surgeo.Demo
                 // The graspers put the gall bladder in and let go.
                 if (GrasperMedial != null && PortMedial != null && BagPouch != null)
                 {
-                    yield return MoveTip(GrasperMedial, PortMedial, BagPouch.position, 2.2f);
+                    yield return MoveTip(GrasperMedial, PortMedial, BagPoint(BagPouch, 0f), 2.2f);
                     yield return Jaws(GrasperMedial, 1f, 0.3f);
                     LetGo(_ownerPouch);
                 }
@@ -622,7 +634,7 @@ namespace Surgeo.Demo
             if (Gallbladder == null || Gallbladder.Body == null || BagPouch == null) return 0;
             // In the bag it is squeezed together: its shape hold lets go.
             if (GallbladderSupport != null) GallbladderSupport.enabled = false;
-            Vector3 centre = BagPouch.position + BagPouch.up * -0.025f;
+            Vector3 centre = BagPoint(BagPouch, 0.03f);
             SoftBodyObject gb = Gallbladder.Body;
             var all = new List<int>(gb.State.ParticleCount);
             for (int i = 0; i < gb.State.ParticleCount; i++) all.Add(i);

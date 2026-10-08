@@ -7,7 +7,7 @@ namespace Surgeo.Tests
     /// <summary>
     /// The one sided triangle contact (a static organ's or the lining's triangle with its front): a particle in front is
     /// kept off it as off a two sided triangle; one that got straight behind it (within the back reach) is pushed out to
-    /// the front, not on through; one behind it beside the face, or deeper than the reach, is left alone.
+    /// the front, not on through; one behind it beside the face (by more than 30 % of its depth), or deeper than the reach, is left alone.
     /// </summary>
     public class ShapeQueryTests
     {
@@ -28,6 +28,8 @@ namespace Surgeo.Tests
 
             Assert.IsFalse(ShapeQueries.Penetrates(in front, new Vec3(0.2f, 0.2f, -0.3f), 0.1f, out _, out _), "deeper than the reach");
             Assert.IsFalse(ShapeQueries.Penetrates(in front, new Vec3(-0.2f, 0.2f, -0.01f), 0.1f, out _, out _), "behind the plane beside the face");
+            Assert.IsTrue(ShapeQueries.Penetrates(in front, new Vec3(-0.005f, 0.2f, -0.03f), 0.1f, out n, out _), "behind it, beside the face by less than 30 % of the depth (a gap between the prisms of curved faces)");
+            Assert.AreEqual(1f, n.z, 1e-5f);
 
             CollisionShape slab = CollisionShape.Triangle(A, B, C, 0f);
             Assert.IsTrue(ShapeQueries.Penetrates(in slab, new Vec3(0.2f, 0.2f, -0.03f), 0.1f, out n, out _));

@@ -42,6 +42,12 @@ namespace Surgeo.Runtime
             /// For a surface with no one winding (a lining made of an inner and an outer sheet).
             /// </summary>
             [NonSerialized] public Func<Vector3, Vector3, int> Front;
+            /// <summary>
+            /// When set, each one sided triangle's back reach on its own (world metres; 0: two sided), called with its
+            /// centre and its front (unit, world): less than the organ is thick behind it there (at a thin edge a particle
+            /// on the far side lies within the reach of the near side's triangles and would be pushed through).
+            /// </summary>
+            [NonSerialized] public Func<Vector3, Vector3, float> ReachAt;
         }
 
         [Tooltip("Static surfaces (they do not move) whose triangles this body collides with, two sided: own mesh assets, not the drawn meshes (static batching replaces a static part's drawn mesh with a combined one in a build).")]
@@ -300,8 +306,14 @@ namespace Surgeo.Runtime
                         fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * (f.Flip ? -1f : 1f) : Vector3.zero;
                         if (f.Front != null && fn.sqrMagnitude > 0f) fn *= f.Front((pa + pb + pc) * (1f / 3f), fn);
                     }
+                    float r = f.OneSided && fn.sqrMagnitude > 0f ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f;
+                    if (r > 0f && f.ReachAt != null)
+                    {
+                        r = Mathf.Min(r, f.ReachAt((pa + pb + pc) * (1f / 3f), fn));
+                        if (r <= 0f) fn = Vector3.zero;
+                    }
                     nrm.Add(fn);
-                    reach.Add(f.OneSided && fn.sqrMagnitude > 0f ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f);
+                    reach.Add(r);
                 }
             }
             _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray(); _staticR = reach.ToArray();
