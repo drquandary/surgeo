@@ -561,8 +561,9 @@ namespace Surgeo.Demo
                 if (!box.Intersects(body)) continue;
                 Vector3 a = a0, e = e0;
                 // Tissue the jaws hold bunches at their root: the shaft is kept clear of it up to 6 mm short of where the
-                // working end starts, as the surface probe checks it.
-                if (inst != null) Surgeon.HeldBy(inst, _heldBy);
+                // working end starts, as the surface probe checks it (jaws only: the loop's pusher holds no clevis, and
+                // shortened for it the mesoappendix lay 6 mm from its end across its shaft, l72).
+                if (inst != null && inst.JawA != null) Surgeon.HeldBy(inst, _heldBy);
                 else _heldBy.Clear();
                 if (_heldBy.Contains(soft))
                 {
@@ -707,7 +708,7 @@ namespace Surgeo.Demo
             {
                 if (!box.Contains(p)) continue;
                 Vector3 a = a0, e = e0;
-                if (inst != null) Surgeon.HeldBy(inst, _heldBy);
+                if (inst != null && inst.JawA != null) Surgeon.HeldBy(inst, _heldBy);
                 else _heldBy.Clear();
                 if (_heldBy.Contains(b.Soft))
                 {

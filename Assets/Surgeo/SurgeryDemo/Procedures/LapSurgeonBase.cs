@@ -1158,7 +1158,9 @@ namespace Surgeo.Demo
             bool working = inst.Tool == LapTool.Scissors || inst.Tool == LapTool.ClipApplier || inst.Tool == LapTool.Sealer || inst.Tool == LapTool.Hook || inst.Tool == LapTool.Dissector;
             // Jaws going to take hold reach the surface: their length past the tip, and 2 mm (held 5 mm short of it, the
             // grasper took the pouch from 7 to 12 mm away, the tissue moving with jaws that did not touch it, c43).
-            allow = working ? 0.006f : _gripping == inst ? inst.JawReach() + 0.002f : 0f;
+            // Their length and 0.5 mm: at 2 mm the shaft's end at the hinge went 1.5 to 2.5 mm into the tissue it was
+            // about to take (the suprapubic grasper, l72).
+            allow = working ? 0.006f : _gripping == inst ? inst.JawReach() + 0.0005f : 0f;
             HeldBy(inst, _heldScratch);
             Vector3 pivot = port.transform.position;
             Vector3 axisDir = goal - pivot;
