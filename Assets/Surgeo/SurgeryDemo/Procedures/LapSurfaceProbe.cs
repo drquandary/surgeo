@@ -602,62 +602,81 @@ namespace Surgeo.Demo
                 }
             if (m == null && Surgeon.Give != null) { m = Surgeon.Give.BuiltMesh(f); from = "as built (no push)"; }
             if (m == null) m = f.sharedMesh;
-            RefShapeData r = null;
-            if (m != null && m.isReadable)
-            {
-                r = new RefShapeData { Mesh = m, World = m.vertices, Tris = m.triangles };
-                Matrix4x4 tw = f.transform.localToWorldMatrix;
-                for (int i = 0; i < r.World.Length; i++) r.World[i] = tw.MultiplyPoint3x4(r.World[i]);
-                for (int t = 0; t + 2 < r.Tris.Length; t += 3)
-                {
-                    Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
-                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
-                    for (int x = Mathf.FloorToInt(lo.x / RefCell); x <= Mathf.FloorToInt(hi.x / RefCell); x++)
-                        for (int y = Mathf.FloorToInt(lo.y / RefCell); y <= Mathf.FloorToInt(hi.y / RefCell); y++)
-                            for (int z = Mathf.FloorToInt(lo.z / RefCell); z <= Mathf.FloorToInt(hi.z / RefCell); z++)
-                            {
-                                long key = Key(x, y, z);
-                                if (!r.Cells.TryGetValue(key, out List<int> list)) r.Cells[key] = list = new List<int>(8);
-                                list.Add(t);
-                            }
-                }
-            }
+            RefShapeData r = MakeShape(m, f);
             _ref[f] = r;
             Debug.Log("[Surgeo] Surface probe: the baseline of " + f.name + " is measured against its shape " + from + (r == null ? " (not readable: none)" : "") + ".");
             return r;
         }
 
-        /// <summary>How far (m) the point lies behind the organ's reference shape (negative in front; 0 with no triangle within 1 cm).</summary>
-        float RefDepth(StaticDrawn sd, Vector3 p)
+        /// <summary>The mesh's triangles (world, the filter's transform) in 1 cm cells; null when it cannot be read.</summary>
+        static RefShapeData MakeShape(Mesh m, MeshFilter f)
         {
-            RefShapeData r = RefShape(sd.Filter);
+            if (m == null || !m.isReadable || f == null) return null;
+            var r = new RefShapeData { Mesh = m, World = m.vertices, Tris = m.triangles };
+            Matrix4x4 tw = f.transform.localToWorldMatrix;
+            for (int i = 0; i < r.World.Length; i++) r.World[i] = tw.MultiplyPoint3x4(r.World[i]);
+            for (int t = 0; t + 2 < r.Tris.Length; t += 3)
+            {
+                Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                for (int x = Mathf.FloorToInt(lo.x / RefCell); x <= Mathf.FloorToInt(hi.x / RefCell); x++)
+                    for (int y = Mathf.FloorToInt(lo.y / RefCell); y <= Mathf.FloorToInt(hi.y / RefCell); y++)
+                        for (int z = Mathf.FloorToInt(lo.z / RefCell); z <= Mathf.FloorToInt(hi.z / RefCell); z++)
+                        {
+                            long key = Key(x, y, z);
+                            if (!r.Cells.TryGetValue(key, out List<int> list)) r.Cells[key] = list = new List<int>(8);
+                            list.Add(t);
+                        }
+            }
+            return r;
+        }
+
+        /// <summary>How far (m) the point lies behind the organ's reference shape (negative in front; 0 with no triangle within 3 cm).</summary>
+        float RefDepth(StaticDrawn sd, Vector3 p) => DepthIn(RefShape(sd.Filter), sd, p, out _);
+
+        /// <summary>
+        /// How far (m) the point lies behind the shape's nearest triangle (negative in front; 0 with none within 3 cm): ring
+        /// by ring of 1 cm cells out from the point's (a point 12 mm deep had found no triangle within the 1 cm it looked,
+        /// and its baseline came out 0, l46). tri: the triangle's first index, -1 none.
+        /// </summary>
+        float DepthIn(RefShapeData r, StaticDrawn sd, Vector3 p, out int tri)
+        {
+            tri = -1;
             if (r == null) return 0f;
             float best = float.MaxValue, depth = 0f;
             int cx = Mathf.FloorToInt(p.x / RefCell), cy = Mathf.FloorToInt(p.y / RefCell), cz = Mathf.FloorToInt(p.z / RefCell);
             _query++;
             int triCount = r.Tris.Length / 3;
             if (_refStamp.Length < triCount) _refStamp = new int[triCount];
-            for (int x = cx - 1; x <= cx + 1; x++)
-                for (int y = cy - 1; y <= cy + 1; y++)
-                    for (int z = cz - 1; z <= cz + 1; z++)
-                    {
-                        if (!r.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
-                        foreach (int t in list)
+            for (int ring = 0; ring <= 3; ring++)
+            {
+                for (int x = cx - ring; x <= cx + ring; x++)
+                    for (int y = cy - ring; y <= cy + ring; y++)
+                        for (int z = cz - ring; z <= cz + ring; z++)
                         {
-                            if (_refStamp[t / 3] == _query) continue;
-                            _refStamp[t / 3] = _query;
-                            Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
-                            float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
-                            if (d2 >= best) continue;
-                            best = d2;
-                            Vector3 nrm = Vector3.Cross(b - a, c - a);
-                            if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
-                            nrm.Normalize();
-                            if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
-                            depth = -Vector3.Dot(p - near, nrm);
+                            if (Mathf.Max(Mathf.Abs(x - cx), Mathf.Max(Mathf.Abs(y - cy), Mathf.Abs(z - cz))) != ring) continue;
+                            if (!r.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                            foreach (int t in list)
+                            {
+                                if (_refStamp[t / 3] == _query) continue;
+                                _refStamp[t / 3] = _query;
+                                Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                                if (d2 >= best) continue;
+                                best = d2;
+                                tri = t;
+                                Vector3 nrm = Vector3.Cross(b - a, c - a);
+                                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                                nrm.Normalize();
+                                if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
+                                depth = -Vector3.Dot(p - near, nrm);
+                            }
                         }
-                    }
-            return best <= RefCell * RefCell ? depth : 0f;
+                // A triangle in the next ring lies at least ring cells away.
+                float reached = ring * RefCell;
+                if (best < float.MaxValue && best <= reached * reached) break;
+            }
+            return best < float.MaxValue ? depth : 0f;
         }
 
         int[] _refStamp = new int[0];
@@ -669,27 +688,15 @@ namespace Surgeo.Demo
             Mesh built = Surgeon.Give.BuiltMesh(drawn.Filter);
             if (built == null || !built.isReadable) return -1f;
             int ver = MeshBlend.VersionOf(built) * 31 + built.vertexCount;
-            if (!_builtCache.TryGetValue(built, out var cached) || cached.ver != ver) _builtCache[built] = cached = (ver, built.vertices, built.triangles);
-            Vector3[] v = cached.v;
-            int[] t = cached.t;
-            Matrix4x4 w = drawn.Filter.transform.localToWorldMatrix;
-            float best = float.MaxValue, depth = 0f;
-            for (int k = 0; k + 2 < t.Length; k += 3)
-            {
-                Vector3 a = w.MultiplyPoint3x4(v[t[k]]);
-                if ((a - p).sqrMagnitude > 0.0009f) continue;
-                Vector3 b = w.MultiplyPoint3x4(v[t[k + 1]]), c = w.MultiplyPoint3x4(v[t[k + 2]]);
-                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
-                if (d2 >= best) continue;
-                best = d2;
-                Vector3 nrm = Vector3.Cross(b - a, c - a);
-                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
-                nrm.Normalize();
-                if (drawn == _lining) nrm *= LiningFront(k, (a + b + c) / 3f, nrm);
-                depth = -Vector3.Dot(p - near, nrm);
-            }
-            return best < float.MaxValue ? Mathf.Max(0f, depth - baseDepth) : 0f;
+            // In cells, as the reference (it had looked only at triangles with a corner within 3 cm, and a big lining
+            // triangle near the point was not among them).
+            if (!_builtShape.TryGetValue(drawn.Filter, out var have) || have.mesh != built || have.ver != ver) _builtShape[drawn.Filter] = have = (built, ver, MakeShape(built, drawn.Filter));
+            if (have.shape == null) return -1f;
+            float depth = DepthIn(have.shape, drawn, p, out int tri);
+            return tri >= 0 ? Mathf.Max(0f, depth - baseDepth) : 0f;
         }
+
+        readonly Dictionary<MeshFilter, (Mesh mesh, int ver, RefShapeData shape)> _builtShape = new Dictionary<MeshFilter, (Mesh, int, RefShapeData)>();
 
         readonly Dictionary<Mesh, (int ver, Vector3[] v, int[] t)> _builtCache = new Dictionary<Mesh, (int, Vector3[], int[])>();
 

@@ -146,9 +146,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   it the vertex lies, less how far its material point lay there as built (its rest place, which the renderers keep
   in a uv channel, against the organ's shape with the gas in, the table flat, nothing lifted and nothing pushed), counted
   over 3 mm. Kept by rest place, the baseline follows the material point whatever the drawn vertex's number and
-  wherever it has moved (kept by the first look's place, a vertex that moved 0.5 mm lost it). It writes `lap_surface_check.csv` (with
-  how deep a flagged point lies in the organ as built, without the pushes off the shafts) and logs every step and a
-  total.
+  wherever it has moved (kept by the first look's place, a vertex that moved 0.5 mm lost it). It writes
+  `lap_surface_check.csv` (with how deep a flagged point lies in the organ as built, without the pushes off the shafts,
+  its baseline, how far it is from its rest place, and the particle it draws with what holds it) and logs every step
+  and a total.
 * The no clipping rule: `lap_gate.ps1 TAG` (on the build PC) reads the probes' totals of a steps run and passes only
   when the run finished and no shaft or cannula is in a soft body's drawn surface, no soft body is drawn inside a
   static organ or behind the lining, no jaws are more than 3 mm in tissue they do not hold, no organ or lining is left
@@ -160,16 +161,21 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   * A goal the shaft reaches only through a soft body is stopped 5 mm short of it (`SoftClearGoal`; a working end may
     be up to 6 mm in its tissue). Every step of a move is held to the same (`SoftGuard`: drawn back along the shaft
     when it would go farther in than at the move's start; `-surgeo-lap-no-guard` to leave it): the bag's introducer
-    had swept 5 mm through the gall bladder on its way to a clear goal and pushed it onto a cannula. The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
+    had swept 5 mm through the gall bladder on its way to a clear goal and pushed it onto a cannula. Nor may the shaft
+    press a soft body onto the static anatomy (drawn back while a soft particle against its collider lies within 2 mm of
+    the static anatomy): the shaft's collider pushes the soft body away, so the shaft never met its surface, and the clip
+    applier pressed the gall bladder 12 mm into the liver. Jaws going to take hold may reach the surface (their length
+    past the tip and 2 mm); held short of it, the grasper had taken the pouch from 12 mm away. The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
     until the shaft reaches them clear of every soft body; the loop's pusher goes beside the appendix; the suction
     sweeps in the gas in front of the stump; the specimen goes into the bag's mouth and is packed inside the pouch.
   * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
     (2.6 mm over the cannula's bore, 1.5 mm over the shaft: a drawn triangle between two particles held off a shaft
     sags towards it).
-  * Jaws that hold tissue stop 15 mm from the static anatomy on their way (or as near as they start), and every held
-    point of the tissue keeps 4 mm (or what it has at the start) and goes into none of it (`HeldGoal`): the tissue goes
-    with the jaws, and with the jaws kept clear the held fundus still went 10 mm behind the lining. The liver's edge
-    lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
+  * Jaws that hold tissue stop 10 mm from the static anatomy on their way (or as near as they start), and every held
+    point of the tissue keeps 1.5 mm (or what it has at the start) and goes into none of it (`HeldGoal`): the tissue goes
+    with the jaws, and with the jaws kept clear the held fundus still went 10 mm behind the lining. A move stopped early
+    slides along what stopped it, or turns up to 40 degrees, whichever goes farthest the way it was asked. The liver's
+    edge lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
   * The main soft bodies collide with the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
     static surfaces, read again when the organ give pushes them): an organ whose mesh is closed is one sided (its front
     from its signed volume), the lining triangle by triangle (its front the side the gas is on); a particle that got
@@ -195,10 +201,18 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     pushes (`TissueBed.Surfaces`; `-surgeo-lap-no-bed-surface` to keep the rest places and the lift): each held place
     keeps its place on its nearest triangle (its shares along two edges and its height off it), lifted out to 1 mm
     where the bed lay in the liver as built (3.6 mm), and is put in front of any other triangle of the bed it lies
-    behind (a place on segment IV's surface could lie in segment V next to it).
+    behind (a place on segment IV's surface could lie in segment V next to it). A face against another organ (the liver
+    segments' faces against each other, which meet at the gall bladder's fossa: 296 of them) is no boundary: no place
+    is put on it and the static contact leaves it out (held 1 mm off such a face, the gall bladder lay 12 mm inside
+    segment V).
+  * The lining's front where no gas is near it (the organs pack the back of the cavity) is its winding, which faces the
+    gas for 98 % of the triangles that have gas near; the contact reaches 14 mm behind it. The organ give tells the
+    lining's wall side from the field, else from the lining's own normals.
   * A body's particles that lie in an organ as built (where it goes on into it: the appendix's base and the
     mesoappendix's root in the caecum, the ileum's ends in the bowel) are held at their place (`-surgeo-lap-no-embed`
-    to leave them to the soft rest support, under which the soft ileum sank 9 mm deeper into the bowel it joins).
+    to leave them to the soft rest support, under which the soft ileum sank 9 mm deeper into the bowel it joins). Where a
+    soft body goes on into a static part of the same organ (the soft ileum into the static ileum) the particles 6 mm
+    round the joint are held too, so the soft tube bends a little way from the static one.
   * The retrieval bag opens at 60 % of its size with its mouth drawn up until its pouch lies in the gas (the 9 cm pouch
     hung into the liver; in the appendectomy into the bowel), and the specimen is packed inside it after the graspers
     have let go and drawn back.
