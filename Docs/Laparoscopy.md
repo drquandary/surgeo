@@ -66,8 +66,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   energy device's smoke.
 * The cannulas show in the gas (`LapSurgeonBase.FitCannulaDepths`, `Trocar.Deeper`): a placed working port's cannula
   goes in until 18 mm of it lies past where its axis leaves the wall (from the clearance field), at most 3 cm more than
-  its 4 cm past the pivot and never less, sliding there at 6 cm/s as its axis turns with the instrument (at 2 cm/s the
-  suprapubic grasper turning round tissue was 19 mm past its cannula in the wall); a port going in
+  its 4 cm past the pivot and never less, sliding there at 50 cm/s as its axis turns with the instrument (at 2 and 6 cm/s
+  the suprapubic grasper, drawn back and turned round tissue, had its tip in the wall 18 to 19 mm past its cannula); a port going in
   or out keeps its depth. With 4 cm past the pivot the subcostal cannulas of the cholecystectomy ended in the wall, and
   the graspers seemed to come straight out of the lining. `-surgeo-lap-short-cannulas` keeps the 4 cm.
 * The surgeon (`LapSurgeonBase`): every instrument moves as a lever about its port; graspers hold soft tissue with

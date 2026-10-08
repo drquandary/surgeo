@@ -64,8 +64,8 @@ namespace Surgeo.Demo
         public float CannulaShows = 0.018f;
         [Tooltip("The most a cannula goes in beyond its InsideLength (m): its valve head stays clear of the skin.")]
         public float CannulaMostDeeper = 0.03f;
-        [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument (at 20 mm/s the suprapubic grasper turning round tissue was 19 mm past its cannula in the wall, l64).")]
-        public float CannulaSlide = 0.06f;
+        [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument (at 20 and 60 mm/s the suprapubic grasper, drawn back to 58 mm past the pivot and turned round tissue, had its tip in the wall 18 to 19 mm past its cannula, l64, l72).")]
+        public float CannulaSlide = 0.5f;
         public bool FitCannulas = true;
 
         [Header("Soft bodies against the static anatomy")]
