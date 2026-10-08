@@ -8,7 +8,7 @@ namespace Surgeo.Demo
 {
     /// <summary>
     /// What the picture shows passing through what (with the tool probe, player flag -surgeo-lap-tool-check [folder]).
-    /// Every SampleEvery physics steps it measures, against the surfaces as they are drawn now:
+    /// At the end of a frame once SampleEvery physics steps have passed it measures, against the surfaces as they are drawn now:
     ///   * each instrument in a port as capsules: its cannula past the wall, its shaft from the cannula's end to where the
     ///     working end starts (the jaws' hinge, the hook's wire, the last 3 mm of a tube), and its working end (each jaw
     ///     from the hinge to its tip, the hook's wire), against every soft body's drawn mesh (the gall bladder, the
@@ -24,6 +24,7 @@ namespace Surgeo.Demo
     /// through the gall bladder with "in a soft body 0". Logs at the end of every step and at the end; writes
     /// lap_surface_check.csv (one row per event deeper than 1 mm).
     /// </summary>
+    [DefaultExecutionOrder(400)]
     public sealed class LapSurfaceProbe : MonoBehaviour
     {
         public LapSurgeonBase Surgeon;
@@ -90,7 +91,7 @@ namespace Surgeo.Demo
         }
 
         Tally _step = new Tally(), _total = new Tally();
-        int _phase = -1, _tick;
+        int _phase = -1, _tick, _sampledAt;
         string _phaseName = "";
         bool _done;
         StreamWriter _csv;
@@ -148,6 +149,17 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
+            if (Surgeon != null && !_done && Surgeon.ScriptedRunActive) _tick++;
+        }
+
+        /// <summary>
+        /// Samples at the end of the frame, after everything that moves a drawn surface (the physics, the organ give, the
+        /// wall dents, the static boundary, the renderers): what the picture shows. In a physics step (FixedUpdate) it had
+        /// read the generic renderer's bodies (the soft ileum) as their step left them, before the boundary of the frame,
+        /// a state never drawn when a frame takes two physics steps (l64).
+        /// </summary>
+        void LateUpdate()
+        {
             if (Surgeon == null || _done) return;
             if (!Surgeon.ScriptedRunActive)
             {
@@ -155,7 +167,8 @@ namespace Surgeo.Demo
                 return;
             }
             if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
-            if (++_tick % Mathf.Max(1, SampleEvery) != 0) return;
+            if (_tick - _sampledAt < Mathf.Max(1, SampleEvery)) return;
+            _sampledAt = _tick;
             if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
             ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
             long cost = FrameCost.Begin();

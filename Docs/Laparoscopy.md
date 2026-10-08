@@ -214,6 +214,9 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     segments' faces against each other, which meet at the gall bladder's fossa: 296 of them) is no boundary: no place
     is put on it and the static contact leaves it out (held 1 mm off such a face, the gall bladder lay 12 mm inside
     segment V).
+  * The lining may be pushed as far as an organ (45 mm; at 25 mm the hook's shaft under the peritoneum over the hilum
+    was left 13 to 19 mm under it), and a push grows at once (at 60 per second the epigastric cannula going in left
+    segment IV 6 mm in it for a frame or two); it comes back at 4 per second.
   * The lining's front where no gas is near it (the organs pack the back of the cavity) is its winding, which faces the
     gas for 98 % of the triangles that have gas near; the contact reaches 14 mm behind it. The organ give tells the
     lining's wall side from the field, else from the lining's own normals.
@@ -233,7 +236,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     bed, the jaws took none, Calot's triangle stayed shut and the clip applier went for the artery through the left
     portal vein).
   * The last rule (`LapStaticBoundary`, `-surgeo-lap-no-boundary` to turn it off): every frame after the physics and
-    after the organ give, a soft body's particle that lies more than 1 mm deeper in a closed static organ, or behind
+    after the organ give and the wall dents (at the same order as `WallDent`, the lining a push had just moved over the
+    divided cystic artery was read a frame late), a soft body's particle that lies more than 1 mm deeper in a closed static organ, or behind
     the lining, than it lay there as built is put back on the surface (0.3 mm short of its as built depth) along the
     outward normal at its nearest point, its velocity into the surface is taken away, and the body is drawn again. The
     organs are taken as drawn now (pushed, blended), each by its own nearest triangles (triangles within 2.5 mm of a
@@ -248,7 +252,13 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     far). The as built depth is the
     particle's rest place against the organ's shape with the gas in, the table flat and nothing lifted or pushed (the
     surface probe's baseline). A particle is looked at again only when it and the surfaces near it moved more, together,
-    than it was from the nearest surface. The contacts, beds and holds still do the work; what they miss (the contact
+    than it was from the nearest surface. A particle between two surfaces (the hepatic artery under the lining) that is
+    put out of one into the other goes out along the crease between them. The instruments' shafts (their colliders,
+    0.5 mm over the shaft; for a body the jaws hold, up to 6 mm short of the working end) are kept clear of the soft
+    particles the same way, along the crease where the static anatomy lies behind (put out of segment IV, the cystic
+    duct had gone through the hook's shaft). A body the generic renderer draws (the soft ileum, the ileocaecal
+    junction: drawn vertices bound to the simulation's triangles or tetrahedra) has its drawn vertices kept out too, each
+    put back by moving the particles it is bound to the same way. The contacts, beds and holds still do the work; what they miss (the contact
     had pushed the cystic artery's end, linked to the gall bladder, 9.7 mm through into segment V; the bed's bands
     pulled the gall bladder into the lifted liver) is never drawn. Every move is counted per step (`Static boundary
     step N`) and the deep ones logged with what held the particle, so what goes wrong underneath stays in the open.
