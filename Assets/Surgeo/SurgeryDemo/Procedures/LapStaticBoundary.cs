@@ -121,6 +121,9 @@ namespace Surgeo.Demo
         bool _again;
         bool[] _leaving;
         readonly List<Shape> _moving = new List<Shape>();
+        // For each cell, the shapes with triangles registered in it (made again when a shape's cells were).
+        readonly Dictionary<long, List<int>> _shapesIn = new Dictionary<long, List<int>>();
+        bool _indexDirty = true;
 
         void LateUpdate()
         {
@@ -287,8 +290,25 @@ namespace Surgeo.Demo
                     s.CellsDirty = true;
                 }
                 if (s.Moved > 0f) s.CellsDirty = true;
-                if (s.CellsDirty) Cells(s);
+                if (s.CellsDirty) { Cells(s); _indexDirty = true; }
             }
+            if (_near.Count != _nearLast) { _nearLast = _near.Count; _indexDirty = true; }
+            if (_indexDirty) Index();
+        }
+
+        int _nearLast = -1;
+
+        void Index()
+        {
+            _indexDirty = false;
+            foreach (List<int> list in _shapesIn.Values) list.Clear();
+            foreach (Shape sh in _near)
+                foreach (var kv in sh.Cells)
+                {
+                    if (kv.Value.Count == 0) continue;
+                    if (!_shapesIn.TryGetValue(kv.Key, out List<int> list)) _shapesIn[kv.Key] = list = new List<int>(4);
+                    list.Add(sh.Slot);
+                }
         }
 
         /// <summary>Once per shape: the lining is used as it is; an organ only when its mesh is closed (its outward side by its signed volume).</summary>
@@ -481,34 +501,42 @@ namespace Surgeo.Demo
             float reach2 = Reach * Reach;
             int where = -2;
             string gridOrgan = null;
-            float bestOver = Tolerance;
-            foreach (Shape sh in _near)
-            {
-                _seen[sh.Slot] = -1;
-                if (sh.TriBox.Contains(p) && sh.Cells.TryGetValue(key, out List<int> list) && list.Count > 0)
+            // The shapes with a triangle within Reach: those in the particle's cell (one look up for all of them).
+            if (_shapesIn.TryGetValue(key, out List<int> slots))
+                foreach (int slot in slots)
                 {
+                    Shape sh = _shapes[slot];
+                    if (!sh.InRegion || !sh.Cells.TryGetValue(key, out List<int> list) || list.Count == 0) continue;
                     NearestBegin(sh);
                     NearestAdd(sh, list, p);
                     NearestEnd(sh);
                 }
-                bool found = _seen[sh.Slot] == _look && _best[sh.Slot] <= reach2;
-                if (!found)
+            // Deeper than Reach: only where the particle can be that deep: the shape near it or the particle moved more
+            // than Reach less Tolerance this frame, or the clearance field puts it in that shape's tissue; looked for
+            // ring by ring of cells out to that far (at most 12 mm and as deep as the shape can hold a point: out to
+            // 3 cm for every particle of the cut peritoneum over Calot's triangle, one frame took 32 s, c59).
+            foreach (Shape sh in _near)
+            {
+                if (_seen[sh.Slot] == _look && _best[sh.Slot] <= reach2) continue;
+                if (!sh.TriBox.Contains(p))
                 {
-                    // Deeper than Reach: only where it may be: the field says this shape's tissue, or the particle and
-                    // the shape near it moved that far this frame. Ring by ring of cells out to how far that is.
                     Bounds box = sh.TriBox;
-                    box.Expand(0.06f);
+                    box.Expand(2f * 0.012f);
                     if (!box.Contains(p)) continue;
-                    float far = step + MovedNear(sh, p);
-                    if (far <= 0.5f * Reach)
-                    {
-                        if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
-                        if (where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name)) far = 0.025f;
-                        else continue;
-                    }
-                    Rings(sh, p, Mathf.Min(0.03f, far + Reach));
-                    if (_seen[sh.Slot] != _look) continue;
                 }
+                float far = step + MovedNear(sh, p) + Tolerance;
+                if (far <= Reach)
+                {
+                    if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
+                    if (!(where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name))) continue;
+                    far = 0.012f;
+                }
+                Rings(sh, p, Mathf.Min(Mathf.Min(0.012f, sh.MaxDepth), far + 0.001f));
+            }
+            float bestOver = Tolerance;
+            foreach (Shape sh in _near)
+            {
+                if (_seen[sh.Slot] != _look) continue;
                 float d = Mathf.Sqrt(_best[sh.Slot]);
                 if (d < nearest) nearest = d;
                 float dep = _depth[sh.Slot];
