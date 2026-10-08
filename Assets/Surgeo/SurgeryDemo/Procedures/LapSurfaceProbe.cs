@@ -122,6 +122,7 @@ namespace Surgeo.Demo
         readonly Dictionary<string, StaticDrawn> _static = new Dictionary<string, StaticDrawn>();
         StaticDrawn _lining;
         int _sampleIndex;
+        bool[] _leavingMask;
         Bounds _queryBox;
         int _query;
         float _staticKey = float.NaN;
@@ -272,8 +273,17 @@ namespace Surgeo.Demo
                 if (first) d.Base = new float[0];
                 _bodyCentre = d.Box.center;
                 if (d.LastAt.Length < d.Count) { d.LastAt = new Vector3[d.Count + d.Count / 4]; d.LastDepth = new float[d.LastAt.Length]; d.LastOrgan = new string[d.LastAt.Length]; d.LastSample = new int[d.LastAt.Length]; }
+                // The particles on their way out in the bag (the divided appendix; its stump stays) are left out too.
+                bool leaving = Surgeon.LeavingParticles(d.Body, ref _leavingMask);
+                LayeredTissueRenderer leavingLayered = leaving ? d.Body.GetComponent<LayeredTissueRenderer>() : null;
+                SolidTissueRenderer leavingSolid = leaving && leavingLayered == null ? d.Body.GetComponent<SolidTissueRenderer>() : null;
                 for (int i = 0; i < d.Count; i++)
                 {
+                    if (leaving)
+                    {
+                        int pi = leavingLayered != null ? leavingLayered.ParticleOf(i) : leavingSolid != null ? leavingSolid.ParticleOf(i) : -1;
+                        if (pi >= 0 && pi < _leavingMask.Length && _leavingMask[pi]) continue;
+                    }
                     Vector3 p = d.World[i];
                     string o;
                     float depth;

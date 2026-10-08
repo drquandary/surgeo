@@ -200,8 +200,10 @@ namespace Surgeo.Editor.BodyParts3D
                 _bed.BedPoints = bed.ToArray();
                 _bed.Line = _bedLine;
                 _bed.Reach = 0.0045f;
-                // The neck (Hartmann's pouch) and the fundus hang free of the liver; the body lies in the fossa.
-                _bed.FreeStart = 0.08f;
+                // The neck (Hartmann's pouch) and the fundus hang free of the liver; the body lies in the fossa. The
+                // pouch's grasp, 12 % from the neck and 6 mm round, is free (at 8 % all 49 particles at the jaws lay in
+                // the bed's bands, c51).
+                _bed.FreeStart = 0.2f;
                 _bed.FreeEnd = 0.18f;
                 OrganSlide lift = LiverLift;
                 _bed.LiftDirection = CoreConvert.ToVector3(lift.Direction);

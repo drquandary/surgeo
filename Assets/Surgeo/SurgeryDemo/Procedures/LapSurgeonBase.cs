@@ -222,6 +222,15 @@ namespace Surgeo.Demo
             }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-bed-surface") || StraightPaths) { BedOnSurface = false; Debug.Log("[Surgeo] Lap surgeon: a bed keeps its rest places and lift (-surgeo-lap-no-bed-surface)."); }
             if (BedOnSurface) BedSurfaces();
+            // The last rule against clipping: what the contacts, beds and holds miss is put back out of the static
+            // anatomy before it is drawn (LapStaticBoundary).
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-boundary") || StraightPaths) Debug.Log("[Surgeo] Lap surgeon: no static boundary: the soft bodies are drawn where the physics leaves them (-surgeo-lap-no-boundary).");
+            else
+            {
+                Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
+                Boundary.Surgeon = this;
+                Debug.Log("[Surgeo] Lap surgeon: static boundary on: a soft body's particle is never left more than " + (Boundary.Tolerance * 1000f).ToString("0.0") + " mm deeper in a static organ or behind the lining than as built.");
+            }
             ResetScene();
         }
 
@@ -304,6 +313,7 @@ namespace Surgeo.Demo
             if (Give != null) Give.ReleaseAll();
             foreach (var kv in _fullScale) if (kv.Key != null) kv.Key.localScale = kv.Value;
             Leaving.Clear();
+            LeavingHolds.Clear();
             ResetCase();
             if (Recogniser != null) Recogniser.Restart();
             Phase = Titles[0];
@@ -868,8 +878,38 @@ namespace Surgeo.Demo
         /// <summary>Soft bodies on their way out of the patient in the retrieval bag (packed in its pouch): the surface probe leaves them out of the static anatomy (they leave through the wall with the bag).</summary>
         public readonly HashSet<SoftBodyObject> Leaving = new HashSet<SoftBodyObject>();
 
+        /// <summary>
+        /// The particles held by these owners are on their way out in the retrieval bag (the divided appendix: its stump
+        /// stays): left out as the Leaving bodies are.
+        /// </summary>
+        public readonly List<(SoftBodyObject body, int owner)> LeavingHolds = new List<(SoftBodyObject, int)>();
+
+        /// <summary>Marks (true) the body's particles held by a leaving owner; false when there are none (mask untouched).</summary>
+        public bool LeavingParticles(SoftBodyObject body, ref bool[] mask)
+        {
+            if (LeavingHolds.Count == 0 || body == null || body.State == null) return false;
+            bool any = false;
+            SoftBodyState s = body.State;
+            foreach (var (b, owner) in LeavingHolds)
+            {
+                if (b != body) continue;
+                if (!any)
+                {
+                    if (mask == null || mask.Length < s.ParticleCount) mask = new bool[s.ParticleCount + s.ParticleCount / 4];
+                    else Array.Clear(mask, 0, mask.Length);
+                }
+                any = true;
+                var items = s.Attachments.Items;
+                for (int i = 0; i < s.Attachments.Count; i++) if (items[i].Owner == owner && items[i].Particle < mask.Length) mask[items[i].Particle] = true;
+            }
+            return any;
+        }
+
         [Tooltip("A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn (TissueBed.Surfaces; -surgeo-lap-no-bed-surface to keep the rest places and the lift).")]
         public bool BedOnSurface = true;
+
+        /// <summary>The last rule against clipping (null with -surgeo-lap-no-boundary).</summary>
+        public LapStaticBoundary Boundary { get; private set; }
 
         /// <summary>Gives each tissue bed the static organs its bed points lie on (at least 10 of their vertices within 1 mm of a bed point).</summary>
         void BedSurfaces()
@@ -1708,6 +1748,24 @@ namespace Surgeo.Demo
             int before = _scratch.Count;
             _scratch.RemoveAll(p => _stiff.Contains(p));
             if (_scratch.Count < before) Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + (before - _scratch.Count) + " of " + before + " particles near the jaws are held by its bed or a joint; the jaws take the other " + _scratch.Count + ".");
+            // Too few left (all 49 round Hartmann's pouch lay in the bed's bands and the jaws took none: the pouch was
+            // not drawn out, Calot's triangle stayed shut and the clip applier went for the artery through the left portal
+            // vein, c51): the free particles a little farther out; at the last the ones near the jaws, bed and all.
+            int least = Mathf.Max(8, before / 3);
+            for (int k = 1; k <= 2 && _scratch.Count < least; k++)
+            {
+                float wider = radius * (k == 1 ? 1.5f : 2.25f);
+                _scratch.Clear();
+                body.FindParticlesNear(point, wider, _scratch);
+                _scratch.RemoveAll(p => _stiff.Contains(p));
+                Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": within " + (wider * 1000f).ToString("0") + " mm of the jaws " + _scratch.Count + " particles no bed or joint holds.");
+            }
+            if (_scratch.Count < least)
+            {
+                _scratch.Clear();
+                body.FindParticlesNear(point, radius, _scratch);
+                Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": the jaws take the " + _scratch.Count + " particles near them, held by its bed or not.");
+            }
             foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
             if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
             return _scratch.Count;

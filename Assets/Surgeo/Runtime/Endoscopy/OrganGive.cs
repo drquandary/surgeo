@@ -45,7 +45,7 @@ namespace Surgeo.Runtime
         public float MaxPush = 0.045f;
         [Tooltip("How fast the push grows and comes back (per second).")]
         public float Grow = 60f, Relax = 4f;
-        [Tooltip("The most a pressed surface moves (m/s), and in one frame (m).")]
+        [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it.")]
         public float MaxPushRate = 0.12f, MaxPushStep = 0.006f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
@@ -498,7 +498,9 @@ namespace Surgeo.Runtime
                 // pushes them on ahead of it (the clip applier's push put segment IV 13 mm over the gall bladder in one
                 // go, deeper than the contact reaches, c47; at 40 mm/s and 3 mm a frame the organs lagged up to 36 mm
                 // behind the shafts, c49).
-                if (c.Pressing && MaxPushRate > 0f)
+                // Only where a soft body lies within the push's reach (the static meshes' own pushes elsewhere had left
+                // segment IV 10 mm in the epigastric cannula as it went in, c51).
+                if (c.Pressing && MaxPushRate > 0f && SoftNear(c))
                 {
                     Vector3 d = want - c.Push;
                     float cap = Mathf.Min(MaxPushRate * dt, MaxPushStep);
@@ -589,6 +591,16 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The box a contact's column can move vertices in: the pressed stretch moved both ways along the push, grown by the fade across it.</summary>
+        /// <summary>True when a soft body's particle lies within a centimetre of where the contact moves the surface fully (its pressed stretch, Core and its push round it), or the soft bodies are not known.</summary>
+        bool SoftNear(Contact c)
+        {
+            if (Clearance == null) return true;
+            Bounds box = new Bounds(c.From, Vector3.zero);
+            box.Encapsulate(c.To);
+            box.Expand(2f * (Mathf.Max(c.Push.magnitude, c.Target) + Core + 0.01f));
+            return Clearance.AnySoftIn(box);
+        }
+
         Bounds ColumnBox(Contact c)
         {
             float m = c.Push.magnitude;

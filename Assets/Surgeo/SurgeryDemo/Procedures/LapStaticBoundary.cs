@@ -1,0 +1,717 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Runtime;
+using UnityEngine;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// The last rule against clipping: no particle of a soft body is left inside a static organ, or behind the lining,
+    /// deeper than it lay there as built. Every frame, after the physics and after the organ give has moved the organs
+    /// (it runs after OrganGive), each particle that lies more than Tolerance deeper than its as built depth is put back
+    /// on the surface (Margin short of its as built depth) along the surface's outward normal at its nearest point, and
+    /// its velocity into the surface is taken away; then the body is drawn again. The organs are taken as drawn now
+    /// (pushed, blended), each closed organ by its own nearest triangles (outward by its signed volume); the lining
+    /// where the clearance field puts the particle in the wall's tissue (as the surface probe), its front the side the
+    /// gas is on (else its winding). The as built depth is the particle's rest place against the organ's shape with the
+    /// gas in, the table flat and nothing lifted or pushed (as the surface probe's baseline): a tube's end in the vessel
+    /// it goes on into, a bed in its fossa. The contacts, beds and holds still do the work; this rule keeps what they
+    /// miss from ever being drawn. Every move is counted and the deep ones logged (what held the particle there), so
+    /// what goes wrong underneath stays in the open (-surgeo-lap-no-boundary to turn it off).
+    /// </summary>
+    [DefaultExecutionOrder(250)]
+    public sealed class LapStaticBoundary : MonoBehaviour
+    {
+        public LapSurgeonBase Surgeon;
+        [Tooltip("How much deeper (m) than as built a particle may lie in an organ or behind the lining before it is put back.")]
+        public float Tolerance = 0.001f;
+        [Tooltip("A particle put back goes this far (m) short of its as built depth.")]
+        public float Margin = 0.0003f;
+        [Tooltip("Triangles this near (m) a particle are always found by its cell; beyond, only when the clearance field puts it in tissue or the organ moved that far.")]
+        public float Reach = 0.0025f;
+        const float CellSize = 0.005f;
+        const float RefCell = 0.01f;
+
+        // What it did: this step (the surgeon's step) and in all.
+        public int StepMoves { get; private set; }
+        public float StepDeepest { get; private set; }
+        public string StepDeepestWhat { get; private set; } = "";
+        public int TotalMoves { get; private set; }
+        public float TotalDeepest { get; private set; }
+        public string TotalDeepestWhat { get; private set; } = "";
+        int _phase = -1;
+        string _phaseName = "";
+        bool _finished;
+        int _logged;
+        readonly HashSet<long> _stepParticles = new HashSet<long>();
+
+        sealed class Shape
+        {
+            public MeshFilter Filter;
+            public int Slot;
+            public bool Lining;
+            public float Sign = 1f;
+            public bool Use = true;
+            public bool Known;
+            public Mesh Mesh;
+            public int[] Tris = Array.Empty<int>();
+            public readonly List<Vector3> Local = new List<Vector3>(4096);
+            public Vector3[] World = Array.Empty<Vector3>();
+            public Vector3[] Old = Array.Empty<Vector3>();
+            public int Count;
+            public float Moved;
+            public Bounds MovedBox;
+            public bool InRegion;
+            public Bounds RegionBox;
+            public Bounds TriBox;
+            public bool HasRegion;
+            public readonly List<int> Region = new List<int>(4096);
+            public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
+            public bool CellsDirty = true;
+            public readonly Dictionary<int, sbyte> Front = new Dictionary<int, sbyte>();
+            public RefShape Ref;
+            public bool RefMade;
+        }
+
+        sealed class RefShape
+        {
+            public Vector3[] World;
+            public int[] Tris;
+            public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
+        }
+
+        sealed class Body
+        {
+            public SoftBodyObject Soft;
+            public int Index;
+            public LayeredTissueRenderer Layered;
+            public SolidTissueRenderer Solid;
+            public float[] Free = Array.Empty<float>();
+            public Vector3[] Last = Array.Empty<Vector3>();
+            public int Seen;
+        }
+
+        readonly List<Shape> _shapes = new List<Shape>();
+        readonly List<Shape> _near = new List<Shape>();
+        readonly List<Body> _bodies = new List<Body>();
+        readonly Dictionary<long, float> _base = new Dictionary<long, float>();
+        float _nextFind;
+        int[] _stamp = new int[0];
+        int _query;
+        Bounds _region;
+
+        // Per shape, the nearest triangle found for the particle being looked at.
+        float[] _best = new float[0];
+        float[] _depth = new float[0];
+        Vector3[] _normal = new Vector3[0];
+        int[] _seen = new int[0];
+        int _look;
+        bool _again;
+        bool[] _leaving;
+        readonly List<Shape> _moving = new List<Shape>();
+
+        void LateUpdate()
+        {
+            if (Surgeon == null || Surgeon.Director == null) return;
+            ScopeClearance clear = Surgeon.Director.Clearance;
+            if (clear == null || clear.Static.Count == 0) return;
+            if (Surgeon.PhaseIndex != _phase) Flush();
+            if (Surgeon.ScriptedRunFinished && !_finished)
+            {
+                _finished = true;
+                Flush();
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + ").");
+            }
+            if (!Surgeon.ScriptedRunFinished) _finished = false;
+            if (!clear.GasKnown) return;
+            long cost = FrameCost.Begin();
+            if (_shapes.Count == 0) MapShapes(clear);
+            if (Time.time >= _nextFind) { FindBodies(); _nextFind = Time.time + 2f; }
+            if (!Region()) { FrameCost.End("Static boundary", cost); return; }
+            _again = false;
+            ReadShapes();
+            _moving.Clear();
+            foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
+            foreach (Body b in _bodies) Keep(b, clear);
+            FrameCost.End("Static boundary", cost);
+        }
+
+        void OnDisable() => Flush();
+
+        /// <summary>Logs what the rule did in the step that ended.</summary>
+        void Flush()
+        {
+            if (_phase >= 0 && (StepMoves > 0 || _phase > 0))
+                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + ".");
+            StepMoves = 0;
+            StepDeepest = 0f;
+            StepDeepestWhat = "";
+            _stepParticles.Clear();
+            if (Surgeon != null) { _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
+        }
+
+        void MapShapes(ScopeClearance clear)
+        {
+            for (int i = 0; i < clear.Static.Count; i++)
+            {
+                MeshFilter f = clear.Static[i];
+                if (f == null) continue;
+                _shapes.Add(new Shape { Filter = f, Slot = _shapes.Count, Lining = i == 0 });
+            }
+            int n = _shapes.Count;
+            _best = new float[n];
+            _depth = new float[n];
+            _normal = new Vector3[n];
+            _seen = new int[n];
+        }
+
+        void FindBodies()
+        {
+            foreach (SoftBodyObject s in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+            {
+                bool have = false;
+                foreach (Body b in _bodies) if (b.Soft == s) { have = true; break; }
+                if (have || s.GetComponent<MeshFilter>() == null || s.GetComponent<Renderer>() == null) continue;
+                _bodies.Add(new Body { Soft = s, Index = _bodies.Count, Layered = s.GetComponent<LayeredTissueRenderer>(), Solid = s.GetComponent<SolidTissueRenderer>() });
+            }
+        }
+
+        bool Live(Body b) => b.Soft != null && b.Soft.isActiveAndEnabled && b.Soft.State != null && !Surgeon.Leaving.Contains(b.Soft);
+
+        /// <summary>The bodies' bounds, 2 cm round; false when there is no live body.</summary>
+        bool Region()
+        {
+            bool any = false;
+            foreach (Body b in _bodies)
+            {
+                if (!Live(b)) continue;
+                Bounds w = b.Soft.WorldBounds;
+                if (!any) { _region = w; any = true; }
+                else _region.Encapsulate(w);
+            }
+            if (any) _region.Expand(2f * 0.02f);
+            return any;
+        }
+
+        /// <summary>
+        /// Reads the shapes near the bodies as drawn now: their world vertices, how far the most moved one went since
+        /// the last frame, the triangles near the bodies (again when the bodies left the region they were found for),
+        /// and those triangles in cells (each in every cell its bounds, Reach round, overlap) when the shape moved.
+        /// </summary>
+        void ReadShapes()
+        {
+            _near.Clear();
+            foreach (Shape s in _shapes)
+            {
+                MeshFilter f = s.Filter;
+                s.InRegion = false;
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                Renderer r = f.GetComponent<Renderer>();
+                if (r != null && !r.bounds.Intersects(_region)) continue;
+                Mesh m = f.sharedMesh;
+                if (m == null || !m.isReadable) continue;
+                if (!s.Known) Know(s, m);
+                if (!s.Use) continue;
+                s.InRegion = true;
+                _near.Add(s);
+                bool topology = m != s.Mesh || m.vertexCount != s.Count;
+                if (topology)
+                {
+                    // A pushed organ's drawn mesh is the push's copy of its own: same triangles.
+                    if (s.Tris.Length == 0 || m.vertexCount != s.Count) s.Tris = m.triangles;
+                    s.Mesh = m;
+                    s.HasRegion = false;
+                }
+                m.GetVertices(s.Local);
+                int n = s.Local.Count;
+                if (s.World.Length != n) { s.World = new Vector3[n]; s.Old = new Vector3[n]; s.Count = -1; }
+                Matrix4x4 w = f.transform.localToWorldMatrix;
+                float moved = 0f;
+                bool first = s.Count != n;
+                bool anyMoved = false;
+                for (int k = 0; k < n; k++)
+                {
+                    Vector3 p = w.MultiplyPoint3x4(s.Local[k]);
+                    if (!first)
+                    {
+                        float d = (p - s.World[k]).sqrMagnitude;
+                        if (d > 1e-14f)
+                        {
+                            if (d > moved) moved = d;
+                            if (!anyMoved) { s.MovedBox = new Bounds(p, Vector3.zero); anyMoved = true; }
+                            s.MovedBox.Encapsulate(p);
+                            s.MovedBox.Encapsulate(s.World[k]);
+                        }
+                    }
+                    s.World[k] = p;
+                }
+                s.Count = n;
+                // A shape read for the first time: every particle is looked at again (not a jump of the shape).
+                s.Moved = first ? 0f : Mathf.Sqrt(moved);
+                if (first) { s.CellsDirty = true; _again = true; }
+                if (!s.HasRegion || !s.RegionBox.Contains(_region.min) || !s.RegionBox.Contains(_region.max))
+                {
+                    s.HasRegion = true;
+                    s.RegionBox = _region;
+                    s.RegionBox.Expand(2f * 0.03f);
+                    s.Region.Clear();
+                    Vector3 lo = s.RegionBox.min, hi = s.RegionBox.max;
+                    for (int t = 0; t + 2 < s.Tris.Length; t += 3)
+                    {
+                        int a = s.Tris[t], b = s.Tris[t + 1], c = s.Tris[t + 2];
+                        if (a >= n || b >= n || c >= n) continue;
+                        Vector3 tl = Vector3.Min(s.World[a], Vector3.Min(s.World[b], s.World[c])), th = Vector3.Max(s.World[a], Vector3.Max(s.World[b], s.World[c]));
+                        if (th.x < lo.x || tl.x > hi.x || th.y < lo.y || tl.y > hi.y || th.z < lo.z || tl.z > hi.z) continue;
+                        s.Region.Add(t);
+                    }
+                    s.CellsDirty = true;
+                }
+                if (s.Moved > 0f) s.CellsDirty = true;
+                if (s.CellsDirty) Cells(s);
+            }
+        }
+
+        /// <summary>Once per shape: the lining is used as it is; an organ only when its mesh is closed (its outward side by its signed volume).</summary>
+        void Know(Shape s, Mesh m)
+        {
+            s.Known = true;
+            if (s.Lining) { s.Use = true; return; }
+            Vector3[] v = m.vertices;
+            int[] t = m.triangles;
+            var weld = new Dictionary<Vector3Int, int>(v.Length);
+            var id = new int[v.Length];
+            for (int i = 0; i < v.Length; i++)
+            {
+                var key = new Vector3Int(Mathf.RoundToInt(v[i].x * 1e5f), Mathf.RoundToInt(v[i].y * 1e5f), Mathf.RoundToInt(v[i].z * 1e5f));
+                if (!weld.TryGetValue(key, out int k)) weld[key] = k = weld.Count;
+                id[i] = k;
+            }
+            var edges = new Dictionary<long, int>(t.Length);
+            double volume = 0.0;
+            for (int k = 0; k + 2 < t.Length; k += 3)
+            {
+                volume += Vector3.Dot(v[t[k]], Vector3.Cross(v[t[k + 1]], v[t[k + 2]])) / 6.0;
+                for (int e = 0; e < 3; e++)
+                {
+                    int p = id[t[k + e]], q = id[t[k + (e + 1) % 3]];
+                    if (p == q) continue;
+                    long key = p < q ? ((long)p << 32) | (uint)q : ((long)q << 32) | (uint)p;
+                    edges[key] = edges.TryGetValue(key, out int used) ? used + 1 : 1;
+                }
+            }
+            int open = 0;
+            foreach (int used in edges.Values) if (used == 1) open++;
+            bool closed = edges.Count > 0 && open <= 0.01f * edges.Count;
+            // The transform's handedness turns the winding too.
+            float det = s.Filter.transform.localToWorldMatrix.determinant;
+            s.Use = closed;
+            s.Sign = (volume < 0.0) != (det < 0f) ? -1f : 1f;
+            if (!closed) Debug.Log("[Surgeo] Static boundary: " + s.Filter.name + " is not closed (" + open + " of " + edges.Count + " edges used once): left to the contacts.");
+            else if (s.Sign < 0f) Debug.Log("[Surgeo] Static boundary: " + s.Filter.name + "'s winding faces in: its outward side is against it.");
+        }
+
+        void Cells(Shape s)
+        {
+            s.CellsDirty = false;
+            foreach (List<int> list in s.Cells.Values) list.Clear();
+            bool any = false;
+            float inv = 1f / CellSize;
+            foreach (int t in s.Region)
+            {
+                Vector3 a = s.World[s.Tris[t]], b = s.World[s.Tris[t + 1]], c = s.World[s.Tris[t + 2]];
+                Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)) - Vector3.one * Reach, hi = Vector3.Max(a, Vector3.Max(b, c)) + Vector3.one * Reach;
+                if (!any) { s.TriBox = new Bounds((lo + hi) * 0.5f, hi - lo); any = true; }
+                else { s.TriBox.Encapsulate(lo); s.TriBox.Encapsulate(hi); }
+                int x0 = Mathf.FloorToInt(lo.x * inv), x1 = Mathf.FloorToInt(hi.x * inv);
+                int y0 = Mathf.FloorToInt(lo.y * inv), y1 = Mathf.FloorToInt(hi.y * inv);
+                int z0 = Mathf.FloorToInt(lo.z * inv), z1 = Mathf.FloorToInt(hi.z * inv);
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                        {
+                            long key = Key(x, y, z);
+                            if (!s.Cells.TryGetValue(key, out List<int> list)) s.Cells[key] = list = new List<int>(16);
+                            list.Add(t);
+                        }
+            }
+            if (!any) s.TriBox = new Bounds(Vector3.zero, Vector3.zero);
+        }
+
+        /// <summary>Keeps the body's particles out of the static anatomy (see the class); draws it again when it moved one.</summary>
+        void Keep(Body b, ScopeClearance clear)
+        {
+            if (!Live(b)) return;
+            SoftBodyObject soft = b.Soft;
+            SoftBodyState s = soft.State;
+            int n = s.ParticleCount;
+            if (b.Free.Length < n)
+            {
+                int old = b.Free.Length;
+                Array.Resize(ref b.Free, n + n / 4);
+                Array.Resize(ref b.Last, b.Free.Length);
+                for (int i = old; i < b.Free.Length; i++) b.Free[i] = -1f;
+            }
+            if (_again) for (int i = 0; i < b.Free.Length; i++) b.Free[i] = -1f;
+            Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
+            Vec3[] pos = s.Positions;
+            float[] inv = s.InvMass;
+            bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
+            int movedHere = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
+                if (leaving && i < _leaving.Length && _leaving[i]) continue;
+                Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+                // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
+                // surface it was farther from than that).
+                float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : 0f;
+                if (b.Free[i] >= 0f)
+                {
+                    b.Free[i] -= step + MovedNear(p);
+                    b.Last[i] = p;
+                    if (b.Free[i] > 0f) continue;
+                }
+                b.Last[i] = p;
+                float free = Reach;
+                for (int round = 0; round < 3; round++)
+                {
+                    if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); break; }
+                    float over = depth - baseDepth;
+                    Vector3 to = p + outward * (over + Margin);
+                    if (round == 0)
+                    {
+                        StepMoves++;
+                        TotalMoves++;
+                        _stepParticles.Add(((long)b.Index << 32) | (uint)i);
+                        string what = soft.name + (worst.Lining ? " behind the lining" : " in " + worst.Filter.name);
+                        if (over > StepDeepest) { StepDeepest = over; StepDeepestWhat = what; }
+                        if (over > TotalDeepest) { TotalDeepest = over; TotalDeepestWhat = what; }
+                        if (over > 0.002f && _logged < 40)
+                        {
+                            _logged++;
+                            Debug.Log("[Surgeo] Static boundary: " + what + " " + (over * 1000f).ToString("0.0") + " mm deeper than as built (" + (baseDepth * 1000f).ToString("0.0") + " mm), particle " + i + " put back; held by " + HoldsOf(s, i, p, toWorld) + "; step " + Surgeon.PhaseIndex + ".");
+                        }
+                    }
+                    pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
+                    Vector3 nSim = toSim.MultiplyVector(outward);
+                    if (nSim.sqrMagnitude > 1e-20f && s.Velocities != null && i < s.Velocities.Length)
+                    {
+                        nSim.Normalize();
+                        Vector3 v = CoreConvert.ToVector3(s.Velocities[i]);
+                        float into = Vector3.Dot(v, nSim);
+                        if (into < 0f) s.Velocities[i] = CoreConvert.ToVec3(v - nSim * into);
+                    }
+                    p = to;
+                    b.Last[i] = p;
+                    movedHere++;
+                    free = 0f;
+                }
+                b.Free[i] = free;
+            }
+            if (movedHere == 0) return;
+            if (b.Layered != null) b.Layered.Refresh();
+            else if (b.Solid != null) b.Solid.Refresh();
+        }
+
+        /// <summary>
+        /// How far the static surfaces near p moved this frame: the most a vertex of a shape moved, for each shape whose
+        /// moved vertices lie within that, a centimetre (a triangle's size) and Reach of p.
+        /// </summary>
+        float MovedNear(Vector3 p)
+        {
+            float most = 0f;
+            foreach (Shape sh in _moving)
+            {
+                if (sh.Moved <= most) continue;
+                Bounds box = sh.MovedBox;
+                box.Expand(2f * (sh.Moved + 0.01f + Reach));
+                if (box.Contains(p)) most = sh.Moved;
+            }
+            return most;
+        }
+
+        float MovedNear(Shape sh, Vector3 p)
+        {
+            if (sh.Moved <= 0f) return 0f;
+            Bounds box = sh.MovedBox;
+            box.Expand(2f * (sh.Moved + 0.01f + Reach));
+            return box.Contains(p) ? sh.Moved : 0f;
+        }
+
+        /// <summary>
+        /// The shape the particle lies deepest in beyond its as built depth (more than Tolerance): false when none. The
+        /// nearest triangles of each shape near it (within Reach always; deeper when the clearance field puts it in that
+        /// shape's tissue or the shape or the particle moved more than Reach this frame). nearest: how near the nearest
+        /// triangle of any shape is (Reach when none within it).
+        /// </summary>
+        bool Deepest(Body b, int i, Vector3 p, float step, ScopeClearance clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)
+        {
+            worst = null; depth = 0f; baseDepth = 0f; outward = Vector3.zero; nearest = Reach;
+            _look++;
+            long key = Key(Mathf.FloorToInt(p.x / CellSize), Mathf.FloorToInt(p.y / CellSize), Mathf.FloorToInt(p.z / CellSize));
+            float reach2 = Reach * Reach;
+            int where = -2;
+            string gridOrgan = null;
+            float bestOver = Tolerance;
+            foreach (Shape sh in _near)
+            {
+                _seen[sh.Slot] = -1;
+                if (sh.TriBox.Contains(p) && sh.Cells.TryGetValue(key, out List<int> list) && list.Count > 0)
+                {
+                    NearestBegin(sh);
+                    NearestAdd(sh, list, p);
+                    NearestEnd(sh);
+                }
+                bool found = _seen[sh.Slot] == _look && _best[sh.Slot] <= reach2;
+                if (!found)
+                {
+                    // Deeper than Reach: only where it may be: the field says this shape's tissue, or the particle and
+                    // the shape near it moved that far this frame. Ring by ring of cells out to how far that is.
+                    Bounds box = sh.TriBox;
+                    box.Expand(0.06f);
+                    if (!box.Contains(p)) continue;
+                    float far = step + MovedNear(sh, p);
+                    if (far <= 0.5f * Reach)
+                    {
+                        if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
+                        if (where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name)) far = 0.025f;
+                        else continue;
+                    }
+                    Rings(sh, p, Mathf.Min(0.03f, far + Reach));
+                    if (_seen[sh.Slot] != _look) continue;
+                }
+                float d = Mathf.Sqrt(_best[sh.Slot]);
+                if (d < nearest) nearest = d;
+                float dep = _depth[sh.Slot];
+                if (dep <= Tolerance) continue;
+                // The lining only where the field puts the particle in the wall's tissue (as the surface probe): in
+                // front of a lining triangle whose gas side is not known it may read behind.
+                if (sh.Lining)
+                {
+                    if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
+                    if (where != 2 || gridOrgan == null || gridOrgan.Length != 0) continue;
+                }
+                float bd = Base(b, i, sh);
+                float over = dep - bd;
+                if (over <= bestOver) continue;
+                bestOver = over;
+                worst = sh;
+                depth = dep;
+                baseDepth = bd;
+                outward = _normal[sh.Slot];
+            }
+            return worst != null && outward.sqrMagnitude > 0.5f;
+        }
+
+        // The nearest triangle search of one shape for one point, over several lists of triangles (each triangle once).
+        float _nBest, _nDeepest;
+        Vector3 _nAt, _nSum;
+
+        void NearestBegin(Shape sh)
+        {
+            _query++;
+            int triCount = sh.Tris.Length / 3;
+            if (_stamp.Length < triCount) _stamp = new int[Mathf.Max(triCount, _stamp.Length * 2)];
+            _nBest = float.MaxValue;
+            _nDeepest = float.MinValue;
+            _nAt = Vector3.zero;
+            _nSum = Vector3.zero;
+        }
+
+        /// <summary>
+        /// The shape's nearest triangle among these (triangle first indices) to p so far: its squared distance, how far p
+        /// lies behind it (the deepest of the triangles that tie for nearest, at an edge or a corner: as strict as any one
+        /// of them) and the outward way there (their normals summed).
+        /// </summary>
+        void NearestAdd(Shape sh, List<int> tris, Vector3 p)
+        {
+            int n = sh.Count;
+            foreach (int t in tris)
+            {
+                if (_stamp[t / 3] == _query) continue;
+                _stamp[t / 3] = _query;
+                int ia = sh.Tris[t], ib = sh.Tris[t + 1], ic = sh.Tris[t + 2];
+                if (ia >= n || ib >= n || ic >= n) continue;
+                Vector3 a = sh.World[ia], b = sh.World[ib], c = sh.World[ic];
+                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                // Ties: the same nearest point (an edge or a corner shared) to 1 micrometre.
+                bool tie = _nBest < float.MaxValue && (near - _nAt).sqrMagnitude <= 1e-12f;
+                if (!tie && d2 >= _nBest) continue;
+                Vector3 nrm = Vector3.Cross(b - a, c - a);
+                if (nrm.sqrMagnitude <= 1e-20f) continue;
+                nrm.Normalize();
+                nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
+                float dep = -Vector3.Dot(p - near, nrm);
+                if (!tie) { _nBest = d2; _nAt = near; _nDeepest = dep; _nSum = nrm; }
+                else { _nDeepest = Mathf.Max(_nDeepest, dep); _nSum += nrm; }
+            }
+        }
+
+        /// <summary>Keeps the search's result in the shape's slot (seen this look when a triangle was found).</summary>
+        void NearestEnd(Shape sh)
+        {
+            int slot = sh.Slot;
+            if (_nBest == float.MaxValue) { _seen[slot] = -1; return; }
+            _seen[slot] = _look;
+            _best[slot] = _nBest;
+            _depth[slot] = _nDeepest;
+            _normal[slot] = _nSum.sqrMagnitude > 1e-12f ? _nSum.normalized : Vector3.zero;
+        }
+
+        /// <summary>The shape's nearest triangle within far of p: the cells ring by ring out from p's (a triangle in ring r + 1 lies more than r cells away).</summary>
+        void Rings(Shape sh, Vector3 p, float far)
+        {
+            NearestBegin(sh);
+            int cx = Mathf.FloorToInt(p.x / CellSize), cy = Mathf.FloorToInt(p.y / CellSize), cz = Mathf.FloorToInt(p.z / CellSize);
+            int most = Mathf.CeilToInt(far / CellSize) + 1;
+            for (int r = 0; r <= most; r++)
+            {
+                for (int x = cx - r; x <= cx + r; x++)
+                    for (int y = cy - r; y <= cy + r; y++)
+                        for (int z = cz - r; z <= cz + r; z++)
+                        {
+                            if (Mathf.Max(Mathf.Abs(x - cx), Mathf.Max(Mathf.Abs(y - cy), Mathf.Abs(z - cz))) != r) continue;
+                            if (sh.Cells.TryGetValue(Key(x, y, z), out List<int> list) && list.Count > 0) NearestAdd(sh, list, p);
+                        }
+                float reached = r * CellSize;
+                if (_nBest < float.MaxValue && _nBest <= reached * reached) break;
+            }
+            NearestEnd(sh);
+        }
+
+        /// <summary>The lining triangle's front: the side the gas is on, else its winding (as the surface probe); kept per triangle.</summary>
+        float FrontOf(Shape sh, int tri, Vector3 centre, Vector3 normal)
+        {
+            if (sh.Front.TryGetValue(tri, out sbyte known)) return known;
+            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            int g = clear != null ? LapSurgeonBase.GasSide(clear, centre, normal) : 0;
+            if (g == 0) g = 1;
+            sh.Front[tri] = (sbyte)g;
+            return g;
+        }
+
+        // ------------------------------------------------------------------ as built depth
+
+        /// <summary>How deep (m) the particle's rest place lies in the shape as built (0 outside); kept per particle and shape.</summary>
+        float Base(Body b, int i, Shape sh)
+        {
+            long key = ((long)b.Index << 48) | ((long)sh.Slot << 32) | (uint)i;
+            if (_base.TryGetValue(key, out float have)) return have;
+            SoftBodyState s = b.Soft.State;
+            float d = 0f;
+            if (s.RestPositions != null && i < s.RestPositions.Length)
+            {
+                Vector3 rest = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[i]));
+                RefShape r = RefOf(sh);
+                if (r != null) d = Mathf.Max(0f, RefDepth(r, sh, rest));
+            }
+            _base[key] = d;
+            return d;
+        }
+
+        /// <summary>The shape as built (as the surface probe's baseline): with the gas in, the table flat, nothing lifted, nothing pushed.</summary>
+        RefShape RefOf(Shape sh)
+        {
+            if (sh.RefMade) return sh.Ref;
+            sh.RefMade = true;
+            MeshFilter f = sh.Filter;
+            Mesh m = null;
+            LapDirector dir = Surgeon.Director;
+            if (dir != null && dir.Insufflation != null)
+                foreach (MeshBlend.Entry e in dir.Insufflation.Entries)
+                    if (e.Filter == f && e.To != null) { m = e.To; break; }
+            if (m == null && dir != null && dir.TableTilt != null)
+                foreach (MeshBlend.Entry e in dir.TableTilt.Entries)
+                    if (e.Filter == f && e.From != null) { m = e.From; break; }
+            if (m == null && dir != null)
+                foreach (MeshBlend bl in dir.Moves)
+                {
+                    if (bl == null || m != null) continue;
+                    foreach (MeshBlend.Entry e in bl.Entries)
+                        if (e.Filter == f && e.From != null) { m = e.From; break; }
+                }
+            if (m == null && Surgeon.Give != null) m = Surgeon.Give.BuiltMesh(f);
+            if (m == null) m = f.sharedMesh;
+            if (m == null || !m.isReadable) return null;
+            var r = new RefShape { World = m.vertices, Tris = m.triangles };
+            Matrix4x4 tw = f.transform.localToWorldMatrix;
+            for (int k = 0; k < r.World.Length; k++) r.World[k] = tw.MultiplyPoint3x4(r.World[k]);
+            for (int t = 0; t + 2 < r.Tris.Length; t += 3)
+            {
+                Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                for (int x = Mathf.FloorToInt(lo.x / RefCell); x <= Mathf.FloorToInt(hi.x / RefCell); x++)
+                    for (int y = Mathf.FloorToInt(lo.y / RefCell); y <= Mathf.FloorToInt(hi.y / RefCell); y++)
+                        for (int z = Mathf.FloorToInt(lo.z / RefCell); z <= Mathf.FloorToInt(hi.z / RefCell); z++)
+                        {
+                            long key = Key(x, y, z);
+                            if (!r.Cells.TryGetValue(key, out List<int> list)) r.Cells[key] = list = new List<int>(8);
+                            list.Add(t);
+                        }
+            }
+            sh.Ref = r;
+            return r;
+        }
+
+        int[] _refStamp = new int[0];
+
+        /// <summary>How far (m) p lies behind the reference shape's nearest triangle (the deepest of ties; 0 with none within 3 cm).</summary>
+        float RefDepth(RefShape r, Shape sh, Vector3 p)
+        {
+            float best = float.MaxValue, depth = 0f;
+            Vector3 nearAt = Vector3.zero;
+            int cx = Mathf.FloorToInt(p.x / RefCell), cy = Mathf.FloorToInt(p.y / RefCell), cz = Mathf.FloorToInt(p.z / RefCell);
+            _query++;
+            int triCount = r.Tris.Length / 3;
+            if (_refStamp.Length < triCount) _refStamp = new int[triCount];
+            for (int ring = 0; ring <= 3; ring++)
+            {
+                for (int x = cx - ring; x <= cx + ring; x++)
+                    for (int y = cy - ring; y <= cy + ring; y++)
+                        for (int z = cz - ring; z <= cz + ring; z++)
+                        {
+                            if (Mathf.Max(Mathf.Abs(x - cx), Mathf.Max(Mathf.Abs(y - cy), Mathf.Abs(z - cz))) != ring) continue;
+                            if (!r.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                            foreach (int t in list)
+                            {
+                                if (_refStamp[t / 3] == _query) continue;
+                                _refStamp[t / 3] = _query;
+                                Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                                bool tie = best < float.MaxValue && Mathf.Abs(Mathf.Sqrt(d2) - Mathf.Sqrt(best)) <= 1e-6f && (near - nearAt).sqrMagnitude <= 1e-12f;
+                                if (!tie && d2 >= best) continue;
+                                Vector3 nrm = Vector3.Cross(b - a, c - a);
+                                if (nrm.sqrMagnitude <= 1e-20f) continue;
+                                nrm.Normalize();
+                                nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
+                                float dep = -Vector3.Dot(p - near, nrm);
+                                if (!tie) { best = d2; nearAt = near; depth = dep; }
+                                else depth = Mathf.Max(depth, dep);
+                            }
+                        }
+                float reached = ring * RefCell;
+                if (best < float.MaxValue && best <= reached * reached) break;
+            }
+            return best < float.MaxValue ? depth : 0f;
+        }
+
+        /// <summary>What holds the particle: its attachments as owner:compliance:how far (mm) from the target ("free": none; "fixed": no mass).</summary>
+        static string HoldsOf(SoftBodyState s, int particle, Vector3 at, Matrix4x4 toWorld)
+        {
+            var sb = new StringBuilder();
+            var items = s.Attachments.Items;
+            for (int k = 0; k < s.Attachments.Count; k++)
+            {
+                if (items[k].Particle != particle) continue;
+                if (sb.Length > 0) sb.Append('|');
+                sb.Append(items[k].Owner).Append(':').Append(items[k].Compliance.ToString("0e0")).Append(':').Append((Vector3.Distance(at, toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target))) * 1000f).ToString("0.0"));
+            }
+            return sb.Length > 0 ? sb.ToString() : "nothing";
+        }
+
+        static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
+    }
+}
