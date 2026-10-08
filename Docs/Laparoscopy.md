@@ -168,9 +168,17 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     behind a triangle, straight behind it or beside it by up to 30 % of its depth, is pushed out to its front from up
     to half as deep as the anatomy goes behind it (`CollisionShapeType.TriangleFront`); vessels buried in the liver are
     left out.
-  * Where those bodies are held (their rest support, a fold's pinned root) moves with the organs they touch as built,
-    as the blends move them (`BlendFollow`): held where they were built, the soft ileum sank behind the lining as the
-    table tilt slid the bowel. A body in a bed (the gall bladder) goes with the bed's own lift instead.
+  * The static meshes are coarsened for the contact (vertices clustered in 3 mm cells): the drawn organs have 1 to 2 mm
+    triangles, and near the gall bladder they filled the step's cap of triangles, which left out its ends.
+  * A body that goes on into a static organ as built (the soft ileum into the bowel next to it, the appendix into the
+    caecum) keeps its particles that lie in that organ out of the contact until they move 1.5 mm; the gall bladder,
+    which only lies against the liver, meets it with every particle.
+  * Where such a body is held (its rest support, a fold's pinned root) moves with the organs it goes on into, as the
+    blends move them (`BlendFollow`): held where it was built, the soft ileum sank into the bowel the table tilt slid.
+    Taken from every organ the body touched, it went with the wrong ones (the ileocaecal junction with the sliding bowel,
+    20 mm behind the lining). A body in a bed (the gall bladder) goes with the bed's own lift instead.
+  * The retrieval bag opens at 60 % of its size with its mouth drawn up until its pouch lies in the gas (the 9 cm pouch
+    hung into the liver), and the specimen is packed inside it after the graspers have let go and drawn back.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.

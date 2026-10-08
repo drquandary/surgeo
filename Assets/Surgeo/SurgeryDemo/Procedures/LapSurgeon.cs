@@ -239,6 +239,15 @@ namespace Surgeo.Demo
                     Vector3 side = Vector3.ProjectOnPlane(PortLeftLower.transform.position - place, axisW);
                     side = side.sqrMagnitude > 1e-8f ? side.normalized : Vector3.ProjectOnPlane(Anterior, axisW).normalized;
                     float beside = TubeRadius(Appendix != null ? Appendix.Body : null, place, axisW) + LoopApplier.ShaftRadius + 0.0025f;
+                    // Turned round the appendix (both ways, the smaller turn first) until the pusher reaches both its
+                    // places with its shaft clear of every soft body (on the port's side it went into the ileum, l36).
+                    Vector3 side0 = side;
+                    for (int k = 0; k <= 12; k++)
+                    {
+                        float angle = (k % 2 == 1 ? 1f : -1f) * 15f * ((k + 1) / 2);
+                        side = Quaternion.AngleAxis(angle, axisW) * side0;
+                        if (ShaftClearOfAll(PortLeftLower, tipP + axisW * 0.02f + side * beside, 0.002f) && ShaftClearOfAll(PortLeftLower, place + axisW * 0.012f + side * beside, 0.002f)) break;
+                    }
                     yield return MoveTip(LoopApplier, PortLeftLower, tipP + axisW * 0.02f + side * beside, 1.6f);
                     HangLoop(tipP + axisW * 0.02f, axisW);
                     yield return MoveTip(LoopApplier, PortLeftLower, place + axisW * 0.012f + side * beside, 2.2f);

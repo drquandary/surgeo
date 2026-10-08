@@ -433,6 +433,7 @@ namespace Surgeo.Demo
 
         SoftBodySurfaceContact.StaticSurface[] StaticNear(SoftBodyObject body, ScopeClearance clear, float most, Bounds near)
         {
+            Vector3 centre = body.WorldBounds.center;
             var list = new List<SoftBodySurfaceContact.StaticSurface>();
             for (int i = 0; i < clear.Static.Count; i++)
             {
@@ -446,8 +447,10 @@ namespace Surgeo.Demo
                 if (i == 0)
                 {
                     // The lining, triangle by triangle: its front is the side the gas is on (it has no one winding:
-                    // 6 of its 300 triangles in the field told a side from the field's lining, c29).
-                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); _liningSides[g + 1]++; return g; }, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
+                    // 6 of its 300 triangles in the field told a side from the field's lining, c29), else the side the
+                    // body's middle is on (the body lies in the cavity: two sided where no gas was near, the lining the
+                    // shafts pushed went 14 to 18 mm over the gall bladder, c36).
+                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); if (g == 0) g = Vector3.Dot(n, centre - c) >= 0f ? 1 : -1; _liningSides[g + 1]++; return g; }, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
                     continue;
                 }
                 var side = SideOf(f, m, clear, most, false);
