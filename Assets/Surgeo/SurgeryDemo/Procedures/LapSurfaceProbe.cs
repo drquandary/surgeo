@@ -103,6 +103,9 @@ namespace Surgeo.Demo
         readonly Dictionary<string, StaticDrawn> _static = new Dictionary<string, StaticDrawn>();
         StaticDrawn _lining;
         int _sampleIndex;
+        Bounds _queryBox;
+        readonly Dictionary<Mesh, int[]> _trisOf = new Dictionary<Mesh, int[]>();
+        readonly Dictionary<Mesh, int> _trisVersion = new Dictionary<Mesh, int>();
         const float StaticCell = 0.01f;
 
         void Start()
@@ -197,6 +200,16 @@ namespace Surgeo.Demo
             if (clear == null || !clear.GasKnown) return;
             _sampleIndex++;
             MapStatic(clear);
+            // Only the static triangles near the drawn soft bodies are looked at (all of the lining's, every sample, had
+            // cost 100 to 200 ms a sample, c27).
+            bool anyBox = false;
+            foreach (Drawn d in _drawn)
+            {
+                if (d.Count == 0) continue;
+                if (!anyBox) { _queryBox = d.Box; anyBox = true; }
+                else _queryBox.Encapsulate(d.Box);
+            }
+            _queryBox.Expand(2f * 0.025f);
             float inOrgan = 0f, behind = 0f;
             string nOrgan = "", nBehind = "";
             foreach (Drawn d in _drawn)
@@ -256,18 +269,27 @@ namespace Surgeo.Demo
                 if (m == null || !m.isReadable) { sd.Tris = new int[0]; return 0f; }
                 int version = m.vertexCount;
                 for (int k = 0; k < m.subMeshCount; k++) version += 7919 * (int)m.GetIndexCount(k);
-                if (m != sd.TriMesh || version != sd.TriVersion) { sd.TriMesh = m; sd.TriVersion = version; sd.Tris = m.triangles; }
+                if (m != sd.TriMesh || version != sd.TriVersion)
+                {
+                    sd.TriMesh = m;
+                    sd.TriVersion = version;
+                    // A pushed organ's drawn mesh changes between its own and the push's copy: their triangles are kept.
+                    if (!_trisOf.TryGetValue(m, out int[] tris) || _trisVersion[m] != version) { _trisOf[m] = tris = m.triangles; _trisVersion[m] = version; }
+                    sd.Tris = tris;
+                }
                 m.GetVertices(sd.Local);
                 int n = sd.Local.Count;
                 if (sd.World.Length < n) sd.World = new Vector3[n];
                 Matrix4x4 w = sd.Filter.transform.localToWorldMatrix;
                 for (int k = 0; k < n; k++) sd.World[k] = w.MultiplyPoint3x4(sd.Local[k]);
                 foreach (List<int> list in sd.Cells.Values) list.Clear();
+                Vector3 qlo = _queryBox.min, qhi = _queryBox.max;
                 for (int t = 0; t + 2 < sd.Tris.Length; t += 3)
                 {
                     int a = sd.Tris[t], b = sd.Tris[t + 1], c = sd.Tris[t + 2];
                     if (a >= n || b >= n || c >= n) continue;
                     Vector3 lo = Vector3.Min(sd.World[a], Vector3.Min(sd.World[b], sd.World[c])), hi = Vector3.Max(sd.World[a], Vector3.Max(sd.World[b], sd.World[c]));
+                    if (hi.x < qlo.x || lo.x > qhi.x || hi.y < qlo.y || lo.y > qhi.y || hi.z < qlo.z || lo.z > qhi.z) continue;
                     for (int x = Mathf.FloorToInt(lo.x / StaticCell); x <= Mathf.FloorToInt(hi.x / StaticCell); x++)
                         for (int y = Mathf.FloorToInt(lo.y / StaticCell); y <= Mathf.FloorToInt(hi.y / StaticCell); y++)
                             for (int z = Mathf.FloorToInt(lo.z / StaticCell); z <= Mathf.FloorToInt(hi.z / StaticCell); z++)
