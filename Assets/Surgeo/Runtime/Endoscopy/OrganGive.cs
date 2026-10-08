@@ -592,13 +592,13 @@ namespace Surgeo.Runtime
             if (!WallEnd(pivot, axis, len, out float start) || start >= len) return false;
             a = pivot + axis * start;
             b = tip;
-            // Jaws that hold tissue: the organs give way to the shaft only up to 2 cm short of the tip (pushed round the
-            // jaws, the liver went 6 mm over the held fundus, and the lining 14 mm, c36 and c37: the held tissue lies
-            // between the jaws and the organs).
+            // Jaws that hold tissue: the organs give way to the shaft only up to HeldFree short of the tip (pushed round
+            // the jaws, the liver went 6 mm over the held fundus, and the lining 14 mm, c36 and c37; 2 cm short, the
+            // lining still went 15 mm over it, c38: the held tissue lies between the jaws and the organs).
             if (tool.Holding)
             {
-                if (len - 0.02f <= start + 0.003f) return false;
-                b = pivot + axis * (len - 0.02f);
+                if (len - HeldFree <= start + 0.003f) return false;
+                b = pivot + axis * (len - HeldFree);
             }
             return true;
         }
@@ -1027,6 +1027,9 @@ namespace Surgeo.Runtime
 
         /// <summary>Goes up whenever a drawn organ or the lining changes shape here (a push written or let go of): what collides with the drawn shapes reads them again.</summary>
         public static int Writes { get; private set; }
+
+        [Tooltip("How far (m) back from the tip of jaws that hold tissue the organs and the lining stop giving way to the shaft.")]
+        public float HeldFree = 0.04f;
 
         void Release(MeshFilter f, bool restore)
         {

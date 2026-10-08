@@ -484,7 +484,7 @@ namespace Surgeo.Demo
         /// Which side of a triangle the gas is on, from the clearance field 1.5 to 6 voxels out along its normal: 1 along
         /// it, -1 against it, 0 when neither side or both (a sheet with gas on both sides, or no gas near).
         /// </summary>
-        static int GasSide(ScopeClearance clear, Vector3 centre, Vector3 normal)
+        public static int GasSide(ScopeClearance clear, Vector3 centre, Vector3 normal)
         {
             float vox = Mathf.Max(0.0015f, clear.Voxel);
             for (float o = 1.5f * vox; o <= 6.01f * vox; o += 0.5f * vox)

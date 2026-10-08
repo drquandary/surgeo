@@ -274,6 +274,7 @@ namespace Surgeo.Demo
                     d.FirstBlend = blendKey;
                     for (int i = 0; i < d.Count; i++) d.FirstKeys.Add(PlaceKey(d.World[i]));
                 }
+                _bodyCentre = d.Box.center;
                 if (d.LastAt.Length < d.Count) { d.LastAt = new Vector3[d.Count + d.Count / 4]; d.LastDepth = new float[d.LastAt.Length]; d.LastOrgan = new string[d.LastAt.Length]; d.LastSample = new int[d.LastAt.Length]; }
                 for (int i = 0; i < d.Count; i++)
                 {
@@ -366,6 +367,20 @@ namespace Surgeo.Demo
         }
 
         /// <summary>How far (m) the point lies behind the static mesh as drawn now: along the normal of its nearest triangle within 2 cm (0 in front of it or with none near).</summary>
+        /// <summary>1 when the lining triangle's front (the gas side, else the side the body being measured is on) is along its winding, -1 against it; kept per triangle.</summary>
+        float LiningFront(int tri, Vector3 centre, Vector3 normal)
+        {
+            if (_liningSide.TryGetValue(tri, out sbyte known)) return known;
+            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            int g = clear != null ? LapSurgeonBase.GasSide(clear, centre, normal) : 0;
+            if (g == 0) g = Vector3.Dot(normal, _bodyCentre - centre) >= 0f ? 1 : -1;
+            _liningSide[tri] = (sbyte)g;
+            return g;
+        }
+
+        readonly Dictionary<int, sbyte> _liningSide = new Dictionary<int, sbyte>();
+        Vector3 _bodyCentre;
+
         float Behind(StaticDrawn sd, Vector3 p)
         {
             if (sd.Filter == null) return 0f;
@@ -464,7 +479,13 @@ namespace Surgeo.Demo
                                 if (d2 >= best) continue;
                                 best = d2;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
-                                depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+                                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                                nrm.Normalize();
+                                // The lining has no one winding: its front is the side the gas is on, else the side the
+                                // body's middle is on (as the contact takes it; by the winding, a vertex in front of a
+                                // triangle wound outwards counted as behind the lining, c38).
+                                if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
+                                depth = -Vector3.Dot(p - near, nrm);
                             }
                         }
                 float reached = r * StaticCell;
@@ -511,7 +532,10 @@ namespace Surgeo.Demo
                 if (d2 >= best) continue;
                 best = d2;
                 Vector3 nrm = Vector3.Cross(b - a, c - a);
-                depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                nrm.Normalize();
+                if (drawn == _lining) nrm *= LiningFront(k, (a + b + c) / 3f, nrm);
+                depth = -Vector3.Dot(p - near, nrm);
             }
             return best < float.MaxValue ? Mathf.Max(0f, depth - baseDepth) : 0f;
         }
