@@ -771,6 +771,7 @@ namespace Surgeo.Demo
                 facing += Vector3.Dot(nn, (world[a] + world[b] + world[c]) / 3f - centre);
             }
             float sign = facing >= 0.0 ? 1f : -1f;
+            int facingAway = 0, blocked = 0;
             var candidates = new List<int>();
             for (int i = 0; i < n; i++) if (on[i] && (world[i] - aim).sqrMagnitude <= reach * reach) candidates.Add(i);
             candidates.Sort((x, y) => (world[x] - aim).sqrMagnitude.CompareTo((world[y] - aim).sqrMagnitude));
@@ -782,22 +783,33 @@ namespace Surgeo.Demo
                 nn.Normalize();
                 Vector3 p = world[i], toPivot = pivot - p;
                 // It faces the pivot (else the shaft would reach it through the body).
-                if (Vector3.Dot(nn, toPivot) <= 0.2f * toPivot.magnitude) continue;
+                if (Vector3.Dot(nn, toPivot) <= 0.05f * toPivot.magnitude) { facingAway++; continue; }
                 if (++tried > 400) break;
                 Vector3 q = p + nn * 0.0015f;
-                if (SegmentCrosses(pivot, q, world, tris, slots)) continue;
+                if (SegmentCrosses(pivot, q, world, tris, slots, out _)) { blocked++; continue; }
                 surface = p;
                 outward = nn;
+                return true;
+            }
+            // None: where the line from the pivot to the point aimed at first meets the surface (the near side of
+            // whatever lies in front of it): the shaft reaches that without passing through the body.
+            if (SegmentCrosses(pivot, aim, world, tris, slots, out Vector3 hit))
+            {
+                Debug.Log("[Surgeo] Lap surgeon: no point of " + body.name + " within " + (reach * 1000f).ToString("0") + " mm of the aim is reached from the pivot (" + candidates.Count + " near, " + facingAway + " face away, " + blocked + " behind the body): it is taken where the line to the aim first meets it, " + (Vector3.Distance(hit, aim) * 1000f).ToString("0") + " mm from the aim.");
+                surface = hit;
+                outward = (pivot - hit).normalized;
                 return true;
             }
             return false;
         }
 
-        /// <summary>True when the segment p0 p1 crosses one of the triangles (world corners).</summary>
-        static bool SegmentCrosses(Vector3 p0, Vector3 p1, Vector3[] world, int[] tris, int slots)
+        /// <summary>True when the segment p0 p1 crosses one of the triangles (world corners); first: the crossing nearest p0.</summary>
+        static bool SegmentCrosses(Vector3 p0, Vector3 p1, Vector3[] world, int[] tris, int slots, out Vector3 first)
         {
             Vector3 lo = Vector3.Min(p0, p1), hi = Vector3.Max(p0, p1), d = p1 - p0;
             int n = world.Length;
+            float best = float.MaxValue;
+            first = p1;
             for (int t = 0; t < slots; t++)
             {
                 int ia = tris[3 * t], ib = tris[3 * t + 1], ic = tris[3 * t + 2];
@@ -818,9 +830,11 @@ namespace Surgeo.Demo
                 float v = Vector3.Dot(d, qv) * inv;
                 if (v < 0f || u + v > 1f) continue;
                 float tt = Vector3.Dot(e2, qv) * inv;
-                if (tt >= 0f && tt <= 1f) return true;
+                if (tt >= 0f && tt <= 1f && tt < best) best = tt;
             }
-            return false;
+            if (best == float.MaxValue) return false;
+            first = p0 + d * best;
+            return true;
         }
 
         /// <summary>

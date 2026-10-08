@@ -312,7 +312,7 @@ namespace Surgeo.Demo
                 // On the pouch's surface where the shaft reaches it from the port (aimed 4 mm in front of its centre, the
                 // jaws and the end of the shaft went into the gall bladder).
                 int held = 0;
-                yield return GripSurface(GrasperMedial, PortMedial, Gallbladder.Body, pouch + Anterior * 0.004f, 0.016f, PouchGrabRadius, _ownerPouch, 2.0f, (g, h) => held = h);
+                yield return GripSurface(GrasperMedial, PortMedial, Gallbladder.Body, pouch + Anterior * 0.004f, 0.03f, PouchGrabRadius, _ownerPouch, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: Hartmann's pouch held at " + held + " particles.");
                 Vector3 drawn = GrasperMedial.Tip.position - PatientLeft * 0.018f - Cranial * 0.012f + Anterior * 0.002f;
                 yield return MoveTip(GrasperMedial, PortMedial, drawn, 2.4f);
