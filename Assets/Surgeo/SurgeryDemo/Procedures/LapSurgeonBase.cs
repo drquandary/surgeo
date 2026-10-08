@@ -177,6 +177,9 @@ namespace Surgeo.Demo
                     c.MaxTriangles = 4096;
                     c.LogStatic = false;
                     _staticContacts[b] = c;
+                    // Joined: in an organ as built, before the gas and the table move the anatomy (found after them, the
+                    // gall bladder's part the gas had moved the liver onto counted as joined and stayed 4 mm in it, c32).
+                    if (Director != null && Director.Clearance != null) c.Joined = JoinedAsBuilt(b, Director.Clearance);
                     if (FollowBlends && Director != null)
                     {
                         var owners = new List<int>();
@@ -330,6 +333,10 @@ namespace Surgeo.Demo
         void RefreshStaticContacts()
         {
             if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
+            // The joined particles as the scene is built (before the gas moves the anatomy), as soon as the bodies are ready.
+            if (Director.Insufflation == null || Director.Insufflation.Weight <= 0f)
+                foreach (var kv in _staticContacts)
+                    if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null) kv.Value.Joined = JoinedAsBuilt(kv.Key, Director.Clearance);
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
@@ -351,7 +358,7 @@ namespace Surgeo.Demo
                 Bounds region = body;
                 region.Expand(2f * 0.05f);
                 _contactRegion[kv.Key] = region;
-                if (kv.Value.Joined == null) kv.Value.Joined = JoinedParticles(kv.Key, clear);
+                if (kv.Value.Joined == null) kv.Value.Joined = JoinedAsBuilt(kv.Key, clear);
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
@@ -366,17 +373,18 @@ namespace Surgeo.Demo
 
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
 
-        /// <summary>The particles that lie in the static anatomy now (where the body is joined to an organ as built: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
-        static bool[] JoinedParticles(SoftBodyObject body, ScopeClearance clear)
+        /// <summary>The particles that lie inside a closed organ as the scene is built (where the body is joined to an organ: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
+        static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear)
         {
+            if (body == null || body.State == null) return null;
             int n = body.State.ParticleCount, joined = 0;
             var into = new bool[n];
             for (int i = 0; i < n; i++)
             {
-                into[i] = clear.Where(body.GetParticleWorldPosition(i)) == 2;
+                into[i] = clear.OrganAt(body.GetParticleWorldPosition(i)).Length > 0;
                 if (into[i]) joined++;
             }
-            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in the static anatomy (held back from the static contact until they move 1.5 mm); the rest meet it always.");
+            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in an organ as built (held back from the static contact until they move 1.5 mm); the rest meet it always.");
             return into;
         }
         readonly int[] _liningSides = new int[3];

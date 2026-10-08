@@ -335,10 +335,20 @@ namespace Surgeo.Demo
                         Vector3 p1 = CurrentNear(Calot.Body, W(CalotCuts[line * perLine + k + 1]), 0.003f);
                         Vector3 normal = SheetNormal(Calot.Body, (p0 + p1) * 0.5f);
                         Scope((p0 + p1) * 0.5f, 0.055f);
-                        yield return MoveTip(Hook, PortEpigastric, p0 + normal * 0.002f, 0.9f);
+                        // The stroke is drawn out of the sheet towards the port (2 mm at a time, up to 6 mm) until the
+                        // shaft reaches both its ends clear of every soft body (straight to the sheet, the shaft crossed
+                        // the gall bladder's neck and the duct for a moment, c29 and c30).
+                        Vector3 toPort = Vector3.Dot(PortEpigastric.transform.position - (p0 + p1) * 0.5f, normal) >= 0f ? normal : -normal;
+                        Vector3 lift = Vector3.zero;
+                        for (int nudge = 0; nudge <= 3; nudge++)
+                        {
+                            lift = toPort * (0.002f * nudge);
+                            if (ShaftClearOfAll(PortEpigastric, p0 + lift, 0.003f) && ShaftClearOfAll(PortEpigastric, p1 + lift, 0.003f)) break;
+                        }
+                        yield return MoveTip(Hook, PortEpigastric, p0 + lift + toPort * 0.002f, 0.9f);
                         Hook.Active = true;
                         if (Smoke != null) { Smoke.transform.position = Hook.Tip.position; Smoke.Play(); }
-                        Vector3 a = p0, b = p1;
+                        Vector3 a = p0 + lift, b = p1 + lift;
                         StartCoroutine(Tween(0.9f, s =>
                         {
                             Through(Hook, PortEpigastric, Vector3.Lerp(a, b, s), 0f);
