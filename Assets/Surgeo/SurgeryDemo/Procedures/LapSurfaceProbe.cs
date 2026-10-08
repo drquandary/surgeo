@@ -76,6 +76,11 @@ namespace Surgeo.Demo
             // How deep each vertex lay in the static anatomy at the first look (the body as built: a fold's root under
             // the lining, a duct's end at its junction): only what goes deeper than that counts.
             public float[] Base;
+            // Each vertex's last measure in the static anatomy: where it was, the organ ("" the lining, null none), the depth, the sample.
+            public Vector3[] LastAt = new Vector3[0];
+            public float[] LastDepth = new float[0];
+            public string[] LastOrgan = new string[0];
+            public int[] LastSample = new int[0];
         }
 
         Tally _step = new Tally(), _total = new Tally();
@@ -113,6 +118,7 @@ namespace Surgeo.Demo
         int _sampleIndex;
         Bounds _queryBox;
         int _query;
+        float _staticKey = float.NaN;
         readonly Dictionary<Mesh, int[]> _trisOf = new Dictionary<Mesh, int[]>();
         readonly Dictionary<Mesh, int> _trisVersion = new Dictionary<Mesh, int>();
         // 5 mm cells: the nearest triangle of a point in tissue is mostly found in the 27 cells round it (1 cm cells held
@@ -214,6 +220,16 @@ namespace Surgeo.Demo
             long costOrgans = FrameCost.Begin();
             _sampleIndex++;
             MapStatic(clear);
+            float staticKey = OrganGive.Writes;
+            if (Surgeon.Director != null)
+            {
+                if (Surgeon.Director.Insufflation != null) staticKey += 1e6f * Surgeon.Director.Insufflation.Weight;
+                if (Surgeon.Director.TableTilt != null) staticKey += 3e6f * Surgeon.Director.TableTilt.Weight;
+                foreach (MeshBlend m in Surgeon.Director.Moves) if (m != null) staticKey += 7e6f * m.Weight;
+            }
+            // Every 10th sample all again (a wall dent writes the lining without the organ give).
+            bool staticSame = staticKey == _staticKey && _sampleIndex % 10 != 0;
+            _staticKey = staticKey;
             // Only the static triangles near the drawn soft bodies are looked at (all of the lining's, every sample, had
             // cost 100 to 200 ms a sample, c27).
             bool anyBox = false;
@@ -235,14 +251,35 @@ namespace Surgeo.Demo
                 int iO = -1, iB = -1;
                 bool first = d.Base == null;
                 if (first) d.Base = new float[d.Count];
+                if (d.LastAt.Length < d.Count) { d.LastAt = new Vector3[d.Count + d.Count / 4]; d.LastDepth = new float[d.LastAt.Length]; d.LastOrgan = new string[d.LastAt.Length]; d.LastSample = new int[d.LastAt.Length]; }
                 for (int i = 0; i < d.Count; i++)
                 {
                     Vector3 p = d.World[i];
-                    if (clear.Where(p) != 2) continue;
-                    string o = clear.OrganAt(p);
-                    StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
-                    if (sd == null) continue;
-                    float depth = Behind(sd, p);
+                    string o;
+                    float depth;
+                    // A vertex that moved under 0.3 mm since it was last measured, with the static shapes unchanged
+                    // (no push written, no blend moved), keeps its last measure (most of the probe's time had gone to
+                    // measuring the same vertices at rest again).
+                    if (!first && staticSame && d.LastSample[i] == _sampleIndex - 1 && (p - d.LastAt[i]).sqrMagnitude < 0.09e-6f)
+                    {
+                        o = d.LastOrgan[i];
+                        depth = d.LastDepth[i];
+                        d.LastSample[i] = _sampleIndex;
+                        if (o == null) continue;
+                    }
+                    else
+                    {
+                        d.LastAt[i] = p;
+                        d.LastSample[i] = _sampleIndex;
+                        d.LastOrgan[i] = null;
+                        if (clear.Where(p) != 2) continue;
+                        o = clear.OrganAt(p);
+                        StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
+                        if (sd == null) continue;
+                        depth = Behind(sd, p);
+                        d.LastOrgan[i] = o;
+                        d.LastDepth[i] = depth;
+                    }
                     if (first) { d.Base[i] = depth; built = Mathf.Max(built, depth); continue; }
                     if (i < d.Base.Length) depth -= d.Base[i];
                     if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; iO = i; } }

@@ -56,6 +56,8 @@ namespace Surgeo.Runtime
         public float Thickness = 0.001f;
         [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
         public float StaticThickness = 0.002f;
+        [Tooltip("The static meshes are coarsened for the contact by clustering their vertices in cells of this size (world metres; 0: as they are).")]
+        public float StaticCluster = 0.003f;
         [Tooltip("How deep (world metres) behind a one sided static triangle a particle is still pushed out to its front.")]
         public float StaticBackReach = 0.008f;
         [Tooltip("Friction of the contact (low: the tissue slides along the other tissue).")]
@@ -135,6 +137,7 @@ namespace Surgeo.Runtime
         private const float StaticCell = 0.01f;
         private Vector3[] _staticA, _staticB, _staticC, _staticN;
         private float[] _staticR;
+        private bool _cappedLogged;
         private int[] _staticStamp;
         private int _stamp;
         private readonly Dictionary<long, List<int>> _staticGrid = new Dictionary<long, List<int>>();
@@ -264,6 +267,7 @@ namespace Surgeo.Runtime
             // Static triangles carry a negative d while sorting so a cap never drops them before the moving ones.
             if (_candidates.Count > MaxTriangles)
             {
+                if (!_cappedLogged) { _cappedLogged = true; Debug.LogWarning("Surgeo: " + name + ": " + _candidates.Count + " triangles near it, more than the " + MaxTriangles + " a step takes: the farthest from its centre are left out."); }
                 for (int i = 0; i < staticCount; i++) { var t = _candidates[i]; t.d = -1f / (1f + t.d); _candidates[i] = t; }
                 _candidates.Sort((x, y) => x.d.CompareTo(y.d));
                 staticCount = 0;
@@ -336,16 +340,36 @@ namespace Surgeo.Runtime
                     for (int i = 0; i < nv; i++) _staticWorld[i] = toWorld.MultiplyPoint3x4(_staticLocal[i]);
                     int[] t = m.triangles;
                     var tris = new List<int>(); var side = new List<float>(); var rch = new List<float>(); var used = new HashSet<int>();
+                    // The mesh coarsened for the contact: its vertices clustered in StaticCluster cells (each cluster one
+                    // of its own vertices), the triangles that keep three clusters, once each. The organs are drawn
+                    // with 1 to 2 mm triangles; near the gall bladder 4,000 of them filled the step's cap and the
+                    // triangles left out let it into the liver (c33).
+                    var clusterOf = new Dictionary<long, int>();
+                    var seen = new HashSet<(int, int, int)>();
+                    float cinv = StaticCluster > 0f ? 1f / StaticCluster : 0f;
+                    int Cluster(int v)
+                    {
+                        if (cinv <= 0f) return v;
+                        Vector3 w = _staticWorld[v];
+                        long key = Key(Mathf.FloorToInt(w.x * cinv), Mathf.FloorToInt(w.y * cinv), Mathf.FloorToInt(w.z * cinv));
+                        if (!clusterOf.TryGetValue(key, out int r)) clusterOf[key] = r = v;
+                        return r;
+                    }
                     for (int k = 0; k + 2 < t.Length; k += 3)
                     {
                         int ia = t[k], ib = t[k + 1], ic = t[k + 2];
                         if (ia >= nv || ib >= nv || ic >= nv) continue;
-                        Vector3 pa = _staticWorld[ia], pb = _staticWorld[ib], pc = _staticWorld[ic];
                         if (region)
                         {
-                            Vector3 lo = Vector3.Min(pa, Vector3.Min(pb, pc)), hi = Vector3.Max(pa, Vector3.Max(pb, pc));
+                            Vector3 qa = _staticWorld[ia], qb = _staticWorld[ib], qc = _staticWorld[ic];
+                            Vector3 lo = Vector3.Min(qa, Vector3.Min(qb, qc)), hi = Vector3.Max(qa, Vector3.Max(qb, qc));
                             if (hi.x < clo.x || lo.x > chi.x || hi.y < clo.y || lo.y > chi.y || hi.z < clo.z || lo.z > chi.z) continue;
                         }
+                        ia = Cluster(ia); ib = Cluster(ib); ic = Cluster(ic);
+                        if (ia == ib || ib == ic || ia == ic) continue;
+                        int m0 = Mathf.Min(ia, Mathf.Min(ib, ic)), m2 = Mathf.Max(ia, Mathf.Max(ib, ic)), m1 = ia + ib + ic - m0 - m2;
+                        if (!seen.Add((m0, m1, m2))) continue;
+                        Vector3 pa = _staticWorld[ia], pb = _staticWorld[ib], pc = _staticWorld[ic];
                         float sd = 0f, r = 0f;
                         if (f.OneSided)
                         {
