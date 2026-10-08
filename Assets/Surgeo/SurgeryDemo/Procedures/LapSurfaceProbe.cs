@@ -66,6 +66,9 @@ namespace Surgeo.Demo
         {
             public SoftBodyObject Body;
             public MeshFilter Filter;
+            public bool KindKnown;
+            public LayeredTissueRenderer Layered;
+            public SolidTissueRenderer Solid;
             public Renderer Renderer;
             public Mesh Mesh;
             public int[] Tris = new int[0];
@@ -613,10 +616,25 @@ namespace Surgeo.Demo
         }
 
         /// <summary>How deep (m) the drawn vertex's material point lay in the organ ("" the lining) as built: its rest place against the organ's reference shape (kept by rest place, 0.5 mm, and organ).</summary>
+        static int ParticleOfVertex(Drawn d, int vertex)
+        {
+            if (d.Body == null) return -1;
+            if (!d.KindKnown) { d.KindKnown = true; d.Layered = d.Body.GetComponent<LayeredTissueRenderer>(); d.Solid = d.Body.GetComponent<SolidTissueRenderer>(); }
+            if (d.Layered != null) return d.Layered.ParticleOf(vertex);
+            return d.Solid != null ? d.Solid.ParticleOf(vertex) : -1;
+        }
+
         float RestBase(Drawn d, int i, string organ)
         {
             if (i < 0 || i >= d.RestCount || organ == null) return 0f;
             Vector3 r = d.RestWorld[i];
+            // A body drawn at its particles: the particle's own rest place, as the static boundary takes it (the drawn
+            // vertex's rest in the mesh lagged a cut that moved rest places: the mesoappendix's fixed root read 9.3 mm
+            // in the ascending colon over a rest place of 0, while it lay exactly where it was built, l99).
+            int pi = ParticleOfVertex(d, i);
+            Surgeo.Core.Deformable.SoftBodyState st = d.Body != null ? d.Body.State : null;
+            if (pi >= 0 && st != null && st.RestPositions != null && pi < st.RestPositions.Length)
+                r = d.Body.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[pi]));
             var key = (PlaceKey(r), organ);
             if (d.BaseAt.TryGetValue(key, out float b)) return b;
             StaticDrawn sd = organ.Length > 0 ? (_static.TryGetValue(organ, out StaticDrawn f) ? f : null) : _lining;
