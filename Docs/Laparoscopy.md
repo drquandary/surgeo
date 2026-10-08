@@ -172,7 +172,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     press a soft body onto the static anatomy (drawn back while a soft particle against its collider lies within 2 mm of
     the static anatomy): the shaft's collider pushes the soft body away, so the shaft never met its surface, and the clip
     applier pressed the gall bladder 12 mm into the liver. Jaws going to take hold may reach the surface (their length
-    past the tip and 2 mm); held short of it, the grasper had taken the pouch from 12 mm away. The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
+    past the tip and 0.5 mm: at 2 mm the shaft's end at the hinge went 1.5 to 2.5 mm into the tissue about to be
+    taken); held short of it, the grasper had taken the pouch from 12 mm away. The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
     until the shaft reaches them clear of every soft body; the loop's pusher goes beside the appendix; the suction
     sweeps in the gas in front of the stump; the specimen goes into the bag's mouth and is packed inside the pouch.
   * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
