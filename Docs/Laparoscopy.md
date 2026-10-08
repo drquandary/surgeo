@@ -154,7 +154,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   when the run finished and no shaft or cannula is in a soft body's drawn surface, no soft body is drawn inside a
   static organ or behind the lining, no jaws are more than 3 mm in tissue they do not hold, no organ or lining is left
   in a shaft more than 3 mm, and no instrument is in the gas outside its port or in the wall past its cannula. No video
-  is made of a build that does not pass.
+  is made of a build that does not pass. It also writes, not as a check, how many particles the static boundary put
+  back and the deepest.
 * The causes the probe found, and what keeps them out:
   * A grasper's jaws go to the body's surface where the shaft reaches it from the port (`SurfaceGrip`, `GripSurface`):
     aimed at a point inside the gall bladder, the shaft went through it.
@@ -171,9 +172,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
     (2.6 mm over the cannula's bore, 1.5 mm over the shaft: a drawn triangle between two particles held off a shaft
     sags towards it).
-  * Jaws that hold tissue stop 10 mm from the static anatomy on their way (or as near as they start), and every held
-    point of the tissue keeps 1.5 mm (or what it has at the start) and goes into none of it (`HeldGoal`): the tissue goes
-    with the jaws, and with the jaws kept clear the held fundus still went 10 mm behind the lining. A move stopped early
+  * Jaws that hold tissue stop 10 mm from the static anatomy on their way (or as near as they start), and no held
+    point of the tissue goes into it (`HeldGoal`, `HeldTissueClearance` 0: it may touch; kept 1.5 mm off in 3 mm voxels,
+    the fundus went 8 of 28 mm): the tissue goes with the jaws, and with the jaws kept clear the held fundus still went
+    10 mm behind the lining. A move stopped early
     slides along what stopped it, or turns up to 40 degrees, whichever goes farthest the way it was asked. The liver's
     edge lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
   * The main soft bodies collide with the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
@@ -192,11 +194,14 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     Taken from every organ the body touched, it went with the wrong ones (the ileocaecal junction with the sliding bowel,
     20 mm behind the lining). A body in a bed (the gall bladder) goes with its bed instead (below).
   * The organ give never carries a surface into tissue when another way is free (`OrganGive.Press`): the lining gives
-    way only into the wall (its side away from the gas, from the clearance field round the lining where the shaft
-    meets it; pushed the least way it had come out into the cavity, over the held fundus, the gall bladder 15 mm behind
-    it), and an organ is not pushed a way that covers a soft body's particles (a particle that, moved back by the push
+    way only into the wall, within 37 degrees of its side away from the gas (from the clearance field round the lining
+    where the shaft meets it; pushed the least way it had come out into the cavity, over the held fundus, the gall
+    bladder 15 mm behind it; at 60 to 70 degrees off, the push along the wall swept it over the gall bladder), and an organ is not pushed a way that covers a soft body's particles (a particle that, moved back by the push
     it would get there, lies in the organ as built and does not now; the ascending colon had gone 10 mm over the
-    mesoappendix). When every way would, the least push is taken, as before.
+    mesoappendix). When every way would, the least push is taken, as before. Where a soft body lies within a
+    centimetre of the surface a push moves fully, the surface moves at most 120 mm/s and 6 mm a frame (`MaxPushRate`,
+    `MaxPushStep`; segment IV had come 13 mm over the gall bladder in one frame); elsewhere at once (capped everywhere,
+    segment IV was left 10 mm in the epigastric cannula as it went in).
   * A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn, with their blends and
     pushes (`TissueBed.Surfaces`; `-surgeo-lap-no-bed-surface` to keep the rest places and the lift): each held place
     keeps its place on its nearest triangle (its shares along two edges and its height off it), lifted out to 1 mm
@@ -215,7 +220,29 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     round the joint are held too, so the soft tube bends a little way from the static one.
   * The retrieval bag opens at 60 % of its size with its mouth drawn up until its pouch lies in the gas (the 9 cm pouch
     hung into the liver; in the appendectomy into the bowel), and the specimen is packed inside it after the graspers
-    have let go and drawn back.
+    have let go and drawn back. The specimen on its way out through the wall in the bag (the gall bladder; the divided
+    appendix's particles the bag holds, `LeavingHolds`, its stump stays) is left out of the surface probe's static
+    check and of the static boundary.
+  * The jaws do not take particles a bed or a joint holds stiffly (pulled by the pouch's grasper, the bed came 17 mm off
+    the liver); when too few are left, the free ones up to 2.25 times as far, at the last all near the jaws. The gall
+    bladder's bed leaves the first 20 % of it from the neck free (at 8 % all 49 particles at the pouch's grasp lay in the
+    bed, the jaws took none, Calot's triangle stayed shut and the clip applier went for the artery through the left
+    portal vein).
+  * The last rule (`LapStaticBoundary`, `-surgeo-lap-no-boundary` to turn it off): every frame after the physics and
+    after the organ give, a soft body's particle that lies more than 1 mm deeper in a closed static organ, or behind
+    the lining, than it lay there as built is put back on the surface (0.3 mm short of its as built depth) along the
+    outward normal at its nearest point, its velocity into the surface is taken away, and the body is drawn again. The
+    organs are taken as drawn now (pushed, blended), each by its own nearest triangles (triangles within 2.5 mm of a
+    particle from 5 mm cells; deeper, ring by ring, where the clearance field puts the particle in that organ or the
+    organ or the particle moved that far in the frame; where triangles tie for nearest at an edge or a corner, the
+    deepest reading counts and the way out is their normals summed); the lining only where the clearance field puts
+    the particle in the wall's tissue, its front the gas side, as the surface probe reads it. The as built depth is the
+    particle's rest place against the organ's shape with the gas in, the table flat and nothing lifted or pushed (the
+    surface probe's baseline). A particle is looked at again only when it and the surfaces near it moved more, together,
+    than it was from the nearest surface. The contacts, beds and holds still do the work; what they miss (the contact
+    had pushed the cystic artery's end, linked to the gall bladder, 9.7 mm through into segment V; the bed's bands
+    pulled the gall bladder into the lifted liver) is never drawn. Every move is counted per step (`Static boundary
+    step N`) and the deep ones logged with what held the particle, so what goes wrong underneath stays in the open.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.

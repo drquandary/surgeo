@@ -40,6 +40,8 @@ namespace Surgeo.Demo
         public float StepDeepest { get; private set; }
         public string StepDeepestWhat { get; private set; } = "";
         public int TotalMoves { get; private set; }
+        /// <summary>Deep readings not taken (deeper than the particle and the shape could have gone, and the clearance field does not agree).</summary>
+        public int Doubted { get; private set; }
         public float TotalDeepest { get; private set; }
         public string TotalDeepestWhat { get; private set; } = "";
         int _phase = -1;
@@ -126,7 +128,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + ").");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) return;
@@ -148,7 +150,7 @@ namespace Surgeo.Demo
         void Flush()
         {
             if (_phase >= 0 && (StepMoves > 0 || _phase > 0))
-                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + ".");
+                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + ".");
             StepMoves = 0;
             StepDeepest = 0f;
             StepDeepestWhat = "";
@@ -503,6 +505,16 @@ namespace Surgeo.Demo
                 float bd = Base(b, i, sh);
                 float over = dep - bd;
                 if (over <= bestOver) continue;
+                // A reading deeper than the particle and the shape near it can have gone since it was last kept out
+                // (Tolerance, and how far each moved this frame) is not taken unless the clearance field puts the
+                // particle in that shape's tissue too: at a thin organ's edge or where two organs' faces meet, the
+                // nearest point's side is not the inside.
+                if (dep > Reach && over > Tolerance + step + MovedNear(sh, p) + 0.001f)
+                {
+                    if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
+                    bool agrees = where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name);
+                    if (!agrees) { Doubted++; continue; }
+                }
                 bestOver = over;
                 worst = sh;
                 depth = dep;
@@ -513,8 +525,8 @@ namespace Surgeo.Demo
         }
 
         // The nearest triangle search of one shape for one point, over several lists of triangles (each triangle once).
-        float _nBest, _nDeepest;
-        Vector3 _nAt, _nSum;
+        float _nBest;
+        Vector3 _nAt, _nSum, _nP;
 
         void NearestBegin(Shape sh)
         {
@@ -522,15 +534,14 @@ namespace Surgeo.Demo
             int triCount = sh.Tris.Length / 3;
             if (_stamp.Length < triCount) _stamp = new int[Mathf.Max(triCount, _stamp.Length * 2)];
             _nBest = float.MaxValue;
-            _nDeepest = float.MinValue;
             _nAt = Vector3.zero;
             _nSum = Vector3.zero;
         }
 
         /// <summary>
-        /// The shape's nearest triangle among these (triangle first indices) to p so far: its squared distance, how far p
-        /// lies behind it (the deepest of the triangles that tie for nearest, at an edge or a corner: as strict as any one
-        /// of them) and the outward way there (their normals summed).
+        /// The shape's nearest triangle among these (triangle first indices) to p so far: its squared distance, the
+        /// nearest point and the outward way there (the normals of the triangles that tie for nearest, at an edge or a
+        /// corner, summed).
         /// </summary>
         void NearestAdd(Shape sh, List<int> tris, Vector3 p)
         {
@@ -550,9 +561,8 @@ namespace Surgeo.Demo
                 if (nrm.sqrMagnitude <= 1e-20f) continue;
                 nrm.Normalize();
                 nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
-                float dep = -Vector3.Dot(p - near, nrm);
-                if (!tie) { _nBest = d2; _nAt = near; _nDeepest = dep; _nSum = nrm; }
-                else { _nDeepest = Mathf.Max(_nDeepest, dep); _nSum += nrm; }
+                if (!tie) { _nBest = d2; _nAt = near; _nSum = nrm; _nP = p; }
+                else _nSum += nrm;
             }
         }
 
@@ -563,8 +573,12 @@ namespace Surgeo.Demo
             if (_nBest == float.MaxValue) { _seen[slot] = -1; return; }
             _seen[slot] = _look;
             _best[slot] = _nBest;
-            _depth[slot] = _nDeepest;
-            _normal[slot] = _nSum.sqrMagnitude > 1e-12f ? _nSum.normalized : Vector3.zero;
+            Vector3 n = _nSum.sqrMagnitude > 1e-12f ? _nSum.normalized : Vector3.zero;
+            // Behind the nearest point by the normals of the triangles that share it summed (one triangle: its own; at
+            // an edge or a corner: theirs together). Taken as the deepest of them, a point beyond a thin organ's rim
+            // read as 45 mm in it (the transverse mesocolon) and was thrown that far (c55).
+            _depth[slot] = n.sqrMagnitude > 0.5f ? -Vector3.Dot(_nP - _nAt, n) : 0f;
+            _normal[slot] = n;
         }
 
         /// <summary>The shape's nearest triangle within far of p: the cells ring by ring out from p's (a triangle in ring r + 1 lies more than r cells away).</summary>
@@ -669,11 +683,11 @@ namespace Surgeo.Demo
 
         int[] _refStamp = new int[0];
 
-        /// <summary>How far (m) p lies behind the reference shape's nearest triangle (the deepest of ties; 0 with none within 3 cm).</summary>
+        /// <summary>How far (m) p lies behind the reference shape's nearest point (by the normals of the triangles there summed; 0 with none within 3 cm).</summary>
         float RefDepth(RefShape r, Shape sh, Vector3 p)
         {
-            float best = float.MaxValue, depth = 0f;
-            Vector3 nearAt = Vector3.zero;
+            float best = float.MaxValue;
+            Vector3 nearAt = Vector3.zero, sum = Vector3.zero;
             int cx = Mathf.FloorToInt(p.x / RefCell), cy = Mathf.FloorToInt(p.y / RefCell), cz = Mathf.FloorToInt(p.z / RefCell);
             _query++;
             int triCount = r.Tris.Length / 3;
@@ -698,15 +712,15 @@ namespace Surgeo.Demo
                                 if (nrm.sqrMagnitude <= 1e-20f) continue;
                                 nrm.Normalize();
                                 nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
-                                float dep = -Vector3.Dot(p - near, nrm);
-                                if (!tie) { best = d2; nearAt = near; depth = dep; }
-                                else depth = Mathf.Max(depth, dep);
+                                if (!tie) { best = d2; nearAt = near; sum = nrm; }
+                                else sum += nrm;
                             }
                         }
                 float reached = ring * RefCell;
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
-            return best < float.MaxValue ? depth : 0f;
+            if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
+            return -Vector3.Dot(p - nearAt, sum.normalized);
         }
 
         /// <summary>What holds the particle: its attachments as owner:compliance:how far (mm) from the target ("free": none; "fixed": no mass).</summary>

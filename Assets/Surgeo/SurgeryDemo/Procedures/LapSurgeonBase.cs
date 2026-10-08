@@ -784,6 +784,9 @@ namespace Surgeo.Demo
             // keeps HeldTissueClearance from the static anatomy (or what it has at the start, when that is less) and goes
             // into none of it. The jaws kept clear, the fundus they held went 10 mm behind the lining (c39).
             HeldPoints(inst, _heldPts);
+            // With the static boundary on, the tissue is put back out of the anatomy whatever drew it in: only the jaws
+            // are held off (held points on the liver from the start, the pouch could not be drawn out at all, c55).
+            if (Boundary != null && Boundary.isActiveAndEnabled) _heldPts.Clear();
             int stride = Mathf.Max(1, Mathf.CeilToInt(_heldPts.Count / 200f));
             _heldLook.Clear();
             for (int j = 0; j < _heldPts.Count; j += stride)
