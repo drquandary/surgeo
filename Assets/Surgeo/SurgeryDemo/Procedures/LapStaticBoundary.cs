@@ -851,13 +851,13 @@ namespace Surgeo.Demo
                     if (!box.Contains(p)) continue;
                 }
                 float far = first ? 0.012f : step + MovedNear(sh, p) + Tolerance;
-                if (far <= Reach)
-                {
-                    if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
-                    if (!(where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name))) continue;
-                    far = 0.012f;
-                }
-                Rings(sh, p, Mathf.Min(Mathf.Min(0.012f, sh.MaxDepth), far + 0.001f));
+                // Where the clearance field puts the particle in this shape's tissue, as deep as the shape can hold a point
+                // and 3 cm (at 12 mm the ileocaecal junction 15.9 mm behind the lining was never found, l72).
+                if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
+                bool inIt = where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name);
+                if (far <= Reach && !inIt) continue;
+                float most = inIt ? Mathf.Min(0.03f, sh.MaxDepth) : Mathf.Min(0.012f, sh.MaxDepth);
+                Rings(sh, p, Mathf.Min(most, Mathf.Max(far, inIt ? most : 0f) + 0.001f));
             }
             float bestOver = Tolerance;
             foreach (Shape sh in _near)
