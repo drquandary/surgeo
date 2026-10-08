@@ -88,6 +88,9 @@ namespace Surgeo.Runtime
             public int Nx, Ny, Nz;
             public int[] Start, Index;
             public bool[] Behind;
+            // The mesh's normals (world), read when first asked (the lining's side away from the cavity where the field
+            // cannot tell it).
+            public Vector3[] NormalsWorld;
             // A finer hash of the vertices (SeamCell metres) for the distance of another mesh's vertices to this one.
             public Dictionary<long, List<int>> Fine;
 
@@ -867,7 +870,7 @@ namespace Surgeo.Runtime
             // shaft under it and over the held fundus: the gall bladder 13 to 15 mm behind it, c39); an organ is not
             // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
             // l40). The ways are looked at from the least score up, until none left can do better.
-            WaysContext(lining, world, a, ab, l2, lo, hi, tMin, tMax, r);
+            WaysContext(lining, basis, world, a, ab, l2, lo, hi, tMin, tMax, r);
             int best = -2, plain = -2, bestHits = 0, plainHits = 0;
             float bestScore = float.MaxValue, plainScore = float.MaxValue;
             for (int round = 0; round <= Ways; round++)
@@ -932,16 +935,17 @@ namespace Surgeo.Runtime
         /// it (from the clearance field 4 and 8 mm round the lining's vertices near the shaft: gas or an organ on one
         /// side, the wall on the other); for an organ, the soft bodies' particles near the pressed stretch.
         /// </summary>
-        void WaysContext(bool lining, Vector3[] world, Vector3 a, Vector3 ab, float l2, float lo, float hi, float tMin, float tMax, float r)
+        void WaysContext(bool lining, Basis basis, Vector3[] world, Vector3 a, Vector3 ab, float l2, float lo, float hi, float tMin, float tMax, float r)
         {
             _liningOutKnown = false;
             _softPts.Clear();
             if (Clearance == null || !Clearance.GasKnown) return;
             if (lining)
             {
-                Vector3 sum = Vector3.zero;
+                Vector3 sum = Vector3.zero, nsum = Vector3.zero;
                 int n = 0;
                 float reach2 = (r + 0.006f) * (r + 0.006f);
+                Vector3[] normals = LiningNormals(basis);
                 foreach (int i in _near)
                 {
                     Vector3 v = world[i];
@@ -949,6 +953,7 @@ namespace Surgeo.Runtime
                     if (t < lo || t > hi) continue;
                     if ((v - (a + ab * Mathf.Clamp01(t))).sqrMagnitude > reach2) continue;
                     sum += v;
+                    if (normals != null && i < normals.Length) nsum += normals[i];
                     n++;
                 }
                 if (n == 0) return;
@@ -958,8 +963,18 @@ namespace Surgeo.Runtime
                     for (int s = 1; s <= 2; s++)
                         outward += _dirs[k] * WallSide(at + _dirs[k] * (0.004f * s));
                 // Twelve ways, two points each: at least a net of two that say the same.
-                if (outward.sqrMagnitude < 4f) return;
-                _liningOut = outward.normalized;
+                if (outward.sqrMagnitude >= 4f)
+                {
+                    _liningOut = outward.normalized;
+                    _liningOutKnown = true;
+                    return;
+                }
+                // The field cannot tell (organs on both sides, a fold): against the lining's own normals there, which face
+                // the cavity (pushed the least way with no side known, the lining went 12 mm over the cystic artery, c43).
+                Vector3 axis = ab / Mathf.Sqrt(l2);
+                Vector3 back = -(nsum - axis * Vector3.Dot(nsum, axis));
+                if (back.sqrMagnitude < 0.25f * n * n * 0.01f) return;
+                _liningOut = back.normalized;
                 _liningOutKnown = true;
                 return;
             }
@@ -968,6 +983,20 @@ namespace Surgeo.Runtime
             box.Encapsulate(to);
             box.Expand(2f * (Core + Reach + MaxPush));
             Clearance.SoftIn(box, _softPts);
+        }
+
+        /// <summary>The lining mesh's normals in world space (cached on its basis), null when it has none.</summary>
+        Vector3[] LiningNormals(Basis basis)
+        {
+            if (basis == null || basis.Mesh == null || Lining == null) return null;
+            if (basis.NormalsWorld != null) return basis.NormalsWorld;
+            Vector3[] nl = basis.Mesh.normals;
+            if (nl == null || nl.Length != basis.World.Length) return null;
+            Matrix4x4 m = Lining.transform.localToWorldMatrix;
+            var nw = new Vector3[nl.Length];
+            for (int i = 0; i < nl.Length; i++) nw[i] = m.MultiplyVector(nl[i]).normalized;
+            basis.NormalsWorld = nw;
+            return nw;
         }
 
         /// <summary>+1 for the wall's side of the lining (tissue that is no organ), -1 for the cavity's (the gas, an organ), 0 on a surface or not known.</summary>
@@ -1021,8 +1050,11 @@ namespace Surgeo.Runtime
                 if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
                 float move = w * push;
                 if (move < 0.002f) continue;
-                if (Clearance.OrganAt(q) == organ) continue;
-                if (Clearance.OrganAt(q - dir * move) == organ || Clearance.OrganAt(q - dir * (0.5f * move)) == organ) hits++;
+                // The organs that touch it go with it (its seams: segment V with segment IV, which the clip applier
+                // pushed over the gall bladder, c45): a particle the push would cover with any organ counts.
+                string now = Clearance.OrganAt(q);
+                string from1 = Clearance.OrganAt(q - dir * move), from2 = Clearance.OrganAt(q - dir * (0.5f * move));
+                if ((from1.Length > 0 && from1 != now) || (from2.Length > 0 && from2 != now)) hits++;
             }
             return hits;
         }

@@ -36,6 +36,9 @@ namespace Surgeo.Runtime
         private List<int>[] _indices = Array.Empty<List<int>>();
         private int[][] _vertexOf = Array.Empty<int[]>();
         private int[] _particleOf = Array.Empty<int>();
+
+        /// <summary>The particle a drawn vertex draws (-1 out of range).</summary>
+        public int ParticleOf(int vertex) => vertex >= 0 && vertex < _particleOf.Length ? _particleOf[vertex] : -1;
         private int[] _subOf = Array.Empty<int>();
         private Vector3[] _vertices = Array.Empty<Vector3>();
         private Vector3[] _normals = Array.Empty<Vector3>();

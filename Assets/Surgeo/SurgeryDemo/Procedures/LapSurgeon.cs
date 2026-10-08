@@ -148,7 +148,7 @@ namespace Surgeo.Demo
                 bool found = SurfaceGrip(near, aim, PortLeftLower.transform.position, 0.02f, out Vector3 grip, out _);
                 Debug.Log("[Surgeo] Lap surgeon: " + GrasperLeft.name + (found ? " takes the ileum on its surface " + (Vector3.Distance(grip, aim) * 1000f).ToString("0") + " mm from the point aimed at." : " found no point of the ileum it reaches without passing through it."));
                 yield return Jaws(GrasperLeft, 1f, 0.4f);
-                yield return MoveTip(GrasperLeft, PortLeftLower, found ? TipToGrip(GrasperLeft, PortLeftLower, grip) : aim, 2.0f);
+                yield return MoveTipToGrip(GrasperLeft, PortLeftLower, found ? TipToGrip(GrasperLeft, PortLeftLower, grip) : aim, 2.0f);
                 yield return Jaws(GrasperLeft, 0.2f, 0.4f);
                 int held = 0;
                 foreach (SoftBodyObject b in Ileum) held += Grab(b, found ? grip : GrasperLeft.Tip.position, IleumGrabRadius, _ownerLeft, GrasperLeft.Tip);

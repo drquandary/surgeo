@@ -892,8 +892,9 @@ namespace Surgeo.Demo
 
         static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        [Tooltip("The tissue jaws hold keeps this far (m) from the static anatomy as they move it (or what it has at the start, when that is less).")]
-        public float HeldTissueClearance = 0.004f;
+        [Tooltip("The tissue jaws hold keeps this far (m) from the static anatomy as they move it (or what it has at the start, when that is less), and goes into none of it.")]
+        public float HeldTissueClearance = 0.0015f;
+        LapInstrument _gripping;
         readonly List<Vector3> _heldPts = new List<Vector3>(512);
         readonly List<(Vector3 p, float need)> _heldLook = new List<(Vector3, float)>(256);
 
@@ -1050,7 +1051,9 @@ namespace Surgeo.Demo
             if (_allSoft == null) _allSoft = FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None);
             // The loop's pusher stays beside the appendix (the loop goes round it), not in it.
             bool working = inst.Tool == LapTool.Scissors || inst.Tool == LapTool.ClipApplier || inst.Tool == LapTool.Sealer || inst.Tool == LapTool.Hook || inst.Tool == LapTool.Dissector;
-            allow = working ? 0.006f : 0f;
+            // Jaws going to take hold reach the surface: their length past the tip, and 2 mm (held 5 mm short of it, the
+            // grasper took the pouch from 7 to 12 mm away, the tissue moving with jaws that did not touch it, c43).
+            allow = working ? 0.006f : _gripping == inst ? inst.JawReach() + 0.002f : 0f;
             HeldBy(inst, _heldScratch);
             Vector3 pivot = port.transform.position;
             Vector3 axisDir = goal - pivot;
@@ -1623,10 +1626,18 @@ namespace Surgeo.Demo
             if (!found) Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " found no point of " + body.name + " it reaches from its port without passing through it; aims at " + aim.ToString("F3") + ".");
             else Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " takes " + body.name + " on its surface " + (Vector3.Distance(surface, aim) * 1000f).ToString("0") + " mm from the point aimed at.");
             yield return Jaws(inst, 1f, 0.4f);
-            yield return MoveTip(inst, port, found ? TipToGrip(inst, port, surface) : aim, seconds);
+            yield return MoveTipToGrip(inst, port, found ? TipToGrip(inst, port, surface) : aim, seconds);
             yield return Jaws(inst, 0.15f, 0.4f);
             int held = Grab(body, found ? surface : inst.Tip.position, radius, owner, inst.Tip);
             done?.Invoke(found ? surface : aim, held);
+        }
+
+        /// <summary>As MoveTip, for jaws going to take hold: they may reach the surface (their length past the tip, and 2 mm).</summary>
+        protected IEnumerator MoveTipToGrip(LapInstrument inst, Trocar port, Vector3 to, float seconds)
+        {
+            _gripping = inst;
+            try { yield return MoveTip(inst, port, to, seconds); }
+            finally { _gripping = null; }
         }
 
         /// <summary>The particles of the body within radius of the point are held and follow the transform (a grasper's tip).</summary>
