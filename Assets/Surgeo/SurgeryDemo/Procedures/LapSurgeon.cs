@@ -322,9 +322,19 @@ namespace Surgeo.Demo
             if (Bag != null && PortLeftLower != null)
             {
                 yield return InsertInto(Bag, PortLeftLower, 0.07f, 2.2f);
-                // The bag unfolds out of its introducer (it had appeared whole).
-                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f);
-                Vector3 mouth = appCentre + Anterior * 0.02f;
+                // The bag unfolds out of its introducer (it had appeared whole), at 60 % of its size, its mouth drawn up in
+                // 1 cm steps until the pouch below it lies in the gas (as in the cholecystectomy: the pouch hung into the
+                // bowel and the appendix was packed 11 mm into the descending colon, l42).
+                const float bagScale = 0.6f;
+                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f, 0.12f, bagScale);
+                Vector3 mouth0 = appCentre + Anterior * 0.02f, mouth = mouth0;
+                int lifted = 0;
+                for (; lifted <= 6; lifted++)
+                {
+                    mouth = mouth0 + Anterior * (0.01f * lifted);
+                    if (PouchInGas(PortLeftLower, mouth, bagScale, 0.05f)) break;
+                }
+                Debug.Log("[Surgeo] Lap surgeon: the bag's mouth " + (Mathf.Min(lifted, 6) * 10) + " mm above where it was set" + (lifted > 6 ? ", its pouch still meets the organs" : ", its pouch in the gas") + ".");
                 yield return MoveTip(Bag, PortLeftLower, mouth, 1.8f);
                 if (GrasperRight != null && PortSuprapubic != null)
                 {

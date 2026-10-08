@@ -324,6 +324,7 @@ namespace Surgeo.Demo
                 // tells whether the soft body went into the organ or the drawn organ was pushed onto it.
                 // With the vertex's depth as built (its baseline) and how far it is from its rest place.
                 if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f, RestBase(d, iO, organ), iO >= 0 && iO < d.RestCount ? Vector3.Distance(atO, d.RestWorld[iO]) : -1f);
+                if (wb > 0.006f && _liningLooks < 12 && _lining != null && clear != null) LiningLook(d, atB, wb, clear);
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f);
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
@@ -361,8 +362,46 @@ namespace Surgeo.Demo
         readonly Dictionary<int, sbyte> _liningSide = new Dictionary<int, sbyte>();
         Vector3 _bodyCentre;
 
+        int _lastTri = -1;
+        int _liningLooks;
+
+        /// <summary>
+        /// Why a vertex is behind the lining (logged for the first few over 6 mm): its nearest drawn lining triangle, the
+        /// front taken for it and the gas's side now, and how far that triangle is from where it lies without the dents
+        /// and pushes.
+        /// </summary>
+        void LiningLook(Drawn d, Vector3 at, float wb, ScopeClearance clear)
+        {
+            _liningLooks++;
+            float depth = Behind(_lining, at);
+            int t = _lastTri;
+            if (t < 0) { Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining: no drawn triangle near."); return; }
+            Vector3 a = _lining.World[_lining.Tris[t]], b = _lining.World[_lining.Tris[t + 1]], c = _lining.World[_lining.Tris[t + 2]];
+            Vector3 centre = (a + b + c) / 3f, n = Vector3.Cross(b - a, c - a).normalized;
+            sbyte front = _liningSide.TryGetValue(t, out sbyte f) ? f : (sbyte)0;
+            int gas = LapSurgeonBase.GasSide(clear, centre, n);
+            float moved = -1f;
+            Mesh built = Surgeon.Give != null ? Surgeon.Give.BuiltMesh(_lining.Filter) : null;
+            if (built != null && built.isReadable)
+            {
+                int ver = MeshBlend.VersionOf(built) * 31 + built.vertexCount;
+                if (!_builtCache.TryGetValue(built, out var cached) || cached.ver != ver) _builtCache[built] = cached = (ver, built.vertices, built.triangles);
+                if (t + 2 < cached.t.Length && _lining.Tris[t] < cached.v.Length)
+                {
+                    Matrix4x4 w = _lining.Filter.transform.localToWorldMatrix;
+                    Vector3 cb = (w.MultiplyPoint3x4(cached.v[_lining.Tris[t]]) + w.MultiplyPoint3x4(cached.v[_lining.Tris[t + 1]]) + w.MultiplyPoint3x4(cached.v[_lining.Tris[t + 2]])) / 3f;
+                    moved = Vector3.Distance(cb, centre);
+                }
+            }
+            Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
+            Vector3 pc = patient != null ? patient.InverseTransformPoint(at) : at;
+            Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining at " + pc.ToString("F4") + " (catalog; " + (depth * 1000f).ToString("0.0") + " mm before its baseline): its nearest lining triangle " + (t / 3) +
+                      " has its front " + (front > 0 ? "along" : front < 0 ? "against" : "not set for") + " its winding, the gas now " + (gas > 0 ? "along" : gas < 0 ? "against" : "on neither side of") + " it; it lies " + (moved >= 0f ? (moved * 1000f).ToString("0.0") + " mm" : "an unknown way") + " from where it lies without the dents and pushes.");
+        }
+
         float Behind(StaticDrawn sd, Vector3 p)
         {
+            _lastTri = -1;
             if (sd.Filter == null) return 0f;
             if (sd.Sample != _sampleIndex)
             {
@@ -465,7 +504,7 @@ namespace Surgeo.Demo
                                 // body's middle is on (as the contact takes it; by the winding, a vertex in front of a
                                 // triangle wound outwards counted as behind the lining, c38).
                                 if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
-                                depth = -Vector3.Dot(p - near, nrm);
+                                depth = -Vector3.Dot(p - near, nrm); _lastTri = t;
                             }
                         }
                 float reached = r * StaticCell;

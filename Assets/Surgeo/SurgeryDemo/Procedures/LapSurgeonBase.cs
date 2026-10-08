@@ -129,6 +129,8 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-short-cannulas") || StraightPaths) { FitCannulas = false; Debug.Log("[Surgeo] Lap surgeon: the cannulas keep their length past the pivot (-surgeo-lap-short-cannulas)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-soft-goals") || StraightPaths) { SoftGoals = false; Debug.Log("[Surgeo] Lap surgeon: goals behind soft tissue are kept (-surgeo-lap-no-soft-goals)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-blend-follow") || StraightPaths) { FollowBlends = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies are held where they were built (-surgeo-lap-no-blend-follow)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-embed") || StraightPaths) { EmbedJoined = false; Debug.Log("[Surgeo] Lap surgeon: the joined particles are left to the rest support (-surgeo-lap-no-embed)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
             if (Give != null)
@@ -360,8 +362,13 @@ namespace Surgeo.Demo
                         var organs = new List<string>();
                         kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance, organs) : new bool[kv.Key.State.ParticleCount];
                         BlendFollow follow = kv.Key.GetComponent<BlendFollow>();
+                        // The joined particles are held where they are built, in the organ they go on into (the organ's
+                        // blends move them with it): kept out of the contact and held only by the body's soft rest support,
+                        // they sank: the soft ileum 9 mm deeper into the bowel it joins and pulled its neighbours with it (l42).
+                        int embedded = EmbedJoined && JoinedToStatic(kv.Key) ? Embed(kv.Key, kv.Value.Joined) : 0;
                         if (follow != null)
                         {
+                            if (embedded > 0 && _embedOwner.TryGetValue(kv.Key, out int eo) && !follow.Owners.Contains(eo)) follow.Owners.Add(eo);
                             follow.Only = organs;
                             follow.Ready = organs.Count > 0;
                             if (!follow.Ready) follow.enabled = false;
@@ -402,6 +409,30 @@ namespace Surgeo.Demo
         }
 
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
+
+        [Tooltip("The particles of a body that lie in an organ as built (where it goes on into it) are held at their place (-surgeo-lap-no-embed to leave them to the rest support).")]
+        public bool EmbedJoined = true;
+        readonly Dictionary<SoftBodyObject, int> _embedOwner = new Dictionary<SoftBodyObject, int>();
+
+        /// <summary>Holds each joined particle at its rest place (stiff, under an owner of the body's own); returns how many.</summary>
+        int Embed(SoftBodyObject body, bool[] joined)
+        {
+            if (body == null || body.State == null || joined == null) return 0;
+            if (!_embedOwner.TryGetValue(body, out int owner)) _embedOwner[body] = owner = GrabOwnerIds.Next();
+            body.RemoveAttachments(owner);
+            SoftBodyState s = body.State;
+            Matrix4x4 m = body.SimToWorld;
+            int n = 0;
+            for (int i = 0; i < joined.Length && i < s.ParticleCount; i++)
+            {
+                if (!joined[i]) continue;
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions != null && i < s.RestPositions.Length ? s.RestPositions[i] : s.Positions[i]));
+                body.AddAttachment(i, rest, 1e-5f, 1f, owner, 0f);
+                n++;
+            }
+            if (n > 0) Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + n + " joined particles held at their place in the organ they go on into.");
+            return n;
+        }
 
         /// <summary>The particles that lie inside a closed organ as the scene is built (where the body is joined to an organ: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
         static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear, List<string> organs)
@@ -625,7 +656,7 @@ namespace Surgeo.Demo
         }
 
         [Tooltip("Jaws that hold tissue stop this far (m) from the static anatomy on their way (the tissue round them is that thick).")]
-        public float HeldClearance = 0.015f;
+        public float HeldClearance = 0.01f;
 
         /// <summary>
         /// The goal of jaws that hold tissue, cut short where their way from from would bring them nearer the static
@@ -655,6 +686,54 @@ namespace Surgeo.Demo
                 if (clear.Where(p) == 2) continue;
                 _heldLook.Add((p, Mathf.Min(HeldTissueClearance, clear.ToolClearance(p, 0.03f, false))));
             }
+            Vector3 stop = HeldMarch(clear, from, to, need, out string why, out Vector3 blockedAt);
+            float asked = len, got = Vector3.Dot(stop - from, d);
+            if (why == null) return to;
+            // Stopped early: the move slides along what stopped it (its part towards the static anatomy there taken
+            // out) or turns up to 40 degrees, whichever goes farthest the way it was asked (pushed straight up, the
+            // fundus stopped 28 mm short on the wall, c43).
+            Vector3 best = stop;
+            float bestGot = got;
+            string bestHow = null;
+            if (got < 0.6f * asked)
+            {
+                Vector3 n = StaticNormal(clear, blockedAt);
+                Vector3 D = to - from;
+                var tries = new List<(Vector3 goal, string how)>();
+                if (n.sqrMagnitude > 0.5f && Vector3.Dot(D, n) < 0f)
+                {
+                    Vector3 slide = D - n * Vector3.Dot(D, n);
+                    if (slide.sqrMagnitude > 1e-8f) { tries.Add((from + slide, "slid along it")); tries.Add((from + slide.normalized * asked, "slid along it, as far")); }
+                    tries.Add((from + (slide + n * 0.25f * asked).normalized * asked, "slid away from it"));
+                }
+                Vector3 s1 = Vector3.Cross(d, Mathf.Abs(d.y) < 0.9f ? Vector3.up : Vector3.right).normalized, s2 = Vector3.Cross(d, s1);
+                foreach (float ang in new[] { 20f, 40f })
+                    foreach (Vector3 ax in new[] { s1, -s1, s2, -s2 })
+                        tries.Add((from + Quaternion.AngleAxis(ang, ax) * D, "turned " + ang.ToString("0") + " degrees"));
+                foreach (var (goal, how) in tries)
+                {
+                    Vector3 g = HeldMarch(clear, from, goal, need, out string w2, out _);
+                    float along = Vector3.Dot(g - from, d);
+                    if (along > bestGot + 0.002f) { bestGot = along; best = g; bestHow = how; }
+                }
+            }
+            Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " holding tissue: " + why + "; " + (bestHow != null ? "it " + bestHow + " and went " + (bestGot * 1000f).ToString("0") + " of the " + (asked * 1000f).ToString("0") + " mm asked." : "it went " + (got * 1000f).ToString("0") + " of the " + (asked * 1000f).ToString("0") + " mm asked."));
+            return best;
+        }
+
+        /// <summary>
+        /// The jaws from from towards to, 2 mm a step, until the jaws come nearer the static anatomy than need or a held
+        /// point nearer than its own need (into it at all): where they stop (to when they do not), why, and where the
+        /// point that stopped them would have been.
+        /// </summary>
+        Vector3 HeldMarch(ScopeClearance clear, Vector3 from, Vector3 to, float need, out string why, out Vector3 blockedAt)
+        {
+            why = null;
+            blockedAt = to;
+            Vector3 d = to - from;
+            float len = d.magnitude;
+            if (len < 1e-4f) return to;
+            d /= len;
             Vector3 last = from;
             for (float s = 0.002f; s < len + 0.002f; s += 0.002f)
             {
@@ -662,7 +741,8 @@ namespace Surgeo.Demo
                 float room = clear.ToolClearance(q, 0.03f, false);
                 if (room < need - 1e-4f)
                 {
-                    Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " holding tissue: stopped " + (Vector3.Distance(last, to) * 1000f).ToString("0") + " mm short of its goal, " + (need * 1000f).ToString("0") + " mm from the static anatomy (" + (room * 1000f).ToString("0") + " mm farther on).");
+                    why = "the jaws would have come " + (room * 1000f).ToString("0") + " mm from the static anatomy (they keep " + (need * 1000f).ToString("0") + " mm)";
+                    blockedAt = q;
                     return last;
                 }
                 Vector3 delta = q - from;
@@ -671,12 +751,22 @@ namespace Surgeo.Demo
                     Vector3 r = p + delta;
                     float roomP = clear.Where(r) == 2 ? -1f : clear.ToolClearance(r, 0.03f, false);
                     if (roomP >= needP - 1e-4f) continue;
-                    Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " holding tissue: stopped " + (Vector3.Distance(last, to) * 1000f).ToString("0") + " mm short of its goal; the tissue it holds would have come " + (roomP < 0f ? "into" : (roomP * 1000f).ToString("0") + " mm from") + " the static anatomy (it keeps " + (needP * 1000f).ToString("0") + " mm; " + _heldLook.Count + " held points looked at).");
+                    why = "the tissue it holds would have come " + (roomP < 0f ? "into" : (roomP * 1000f).ToString("0") + " mm from") + " the static anatomy (it keeps " + (needP * 1000f).ToString("0") + " mm; " + _heldLook.Count + " held points looked at)";
+                    blockedAt = r;
                     return last;
                 }
                 last = q;
             }
             return to;
+        }
+
+        /// <summary>The way out of the static anatomy at the point (the clearance field's distance rising, 3 mm each side; zero when flat).</summary>
+        static Vector3 StaticNormal(ScopeClearance clear, Vector3 p)
+        {
+            const float h = 0.003f;
+            float Dist(Vector3 q) => clear.Where(q) == 2 ? -clear.StaticSurfaceDistance(q, 0.03f) : clear.StaticSurfaceDistance(q, 0.03f);
+            Vector3 g = new Vector3(Dist(p + Vector3.right * h) - Dist(p - Vector3.right * h), Dist(p + Vector3.up * h) - Dist(p - Vector3.up * h), Dist(p + Vector3.forward * h) - Dist(p - Vector3.forward * h));
+            return g.sqrMagnitude > 1e-12f ? g.normalized : Vector3.zero;
         }
 
         [Tooltip("A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn (TissueBed.Surfaces; -surgeo-lap-no-bed-surface to keep the rest places and the lift).")]
@@ -805,7 +895,8 @@ namespace Surgeo.Demo
         {
             if (!SoftGoals || !GuardMoves || inst == null || port == null) return p => p;
             float start = SoftInto(inst, port, from);
-            float most = 0f;
+            bool squeezedAtStart = Squeezes(inst, port, from);
+            float most = 0f, mostSqueeze = 0f;
             return tip =>
             {
                 Vector3 kept = SoftClearGoal(inst, port, tip, false, start + 0.0005f);
@@ -816,8 +907,69 @@ namespace Surgeo.Demo
                     MovesGuarded++;
                     Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " drawn back " + (back * 1000f).ToString("0") + " mm on its way in '" + Phase + "' (its shaft would have gone into a soft body).");
                 }
+                // Nor does the shaft press a soft body onto the static anatomy: drawn back along it, 2 mm at a time (at
+                // most 3 cm), while a soft particle against the shaft lies within 2 mm of the static anatomy. The clip
+                // applier's shaft pressed the gall bladder 12 mm into liver segment V (c43): the shaft's collider pushes
+                // the soft body away, so the shaft never met its surface, and the static contact could not push it back.
+                if (!squeezedAtStart && Squeezes(inst, port, kept))
+                {
+                    Vector3 pivot = port.transform.position, dir = (kept - pivot).normalized;
+                    Vector3 q = kept;
+                    for (int k = 1; k <= 15; k++)
+                    {
+                        q = kept - dir * (0.002f * k);
+                        if (!Squeezes(inst, port, q)) break;
+                    }
+                    float sb = Vector3.Distance(q, kept);
+                    if (sb > mostSqueeze + 0.002f)
+                    {
+                        mostSqueeze = sb;
+                        MovesGuarded++;
+                        Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " drawn back " + (sb * 1000f).ToString("0") + " mm on its way in '" + Phase + "' (its shaft would have pressed a soft body onto the static anatomy).");
+                    }
+                    kept = q;
+                }
                 return kept;
             };
+        }
+
+        readonly List<Vector3> _squeezePts = new List<Vector3>(4096);
+
+        /// <summary>
+        /// True when the instrument, its tip at the point, presses a soft body onto the static anatomy: a soft particle
+        /// within 1.5 mm of its shaft's collider lies within 2 mm of the static anatomy (or in it). An instrument that
+        /// holds tissue is not looked at (what it presses is what it holds).
+        /// </summary>
+        protected bool Squeezes(LapInstrument inst, Trocar port, Vector3 tip)
+        {
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown || inst == null || port == null || Holding(inst)) return false;
+            Transform t = inst.transform.Find("Shaft collider");
+            if (t == null || !t.TryGetComponent(out CapsuleCollider cap)) return false;
+            float half = Mathf.Max(0f, cap.height * 0.5f - cap.radius);
+            float z0 = cap.center.z - half, z1 = cap.center.z + half, td = inst.TipDistance;
+            Vector3 pivot = port.transform.position, axis = tip - pivot;
+            if (axis.sqrMagnitude < 1e-8f) return false;
+            axis.Normalize();
+            // The shaft in the cavity only (from 2 cm past the pivot).
+            float sa = Mathf.Max(0.02f, Vector3.Dot(tip - pivot, axis) - (td - z0)), sb = Vector3.Dot(tip - pivot, axis) - (td - z1);
+            if (sb <= sa) return false;
+            Vector3 a = pivot + axis * sa, b = pivot + axis * sb;
+            float reach = cap.radius + 0.0015f;
+            Bounds box = new Bounds(a, Vector3.zero);
+            box.Encapsulate(b);
+            box.Expand(2f * reach);
+            _squeezePts.Clear();
+            if (clear.SoftIn(box, _squeezePts) == 0) return false;
+            Vector3 ab = b - a;
+            float l2 = ab.sqrMagnitude;
+            foreach (Vector3 q in _squeezePts)
+            {
+                float u = Mathf.Clamp01(Vector3.Dot(q - a, ab) / l2);
+                if ((q - (a + ab * u)).sqrMagnitude > reach * reach) continue;
+                if (clear.ToolClearance(q, 0.004f, false) < 0.002f) return true;
+            }
+            return false;
         }
 
         [Tooltip("Each step of a move keeps the shaft out of the soft bodies (drawn back along it), not only its goal.")]

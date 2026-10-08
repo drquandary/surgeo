@@ -143,7 +143,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   by more than 1 mm (2 mm for jaws in the tissue they hold; for a body the jaws hold, the shaft is checked up to 6 mm
   short of the jaws' hinge, where the held tissue bunches at the jaws' root). Every drawn vertex of the soft bodies that the clearance
   field puts in tissue is measured against the nearest drawn triangle of that organ, or of the lining: how far behind
-  it the vertex lies, less how far it lay there as built, counted over 3 mm. It writes `lap_surface_check.csv` (with
+  it the vertex lies, less how far its material point lay there as built (its rest place, which the renderers keep
+  in a uv channel, against the organ's shape with the gas in, the table flat, nothing lifted and nothing pushed), counted
+  over 3 mm. Kept by rest place, the baseline follows the material point whatever the drawn vertex's number and
+  wherever it has moved (kept by the first look's place, a vertex that moved 0.5 mm lost it). It writes `lap_surface_check.csv` (with
   how deep a flagged point lies in the organ as built, without the pushes off the shafts) and logs every step and a
   total.
 * The no clipping rule: `lap_gate.ps1 TAG` (on the build PC) reads the probes' totals of a steps run and passes only
@@ -155,13 +158,18 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   * A grasper's jaws go to the body's surface where the shaft reaches it from the port (`SurfaceGrip`, `GripSurface`):
     aimed at a point inside the gall bladder, the shaft went through it.
   * A goal the shaft reaches only through a soft body is stopped 5 mm short of it (`SoftClearGoal`; a working end may
-    be up to 6 mm in its tissue). The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
+    be up to 6 mm in its tissue). Every step of a move is held to the same (`SoftGuard`: drawn back along the shaft
+    when it would go farther in than at the move's start; `-surgeo-lap-no-guard` to leave it): the bag's introducer
+    had swept 5 mm through the gall bladder on its way to a clear goal and pushed it onto a cannula. The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
     until the shaft reaches them clear of every soft body; the loop's pusher goes beside the appendix; the suction
     sweeps in the gas in front of the stump; the specimen goes into the bag's mouth and is packed inside the pouch.
   * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
     (2.6 mm over the cannula's bore, 1.5 mm over the shaft: a drawn triangle between two particles held off a shaft
     sags towards it).
-  * Jaws that hold tissue stop 8 mm from the static anatomy on their way (`HeldGoal`): the tissue goes with them.
+  * Jaws that hold tissue stop 15 mm from the static anatomy on their way (or as near as they start), and every held
+    point of the tissue keeps 4 mm (or what it has at the start) and goes into none of it (`HeldGoal`): the tissue goes
+    with the jaws, and with the jaws kept clear the held fundus still went 10 mm behind the lining. The liver's edge
+    lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
   * The main soft bodies collide with the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
     static surfaces, read again when the organ give pushes them): an organ whose mesh is closed is one sided (its front
     from its signed volume), the lining triangle by triangle (its front the side the gas is on); a particle that got
@@ -176,9 +184,24 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   * Where such a body is held (its rest support, a fold's pinned root) moves with the organs it goes on into, as the
     blends move them (`BlendFollow`): held where it was built, the soft ileum sank into the bowel the table tilt slid.
     Taken from every organ the body touched, it went with the wrong ones (the ileocaecal junction with the sliding bowel,
-    20 mm behind the lining). A body in a bed (the gall bladder) goes with the bed's own lift instead.
+    20 mm behind the lining). A body in a bed (the gall bladder) goes with its bed instead (below).
+  * The organ give never carries a surface into tissue when another way is free (`OrganGive.Press`): the lining gives
+    way only into the wall (its side away from the gas, from the clearance field round the lining where the shaft
+    meets it; pushed the least way it had come out into the cavity, over the held fundus, the gall bladder 15 mm behind
+    it), and an organ is not pushed a way that covers a soft body's particles (a particle that, moved back by the push
+    it would get there, lies in the organ as built and does not now; the ascending colon had gone 10 mm over the
+    mesoappendix). When every way would, the least push is taken, as before.
+  * A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn, with their blends and
+    pushes (`TissueBed.Surfaces`; `-surgeo-lap-no-bed-surface` to keep the rest places and the lift): each held place
+    keeps its place on its nearest triangle (its shares along two edges and its height off it), lifted out to 1 mm
+    where the bed lay in the liver as built (3.6 mm), and is put in front of any other triangle of the bed it lies
+    behind (a place on segment IV's surface could lie in segment V next to it).
+  * A body's particles that lie in an organ as built (where it goes on into it: the appendix's base and the
+    mesoappendix's root in the caecum, the ileum's ends in the bowel) are held at their place (`-surgeo-lap-no-embed`
+    to leave them to the soft rest support, under which the soft ileum sank 9 mm deeper into the bowel it joins).
   * The retrieval bag opens at 60 % of its size with its mouth drawn up until its pouch lies in the gas (the 9 cm pouch
-    hung into the liver), and the specimen is packed inside it after the graspers have let go and drawn back.
+    hung into the liver; in the appendectomy into the bowel), and the specimen is packed inside it after the graspers
+    have let go and drawn back.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
