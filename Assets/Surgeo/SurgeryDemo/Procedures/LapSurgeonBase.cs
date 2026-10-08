@@ -476,15 +476,42 @@ namespace Surgeo.Demo
                             }
                 }
             }
+            // A joined particle in an organ no blend moves is fixed where it is built (no mass: no contact moves it either;
+            // held by an attachment, the colon's contact pushed a mesoappendix root particle out of the colon's back and
+            // 9 mm behind the lining, l50). In an organ a blend moves (the static ileum the tilt slides) it is held by an
+            // attachment, which BlendFollow moves with the organ.
+            HashSet<string> blended = BlendedOrganNames();
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            int fixedCount = 0;
             for (int i = 0; i < hold.Length && i < s.ParticleCount; i++)
             {
                 if (!hold[i]) continue;
                 Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions != null && i < s.RestPositions.Length ? s.RestPositions[i] : s.Positions[i]));
-                body.AddAttachment(i, rest, 1e-5f, 1f, owner, 0f);
+                string o = clear != null && joined[i] ? clear.OrganAt(rest) : "";
+                if (o.Length > 0 && !blended.Contains(o) && s.RestPositions != null && i < s.RestPositions.Length)
+                {
+                    s.InvMass[i] = 0f;
+                    s.Positions[i] = s.RestPositions[i];
+                    s.PrevPositions[i] = s.RestPositions[i];
+                    fixedCount++;
+                }
+                else body.AddAttachment(i, rest, 1e-5f, 1f, owner, 0f);
                 n++;
             }
-            if (n > 0) Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + n + " joined particles held at their place in the organ they go on into.");
+            if (n > 0) Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + n + " joined particles held at their place in the organ they go on into (" + fixedCount + " fixed, in organs no blend moves).");
             return n;
+        }
+
+        /// <summary>The names of the static meshes the blends move (the gas, the table tilt, the organ moves).</summary>
+        HashSet<string> BlendedOrganNames()
+        {
+            var set = new HashSet<string>();
+            if (Director == null) return set;
+            void Add(MeshBlend b) { if (b == null) return; foreach (MeshBlend.Entry e in b.Entries) if (e.Filter != null) set.Add(e.Filter.name); }
+            Add(Director.Insufflation);
+            Add(Director.TableTilt);
+            foreach (MeshBlend b in Director.Moves) Add(b);
+            return set;
         }
 
         /// <summary>The particles that lie inside a closed organ as the scene is built (where the body is joined to an organ: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
