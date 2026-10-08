@@ -41,8 +41,10 @@ namespace Surgeo.Runtime
         public float Core = 0.008f;
         [Tooltip("Beyond Core the push fades out over this distance (m).")]
         public float Reach = 0.03f;
-        [Tooltip("The most an organ is pushed (m).")]
-        public float MaxPush = 0.045f;
+        [Tooltip("The most an organ is pushed (m; at 45 mm the hook's and the clip applier's shafts were left up to 15 mm in the hilum's vessels, c67).")]
+        public float MaxPush = 0.06f;
+        [Tooltip("How much more (m) a way that carries the surface into tissue (over a soft body; for the lining, out into the cavity) counts than its push: 1 m takes it only when every way would; with the laparoscopy's static boundary, which puts back the soft bodies a surface is pushed over, the surgeon sets 5 mm (the free ways round the hilum needed 15 to 18 mm more than the shafts could be given, c67).")]
+        public float TissuePenalty = 1f;
         [Tooltip("How fast the push grows and comes back (per second; Grow 0: it grows at once).")]
         public float Grow = 0f, Relax = 4f;
         [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it; 0: no limit (the laparoscopy's static boundary puts back what a push carries a surface over; capped at 0.12, the organs were left up to 10 mm in the shafts, c51, c59).")]
@@ -54,7 +56,7 @@ namespace Surgeo.Runtime
         [Tooltip("A shaft under the lining at most this deep (m, from the nearest surface) is given room; deeper it is in the wall itself or in a gap the lining's voxels closed.")]
         public float LiningDepth = 0.012f;
         [Tooltip("The most the lining is pushed (m): as far as an organ (at 25 mm the hook's shaft under the peritoneum over the hilum was left 13 to 19 mm under it, c59, c61).")]
-        public float LiningMaxPush = 0.045f;
+        public float LiningMaxPush = 0.06f;
         [Tooltip("The shaft's first this much (m) past its first point in the gas is left out for the lining (the port's own way through it).")]
         public float LiningSkip = 0.012f;
         [Tooltip("A pushed mesh's renderer is dynamic for ray tracing while it is pushed (its ray tracing structure made again every frame); off, ray tracing keeps the shape as built. The wall's parts behind the lining are never (they are not seen).")]
@@ -913,12 +915,12 @@ namespace Surgeo.Runtime
                 else { aheadLooked = true; hits = WayHits(lining, f.name, a, ab, l2, tMin, tMax, axis, Mathf.Min(most, needAhead), true); }
                 if (pick == plain) plainHits = hits;
                 // Every way into tissue scores the same 1 m more: when all are, the least push is taken, as before.
-                float score = low + (hits > 0 ? 1f : 0f);
+                float score = low + (hits > 0 ? TissuePenalty : 0f);
                 if (score < bestScore) { bestScore = score; best = pick; bestHits = hits; }
             }
             if (best == -2) best = 0;
             if (best != plain) WaysTurned++;
-            if (bestScore >= 1f) WaysNoneFree++;
+            if (bestHits > 0) WaysNoneFree++;
             float need = best >= 0 ? _need[best] : needAhead;
             Vector3 dir = best >= 0 ? _dirs[best] : axis;
             bool tent = best == -1;
@@ -929,7 +931,7 @@ namespace Surgeo.Runtime
                 Debug.Log("[Surgeo] Organ give: " + (lining ? "the lining" : f.name) + " off " + tool.name + ": " + (need * 1000f).ToString("0") + " mm" + (tent ? " along the shaft" : "") +
                           (lining ? (_liningOutKnown ? ", " + Mathf.RoundToInt(Vector3.Angle(dir, _liningOut)) + " degrees off the wall's side" : ", the wall's side not known") : ", covering " + bestHits + " soft particles") +
                           (best != plain ? " (the least push, " + (plainNeed * 1000f).ToString("0") + " mm, " + (lining ? "went into the cavity" : "covered " + plainHits + ")") + (lining ? ")" : "") : "") +
-                          (bestHits > 0 ? "; no way free" : "") + ".");
+                          (bestHits > 0 ? (TissuePenalty >= 1f ? "; no way free" : "; no free way within " + (TissuePenalty * 1000f).ToString("0") + " mm more") : "") + ".");
             }
             if (c != null) c.LoggedHits = bestHits > 0;
             if (need <= 0f) { NoPress(f, tool, c, a, b, lining); return; }

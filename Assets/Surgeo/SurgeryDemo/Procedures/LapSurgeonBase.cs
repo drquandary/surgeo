@@ -229,6 +229,9 @@ namespace Surgeo.Demo
             {
                 Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
                 Boundary.Surgeon = this;
+                // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
+                // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
+                if (Give != null) Give.TissuePenalty = 0.005f;
                 Debug.Log("[Surgeo] Lap surgeon: static boundary on: a soft body's particle is never left more than " + (Boundary.Tolerance * 1000f).ToString("0.0") + " mm deeper in a static organ or behind the lining than as built.");
             }
             ResetScene();
