@@ -690,8 +690,65 @@ namespace Surgeo.Demo
                     free = 0f;
                 }
                 b.VFree[v] = free;
+                // Out of the instruments' shafts and the cannulas too, the same way (the soft ileum's drawn surface lay
+                // across the scissors' and the suprapubic grasper's shafts, l64).
+                if (_shafts.Count > 0 && OffShafts(b, v, ref p, bind, raw, s, toSim)) { moved++; b.VFree[v] = 0f; b.VLast[v] = p; }
             }
             return moved;
+        }
+
+        /// <summary>A drawn vertex of a generic renderer's body inside a shaft or a cannula: the particles it is bound to are moved so that it lies just out of it, at right angles to the axis. True when it moved.</summary>
+        bool OffShafts(Body b, int v, ref Vector3 p, RenderBindingData bind, int[] raw, SoftBodyState s, Matrix4x4 toSim)
+        {
+            bool any = false;
+            foreach (var (a0, e0, r, box, inst) in _shafts)
+            {
+                if (!box.Contains(p)) continue;
+                Vector3 a = a0, e = e0;
+                if (inst != null) Surgeon.HeldBy(inst, _heldBy);
+                else _heldBy.Clear();
+                if (_heldBy.Contains(b.Soft))
+                {
+                    Vector3 ax = e - a;
+                    float len = ax.magnitude;
+                    if (len <= 0.006f) continue;
+                    e = a + ax * ((len - 0.006f) / len);
+                }
+                Vector3 ab = e - a;
+                float l2 = Mathf.Max(1e-12f, ab.sqrMagnitude);
+                float t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / l2);
+                Vector3 axisAt = a + ab * t, d = p - axisAt;
+                float dist = d.magnitude;
+                if (dist >= r) continue;
+                Vector3 radial = dist > 1e-6f ? d / dist : Vector3.Cross(ab, Vector3.up).normalized;
+                if (radial.sqrMagnitude < 0.5f) radial = Vector3.Cross(ab, Vector3.right).normalized;
+                Vector3 delta = radial * (r + Margin - dist);
+                Vec3 dSim = CoreConvert.ToVec3(toSim.MultiplyVector(delta));
+                Vector3 nSim = toSim.MultiplyVector(radial);
+                if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
+                ref RenderBindingEntry en = ref bind.Entries[v];
+                int i0 = -1, i1 = -1, i2 = -1, i3 = -1;
+                switch (en.Kind)
+                {
+                    case BindingKind.Triangle:
+                        int sl = en.Element * 3;
+                        if (sl >= 0 && sl + 2 < raw.Length && raw[sl] >= 0) { i0 = raw[sl]; i1 = raw[sl + 1]; i2 = raw[sl + 2]; }
+                        break;
+                    case BindingKind.Tetrahedron:
+                        int tt = en.Element * 4;
+                        if (tt >= 0 && tt + 3 < bind.BindingTets.Length) { i0 = bind.BindingTets[tt]; i1 = bind.BindingTets[tt + 1]; i2 = bind.BindingTets[tt + 2]; i3 = bind.BindingTets[tt + 3]; }
+                        break;
+                    case BindingKind.NearestParticles:
+                        i0 = en.Element; i1 = en.Element2; i2 = en.Element3;
+                        break;
+                }
+                if (i0 < 0) continue;
+                Shift(s, i0, dSim, nSim); Shift(s, i1, dSim, nSim); Shift(s, i2, dSim, nSim); Shift(s, i3, dSim, nSim);
+                p += delta;
+                ShaftMoves++;
+                any = true;
+            }
+            return any;
         }
 
         /// <summary>Moves a free particle by d (simulation space) and takes away its velocity into the surface (n, outward).</summary>
