@@ -262,6 +262,8 @@ namespace Surgeo.Demo
             foreach (Drawn d in _drawn)
             {
                 if (d.Count == 0) continue;
+                // A specimen in the bag on its way out leaves through the wall with it (inside the pouch).
+                if (Surgeon.Leaving.Contains(d.Body)) continue;
                 float wo = 0f, wb = 0f, built = 0f;
                 string organ = "";
                 Vector3 atO = Vector3.zero, atB = Vector3.zero;

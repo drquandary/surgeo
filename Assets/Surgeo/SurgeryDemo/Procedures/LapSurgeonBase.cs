@@ -182,7 +182,9 @@ namespace Surgeo.Demo
                     // the lining (l48).
                     if (EmbedJoined) c.ActiveDistance = 1f;
                     c.Friction = 0.3f;
-                    c.MaxTriangles = 6144;
+                    // 10,000 (the lifted liver round the gall bladder came to 6,500 near it, and the farthest, at its ends,
+                    // were left out, c49).
+                    c.MaxTriangles = 10000;
                     c.LogStatic = false;
                     _staticContacts[b] = c;
                     if (FollowBlends && Director != null)
@@ -301,6 +303,7 @@ namespace Surgeo.Demo
             MovesBlocked = 0;
             if (Give != null) Give.ReleaseAll();
             foreach (var kv in _fullScale) if (kv.Key != null) kv.Key.localScale = kv.Value;
+            Leaving.Clear();
             ResetCase();
             if (Recogniser != null) Recogniser.Restart();
             Phase = Titles[0];
@@ -834,6 +837,9 @@ namespace Surgeo.Demo
             Vector3 g = new Vector3(Dist(p + Vector3.right * h) - Dist(p - Vector3.right * h), Dist(p + Vector3.up * h) - Dist(p - Vector3.up * h), Dist(p + Vector3.forward * h) - Dist(p - Vector3.forward * h));
             return g.sqrMagnitude > 1e-12f ? g.normalized : Vector3.zero;
         }
+
+        /// <summary>Soft bodies on their way out of the patient in the retrieval bag (packed in its pouch): the surface probe leaves them out of the static anatomy (they leave through the wall with the bag).</summary>
+        public readonly HashSet<SoftBodyObject> Leaving = new HashSet<SoftBodyObject>();
 
         [Tooltip("A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn (TissueBed.Surfaces; -surgeo-lap-no-bed-surface to keep the rest places and the lift).")]
         public bool BedOnSurface = true;

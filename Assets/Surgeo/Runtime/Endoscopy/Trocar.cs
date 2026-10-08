@@ -48,7 +48,8 @@ namespace Surgeo.Runtime
             _cannula = go.AddComponent<CapsuleCollider>();
             _cannula.direction = 2;
             // 2.6 mm over the cannula's bore: its wall, and room for a drawn triangle sagging between two particles held off it.
-            _cannula.radius = 0.5f * Diameter + 0.0026f;
+            // 3.5 mm over the bore (at 2.6 mm the gall bladder's drawn surface came 2.6 mm into the cannula, c49).
+            _cannula.radius = 0.5f * Diameter + 0.0035f;
             var rb = go.AddComponent<Rigidbody>();
             rb.isKinematic = true;
             rb.useGravity = false;
