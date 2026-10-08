@@ -77,6 +77,7 @@ namespace Surgeo.Demo
             // the lining, a duct's end at its junction): only what goes deeper than that counts.
             public float[] Base;
             public bool[] BaseSet = new bool[0];
+            public string[] BaseOrgan = new string[0];
             public Vector3[] FirstAt = new Vector3[0];
             // Each vertex's last measure in the static anatomy: where it was, the organ ("" the lining, null none), the depth, the sample.
             public Vector3[] LastAt = new Vector3[0];
@@ -266,6 +267,7 @@ namespace Surgeo.Demo
                 {
                     d.Base = new float[d.Count];
                     d.BaseSet = new bool[d.Count];
+                    d.BaseOrgan = new string[d.Count];
                     d.FirstAt = new Vector3[d.Count];
                     for (int i = 0; i < d.Count; i++) d.FirstAt[i] = d.World[i];
                 }
@@ -306,14 +308,29 @@ namespace Surgeo.Demo
                         d.LastOrgan[i] = o;
                         d.LastDepth[i] = depth;
                     }
-                    if (first) { d.Base[i] = depth; d.BaseSet[i] = true; built = Mathf.Max(built, depth); continue; }
+                    if (first)
+                    {
+                        // As built: against the organ's built shape (the blends', without the pushes; the sight had pushed
+                        // the drawn liver off a resting vertex at the first look, and it counted 3.7 mm once let back, c37).
+                        StaticDrawn sd0 = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f0) ? f0 : null) : _lining;
+                        float b0 = sd0 != null ? BuiltBehind(sd0, p, 0f) : depth;
+                        d.Base[i] = b0 >= 0f ? b0 : depth;
+                        d.BaseSet[i] = true;
+                        d.BaseOrgan[i] = o;
+                        built = Mathf.Max(built, d.Base[i]);
+                        continue;
+                    }
                     // A vertex first measured in tissue later that has not moved since the first look: how deep it lies
                     // in the organ as built (the blends' shape, not the pushes) is part of the body as built (the field
                     // put it in the liver only after it was built again: 3.7 mm counted at rest, c36). A push of the
                     // organ onto it is not: the built shape does not have it.
-                    if (i < d.BaseSet.Length && !d.BaseSet[i])
+                    // (Also when the field puts it in another organ than at the first look: its depth there is measured
+                    // against that organ's triangles, c37.)
+                    if (i < d.BaseSet.Length && (!d.BaseSet[i] || d.BaseOrgan[i] != o))
                     {
                         d.BaseSet[i] = true;
+                        d.BaseOrgan[i] = o;
+                        d.Base[i] = 0f;
                         if (i < d.FirstAt.Length && (p - d.FirstAt[i]).sqrMagnitude < 0.25e-6f)
                         {
                             StaticDrawn sdb = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn fb) ? fb : null) : _lining;

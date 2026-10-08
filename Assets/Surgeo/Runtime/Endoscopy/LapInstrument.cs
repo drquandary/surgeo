@@ -27,6 +27,8 @@ namespace Surgeo.Runtime
         public Trocar Port;
         [Tooltip("Energy: the sealer is sealing (smoke, steam; the procedure reads it).")]
         public bool Active;
+        [Tooltip("The jaws hold tissue (set by the surgeon script): the organs do not give way round the jaws, the held tissue lies between them.")]
+        public bool Holding;
 
         Quaternion _restA, _restB;
         bool _haveRest;

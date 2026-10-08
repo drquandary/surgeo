@@ -223,6 +223,7 @@ namespace Surgeo.Demo
                 else Paused = !Paused;
             }
             if (SurgeoInput.KeyDown(SurgeoKey.Backspace)) ResetScene();
+            foreach (LapInstrument i in Tools) if (i != null) i.Holding = Holding(i);
         }
 
         protected virtual void LateUpdate()

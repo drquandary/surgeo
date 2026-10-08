@@ -592,6 +592,14 @@ namespace Surgeo.Runtime
             if (!WallEnd(pivot, axis, len, out float start) || start >= len) return false;
             a = pivot + axis * start;
             b = tip;
+            // Jaws that hold tissue: the organs give way to the shaft only up to 2 cm short of the tip (pushed round the
+            // jaws, the liver went 6 mm over the held fundus, and the lining 14 mm, c36 and c37: the held tissue lies
+            // between the jaws and the organs).
+            if (tool.Holding)
+            {
+                if (len - 0.02f <= start + 0.003f) return false;
+                b = pivot + axis * (len - 0.02f);
+            }
             return true;
         }
 
