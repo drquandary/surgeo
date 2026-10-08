@@ -838,12 +838,18 @@ namespace Surgeo.Demo
                         if (dist > 5e-5f) u = (near - axisAt) / dist;
                         else if (c.kind == 0 && Vector3.Dot(B - near, dir) < 0.01f)
                         {
-                            // The shaft goes through it within 1 cm of where the working end starts: off the end of the shaft
-                            // along it, all its corners past the end by the radius (a sheet a rod goes through cannot be
-                            // shoved off it sideways: the endoloop's pusher stayed through the mesoappendix, l80; pushed
-                            // ahead of the shaft it tents over it).
-                            u = dir;
-                            axisAt = B;
+                            // The shaft goes through it within 1 cm of where the working end starts: its corners within the
+                            // shaft go off the end of the shaft along it, past the end by the radius, the others stay (a
+                            // sheet a rod goes through cannot be shoved off it sideways: the endoloop's pusher stayed
+                            // through the mesoappendix, l80; all its corners pushed past the end, each next triangle too
+                            // and the whole sheet with them, and the hook stayed through the cystic duct, c81): it tents
+                            // over the end, its sides pushed off the shaft as any triangle near it.
+                            // A large triangle with no corner within the shaft goes past the end whole.
+                            bool any = Within(pa, A, dir, want) || Within(pb, A, dir, want) || Within(pc, A, dir, want);
+                            Slide(generic, s, bind, raw, ia, pa, A, B, dir, want, any);
+                            Slide(generic, s, bind, raw, ib, pb, A, B, dir, want, any);
+                            Slide(generic, s, bind, raw, ic, pc, A, B, dir, want, any);
+                            continue;
                         }
                         // The axis goes through it farther back: the one side this body is shoved to off this shaft.
                         else if (!_sides.TryGetValue(ci, out u)) _sides[ci] = u = ShoveSide(A, ab, dir, c.keep, count, clear, soft);
@@ -959,6 +965,21 @@ namespace Surgeo.Demo
                     if (clear.Where(mid + w * (keep + 0.004f)) == 0) return w;
             }
             return u;
+        }
+
+        /// <summary>A corner of a triangle the shaft goes through near its end: within the shaft (nearer its axis than want), off the end along the axis to want past it; else left.</summary>
+        void Slide(bool generic, SoftBodyState s, RenderBindingData bind, int[] raw, int v, Vector3 p, Vector3 A, Vector3 B, Vector3 dir, float want, bool onlyWithin)
+        {
+            if (onlyWithin && !Within(p, A, dir, want)) return;
+            Corner(generic, s, bind, raw, v, dir, want - Vector3.Dot(p - B, dir));
+        }
+
+        /// <summary>True when p lies nearer the axis line (through A along dir) than want.</summary>
+        static bool Within(Vector3 p, Vector3 A, Vector3 dir, float want)
+        {
+            Vector3 w = p - A;
+            w -= dir * Vector3.Dot(w, dir);
+            return w.sqrMagnitude < want * want;
         }
 
         /// <summary>A corner of a drawn triangle that has to go need along u: its particle (a body drawn at its particles), or the free particles its drawn vertex is bound to (by need over their weights' sum where some are fixed).</summary>
