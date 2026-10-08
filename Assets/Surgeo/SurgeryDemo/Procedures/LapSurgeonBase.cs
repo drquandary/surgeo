@@ -351,6 +351,7 @@ namespace Surgeo.Demo
                 Bounds region = body;
                 region.Expand(2f * 0.05f);
                 _contactRegion[kv.Key] = region;
+                if (kv.Value.Joined == null) kv.Value.Joined = JoinedParticles(kv.Key, clear);
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
@@ -364,6 +365,20 @@ namespace Surgeo.Demo
         }
 
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
+
+        /// <summary>The particles that lie in the static anatomy now (where the body is joined to an organ as built: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
+        static bool[] JoinedParticles(SoftBodyObject body, ScopeClearance clear)
+        {
+            int n = body.State.ParticleCount, joined = 0;
+            var into = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                into[i] = clear.Where(body.GetParticleWorldPosition(i)) == 2;
+                if (into[i]) joined++;
+            }
+            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in the static anatomy (held back from the static contact until they move 1.5 mm); the rest meet it always.");
+            return into;
+        }
         readonly int[] _liningSides = new int[3];
         int _givesSeen = -1;
         float _givesAt = -1f;

@@ -68,6 +68,12 @@ namespace Surgeo.Runtime
         public int MaxTriangles = 4096;
         [Tooltip("Only particles at least this far (world metres) from their rest position look for triangles (0: all). A body resting where it was built needs no contact; one that moves (lifted, fallen, carried) does.")]
         public float ActiveDistance = 0f;
+        /// <summary>
+        /// When set, ActiveDistance holds back only these particles (those that lay inside the static anatomy as built:
+        /// where the body is joined to an organ); the others look for triangles always (a pushed organ moved onto a body
+        /// at rest went into it while no particle of the body had moved).
+        /// </summary>
+        [NonSerialized] public bool[] Joined;
 
         /// <summary>Triangles added at the last step.</summary>
         public int LastTriangleCount { get; private set; }
@@ -190,7 +196,7 @@ namespace Surgeo.Runtime
                 float active2 = active * active;
                 for (int i = 0; i < body.State.ParticleCount; i++)
                 {
-                    if (active > 0f && rest != null && i < rest.Length && (own3[i] - rest[i]).LengthSq < active2) continue;
+                    if (active > 0f && rest != null && i < rest.Length && (Joined == null || (i < Joined.Length && Joined[i])) && (own3[i] - rest[i]).LengthSq < active2) continue;
                     Vector3 w = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(own3[i]));
                     _cells.Add(Key(Mathf.FloorToInt(w.x * inv), Mathf.FloorToInt(w.y * inv), Mathf.FloorToInt(w.z * inv)));
                     if (statics) _staticCells.Add(Key(Mathf.FloorToInt(w.x * invStatic), Mathf.FloorToInt(w.y * invStatic), Mathf.FloorToInt(w.z * invStatic)));
