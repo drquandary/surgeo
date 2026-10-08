@@ -43,8 +43,8 @@ namespace Surgeo.Runtime
         public float Reach = 0.03f;
         [Tooltip("The most an organ is pushed (m).")]
         public float MaxPush = 0.045f;
-        [Tooltip("How fast the push grows and comes back (per second).")]
-        public float Grow = 60f, Relax = 4f;
+        [Tooltip("How fast the push grows and comes back (per second; Grow 0: it grows at once).")]
+        public float Grow = 0f, Relax = 4f;
         [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it; 0: no limit (the laparoscopy's static boundary puts back what a push carries a surface over; capped at 0.12, the organs were left up to 10 mm in the shafts, c51, c59).")]
         public float MaxPushRate = 0f, MaxPushStep = 0.006f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
@@ -487,7 +487,9 @@ namespace Surgeo.Runtime
                 Contact c = ck.Value;
                 if (!c.Seen) { c.Target = 0f; c.Need = 0f; c.Pressing = false; }
                 float now = c.Push.magnitude;
-                float k = 1f - Mathf.Exp(-dt * (c.Target > now ? Grow : Relax));
+                // Growing at once (Grow 0): at 60 per second the epigastric cannula going in left segment IV 6 mm in
+                // it for a frame or two (c61); it comes back at Relax.
+                float k = c.Target > now ? (Grow > 0f ? 1f - Mathf.Exp(-dt * Grow) : 1f) : 1f - Mathf.Exp(-dt * Relax);
                 Vector3 dir = now > 1e-6f ? c.Push / now : c.TargetDir;
                 if (c.Pressing && c.TargetDir.sqrMagnitude > 0f) dir = now < 1e-5f ? c.TargetDir : Vector3.Slerp(dir, c.TargetDir, k).normalized;
                 float m = Mathf.Lerp(now, c.Target, k);
