@@ -70,6 +70,7 @@ namespace Surgeo.Demo
             public int Count;
             public float Moved;
             public Bounds MovedBox;
+            public bool[] MovedV = Array.Empty<bool>();
             public bool InRegion;
             public Bounds RegionBox;
             public Bounds TriBox;
@@ -101,6 +102,13 @@ namespace Surgeo.Demo
             public float[] Free = Array.Empty<float>();
             public Vector3[] Last = Array.Empty<Vector3>();
             public int Seen;
+            // A body the generic renderer draws (its drawn vertices bound to the simulation's triangles or tetrahedra,
+            // not at its particles: the soft ileum, the ileocaecal junction): its drawn vertices are kept out too.
+            public Vec3[] Drawn = Array.Empty<Vec3>();
+            public Vec3[] DrawnRest = Array.Empty<Vec3>();
+            public int DrawnRestVersion = int.MinValue;
+            public float[] VFree = Array.Empty<float>();
+            public Vector3[] VLast = Array.Empty<Vector3>();
         }
 
         readonly List<Shape> _shapes = new List<Shape>();
@@ -246,7 +254,7 @@ namespace Surgeo.Demo
                 }
                 m.GetVertices(s.Local);
                 int n = s.Local.Count;
-                if (s.World.Length != n) { s.World = new Vector3[n]; s.Old = new Vector3[n]; s.Count = -1; }
+                if (s.World.Length != n) { s.World = new Vector3[n]; s.Old = new Vector3[n]; s.MovedV = new bool[n]; s.Count = -1; }
                 Matrix4x4 w = f.transform.localToWorldMatrix;
                 float moved = 0f;
                 bool first = s.Count != n;
@@ -259,6 +267,7 @@ namespace Surgeo.Demo
                         float d = (p - s.World[k]).sqrMagnitude;
                         if (d > 1e-14f)
                         {
+                            s.MovedV[k] = true;
                             if (d > moved) moved = d;
                             if (!anyMoved) { s.MovedBox = new Bounds(p, Vector3.zero); anyMoved = true; }
                             s.MovedBox.Encapsulate(p);
@@ -267,6 +276,15 @@ namespace Surgeo.Demo
                     }
                     s.World[k] = p;
                 }
+                // The moved triangles' extent (a big lining triangle with one corner moved moves over all its area).
+                if (anyMoved)
+                    foreach (int t in s.Region)
+                    {
+                        int a = s.Tris[t], b = s.Tris[t + 1], c = s.Tris[t + 2];
+                        if (a >= n || b >= n || c >= n || !(s.MovedV[a] || s.MovedV[b] || s.MovedV[c])) continue;
+                        s.MovedBox.Encapsulate(s.World[a]); s.MovedBox.Encapsulate(s.World[b]); s.MovedBox.Encapsulate(s.World[c]);
+                    }
+                if (anyMoved) Array.Clear(s.MovedV, 0, s.MovedV.Length);
                 s.Count = n;
                 if (s.FirstWorld == null) { s.FirstWorld = (Vector3[])s.World.Clone(); s.FirstTris = s.Tris; }
                 // A shape read for the first time: every particle is looked at again (not a jump of the shape).
@@ -424,21 +442,7 @@ namespace Surgeo.Demo
                     if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); break; }
                     float over = depth - baseDepth;
                     Vector3 to = p + outward * (over + Margin);
-                    if (round == 0)
-                    {
-                        StepMoves++;
-                        TotalMoves++;
-                        _stepByBody[soft.name] = _stepByBody.TryGetValue(soft.name, out int had) ? had + 1 : 1;
-                        _stepParticles.Add(((long)b.Index << 32) | (uint)i);
-                        string what = soft.name + (worst.Lining ? " behind the lining" : " in " + worst.Filter.name);
-                        if (over > StepDeepest) { StepDeepest = over; StepDeepestWhat = what; }
-                        if (over > TotalDeepest) { TotalDeepest = over; TotalDeepestWhat = what; }
-                        if (over > 0.002f && _logged < 40)
-                        {
-                            _logged++;
-                            Debug.Log("[Surgeo] Static boundary: " + what + " " + (over * 1000f).ToString("0.0") + " mm deeper than as built (" + (baseDepth * 1000f).ToString("0.0") + " mm), particle " + i + " put back; held by " + HoldsOf(s, i, p, toWorld) + "; step " + Surgeon.PhaseIndex + ".");
-                        }
-                    }
+                    if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                     pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
                     Vector3 nSim = toSim.MultiplyVector(outward);
                     if (nSim.sqrMagnitude > 1e-20f && s.Velocities != null && i < s.Velocities.Length)
@@ -455,16 +459,134 @@ namespace Surgeo.Demo
                 }
                 b.Free[i] = free;
             }
+            if (b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null)
+            {
+                movedHere += KeepDrawn(b, clear);
+                // A plain soft body draws in its step (its renderer binds the drawn mesh to the particles): drawn again here.
+                if (movedHere > 0) soft.Renderer.Apply(s);
+                return;
+            }
             if (movedHere == 0) return;
             if (b.Layered != null) b.Layered.Refresh();
             else if (b.Solid != null) b.Solid.Refresh();
-            // A plain soft body draws in its step (its renderer binds the drawn mesh to the particles): drawn again here.
-            else if (soft.Renderer != null) soft.Renderer.Apply(s);
+        }
+
+        /// <summary>
+        /// The drawn vertices of a body the generic renderer draws (bound to the simulation's triangles or tetrahedra):
+        /// each that lies deeper in the static anatomy than its rest place did is put back by moving the particles it is
+        /// bound to by the same way (a translation keeps its binding's weights and offset, so the vertex goes that way
+        /// exactly). Returns how many vertices it moved.
+        /// </summary>
+        int KeepDrawn(Body b, ScopeClearance clear)
+        {
+            SoftBodyObject soft = b.Soft;
+            SoftBodyState s = soft.State;
+            RenderMeshState rs = soft.RenderState;
+            RenderBindingData bind = rs.Binding;
+            int nv = Mathf.Min(bind.Entries.Length, rs.VertexCount);
+            if (nv == 0) return 0;
+            int[] raw = s.Surface.RawTriangles;
+            if (b.Drawn.Length < nv) b.Drawn = new Vec3[nv];
+            if (b.VFree.Length < nv)
+            {
+                int old = b.VFree.Length;
+                Array.Resize(ref b.VFree, nv);
+                Array.Resize(ref b.VLast, nv);
+                for (int k = old; k < nv; k++) b.VFree[k] = -1f;
+            }
+            if (_again) for (int k = 0; k < b.VFree.Length; k++) b.VFree[k] = -1f;
+            // The drawn vertices' rest places (made again when the body's particles change).
+            if (b.DrawnRestVersion != s.ParticleVersion || b.DrawnRest.Length < nv)
+            {
+                if (b.DrawnRest.Length < nv) b.DrawnRest = new Vec3[nv];
+                if (s.RestPositions != null) RenderMeshBinder.Apply(bind, s.RestPositions, raw, b.DrawnRest);
+                b.DrawnRestVersion = s.ParticleVersion;
+            }
+            RenderMeshBinder.Apply(bind, s.Positions, raw, b.Drawn);
+            Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
+            int moved = 0;
+            for (int v = 0; v < nv; v++)
+            {
+                Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(b.Drawn[v]));
+                float step = b.VFree[v] >= 0f ? (p - b.VLast[v]).magnitude : 0f;
+                if (b.VFree[v] >= 0f)
+                {
+                    b.VFree[v] -= step + MovedNear(p);
+                    b.VLast[v] = p;
+                    if (b.VFree[v] > 0f) continue;
+                }
+                b.VLast[v] = p;
+                float free = Reach;
+                for (int round = 0; round < 3; round++)
+                {
+                    if (!Deepest(b, -1 - v, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); break; }
+                    float over = depth - baseDepth;
+                    Vector3 delta = outward * (over + Margin);
+                    if (round == 0) Count(b, -1 - v, over, worst, s, p, toWorld);
+                    Vec3 dSim = CoreConvert.ToVec3(toSim.MultiplyVector(delta));
+                    ref RenderBindingEntry e = ref bind.Entries[v];
+                    int a = -1, c1 = -1, c2 = -1, c3 = -1;
+                    switch (e.Kind)
+                    {
+                        case BindingKind.Triangle:
+                            int sl = e.Element * 3;
+                            if (sl >= 0 && sl + 2 < raw.Length && raw[sl] >= 0) { a = raw[sl]; c1 = raw[sl + 1]; c2 = raw[sl + 2]; }
+                            break;
+                        case BindingKind.Tetrahedron:
+                            int t = e.Element * 4;
+                            if (t >= 0 && t + 3 < bind.BindingTets.Length) { a = bind.BindingTets[t]; c1 = bind.BindingTets[t + 1]; c2 = bind.BindingTets[t + 2]; c3 = bind.BindingTets[t + 3]; }
+                            break;
+                        case BindingKind.NearestParticles:
+                            a = e.Element; c1 = e.Element2; c2 = e.Element3;
+                            break;
+                    }
+                    if (a < 0) break;
+                    Vector3 nSim = toSim.MultiplyVector(outward);
+                    if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
+                    Shift(s, a, dSim, nSim); Shift(s, c1, dSim, nSim); Shift(s, c2, dSim, nSim); Shift(s, c3, dSim, nSim);
+                    p += delta;
+                    b.VLast[v] = p;
+                    moved++;
+                    free = 0f;
+                }
+                b.VFree[v] = free;
+            }
+            return moved;
+        }
+
+        /// <summary>Moves a free particle by d (simulation space) and takes away its velocity into the surface (n, outward).</summary>
+        static void Shift(SoftBodyState s, int i, Vec3 d, Vector3 n)
+        {
+            if (i < 0 || i >= s.ParticleCount) return;
+            if (s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f) return;
+            s.Positions[i] += d;
+            if (s.Velocities == null || i >= s.Velocities.Length || n.sqrMagnitude < 0.5f) return;
+            Vector3 v = CoreConvert.ToVector3(s.Velocities[i]);
+            float into = Vector3.Dot(v, n);
+            if (into < 0f) s.Velocities[i] = CoreConvert.ToVec3(v - n * into);
+        }
+
+        /// <summary>Counts a put back (the first round of a particle or a drawn vertex, i &lt; 0) and logs the deep ones.</summary>
+        void Count(Body b, int i, float over, Shape worst, SoftBodyState s, Vector3 p, Matrix4x4 toWorld)
+        {
+            StepMoves++;
+            TotalMoves++;
+            SoftBodyObject soft = b.Soft;
+            _stepByBody[soft.name] = _stepByBody.TryGetValue(soft.name, out int had) ? had + 1 : 1;
+            _stepParticles.Add(((long)(b.Index * 2 + (i < 0 ? 1 : 0)) << 32) | (uint)(i < 0 ? -1 - i : i));
+            string what = soft.name + (worst.Lining ? " behind the lining" : " in " + worst.Filter.name);
+            if (over > StepDeepest) { StepDeepest = over; StepDeepestWhat = what; }
+            if (over > TotalDeepest) { TotalDeepest = over; TotalDeepestWhat = what; }
+            if (over > 0.002f && _logged < 40)
+            {
+                _logged++;
+                Debug.Log("[Surgeo] Static boundary: " + what + " " + (over * 1000f).ToString("0.0") + " mm deeper than as built, " + (i >= 0 ? "particle " + i + " put back; held by " + HoldsOf(s, i, p, toWorld) : "drawn vertex " + (-1 - i) + " put back (the particles it is bound to moved with it)") + "; step " + Surgeon.PhaseIndex + ".");
+            }
         }
 
         /// <summary>
         /// How far the static surfaces near p moved this frame: the most a vertex of a shape moved, for each shape whose
-        /// moved vertices lie within that, 3 cm (a lining triangle's size) and Reach of p.
+        /// moved triangles (their extent before and after) lie within that and Reach of p.
         /// </summary>
         float MovedNear(Vector3 p)
         {
@@ -473,7 +595,7 @@ namespace Surgeo.Demo
             {
                 if (sh.Moved <= most) continue;
                 Bounds box = sh.MovedBox;
-                box.Expand(2f * (sh.Moved + 0.03f + Reach));
+                box.Expand(2f * (sh.Moved + Reach));
                 if (box.Contains(p)) most = sh.Moved;
             }
             return most;
@@ -483,7 +605,7 @@ namespace Surgeo.Demo
         {
             if (sh.Moved <= 0f) return 0f;
             Bounds box = sh.MovedBox;
-            box.Expand(2f * (sh.Moved + 0.03f + Reach));
+            box.Expand(2f * (sh.Moved + Reach));
             return box.Contains(p) ? sh.Moved : 0f;
         }
 
@@ -667,13 +789,18 @@ namespace Surgeo.Demo
         /// <summary>How deep (m) the particle's rest place lies in the shape as built (0 outside); kept per particle and shape.</summary>
         float Base(Body b, int i, Shape sh)
         {
-            long key = ((long)b.Index << 48) | ((long)sh.Slot << 32) | (uint)i;
+            // A drawn vertex (i < 0: vertex -1 - i) by its own rest place, a particle by its own.
+            long key = ((long)(b.Index * 2 + (i < 0 ? 1 : 0)) << 48) | ((long)sh.Slot << 32) | (uint)(i < 0 ? -1 - i : i);
             if (_base.TryGetValue(key, out float have)) return have;
             SoftBodyState s = b.Soft.State;
             float d = 0f;
-            if (s.RestPositions != null && i < s.RestPositions.Length)
+            Vec3 restSim = default;
+            bool known = false;
+            if (i >= 0 && s.RestPositions != null && i < s.RestPositions.Length) { restSim = s.RestPositions[i]; known = true; }
+            else if (i < 0 && -1 - i < b.DrawnRest.Length) { restSim = b.DrawnRest[-1 - i]; known = true; }
+            if (known)
             {
-                Vector3 rest = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[i]));
+                Vector3 rest = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(restSim));
                 RefShape r = RefOf(sh);
                 if (r != null) d = Mathf.Max(0f, RefDepth(r, sh, rest));
             }
