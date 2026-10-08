@@ -40,13 +40,13 @@ namespace Surgeo.Demo
 
         sealed class Tally
         {
-            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining;
+            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible;
             public float WShaft, WJawsFree, WJawsHeld, WCannula, WInOrgan, WBehind;
             public string NShaft = "", NJawsFree = "", NJawsHeld = "", NCannula = "", NInOrgan = "", NBehind = "";
 
             public void Add(Tally t)
             {
-                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining;
+                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible;
                 Max(ref WShaft, ref NShaft, t.WShaft, t.NShaft); Max(ref WJawsFree, ref NJawsFree, t.WJawsFree, t.NJawsFree); Max(ref WJawsHeld, ref NJawsHeld, t.WJawsHeld, t.NJawsHeld);
                 Max(ref WCannula, ref NCannula, t.WCannula, t.NCannula); Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind);
             }
@@ -57,7 +57,7 @@ namespace Surgeo.Demo
                 Samples + " samples: a shaft in a soft body's drawn surface " + Shaft + " (most " + W(WShaft, NShaft) + "); jaws in soft tissue they do not hold " + JawsFree +
                 " (most " + W(WJawsFree, NJawsFree) + "); jaws in the tissue they hold, more than 2 mm, " + JawsHeld + " (most " + W(WJawsHeld, NJawsHeld) + "); a cannula in a soft body " + Cannula +
                 " (most " + W(WCannula, NCannula) + "); a soft body drawn inside a static organ, more than 3 mm, " + InOrgan + " (most " + W(WInOrgan, NInOrgan) + "); behind the lining, more than 3 mm, " +
-                BehindLining + " (most " + W(WBehind, NBehind) + ")";
+                BehindLining + " (most " + W(WBehind, NBehind) + "); readings deeper than the organ can hold, not counted, " + Impossible;
         }
 
         struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
@@ -104,6 +104,7 @@ namespace Surgeo.Demo
         sealed class StaticDrawn
         {
             public MeshFilter Filter;
+            public float MaxDepth = -1f;
             public int Sample = -1;
             public Vector3[] World = new Vector3[0];
             public int[] Tris = new int[0];
@@ -321,6 +322,11 @@ namespace Surgeo.Demo
                         StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
                         if (sd == null) continue;
                         depth = Behind(sd, p);
+                        // Deeper than the organ can hold a point (3 times its volume over its area, and 2 mm: a convex
+                        // body's inradius is at most that) is not a reading of the inside but of a sheared, pushed tube's
+                        // far wall (7.6 mm in the left portal vein's trunk, 1.5 mm volume over area, c67): not counted,
+                        // counted apart (as the static boundary takes it).
+                        if (o.Length > 0 && depth > MaxDepthOf(sd)) { _step.Impossible++; depth = 0f; }
                         d.LastOrgan[i] = o;
                         d.LastDepth[i] = depth;
                     }
@@ -363,6 +369,28 @@ namespace Surgeo.Demo
                 if (i == 0) _lining = sd;
                 else _static[f.name] = sd;
             }
+        }
+
+        /// <summary>How deep (m) a point can lie in the organ at all: 3 times its volume over its area as built, and 2 mm (no limit when not readable).</summary>
+        float MaxDepthOf(StaticDrawn sd)
+        {
+            if (sd.MaxDepth >= 0f) return sd.MaxDepth;
+            sd.MaxDepth = float.MaxValue;
+            Mesh m = Surgeon.Give != null ? Surgeon.Give.BuiltMesh(sd.Filter) : null;
+            if (m == null && sd.Filter != null) m = sd.Filter.sharedMesh;
+            if (m == null || !m.isReadable) return sd.MaxDepth;
+            Vector3[] v = m.vertices;
+            int[] t = m.triangles;
+            Matrix4x4 w = sd.Filter.transform.localToWorldMatrix;
+            for (int i = 0; i < v.Length; i++) v[i] = w.MultiplyPoint3x4(v[i]);
+            double volume = 0.0, area = 0.0;
+            for (int k = 0; k + 2 < t.Length; k += 3)
+            {
+                volume += Vector3.Dot(v[t[k]], Vector3.Cross(v[t[k + 1]], v[t[k + 2]])) / 6.0;
+                area += 0.5 * Vector3.Cross(v[t[k + 1]] - v[t[k]], v[t[k + 2]] - v[t[k]]).magnitude;
+            }
+            if (area > 0.0) sd.MaxDepth = 3f * (float)(System.Math.Abs(volume) / area) + 0.002f;
+            return sd.MaxDepth;
         }
 
         /// <summary>How far (m) the point lies behind the static mesh as drawn now: along the normal of its nearest triangle within 2 cm (0 in front of it or with none near).</summary>

@@ -1056,9 +1056,13 @@ namespace Surgeo.Demo
             float start = SoftInto(inst, port, from);
             bool squeezedAtStart = Squeezes(inst, port, from);
             float most = 0f, mostSqueeze = 0f;
+            // As deep as at the start, but not deeper than a working end may go (2 mm more): a stroke that began with the
+            // hook 10 to 15 mm past the surface it first met kept it there, its shaft across the cystic duct (c67).
+            SoftCrossing(inst, port, from, out _, out float mayGo);
+            float keepAtLeast = Mathf.Min(start + 0.0005f, mayGo + 0.002f);
             return tip =>
             {
-                Vector3 kept = SoftClearGoal(inst, port, tip, false, start + 0.0005f);
+                Vector3 kept = SoftClearGoal(inst, port, tip, false, keepAtLeast);
                 float back = Vector3.Distance(kept, tip);
                 if (back > most + 0.002f)
                 {

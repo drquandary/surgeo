@@ -588,6 +588,9 @@ namespace Surgeo.Demo
                 }
                 int bagged = BagSpecimen();
                 Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
+                // In the bag it is on its way out (the pouch lies against the wall at the epigastric port: packed, the gall
+                // bladder came 3.3 mm behind the lining there, c67).
+                if (bagged > 0 && Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
                 // The peritoneum that came off with it is in the bag too.
                 if (Calot != null) Calot.gameObject.SetActive(false);
                 yield return Wait(0.6f);

@@ -293,7 +293,9 @@ namespace Surgeo.Demo
                 // A shape read for the first time (it came near the bodies): the particles near it are looked at again
                 // (as if it had moved 5 mm there; every particle of every body looked at again had cost seconds a frame).
                 if (first) { s.CellsDirty = true; s.FirstRead = true; }
-                if (!s.HasRegion || !s.RegionBox.Contains(_region.min) || !s.RegionBox.Contains(_region.max))
+                // Again when the bodies left the region, or the shape moved (a push of up to 6 cm brings triangles in from
+                // outside it: the lining pushed over the peritoneum over Calot's triangle was not looked at there, c67).
+                if (!s.HasRegion || s.Moved > 0f || !s.RegionBox.Contains(_region.min) || !s.RegionBox.Contains(_region.max))
                 {
                     s.HasRegion = true;
                     s.RegionBox = _region;
