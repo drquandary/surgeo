@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Surgeo.Core;
 using Surgeo.Core.Deformable;
@@ -42,6 +43,9 @@ namespace Surgeo.Runtime
         public float Gap = 0.001f;
         [Tooltip("A held place farther (m) than this from every surface keeps its rest place.")]
         public float BindReach = 0.012f;
+        /// <summary>True for a face that lies against another organ (given its centre and its front, towards the body): no held place is put on it, none is pushed off it. The faces between two liver segments meet at the gall bladder's fossa; held 1 mm off one, the bed lay inside the segment next to it (c43: 12 mm in segment V).</summary>
+        [NonSerialized] public Func<Vector3, Vector3, MeshFilter, bool> Internal;
+        public int InternalFaces { get; private set; }
 
         public int HeldCount { get; private set; }
         public float Released { get; private set; }
@@ -87,7 +91,7 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ on the drawn surface
 
-        struct Bind { public int Surface, A, B, C; public float U, V, H, Sign; }
+        struct Bind { public int Surface, A, B, C; public float U, V, H, Sign; public Vector3 At; }
 
         sealed class Surf
         {
@@ -146,10 +150,13 @@ namespace Surgeo.Runtime
                 Vector3 p = PlaceOf(kv.Value);
                 Vector3[] bv = _surfs[kv.Value.Surface].World;
                 Vector3 nb = Vector3.Cross(bv[kv.Value.B] - bv[kv.Value.A], bv[kv.Value.C] - bv[kv.Value.A]).normalized * kv.Value.Sign;
+                // The triangles near the place as built (where they were put in cells): they stay its neighbours as the
+                // surfaces move (looked up where the place is now, a lifted liver's had left their cells).
+                Vector3 at = kv.Value.At;
+                long key = CellKey(Mathf.FloorToInt(at.x * _triInv), Mathf.FloorToInt(at.y * _triInv), Mathf.FloorToInt(at.z * _triInv));
+                if (!_triCells.TryGetValue(key, out List<int> list)) { _placeOf[kv.Key] = p; continue; }
                 for (int pass = 0; pass < 2; pass++)
                 {
-                    long key = CellKey(Mathf.FloorToInt(p.x * _triInv), Mathf.FloorToInt(p.y * _triInv), Mathf.FloorToInt(p.z * _triInv));
-                    if (!_triCells.TryGetValue(key, out List<int> list)) break;
                     float push = 0f;
                     Vector3 dir = Vector3.zero;
                     foreach (int ti in list)
@@ -272,6 +279,7 @@ namespace Surgeo.Runtime
                                 int[] tr = tris[si];
                                 float d2 = PointTriangleDistanceSq(p, v[tr[t]], v[tr[t + 1]], v[tr[t + 2]]);
                                 if (d2 >= best) continue;
+                                if (IsInternal(si, t, v, tr, centre)) continue;
                                 best = d2;
                                 binds[k] = new Bind { Surface = si, A = tr[t], B = tr[t + 1], C = tr[t + 2] };
                                 found[k] = true;
@@ -296,6 +304,7 @@ namespace Surgeo.Runtime
                 float b1 = Vector3.Dot(inPlane, e1), b2 = Vector3.Dot(inPlane, e2);
                 bd.U = (b1 * d22 - b2 * d12) / det;
                 bd.V = (b2 * d11 - b1 * d12) / det;
+                bd.At = p;
                 binds[k] = bd;
                 heights[k] = bd.H;
             }
@@ -334,6 +343,7 @@ namespace Surgeo.Runtime
                     Vector3 a = v[tr[t]], b = v[tr[t + 1]], c = v[tr[t + 2]];
                     Vector3 n = Vector3.Cross(b - a, c - a);
                     if (n.sqrMagnitude < 1e-24f) continue;
+                    if (IsInternal(si, t, v, tr, centre)) continue;
                     float sign = Vector3.Dot(n, centre - a) >= 0f ? 1f : -1f;
                     int ti = _nearTris.Count;
                     _nearTris.Add((si, tr[t], tr[t + 1], tr[t + 2], sign));
@@ -357,7 +367,29 @@ namespace Surgeo.Runtime
             }
             var names = new List<string>();
             foreach (Surf s in _surfs) if (s != null && s.Used.Length > 0) names.Add(s.Filter.name);
-            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + BoundCount + " of " + _items.Count + " held places on the drawn surface of " + (names.Count > 0 ? string.Join(", ", names) : "nothing") + ", the deepest " + (LargestLift * 1000f).ToString("0.0") + " mm under it as built lifted out to " + (Gap * 1000f).ToString("0.0") + " mm off it.");
+            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + BoundCount + " of " + _items.Count + " held places on the drawn surface of " + (names.Count > 0 ? string.Join(", ", names) : "nothing") + ", the deepest " + (LargestLift * 1000f).ToString("0.0") + " mm under it as built lifted out to " + (Gap * 1000f).ToString("0.0") + " mm off it; " + InternalFaces + " faces against another organ left out.");
+        }
+
+        readonly Dictionary<long, bool> _internal = new Dictionary<long, bool>();
+
+        /// <summary>Whether the triangle (surface si, first index t) is a face against another organ, its front turned to the body's middle (asked once).</summary>
+        bool IsInternal(int si, int t, Vector3[] v, int[] tr, Vector3 centre)
+        {
+            if (Internal == null) return false;
+            long key = ((long)si << 32) | (uint)t;
+            if (_internal.TryGetValue(key, out bool known)) return known;
+            Vector3 a = v[tr[t]], b = v[tr[t + 1]], c = v[tr[t + 2]];
+            Vector3 n = Vector3.Cross(b - a, c - a);
+            bool inside = false;
+            if (n.sqrMagnitude > 1e-24f)
+            {
+                n = n.normalized;
+                if (Vector3.Dot(n, centre - a) < 0f) n = -n;
+                inside = Internal((a + b + c) / 3f, n, _surfs[si].Filter);
+            }
+            _internal[key] = inside;
+            if (inside) InternalFaces++;
+            return inside;
         }
 
         static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);

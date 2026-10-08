@@ -56,6 +56,9 @@ namespace Surgeo.Runtime
         public float Thickness = 0.001f;
         [Tooltip("Thickness of the static surfaces' triangles (world metres): thick enough that a particle cannot cross one within a substep.")]
         public float StaticThickness = 0.002f;
+
+        /// <summary>What a static surface's Front returns for a triangle the contact leaves out (a face against another organ).</summary>
+        public const int DropTriangle = int.MinValue;
         [Tooltip("The static meshes are coarsened for the contact by clustering their vertices in cells of this size (world metres; 0: as they are).")]
         public float StaticCluster = 0.003f;
         [Tooltip("How deep (world metres) behind a one sided static triangle a particle is still pushed out to its front.")]
@@ -378,7 +381,13 @@ namespace Surgeo.Runtime
                             {
                                 fn = fn.normalized;
                                 sd = f.Flip ? -1f : 1f;
-                                if (f.Front != null) sd *= f.Front((pa + pb + pc) * (1f / 3f), fn * sd);
+                                if (f.Front != null)
+                                {
+                                    int fr = f.Front((pa + pb + pc) * (1f / 3f), fn * sd);
+                                    // A face against another organ (between two liver segments) is no boundary: left out.
+                                    if (fr == DropTriangle) continue;
+                                    sd *= fr;
+                                }
                                 if (sd != 0f)
                                 {
                                     r = f.BackReach > 0f ? f.BackReach : StaticBackReach;

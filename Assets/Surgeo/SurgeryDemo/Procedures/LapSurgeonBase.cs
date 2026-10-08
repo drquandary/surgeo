@@ -490,9 +490,21 @@ namespace Surgeo.Demo
                 var side = SideOf(f, m, clear, most, false);
                 // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
                 if (!side.exposed) continue;
-                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
+                // A face against another organ (between two liver segments, at the gall bladder's fossa) is left out: its
+                // front is the organ next to it, and a particle by it was pushed into that one.
+                string own = f.name;
+                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach, ReachAt = (c, n) => TissueBehind(clear, c, n, most), Front = side.oneSided ? (c, n) => AgainstOrgan(clear, c, n, own) ? SoftBodySurfaceContact.DropTriangle : 1 : (Func<Vector3, Vector3, int>)null });
             }
             return list.ToArray();
+        }
+
+        /// <summary>True when the point 5 mm in front of a face lies inside another organ than its own (the face lies against that organ).</summary>
+        static bool AgainstOrgan(ScopeClearance clear, Vector3 centre, Vector3 front, string own)
+        {
+            Vector3 q = centre + front * 0.005f;
+            clear.StaticSurfaceDistance(q, 0.001f);
+            string o = clear.OrganAt(q);
+            return o.Length > 0 && o != own;
         }
 
         /// <summary>
@@ -820,6 +832,7 @@ namespace Surgeo.Demo
                     bed.Surfaces.Add(f);
                     names.Add(f.name);
                 }
+                bed.Internal = (c, n, f) => AgainstOrgan(clear, c, n, f != null ? f.name : "");
                 Debug.Log("[Surgeo] Lap surgeon: the bed of " + bed.name + " rides on " + (names.Count > 0 ? string.Join(", ", names) : "nothing (its points lie on no static organ)") + " as drawn.");
             }
         }
