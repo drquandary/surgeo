@@ -113,7 +113,7 @@ namespace Surgeo.Runtime
         {
             public Vector3 Push, TargetDir, From, To, LastA, LastB;
             public float Target, Need;
-            public bool Seen, Pressing, Ahead;
+            public bool Seen, Pressing, Ahead, LoggedHits;
             // What the mesh shows (the last write): a mesh is written again only when a push moved more than WriteStep.
             public Vector3 ShownPush, ShownFrom, ShownTo;
             public bool ShownAhead;
@@ -165,6 +165,7 @@ namespace Surgeo.Runtime
         /// <summary>Pushes that went another way than the one needing the least push (a way into the cavity for the lining, onto a soft body for an organ), and those that found no other.</summary>
         public int WaysTurned { get; private set; }
         public int WaysNoneFree { get; private set; }
+        int _waysLogged;
         // The ports' cannulas: pressed like shafts, each under a key of its own.
         readonly Dictionary<Trocar, LapInstrument> _portKeys = new Dictionary<Trocar, LapInstrument>();
         // The camera's line of sight (SetSight): pressed on the organs like a shaft, under its own key.
@@ -867,7 +868,7 @@ namespace Surgeo.Runtime
             // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
             // l40). The ways are looked at from the least score up, until none left can do better.
             WaysContext(lining, world, a, ab, l2, lo, hi, tMin, tMax, r);
-            int best = -2, plain = -2;
+            int best = -2, plain = -2, bestHits = 0, plainHits = 0;
             float bestScore = float.MaxValue, plainScore = float.MaxValue;
             for (int round = 0; round <= Ways; round++)
             {
@@ -877,10 +878,13 @@ namespace Surgeo.Runtime
                 if (!aheadLooked && aheadScore < low) { low = aheadScore; pick = -1; }
                 if (pick == -2 || low >= bestScore) break;
                 if (low < plainScore) { plainScore = low; plain = pick; }
-                float penalty;
-                if (pick >= 0) { _looked[pick] = true; penalty = WayPenalty(lining, f.name, a, ab, l2, tMin, tMax, _dirs[pick], Mathf.Min(most, _need[pick]), false); }
-                else { aheadLooked = true; penalty = WayPenalty(lining, f.name, a, ab, l2, tMin, tMax, axis, Mathf.Min(most, needAhead), true); }
-                if (low + penalty < bestScore) { bestScore = low + penalty; best = pick; }
+                int hits;
+                if (pick >= 0) { _looked[pick] = true; hits = WayHits(lining, f.name, a, ab, l2, tMin, tMax, _dirs[pick], Mathf.Min(most, _need[pick]), false); }
+                else { aheadLooked = true; hits = WayHits(lining, f.name, a, ab, l2, tMin, tMax, axis, Mathf.Min(most, needAhead), true); }
+                if (pick == plain) plainHits = hits;
+                // Every way into tissue scores the same 1 m more: when all are, the least push is taken, as before.
+                float score = low + (hits > 0 ? 1f : 0f);
+                if (score < bestScore) { bestScore = score; best = pick; bestHits = hits; }
             }
             if (best == -2) best = 0;
             if (best != plain) WaysTurned++;
@@ -888,6 +892,16 @@ namespace Surgeo.Runtime
             float need = best >= 0 ? _need[best] : needAhead;
             Vector3 dir = best >= 0 ? _dirs[best] : axis;
             bool tent = best == -1;
+            if (need > 0f && _waysLogged < 80 && (best != plain || bestHits > 0 || (lining && !_liningOutKnown) || need > 0.015f) && (c == null || Vector3.Dot(c.TargetDir, dir) < 0.9f || (bestHits > 0) != c.LoggedHits))
+            {
+                _waysLogged++;
+                float plainNeed = plain >= 0 ? _need[plain] : plain == -1 ? needAhead : 0f;
+                Debug.Log("[Surgeo] Organ give: " + (lining ? "the lining" : f.name) + " off " + tool.name + ": " + (need * 1000f).ToString("0") + " mm" + (tent ? " along the shaft" : "") +
+                          (lining ? (_liningOutKnown ? ", " + Mathf.RoundToInt(Vector3.Angle(dir, _liningOut)) + " degrees off the wall's side" : ", the wall's side not known") : ", covering " + bestHits + " soft particles") +
+                          (best != plain ? " (the least push, " + (plainNeed * 1000f).ToString("0") + " mm, " + (lining ? "went into the cavity" : "covered " + plainHits + ")") + (lining ? ")" : "") : "") +
+                          (bestHits > 0 ? "; no way free" : "") + ".");
+            }
+            if (c != null) c.LoggedHits = bestHits > 0;
             if (need <= 0f) { NoPress(f, tool, c, a, b, lining); return; }
             if (c == null)
             {
@@ -966,26 +980,26 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>
-        /// 0 for a way that carries the surface into no tissue; else 1 (and a little more for each soft particle it would
-        /// cover): for the lining, a way that does not go into the wall (more than 75 degrees off its side away from the
+        /// 0 for a way that carries the surface into no tissue; else how much (1 for the lining; for an organ, the soft
+        /// particles it would cover): for the lining, a way that does not go into the wall (more than 75 degrees off its side away from the
         /// gas; along the shaft, when the field there is not the wall); for an organ, a way whose push covers a soft
         /// body's particle (the particle, moved back by the push it gets there, lies in the organ as built, and it does
         /// not now).
         /// </summary>
-        float WayPenalty(bool lining, string organ, Vector3 a, Vector3 ab, float l2, float tMin, float tMax, Vector3 dir, float push, bool tent)
+        int WayHits(bool lining, string organ, Vector3 a, Vector3 ab, float l2, float tMin, float tMax, Vector3 dir, float push, bool tent)
         {
             if (lining)
             {
-                if (!_liningOutKnown) return 0f;
+                if (!_liningOutKnown) return 0;
                 if (tent)
                 {
                     Vector3 tip = a + ab;
                     float side = WallSide(tip + dir * 0.004f) + WallSide(tip + dir * 0.008f);
-                    return side > 0f ? 0f : 1f;
+                    return side > 0f ? 0 : 1;
                 }
-                return Vector3.Dot(dir, _liningOut) >= 0.25f ? 0f : 1f;
+                return Vector3.Dot(dir, _liningOut) >= 0.25f ? 0 : 1;
             }
-            if (_softPts.Count == 0 || push < 0.001f) return 0f;
+            if (_softPts.Count == 0 || push < 0.001f) return 0;
             Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);
             Vector3 s = to - from;
             float s2 = s.sqrMagnitude;
@@ -1010,7 +1024,7 @@ namespace Surgeo.Runtime
                 if (Clearance.OrganAt(q) == organ) continue;
                 if (Clearance.OrganAt(q - dir * move) == organ || Clearance.OrganAt(q - dir * (0.5f * move)) == organ) hits++;
             }
-            return hits > 0 ? 1f + 0.001f * hits : 0f;
+            return hits;
         }
 
         void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b, bool lining)

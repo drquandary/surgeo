@@ -296,8 +296,15 @@ namespace Surgeo.Demo
                 yield return GripSurface(GrasperLateral, PortLateral, Gallbladder.Body, fundus + Anterior * 0.006f, 0.02f, FundusGrabRadius, _ownerFundus, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: fundus held at " + held + " particles.");
                 Moment("08a_fundus_held");
+                // The liver's edge lifts first, then the fundus goes up over it, its way checked against the liver as lifted
+                // (checked against the liver still down, the held fundus stopped 29 mm short of its goal, c41).
+                if (LiverLift != null)
+                {
+                    yield return LiverLift.AnimateTo(1f, 2.0f / Mathf.Max(0.05f, Speed));
+                    if (Director != null && Director.Clearance != null) Director.Clearance.Invalidate();
+                    yield return Wait(1.2f);
+                }
                 Vector3 up = GrasperLateral.Tip.position + Cranial * 0.035f + Anterior * 0.012f - PatientLeft * 0.006f;
-                if (LiverLift != null) LiverLift.AnimateTo(1f, 3.0f / Mathf.Max(0.05f, Speed));
                 yield return MoveTip(GrasperLateral, PortLateral, up, 3.0f);
             }
             Done("08_fundus_retracted");

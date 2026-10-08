@@ -215,6 +215,53 @@ namespace Surgeo.Tests
             Assert.AreEqual(held, tb.HeldCount, "restored");
         }
 
+        /// <summary>
+        /// A bed on a surface: each held place keeps its place on the surface as drawn, lifted to Gap off it where it lay
+        /// in it as built (the layers round it by as much), and goes where the surface goes when its mesh changes.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator TissueBedRidesOnItsSurfaceAndLiftsWhatLayInIt()
+        {
+            LayeredTissueBody tube = Tube(out Vector3[] line);
+            var root = new GameObject("test root");
+            _created.Add(root);
+            var bed = new List<Vector3>();
+            for (int i = 0; i <= 30; i++) bed.Add(new Vector3(0.001f * i, 1.003f, 0f));
+            // The surface 1 mm under the tube's top (the top lies 1 mm in it).
+            Mesh Plane(float y)
+            {
+                var m = new Mesh
+                {
+                    vertices = new[] { new Vector3(-0.01f, y, -0.01f), new Vector3(0.04f, y, -0.01f), new Vector3(-0.01f, y, 0.01f), new Vector3(0.04f, y, 0.01f) },
+                    triangles = new[] { 0, 2, 1, 1, 2, 3 },
+                };
+                m.RecalculateBounds();
+                return m;
+            }
+            MeshFilter surface = Static("bed surface", Plane(1.002f).vertices, new[] { 0, 2, 1, 1, 2, 3 });
+            var tb = tube.gameObject.AddComponent<TissueBed>();
+            tb.Layered = tube;
+            tb.Space = root.transform;
+            tb.BedPoints = bed.ToArray();
+            tb.Line = line;
+            tb.Reach = 0.0015f;
+            tb.Bands = 6;
+            tb.Surfaces.Add(surface);
+            SoftBodyObject body = tube.Body;
+            var top = new List<int>();
+            for (int i = 0; i < body.State.ParticleCount; i++)
+                if (body.GetParticleWorldPosition(i).y > 1.0028f) top.Add(i);
+            Assert.Greater(top.Count, 5, "the tube's top row");
+            for (int i = 0; i < 40; i++) yield return new WaitForFixedUpdate();
+            Assert.Greater(tb.BoundCount, 10, "the held places are on the surface");
+            Assert.AreEqual(0.002f, tb.LargestLift, 0.0003f, "the top lay 1 mm in the surface: lifted 2 mm, to 1 mm off it");
+            Assert.AreEqual(1.001f, CentreOf(body, top).y, 0.0005f, "the top held 1 mm off the surface, on the tube's side");
+            // The surface goes 2 mm down (a blend, a push): the bed with it.
+            surface.sharedMesh = Plane(1.000f);
+            for (int i = 0; i < 40; i++) yield return new WaitForFixedUpdate();
+            Assert.AreEqual(0.999f, CentreOf(body, top).y, 0.0005f, "the top went down with the surface");
+        }
+
         /// <summary>A mesh object (world positions, no transform) for the clearance tests.</summary>
         MeshFilter Static(string name, Vector3[] positions, int[] triangles)
         {

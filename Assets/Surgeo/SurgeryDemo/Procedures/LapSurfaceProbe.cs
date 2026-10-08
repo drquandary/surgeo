@@ -139,7 +139,7 @@ namespace Surgeo.Demo
                 {
                     Directory.CreateDirectory(OutputFolder);
                     _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_surface_check.csv"), false, new UTF8Encoding(false));
-                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z,from_end_mm,as_built_mm");
+                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z,from_end_mm,as_built_mm,base_mm,moved_mm");
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Surface probe: no csv (" + e.Message + ")."); }
@@ -322,8 +322,9 @@ namespace Surgeo.Demo
                 if (wb > behind) { behind = wb; nBehind = d.Body.name; }
                 // How deep the same point lies in the organ as built (with the blends, without the pushes off the shafts):
                 // tells whether the soft body went into the organ or the drawn organ was pushed onto it.
-                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f);
-                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f);
+                // With the vertex's depth as built (its baseline) and how far it is from its rest place.
+                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f, RestBase(d, iO, organ), iO >= 0 && iO < d.RestCount ? Vector3.Distance(atO, d.RestWorld[iO]) : -1f);
+                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f);
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -632,14 +633,14 @@ namespace Surgeo.Demo
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f, float built = -1f)
+        void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f, float built = -1f, float baseDepth = -1f, float moved = -1f)
         {
             if (_csv == null) return;
             Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
             Vector3 c = patient != null ? patient.InverseTransformPoint(at) : at;
             _csv.WriteLine(Time.time.ToString("F2") + "," + _phase + "," + kind + "," + what.Replace(',', ' ') + "," + inName.Replace(',', ' ') + "," + (depth * 1000f).ToString("F1") + "," +
                            c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4") + "," + (fromEnd >= 0f ? (fromEnd * 1000f).ToString("F0") : "") + "," +
-                           (built >= 0f ? (built * 1000f).ToString("F1") : ""));
+                           (built >= 0f ? (built * 1000f).ToString("F1") : "") + "," + (baseDepth >= 0f ? (baseDepth * 1000f).ToString("F1") : "") + "," + (moved >= 0f ? (moved * 1000f).ToString("F1") : ""));
         }
 
         void Refresh(Drawn d)

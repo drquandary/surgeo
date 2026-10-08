@@ -75,7 +75,7 @@ namespace Surgeo.Runtime
                 if (System.Array.IndexOf(_owners, items[j].Owner) < 0) continue;
                 if (!_restOf.TryGetValue(items[j].Particle, out Vector3 rest)) continue;
                 Vector3 world;
-                if (on && _bind.TryGetValue(items[j].Particle, out Bind bd)) world = PlaceOf(bd);
+                if (on && _placeOf.TryGetValue(items[j].Particle, out Vector3 placed)) world = placed;
                 else
                 {
                     Vector3 local = rest + (_lift != null && w > 0f ? CoreConvert.ToVector3(_lift.Shift(CoreConvert.ToVec3(rest))) * w : Vector3.zero);
@@ -108,6 +108,7 @@ namespace Surgeo.Runtime
         {
             if (!_bindTried) { _bindTried = true; BindAll(body); }
             if (_bind.Count == 0 || _surfs == null) return false;
+            bool changed = _placeOf.Count == 0;
             foreach (Surf s in _surfs)
             {
                 if (s == null || s.Filter == null) continue;
@@ -121,8 +122,72 @@ namespace Surgeo.Runtime
                 m.GetVertices(s.Local);
                 Matrix4x4 tw = s.Filter.transform.localToWorldMatrix;
                 foreach (int i in s.Used) s.World[i] = tw.MultiplyPoint3x4(s.Local[i]);
+                changed = true;
             }
+            if (changed) Place();
             return true;
+        }
+
+        readonly Dictionary<int, Vector3> _placeOf = new Dictionary<int, Vector3>();
+        // The surfaces' triangles near the bed (each in the cells its bounds, grown by 2 mm, touch) and their front (the
+        // side the body lay on as built).
+        readonly Dictionary<long, List<int>> _triCells = new Dictionary<long, List<int>>();
+        readonly List<(int s, int a, int b, int c, float sign)> _nearTris = new List<(int, int, int, int, float)>();
+        float _triInv = 1f / 0.006f;
+        float _logAt = -1e9f;
+
+        /// <summary>The held places now: each on its own triangle, then out of every triangle of the surfaces it lies behind (up to 8 mm), to Gap in front of it (held on segment IV's surface, a place could lie in segment V next to it).</summary>
+        void Place()
+        {
+            int moved = 0;
+            float most = 0f;
+            foreach (var kv in _bind)
+            {
+                Vector3 p = PlaceOf(kv.Value);
+                Vector3[] bv = _surfs[kv.Value.Surface].World;
+                Vector3 nb = Vector3.Cross(bv[kv.Value.B] - bv[kv.Value.A], bv[kv.Value.C] - bv[kv.Value.A]).normalized * kv.Value.Sign;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    long key = CellKey(Mathf.FloorToInt(p.x * _triInv), Mathf.FloorToInt(p.y * _triInv), Mathf.FloorToInt(p.z * _triInv));
+                    if (!_triCells.TryGetValue(key, out List<int> list)) break;
+                    float push = 0f;
+                    Vector3 dir = Vector3.zero;
+                    foreach (int ti in list)
+                    {
+                        var t = _nearTris[ti];
+                        Vector3[] v = _surfs[t.s].World;
+                        Vector3 a = v[t.a], b = v[t.b], c = v[t.c];
+                        Vector3 n = Vector3.Cross(b - a, c - a);
+                        float len = n.magnitude;
+                        if (len < 1e-12f) continue;
+                        n *= t.sign / len;
+                        // Facing about as its own triangle does (not a face between two segments, across the surface).
+                        if (Vector3.Dot(n, nb) < 0.5f) continue;
+                        float h = Vector3.Dot(p - a, n);
+                        if (h >= Gap || h < -0.008f) continue;
+                        // Behind the triangle itself (its foot inside it), not beside it.
+                        Vector3 f = p - n * h;
+                        if (!Inside(f, a, b, c, n)) continue;
+                        if (Gap - h > push) { push = Gap - h; dir = n; }
+                    }
+                    if (push <= 0f) break;
+                    p += dir * push;
+                    if (pass == 0) { moved++; most = Mathf.Max(most, push); }
+                }
+                _placeOf[kv.Key] = p;
+            }
+            if (moved > 0 && Time.time - _logAt > 5f)
+            {
+                _logAt = Time.time;
+                Debug.Log("[Surgeo] Tissue bed of " + (B != null ? B.name : name) + ": " + moved + " held places lay behind another of its surfaces (at most " + (most * 1000f).ToString("0.0") + " mm short of " + (Gap * 1000f).ToString("0.0") + " mm in front of it): put in front.");
+            }
+        }
+
+        static bool Inside(Vector3 x, Vector3 a, Vector3 b, Vector3 c, Vector3 n)
+        {
+            return Vector3.Dot(Vector3.Cross(b - a, x - a), n) * Vector3.Dot(Vector3.Cross(b - a, c - a), n) >= 0f &&
+                   Vector3.Dot(Vector3.Cross(c - b, x - b), n) * Vector3.Dot(Vector3.Cross(c - b, a - b), n) >= 0f &&
+                   Vector3.Dot(Vector3.Cross(a - c, x - c), n) * Vector3.Dot(Vector3.Cross(a - c, b - c), n) >= 0f;
         }
 
         Vector3 PlaceOf(Bind bd)
@@ -252,14 +317,43 @@ namespace Surgeo.Runtime
                 LargestLift = Mathf.Max(LargestLift, lift);
             }
             BoundCount = _bind.Count;
-            // The vertices the binds use are the only ones read again.
+            // The surfaces' triangles near the held places (within BindReach), each in the cells its bounds grown by 2 mm
+            // touch, with its front turned to the body's middle.
+            _triCells.Clear();
+            _nearTris.Clear();
+            var usedOf = new HashSet<int>[_surfs.Length];
+            for (int si = 0; si < _surfs.Length; si++) usedOf[si] = new HashSet<int>();
+            foreach (Bind bd in _bind.Values) { usedOf[bd.Surface].Add(bd.A); usedOf[bd.Surface].Add(bd.B); usedOf[bd.Surface].Add(bd.C); }
+            var seen = new HashSet<long>();
+            foreach (var list in cells.Values)
+                foreach (var (si, t) in list)
+                {
+                    if (!seen.Add(((long)si << 32) | (uint)t)) continue;
+                    Vector3[] v = _surfs[si].World;
+                    int[] tr = tris[si];
+                    Vector3 a = v[tr[t]], b = v[tr[t + 1]], c = v[tr[t + 2]];
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-24f) continue;
+                    float sign = Vector3.Dot(n, centre - a) >= 0f ? 1f : -1f;
+                    int ti = _nearTris.Count;
+                    _nearTris.Add((si, tr[t], tr[t + 1], tr[t + 2], sign));
+                    usedOf[si].Add(tr[t]); usedOf[si].Add(tr[t + 1]); usedOf[si].Add(tr[t + 2]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)) - Vector3.one * 0.002f, hi = Vector3.Max(a, Vector3.Max(b, c)) + Vector3.one * 0.002f;
+                    for (int x = Mathf.FloorToInt(lo.x * _triInv); x <= Mathf.FloorToInt(hi.x * _triInv); x++)
+                        for (int y = Mathf.FloorToInt(lo.y * _triInv); y <= Mathf.FloorToInt(hi.y * _triInv); y++)
+                            for (int z = Mathf.FloorToInt(lo.z * _triInv); z <= Mathf.FloorToInt(hi.z * _triInv); z++)
+                            {
+                                long key = CellKey(x, y, z);
+                                if (!_triCells.TryGetValue(key, out List<int> cl)) _triCells[key] = cl = new List<int>(16);
+                                cl.Add(ti);
+                            }
+                }
+            // The vertices the binds and those triangles use are the only ones read again.
             for (int si = 0; si < _surfs.Length; si++)
             {
                 if (_surfs[si] == null) continue;
-                var used = new HashSet<int>();
-                foreach (Bind bd in _bind.Values) if (bd.Surface == si) { used.Add(bd.A); used.Add(bd.B); used.Add(bd.C); }
-                _surfs[si].Used = new int[used.Count];
-                used.CopyTo(_surfs[si].Used);
+                _surfs[si].Used = new int[usedOf[si].Count];
+                usedOf[si].CopyTo(_surfs[si].Used);
             }
             var names = new List<string>();
             foreach (Surf s in _surfs) if (s != null && s.Used.Length > 0) names.Add(s.Filter.name);
