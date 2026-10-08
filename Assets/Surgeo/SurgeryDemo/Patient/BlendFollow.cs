@@ -26,6 +26,8 @@ namespace Surgeo.Demo
         public MeshBlend[] Blends = new MeshBlend[0];
         [Tooltip("How far (m) round a particle's rest place the blends' vertex moves are taken.")]
         public float Reach = 0.03f;
+        [Tooltip("Only the moves of the organs the body touches as built (a vertex within Touch of a particle): the body goes with what it is fixed to, not with an organ that slides past it.")]
+        public float Touch = 0.005f;
 
         Vector3[] _field;            // per particle per blend: the shift at weight 1 (world)
         int _particles, _blends;
@@ -91,6 +93,28 @@ namespace Surgeo.Demo
                 rest[p] = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions != null && p < s.RestPositions.Length ? s.RestPositions[p] : s.Positions[p]));
             float cell = Mathf.Max(0.005f, Reach), inv = 1f / cell, reach2 = Reach * Reach;
             int moved = 0;
+            // The particles' rest places gridded, to find the organs the body touches.
+            float tcell = Mathf.Max(0.002f, Touch), tinv = 1f / tcell, touch2 = Touch * Touch;
+            var restGrid = new Dictionary<long, List<int>>();
+            for (int p = 0; p < _particles; p++)
+            {
+                long key = Key(Mathf.FloorToInt(rest[p].x * tinv), Mathf.FloorToInt(rest[p].y * tinv), Mathf.FloorToInt(rest[p].z * tinv));
+                if (!restGrid.TryGetValue(key, out List<int> list)) restGrid[key] = list = new List<int>(4);
+                list.Add(p);
+            }
+            bool Touches(Vector3 q)
+            {
+                int cx = Mathf.FloorToInt(q.x * tinv), cy = Mathf.FloorToInt(q.y * tinv), cz = Mathf.FloorToInt(q.z * tinv);
+                for (int x = cx - 1; x <= cx + 1; x++)
+                    for (int y = cy - 1; y <= cy + 1; y++)
+                        for (int z = cz - 1; z <= cz + 1; z++)
+                        {
+                            if (!restGrid.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                            foreach (int p in list) if ((rest[p] - q).sqrMagnitude <= touch2) return true;
+                        }
+                return false;
+            }
+            var touched = new List<string>();
             for (int b = 0; b < _blends; b++)
             {
                 MeshBlend blend = Blends[b];
@@ -104,6 +128,10 @@ namespace Surgeo.Demo
                     Vector3[] f = e.From.vertices, t = e.To.vertices;
                     if (f.Length != t.Length) continue;
                     Matrix4x4 m = e.Filter.transform.localToWorldMatrix;
+                    bool touches = false;
+                    for (int k = 0; k < f.Length && !touches; k++) touches = Touches(m.MultiplyPoint3x4(f[k]));
+                    if (!touches) continue;
+                    touched.Add(e.Filter.name);
                     for (int k = 0; k < f.Length; k++)
                     {
                         Vector3 d = m.MultiplyVector(t[k] - f[k]);
@@ -148,7 +176,7 @@ namespace Surgeo.Demo
                     }
                 }
             }
-            Debug.Log("[Surgeo] Blend follow: " + Body.name + ": " + moved + " particle shifts of " + _particles + " particles by " + _blends + " blends, " + Owners.Count + " holds follow.");
+            Debug.Log("[Surgeo] Blend follow: " + Body.name + ": " + moved + " particle shifts of " + _particles + " particles by " + _blends + " blends, " + Owners.Count + " holds follow, from the organs it touches: " + (touched.Count > 0 ? string.Join(", ", touched) : "none") + ".");
         }
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);

@@ -136,6 +136,40 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   the cannula), and an instrument out of a cannula that shows less than 10 mm in the gas (it seems to come out of the
   lining; with the least shown). It writes `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths`
   plays the old paths (and no organ give) for comparison.
+* The surface probe (`LapSurfaceProbe`, started with the tool probe): every 5 physics steps it measures the drawn
+  surfaces, not the simulation's particles. Each instrument is a set of capsules (the cannula past the wall, the shaft
+  to where its working end starts, each jaw or the working end); for every drawn soft body it finds the least distance
+  from each capsule's axis to the body's drawn triangles and counts the samples where a surface comes inside a capsule
+  by more than 1 mm (2 mm for jaws in the tissue they hold). Every drawn vertex of the soft bodies that the clearance
+  field puts in tissue is measured against the nearest drawn triangle of that organ, or of the lining: how far behind
+  it the vertex lies, less how far it lay there as built, counted over 3 mm. It writes `lap_surface_check.csv` (with
+  how deep a flagged point lies in the organ as built, without the pushes off the shafts) and logs every step and a
+  total.
+* The no clipping rule: `lap_gate.ps1 TAG` (on the build PC) reads the probes' totals of a steps run and passes only
+  when the run finished and no shaft or cannula is in a soft body's drawn surface, no soft body is drawn inside a
+  static organ or behind the lining, no jaws are more than 3 mm in tissue they do not hold, no organ or lining is left
+  in a shaft more than 3 mm, and no instrument is in the gas outside its port or in the wall past its cannula. No video
+  is made of a build that does not pass.
+* The causes the probe found, and what keeps them out:
+  * A grasper's jaws go to the body's surface where the shaft reaches it from the port (`SurfaceGrip`, `GripSurface`):
+    aimed at a point inside the gall bladder, the shaft went through it.
+  * A goal the shaft reaches only through a soft body is stopped 5 mm short of it (`SoftClearGoal`; a working end may
+    be up to 6 mm in its tissue). The hook's strokes off the bed run on the gall bladder's rim, turned towards its port
+    until the shaft reaches them clear of every soft body; the loop's pusher goes beside the appendix; the suction
+    sweeps in the gas in front of the stump; the specimen goes into the bag's mouth and is packed inside the pouch.
+  * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
+    (2.6 mm over the cannula's bore, 1.5 mm over the shaft: a drawn triangle between two particles held off a shaft
+    sags towards it).
+  * Jaws that hold tissue stop 8 mm from the static anatomy on their way (`HeldGoal`): the tissue goes with them.
+  * The main soft bodies collide with the static organs and the lining near them as drawn (`SoftBodySurfaceContact`
+    static surfaces, read again when the organ give pushes them): an organ whose mesh is closed is one sided (its front
+    from its signed volume), the lining triangle by triangle (its front the side the gas is on); a particle that got
+    behind a triangle, straight behind it or beside it by up to 30 % of its depth, is pushed out to its front from up
+    to half as deep as the anatomy goes behind it (`CollisionShapeType.TriangleFront`); vessels buried in the liver are
+    left out.
+  * Where those bodies are held (their rest support, a fold's pinned root) moves with the organs they touch as built,
+    as the blends move them (`BlendFollow`): held where they were built, the soft ileum sank behind the lining as the
+    table tilt slid the bowel. A body in a bed (the gall bladder) goes with the bed's own lift instead.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.

@@ -184,6 +184,10 @@ namespace Surgeo.Demo
                         if (rest != null) owners.Add(rest.Owner);
                         foreach (SheetAnchors a in FindObjectsByType<SheetAnchors>(FindObjectsSortMode.None))
                             if (a != null && a.Sheet == b) owners.Add(a.PinOwner);
+                        // A body in a bed (the gall bladder on the liver) goes with the bed's own lift; moved with the
+                        // bowel the table tilt slid near it, it went 13 mm behind the lining (c31).
+                        foreach (TissueBed bed in FindObjectsByType<TissueBed>(FindObjectsSortMode.None))
+                            if (bed != null && (bed.Body == b || (bed.Layered != null && bed.Layered.Body == b))) owners.Clear();
                         if (owners.Count > 0)
                         {
                             var blends = new List<MeshBlend>();
