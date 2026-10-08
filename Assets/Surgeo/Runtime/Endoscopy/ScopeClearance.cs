@@ -67,10 +67,14 @@ namespace Surgeo.Runtime
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
+        /// <summary>Goes up by one every time the field is made again (the static surfaces moved) or the gas found again: what it says of a point may have changed.</summary>
+        public int Version { get; private set; }
+
         void BuildStatic()
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             _stale = false;
+            Version++;
             _builtAt = Time.realtimeSinceStartup;
             // The box: the first static mesh (the lining of the cavity) grown by Margin; else all of them.
             Bounds box = default;
@@ -235,6 +239,7 @@ namespace Surgeo.Runtime
                 return;
             }
             GasVoxels = _grid.Count(CavityGrid.Gas);
+            Version++;
             float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
             Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue).");
             FrameCost.End("ScopeClearance cavity", cost);

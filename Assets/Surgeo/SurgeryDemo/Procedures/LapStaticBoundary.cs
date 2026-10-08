@@ -115,6 +115,7 @@ namespace Surgeo.Demo
             public bool[] VTissue = Array.Empty<bool>();
             // The state's particle version at the last frame (a cut moves rest places: every particle is looked at again).
             public int Version = int.MinValue;
+            public int FieldVersion = int.MinValue;
             public MeshFilter Filter;
             // The drawn triangles (particle triplets for a body drawn at its particles, drawn vertex triplets for the
             // generic renderer's), made again when the drawn mesh's topology changes.
@@ -173,7 +174,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + "; drawn vertices bound to fixed particles only " + Unmovable + ".");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -451,8 +452,11 @@ namespace Surgeo.Demo
                 Array.Resize(ref b.Tissue, b.Free.Length);
                 for (int i = old; i < b.Free.Length; i++) b.Free[i] = -1f;
             }
-            // A cut moved rest places (and with them the depths as built): every particle is looked at again.
-            if (b.Version != s.ParticleVersion)
+            // A cut moved rest places (and with them the depths as built), or the clearance field was made again (what it
+            // says of a point decides where the lining counts and how deep an organ is looked in: a mesoappendix particle
+            // held at its root stayed 15.4 mm behind the lining, looked at last when the field had put it in an organ,
+            // l80): every particle is looked at again.
+            if (b.Version != s.ParticleVersion || b.FieldVersion != clear.Version)
             {
                 if (b.Version != int.MinValue)
                 {
@@ -460,6 +464,7 @@ namespace Surgeo.Demo
                     for (int v = 0; v < b.VFree.Length; v++) if (b.VFree[v] > 0f) b.VFree[v] = 0f;
                 }
                 b.Version = s.ParticleVersion;
+                b.FieldVersion = clear.Version;
             }
             Vec3[] pos = s.Positions;
             float[] inv = s.InvMass;
@@ -517,10 +522,15 @@ namespace Surgeo.Demo
             Shape lastShape = null;
             Vector3 lastOut = Vector3.zero;
             bool moved = false, cleared = false;
+            // The place the rounds found it least deep (a particle squeezed between two surfaces that touch goes back and
+            // forth between them: it stays where it was least deep, not where the last round left it).
+            Vector3 bestP = p;
+            float bestOver = float.MaxValue;
             for (int round = 0; round < Rounds; round++)
             {
                 if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); cleared = true; break; }
                 float over = depth - baseDepth;
+                if (over < bestOver) { bestOver = over; bestP = p; }
                 if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
                 lastShape = worst;
@@ -539,7 +549,11 @@ namespace Surgeo.Demo
                 moved = true;
                 free = 0f;
             }
-            if (!cleared) Left(b, i, p, clear);
+            if (!cleared)
+            {
+                float last = Left(b, i, p, clear, bestOver);
+                if (last > bestOver) { p = bestP; pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p)); b.Last[i] = p; }
+            }
             bool tissue = clear.Where(p) == 2;
             b.Tissue[i] = tissue;
             // In tissue (as built, or put back to the surface): looked at again as soon as it moves at all.
@@ -553,15 +567,24 @@ namespace Surgeo.Demo
         public int LeftDeep { get; private set; }
         int _leftLogged;
 
-        /// <summary>Counts (and logs the first 20 of) the particles or drawn vertices (i &lt; 0) the rounds did not put out.</summary>
-        void Left(Body b, int i, Vector3 p, ScopeClearance clear)
+        /// <summary>
+        /// How much deeper than as built the particle or drawn vertex (i &lt; 0) still lies after all the rounds (0 when not
+        /// over); counts it and logs the first 20, with the least the rounds found (best).
+        /// </summary>
+        float Left(Body b, int i, Vector3 p, ScopeClearance clear, float best)
         {
-            if (!Deepest(b, i, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) return;
+            if (!Deepest(b, i, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) return 0f;
+            float over = depth - baseDepth;
             LeftDeep++;
-            if (_leftLogged >= 20) return;
+            if (Mathf.Min(over, best) > LeftMost) LeftMost = Mathf.Min(over, best);
+            if (_leftLogged >= 20) return over;
             _leftLogged++;
-            Debug.Log("[Surgeo] Static boundary: " + b.Soft.name + (i >= 0 ? " particle " + i : " drawn vertex " + (-1 - i)) + " still " + ((depth - baseDepth) * 1000f).ToString("0.0") + " mm deeper than as built " + (worst.Lining ? "behind the lining" : "in " + worst.Filter.name) + " after " + Rounds + " rounds (depth " + (depth * 1000f).ToString("0.0") + " mm, as built " + (baseDepth * 1000f).ToString("0.0") + " mm, outward " + outward.ToString("F2") + "); step " + Surgeon.PhaseIndex + ".");
+            Debug.Log("[Surgeo] Static boundary: " + b.Soft.name + (i >= 0 ? " particle " + i : " drawn vertex " + (-1 - i)) + " still " + (over * 1000f).ToString("0.0") + " mm deeper than as built " + (worst.Lining ? "behind the lining" : "in " + worst.Filter.name) + " after " + Rounds + " rounds (depth " + (depth * 1000f).ToString("0.0") + " mm, as built " + (baseDepth * 1000f).ToString("0.0") + " mm, outward " + outward.ToString("F2") + "; least on the way " + (best < float.MaxValue ? (best * 1000f).ToString("0.0") + " mm" : "none") + "); step " + Surgeon.PhaseIndex + ".");
+            return over;
         }
+
+        /// <summary>The most (m) a particle or drawn vertex was left deeper than as built after all the rounds (in all).</summary>
+        public float LeftMost { get; private set; }
 
         /// <summary>
         /// The way a particle goes out of a shape: its outward normal; where the last round put it out of another shape the
@@ -811,10 +834,19 @@ namespace Surgeo.Demo
                         float dist = Mathf.Sqrt(d2);
                         Vector3 axisAt = A + ab * Mathf.Clamp01(Vector3.Dot(near - A, ab) / l2);
                         Vector3 u;
-                        if (dist > 5e-5f) u = (near - axisAt) / dist;
-                        // The axis goes through it: the one side this body is shoved to off this shaft.
-                        else if (!_sides.TryGetValue(ci, out u)) _sides[ci] = u = ShoveSide(A, ab, dir, c.keep, count, clear, soft);
                         float want = c.keep + Margin;
+                        if (dist > 5e-5f) u = (near - axisAt) / dist;
+                        else if (c.kind == 0 && Vector3.Dot(B - near, dir) < 0.01f)
+                        {
+                            // The shaft goes through it within 1 cm of where the working end starts: off the end of the shaft
+                            // along it, all its corners past the end by the radius (a sheet a rod goes through cannot be
+                            // shoved off it sideways: the endoloop's pusher stayed through the mesoappendix, l80; pushed
+                            // ahead of the shaft it tents over it).
+                            u = dir;
+                            axisAt = B;
+                        }
+                        // The axis goes through it farther back: the one side this body is shoved to off this shaft.
+                        else if (!_sides.TryGetValue(ci, out u)) _sides[ci] = u = ShoveSide(A, ab, dir, c.keep, count, clear, soft);
                         Corner(generic, s, bind, raw, ia, u, want - Vector3.Dot(pa - axisAt, u));
                         Corner(generic, s, bind, raw, ib, u, want - Vector3.Dot(pb - axisAt, u));
                         Corner(generic, s, bind, raw, ic, u, want - Vector3.Dot(pc - axisAt, u));
@@ -1085,7 +1117,7 @@ namespace Surgeo.Demo
                         moved++;
                         free = 0f;
                     }
-                    if (!cleared) Left(b, -1 - v, p, clear);
+                    if (!cleared) Left(b, -1 - v, p, clear, float.MaxValue);
                     bool tissue = clear.Where(p) == 2;
                     b.VTissue[v] = tissue;
                     if (tissue) free = Mathf.Min(free, 0.0001f);
