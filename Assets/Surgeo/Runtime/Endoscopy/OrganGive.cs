@@ -53,8 +53,8 @@ namespace Surgeo.Runtime
         public bool GiveLining = true;
         [Tooltip("A shaft under the lining at most this deep (m, from the nearest surface) is given room; deeper it is in the wall itself or in a gap the lining's voxels closed.")]
         public float LiningDepth = 0.012f;
-        [Tooltip("The most the lining is pushed (m).")]
-        public float LiningMaxPush = 0.025f;
+        [Tooltip("The most the lining is pushed (m): as far as an organ (at 25 mm the hook's shaft under the peritoneum over the hilum was left 13 to 19 mm under it, c59, c61).")]
+        public float LiningMaxPush = 0.045f;
         [Tooltip("The shaft's first this much (m) past its first point in the gas is left out for the lining (the port's own way through it).")]
         public float LiningSkip = 0.012f;
         [Tooltip("A pushed mesh's renderer is dynamic for ray tracing while it is pushed (its ray tracing structure made again every frame); off, ray tracing keeps the shape as built. The wall's parts behind the lining are never (they are not seen).")]
