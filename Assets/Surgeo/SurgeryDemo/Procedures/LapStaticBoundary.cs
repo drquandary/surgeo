@@ -1723,15 +1723,33 @@ namespace Surgeo.Demo
                 Vec3[] src = st.Positions;
                 if (generic) { if (b.Drawn.Length < soft.RenderState.VertexCount) b.Drawn = new Vec3[soft.RenderState.VertexCount]; RenderMeshBinder.Apply(soft.RenderState.Binding, st.Positions, st.Surface.RawTriangles, b.Drawn); src = b.Drawn; }
                 float bestT = float.MaxValue;
+                int bestTri = -1;
                 int[] tr = b.SurfTris;
                 for (int t = 0; t + 2 < tr.Length; t += 3)
                 {
                     if (tr[t] >= src.Length || tr[t + 1] >= src.Length || tr[t + 2] >= src.Length) continue;
                     Vector3 pa = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(src[tr[t]])), pb = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(src[tr[t + 1]])), pc = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(src[tr[t + 2]]));
                     if ((pa - at).sqrMagnitude > 0.02f * 0.02f) continue;
-                    bestT = Mathf.Min(bestT, SurfaceGeometry.SegmentTriangleDistanceSq(c.A, c.B, pa, pb, pc, out _));
+                    float d2 = SurfaceGeometry.SegmentTriangleDistanceSq(c.A, c.B, pa, pb, pc, out _);
+                    if (d2 < bestT) { bestT = d2; bestTri = t; }
                 }
                 sb.Append("; ").Append(tr.Length / 3).Append(" drawn triangles, the nearest of those within 2 cm ").Append(bestT < float.MaxValue ? (Mathf.Sqrt(bestT) * 1000f).ToString("0.0") + " mm from the axis" : "none");
+                if (bestTri >= 0)
+                {
+                    // Its corners: how far from the axis, and which can move.
+                    sb.Append(" (corners");
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int v = tr[bestTri + k];
+                        Vector3 q = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(src[v]));
+                        bool fixedOne;
+                        if (generic) { int nb = Bound(soft.RenderState.Binding, st.Surface.RawTriangles, v, _ids, _w); fixedOne = nb > 0; for (int j = 0; j < nb; j++) if (_ids[j] >= 0 && _ids[j] < st.ParticleCount && st.InvMass[_ids[j]] > 0f) fixedOne = false; }
+                        else fixedOne = st.InvMass != null && v < st.InvMass.Length && st.InvMass[v] <= 0f;
+                        bool leavingOne = !generic && Surgeon.LeavingParticles(soft, ref _leaving) && v < _leaving.Length && _leaving[v];
+                        sb.Append(' ').Append(v).Append(':').Append((DistanceToAxis(q, c.A, c.B - c.A) * 1000f).ToString("0.0")).Append(fixedOne ? " fixed" : "").Append(leavingOne ? " leaving" : "");
+                    }
+                    sb.Append(')');
+                }
             }
             sb.Append("; drawn corners moved off the shafts in all ").Append(SurfaceMoves);
             return sb.ToString();
