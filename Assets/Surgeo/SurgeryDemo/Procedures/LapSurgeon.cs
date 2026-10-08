@@ -229,11 +229,17 @@ namespace Surgeo.Demo
                     yield return InsertInto(LoopApplier, PortLeftLower, 0.03f, 2.0f);
                     Vector3 tipP = CurrentAxisPoint(1f);
                     Scope(Vector3.Lerp(tipP, CurrentAxisPoint(t), 0.5f), 0.08f);
-                    // Over the tip and slid down the appendix to its place.
+                    // Over the tip and slid down the appendix to its place: the pusher's tip beside the appendix on the
+                    // port's side (its surface, the shaft and 2.5 mm out from the axis), the open loop round the appendix
+                    // (the tip had gone down the appendix's axis: the pusher's shaft through the appendix, l29).
                     Vector3 axisW = (CurrentAxisPoint(1f) - CurrentAxisPoint(0f)).normalized;
-                    yield return MoveTip(LoopApplier, PortLeftLower, tipP + axisW * 0.02f, 1.6f);
                     Vector3 place = CurrentAxisPoint(t);
-                    yield return MoveTip(LoopApplier, PortLeftLower, place + axisW * 0.012f, 2.2f);
+                    Vector3 side = Vector3.ProjectOnPlane(PortLeftLower.transform.position - place, axisW);
+                    side = side.sqrMagnitude > 1e-8f ? side.normalized : Vector3.ProjectOnPlane(Anterior, axisW).normalized;
+                    float beside = TubeRadius(Appendix != null ? Appendix.Body : null, place, axisW) + LoopApplier.ShaftRadius + 0.0025f;
+                    yield return MoveTip(LoopApplier, PortLeftLower, tipP + axisW * 0.02f + side * beside, 1.6f);
+                    HangLoop(tipP + axisW * 0.02f, axisW);
+                    yield return MoveTip(LoopApplier, PortLeftLower, place + axisW * 0.012f + side * beside, 2.2f);
                     // Cinched: the loop closes on the appendix's surface, is tied there (a Ligature holds the band of
                     // the wall it goes round) and the knot is pushed down, squeezing the appendix to a waist.
                     Vector3 centre = place;
@@ -262,7 +268,7 @@ namespace Surgeo.Demo
                         tie.name = placed.name + " tie";
                         _ties.Add(tie);
                         float r0 = tie.StartRadius;
-                        Vector3 push = place - axisW * 0.004f;
+                        Vector3 push = place - axisW * 0.004f + side * beside;
                         StartCoroutine(MoveTip(LoopApplier, PortLeftLower, push, 1.2f));
                         yield return Tween(1.2f, s => tie.Radius = Mathf.Lerp(r0, LoopTiedRadius, s * s * (3f - 2f * s)));
                         if (_ties.Count == 1) Moment("11a_first_loop_tied");
@@ -332,10 +338,17 @@ namespace Surgeo.Demo
             if (Suction != null && PortLeftLower != null)
             {
                 yield return InsertInto(Suction, PortLeftLower, 0.05f, 2.0f);
-                Vector3 fossa = appBase - Anterior * 0.01f;
+                // Over the fossa in the gas, 8 mm in front of the stump (1 cm behind it had put the tip, and the shaft,
+                // through the stump and the bowel, l29); every point of the sweep kept clear of the soft bodies.
+                Vector3 fossa = appBase + Anterior * 0.008f;
                 Scope(fossa, 0.08f);
                 yield return MoveTip(Suction, PortLeftLower, fossa, 1.6f);
-                yield return Tween(3f, s => Through(Suction, PortLeftLower, fossa + PatientLeft * 0.012f * Mathf.Sin(s * 12f) + Cranial * 0.01f * Mathf.Cos(s * 9f), 0f));
+                Vector3 sweepFrom = Suction.Tip.position;
+                yield return Tween(3f, s =>
+                {
+                    Vector3 goal = fossa + PatientLeft * 0.012f * Mathf.Sin(s * 12f) + Cranial * 0.01f * Mathf.Cos(s * 9f);
+                    Through(Suction, PortLeftLower, Vector3.Lerp(sweepFrom, SoftClearGoal(Suction, PortLeftLower, goal, false), Mathf.Clamp01(s * 8f)), 0f);
+                });
                 Scope(appBase, 0.06f);
                 yield return Wait(1.6f);
                 yield return Withdraw(Suction, 1.6f);
@@ -379,6 +392,14 @@ namespace Surgeo.Demo
         /// The point at share t along the appendix (0 base, 1 tip) where it is now: the mean of the particles whose rest
         /// position lies within 3 mm of the plane across the rest axis there.
         /// </summary>
+        /// <summary>The open loop round the appendix at the point (its ring across the axis), carried by the pusher.</summary>
+        void HangLoop(Vector3 at, Vector3 axisW)
+        {
+            if (Loop == null || LoopApplier == null) return;
+            Loop.SetParent(LoopApplier.transform, true);
+            Loop.SetPositionAndRotation(at, Quaternion.LookRotation(axisW, Anterior));
+        }
+
         Vector3 CurrentAxisPoint(float t)
         {
             Vector3 restPoint = W(Vector3.Lerp(AppendixBase, AppendixTip, t));

@@ -441,21 +441,23 @@ namespace Surgeo.Demo
         }
 
         SoftBodyObject[] _allSoft;
+        readonly Dictionary<SoftBodyObject, Vector3[]> _worldScratch = new Dictionary<SoftBodyObject, Vector3[]>();
         readonly List<SoftBodyObject> _heldScratch = new List<SoftBodyObject>(4);
 
         /// <summary>
         /// The goal, or, when the shaft would reach it only through a soft body (the line from the pivot crosses the
         /// body's surface before it), a point 5 mm short of where it first meets that surface. A working end (scissors,
-        /// clip applier, sealer, hook, loop, dissector) may go up to 6 mm into the tissue it works on (the crossing that
-        /// near the goal); a grasper, the bag, the suction into none; the bodies the instrument holds are left out. The
+        /// clip applier, sealer, hook, dissector) may go up to 6 mm into the tissue it works on (the crossing that
+        /// near the goal); a grasper, the bag, the suction, the loop's pusher into none; the bodies the instrument holds are left out. The
         /// bag's mouth was set 2 cm in front of the appendix's rest centre, inside the lifted appendix; the hook went
         /// through the gall bladder to its bed.
         /// </summary>
-        protected Vector3 SoftClearGoal(LapInstrument inst, Trocar port, Vector3 goal)
+        protected Vector3 SoftClearGoal(LapInstrument inst, Trocar port, Vector3 goal, bool log = true)
         {
             if (!SoftGoals || inst == null || port == null) return goal;
             if (_allSoft == null) _allSoft = FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None);
-            bool working = inst.Tool == LapTool.Scissors || inst.Tool == LapTool.ClipApplier || inst.Tool == LapTool.Sealer || inst.Tool == LapTool.Hook || inst.Tool == LapTool.LoopApplier || inst.Tool == LapTool.Dissector;
+            // The loop's pusher stays beside the appendix (the loop goes round it), not in it.
+            bool working = inst.Tool == LapTool.Scissors || inst.Tool == LapTool.ClipApplier || inst.Tool == LapTool.Sealer || inst.Tool == LapTool.Hook || inst.Tool == LapTool.Dissector;
             float allow = working ? 0.006f : 0f;
             HeldBy(inst, _heldScratch);
             Vector3 pivot = port.transform.position;
@@ -470,7 +472,7 @@ namespace Surgeo.Demo
                 if (!box.Intersects(seg)) continue;
                 SoftBodyState s = b.State;
                 int n = s.ParticleCount;
-                var world = new Vector3[n];
+                if (!_worldScratch.TryGetValue(b, out Vector3[] world) || world.Length < n) _worldScratch[b] = world = new Vector3[n];
                 Matrix4x4 m = b.SimToWorld;
                 for (int i = 0; i < n; i++) world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
                 if (!SegmentCrosses(pivot, goal, world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out Vector3 hit)) continue;
@@ -483,7 +485,7 @@ namespace Surgeo.Demo
             float into = Vector3.Distance(first, goal);
             if (into <= allow) return goal;
             Vector3 stop = pivot + dir * Mathf.Max(0.01f, best - 0.005f);
-            Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal lay " + (into * 1000f).ToString("0") + " mm past the surface of " + what + " from its port: stopped 5 mm short of it.");
+            if (log) Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal lay " + (into * 1000f).ToString("0") + " mm past the surface of " + what + " from its port: stopped 5 mm short of it.");
             return stop;
         }
 
