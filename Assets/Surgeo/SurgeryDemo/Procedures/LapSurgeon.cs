@@ -74,6 +74,8 @@ namespace Surgeo.Demo
         protected override IEnumerable<SoftBodyObject> StaticContactBodies()
         {
             if (Appendix != null && Appendix.Body != null) yield return Appendix.Body;
+            // The mesoappendix too: its cut pieces had fallen 11 mm into the ascending colon (l29).
+            if (Mesoappendix != null && Mesoappendix.Body != null) yield return Mesoappendix.Body;
             foreach (SoftBodyObject b in Ileum) if (b != null) yield return b;
         }
 
