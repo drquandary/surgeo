@@ -359,8 +359,8 @@ namespace Surgeo.Demo
         /// of its edges, welded by position, used by one triangle): its winding faces out when its signed volume is
         /// positive, in when negative, and the back reach is its volume over its area (a tube's half radius, a slab's
         /// half thickness; at most StaticBackReach, and two sided under 3 mm: a particle beside a thin organ must not be
-        /// pushed through it). The lining's front is the side the clearance field's lining faces (the cavity), from 300
-        /// of its triangles. An organ whose vertices lie (90 % of them) inside another organ as built (a vessel in the
+        /// pushed through it). The lining's front is the side the clearance field's lining faces (the cavity), from up
+        /// to 300 of its triangles in the field. An organ whose vertices lie (90 % of them) inside another organ as built (a vessel in the
         /// liver) is left out: the body meets the outer one first. The clearance field alone could not tell the sides:
         /// the liver's surface lies within 12 mm of the lining and the other segments almost everywhere, so its samples
         /// sat on surface voxels and every liver segment came out with no side and buried (c27).
@@ -388,14 +388,18 @@ namespace Surgeo.Demo
             if (lining)
             {
                 float vox = Mathf.Max(0.0015f, clear.Voxel);
-                int front = 0, back = 0, tris = t.Length / 3;
-                for (int k = 0; k < tris; k += Mathf.Max(1, tris / 300))
+                int front = 0, back = 0, tris = t.Length / 3, tested = 0;
+                // Up to 300 of its triangles in the field (most of the lining lies outside it: 4 of 300 spread over all
+                // of it had told, c28).
+                for (int k = 0; k < tris && tested < 300; k += Mathf.Max(1, tris / 6000))
                 {
                     Vector3 a = wv[t[3 * k]], b = wv[t[3 * k + 1]], c = wv[t[3 * k + 2]];
                     Vector3 nn = Vector3.Cross(b - a, c - a);
                     if (nn.sqrMagnitude < 1e-20f) continue;
                     nn.Normalize();
                     Vector3 centre = (a + b + c) / 3f;
+                    if (clear.Where(centre + nn * (1.5f * vox)) < 0 || clear.Where(centre - nn * (1.5f * vox)) < 0) continue;
+                    tested++;
                     bool bf = clear.BehindLiningSide(centre + nn * (1.5f * vox)), bb = clear.BehindLiningSide(centre - nn * (1.5f * vox));
                     if (!bf && bb) front++;
                     else if (bf && !bb) back++;
@@ -404,7 +408,7 @@ namespace Surgeo.Demo
                 one = decided >= 8 && Mathf.Max(front, back) >= 0.8f * decided;
                 flip = one && back > front;
                 reach = one ? most : 0f;
-                why = "the cavity in front of " + front + " of its triangles, behind " + back;
+                why = "the cavity in front of " + front + " of " + tested + " of its triangles in the field, behind " + back;
             }
             else
             {
@@ -471,6 +475,39 @@ namespace Surgeo.Demo
                 return outGoal;
             }
             return goal;
+        }
+
+        [Tooltip("Jaws that hold tissue stop this far (m) from the static anatomy on their way (the tissue round them is that thick).")]
+        public float HeldClearance = 0.008f;
+
+        /// <summary>
+        /// The goal of jaws that hold tissue, cut short where their way from from would bring them nearer the static
+        /// anatomy (the organs as built, the lining) than HeldClearance, or than they are at the start when that is less:
+        /// the tissue goes with the jaws and nothing pushes it out of an organ it is drawn into (the fundus pushed 3.5 cm
+        /// up went 8 mm into liver segment V and 10 mm behind the lining, c28).
+        /// </summary>
+        Vector3 HeldGoal(LapInstrument inst, Vector3 from, Vector3 to)
+        {
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown) return to;
+            Vector3 d = to - from;
+            float len = d.magnitude;
+            if (len < 1e-4f) return to;
+            d /= len;
+            float need = Mathf.Min(HeldClearance, clear.ToolClearance(from, 0.03f, false));
+            Vector3 last = from;
+            for (float s = 0.002f; s < len + 0.002f; s += 0.002f)
+            {
+                Vector3 q = from + d * Mathf.Min(s, len);
+                float room = clear.ToolClearance(q, 0.03f, false);
+                if (room < need - 1e-4f)
+                {
+                    Debug.Log("[Surgeo] Lap surgeon: " + inst.name + " holding tissue: stopped " + (Vector3.Distance(last, to) * 1000f).ToString("0") + " mm short of its goal, " + (need * 1000f).ToString("0") + " mm from the static anatomy (" + (room * 1000f).ToString("0") + " mm farther on).");
+                    return last;
+                }
+                last = q;
+            }
+            return to;
         }
 
         SoftBodyObject[] _allSoft;
@@ -641,7 +678,7 @@ namespace Surgeo.Demo
         {
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
-            if (Holding(inst)) to = OutOfStatic(inst, port, to);
+            if (Holding(inst)) to = HeldGoal(inst, from, OutOfStatic(inst, port, to));
             to = SoftClearGoal(inst, port, to);
             List<Vector3> way = Way(inst, port, from, to);
             if (way == null) { yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll)); yield break; }

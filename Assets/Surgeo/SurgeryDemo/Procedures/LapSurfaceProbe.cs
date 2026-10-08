@@ -99,11 +99,13 @@ namespace Surgeo.Demo
             public int TriVersion = -1;
             public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
             public readonly List<Vector3> Local = new List<Vector3>(8192);
+            public int[] Stamp = new int[0];
         }
         readonly Dictionary<string, StaticDrawn> _static = new Dictionary<string, StaticDrawn>();
         StaticDrawn _lining;
         int _sampleIndex;
         Bounds _queryBox;
+        int _query;
         readonly Dictionary<Mesh, int[]> _trisOf = new Dictionary<Mesh, int[]>();
         readonly Dictionary<Mesh, int> _trisVersion = new Dictionary<Mesh, int>();
         const float StaticCell = 0.01f;
@@ -158,6 +160,7 @@ namespace Surgeo.Demo
             _step.Samples++;
             // The drawn soft bodies now (world).
             foreach (Drawn d in _drawn) Refresh(d);
+            long costTools = FrameCost.Begin();
             float shaft = 0f, jawsFree = 0f, jawsHeld = 0f, cannula = 0f;
             string nShaft = "", nFree = "", nHeld = "", nCannula = "";
             foreach (LapInstrument inst in Surgeon.Tools)
@@ -195,9 +198,11 @@ namespace Surgeo.Demo
             Tally.Max(ref _step.WJawsFree, ref _step.NJawsFree, jawsFree, nFree);
             Tally.Max(ref _step.WJawsHeld, ref _step.NJawsHeld, jawsHeld, nHeld);
             Tally.Max(ref _step.WCannula, ref _step.NCannula, cannula, nCannula);
+            FrameCost.End("Surface probe tools", costTools);
 
             // The soft bodies against the static anatomy.
             if (clear == null || !clear.GasKnown) return;
+            long costOrgans = FrameCost.Begin();
             _sampleIndex++;
             MapStatic(clear);
             // Only the static triangles near the drawn soft bodies are looked at (all of the lining's, every sample, had
@@ -243,6 +248,7 @@ namespace Surgeo.Demo
             if (behind > StaticTolerance) _step.BehindLining++;
             Tally.Max(ref _step.WInOrgan, ref _step.NInOrgan, inOrgan, nOrgan);
             Tally.Max(ref _step.WBehind, ref _step.NBehind, behind, nBehind);
+            FrameCost.End("Surface probe organs", costOrgans);
         }
 
         void MapStatic(ScopeClearance clear)
@@ -302,21 +308,35 @@ namespace Surgeo.Demo
             }
             float best = float.MaxValue, depth = 0f;
             int cx = Mathf.FloorToInt(p.x / StaticCell), cy = Mathf.FloorToInt(p.y / StaticCell), cz = Mathf.FloorToInt(p.z / StaticCell);
-            for (int x = cx - 2; x <= cx + 2; x++)
-                for (int y = cy - 2; y <= cy + 2; y++)
-                    for (int z = cz - 2; z <= cz + 2; z++)
-                    {
-                        if (!sd.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
-                        foreach (int t in list)
+            // Ring by ring out from the point's cell (each triangle once); a triangle in ring r + 1 lies at least r cells
+            // away, so the search stops when the nearest found is nearer (all 125 cells for every point in tissue had
+            // cost most of the probe's 100 to 200 ms a sample, c28).
+            _query++;
+            int tris = sd.Tris.Length / 3;
+            if (sd.Stamp.Length < tris) sd.Stamp = new int[tris];
+            for (int r = 0; r <= 2; r++)
+            {
+                for (int x = cx - r; x <= cx + r; x++)
+                    for (int y = cy - r; y <= cy + r; y++)
+                        for (int z = cz - r; z <= cz + r; z++)
                         {
-                            Vector3 a = sd.World[sd.Tris[t]], b = sd.World[sd.Tris[t + 1]], c = sd.World[sd.Tris[t + 2]];
-                            float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
-                            if (d2 >= best) continue;
-                            best = d2;
-                            Vector3 nrm = Vector3.Cross(b - a, c - a);
-                            depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+                            if (Mathf.Max(Mathf.Abs(x - cx), Mathf.Max(Mathf.Abs(y - cy), Mathf.Abs(z - cz))) != r) continue;
+                            if (!sd.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                            foreach (int t in list)
+                            {
+                                if (sd.Stamp[t / 3] == _query) continue;
+                                sd.Stamp[t / 3] = _query;
+                                Vector3 a = sd.World[sd.Tris[t]], b = sd.World[sd.Tris[t + 1]], c = sd.World[sd.Tris[t + 2]];
+                                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                                if (d2 >= best) continue;
+                                best = d2;
+                                Vector3 nrm = Vector3.Cross(b - a, c - a);
+                                depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+                            }
                         }
-                    }
+                float reached = r * StaticCell;
+                if (best < float.MaxValue && best <= reached * reached) break;
+            }
             return best < float.MaxValue ? Mathf.Max(0f, depth) : 0f;
         }
 
