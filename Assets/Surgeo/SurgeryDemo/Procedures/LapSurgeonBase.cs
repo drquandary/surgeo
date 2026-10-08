@@ -198,6 +198,10 @@ namespace Surgeo.Demo
                             foreach (MeshBlend m in Director.Moves) if (m != null) blends.Add(m);
                             BlendFollow follow = b.GetComponent<BlendFollow>() ?? b.gameObject.AddComponent<BlendFollow>();
                             follow.Body = b;
+                            // Only with the organs it goes on into as built (found with its joined particles): with every
+                            // organ it touched, the ileocaecal junction went with the bowel the tilt slid and 20 mm behind
+                            // the lining (l36).
+                            follow.Ready = false;
                             // Not the lining (the gas lifts it with the wall: the ileocaecal junction went 21 mm behind it,
                             // l35) and not the vessels.
                             if (Director.Clearance != null && Director.Clearance.Static.Count > 0) follow.Exclude.Add(Director.Clearance.Static[0]);
@@ -349,7 +353,17 @@ namespace Surgeo.Demo
             if ((Director.Insufflation == null || Director.Insufflation.Weight <= 0f) && Director.Clearance.Static.Count > 0)
                 foreach (var kv in _staticContacts)
                     if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null)
-                        kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance) : new bool[kv.Key.State.ParticleCount];
+                    {
+                        var organs = new List<string>();
+                        kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance, organs) : new bool[kv.Key.State.ParticleCount];
+                        BlendFollow follow = kv.Key.GetComponent<BlendFollow>();
+                        if (follow != null)
+                        {
+                            follow.Only = organs;
+                            follow.Ready = organs.Count > 0;
+                            if (!follow.Ready) follow.enabled = false;
+                        }
+                    }
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
@@ -371,7 +385,7 @@ namespace Surgeo.Demo
                 Bounds region = body;
                 region.Expand(2f * 0.05f);
                 _contactRegion[kv.Key] = region;
-                if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear) : new bool[kv.Key.State.ParticleCount];
+                if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
@@ -387,7 +401,7 @@ namespace Surgeo.Demo
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
 
         /// <summary>The particles that lie inside a closed organ as the scene is built (where the body is joined to an organ: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
-        static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear)
+        static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear, List<string> organs)
         {
             if (body == null || body.State == null) return null;
             int n = body.State.ParticleCount, joined = 0;
@@ -397,10 +411,11 @@ namespace Surgeo.Demo
             clear.StaticSurfaceDistance(body.GetParticleWorldPosition(0), 0.001f);
             for (int i = 0; i < n; i++)
             {
-                into[i] = clear.OrganAt(body.GetParticleWorldPosition(i)).Length > 0;
-                if (into[i]) joined++;
+                string o = clear.OrganAt(body.GetParticleWorldPosition(i));
+                into[i] = o.Length > 0;
+                if (into[i]) { joined++; if (organs != null && !organs.Contains(o)) organs.Add(o); }
             }
-            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in an organ as built (held back from the static contact until they move 1.5 mm); the rest meet it always.");
+            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in an organ as built (held back from the static contact until they move 1.5 mm; " + (organs != null && organs.Count > 0 ? string.Join(", ", organs) : "none") + "); the rest meet it always.");
             return into;
         }
         readonly int[] _liningSides = new int[3];

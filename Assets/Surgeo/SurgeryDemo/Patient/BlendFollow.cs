@@ -30,6 +30,10 @@ namespace Surgeo.Demo
         public float Touch = 0.005f;
         [Tooltip("Meshes whose moves are not taken (the lining, lifted by the gas with the wall).")]
         public List<MeshFilter> Exclude = new List<MeshFilter>();
+        [Tooltip("When not empty, only the moves of these organs (by name) are taken: the organs the body goes on into as built.")]
+        public List<string> Only = new List<string>();
+        [Tooltip("Set when Only is known; the field is made after.")]
+        public bool Ready = true;
 
         Vector3[] _field;            // per particle per blend: the shift at weight 1 (world)
         int _particles, _blends;
@@ -42,7 +46,7 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (Body == null || Body.State == null || Owners.Count == 0 || Blends.Length == 0) return;
+            if (!Ready || Body == null || Body.State == null || Owners.Count == 0 || Blends.Length == 0) return;
             if (_field == null) Build();
             SoftBodyState s = Body.State;
             int n = Mathf.Min(s.ParticleCount, _particles);
@@ -130,6 +134,7 @@ namespace Surgeo.Demo
                     // Vessels run past the bowel; the lining and the wall go with the gas, not with the organs.
                     string n = e.Filter.name;
                     if (Exclude.Contains(e.Filter) || n.Contains("artery") || n.Contains("vein") || n.Contains("peritoneum")) continue;
+                    if (Only.Count > 0 && !Only.Contains(n)) continue;
                     Vector3[] f = e.From.vertices, t = e.To.vertices;
                     if (f.Length != t.Length) continue;
                     Matrix4x4 m = e.Filter.transform.localToWorldMatrix;
