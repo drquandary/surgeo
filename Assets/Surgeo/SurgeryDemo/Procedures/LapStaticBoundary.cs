@@ -191,6 +191,7 @@ namespace Surgeo.Demo
             if (GuardTools) StopTools(clear);
             Shafts();
             foreach (Body b in _bodies) Keep(b, clear);
+            if (GuardTools) YieldTools();
             FrameCost.End("Static boundary", cost);
         }
 
@@ -729,8 +730,23 @@ namespace Surgeo.Demo
                         else t.SetPositionAndRotation(now.position, now.rotation);
                     }
                 }
-                // Still in a soft body (the tissue came onto the shaft, the gall bladder drawn up onto the hook, c96): drawn
-                // back along its axis, up to 1 cm, to where it is out (or least in).
+                _toolPose[inst] = now;
+            }
+        }
+
+        /// <summary>
+        /// After the soft bodies were kept out: an instrument whose shaft still lies in one (the tissue came onto it, or
+        /// was put there out of the static anatomy with no room left: the cystic duct between the liver and the hook,
+        /// c96, c98) is drawn back along its axis, up to 1 cm, to where it is out (or least in), and held there.
+        /// </summary>
+        void YieldTools()
+        {
+            _surfWorld.Clear();
+            foreach (LapInstrument inst in Surgeon.Tools)
+            {
+                if (inst == null || !inst.gameObject.activeInHierarchy || inst.Port == null || inst.Port.Insertion < 0.999f) continue;
+                Transform t = inst.transform;
+                var now = new Pose(t.position, t.rotation);
                 float dIn = ToolDepth(inst, out string inBody);
                 if (dIn > 0.001f)
                 {
