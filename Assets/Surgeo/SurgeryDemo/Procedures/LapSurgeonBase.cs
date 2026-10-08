@@ -322,10 +322,18 @@ namespace Surgeo.Demo
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
+            int told = _liningSides[0] + _liningSides[2];
+            if (told > 0 && !_liningLogged)
+            {
+                _liningLogged = true;
+                Debug.Log("[Surgeo] Lap surgeon: static contact with the lining: " + _liningSides[2] + " triangles with the gas along their normal, " + _liningSides[0] + " against it, " + _liningSides[1] + " two sided (no gas near, or gas on both sides).");
+            }
             FrameCost.End("Lap static contacts", cost);
         }
 
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
+        readonly int[] _liningSides = new int[3];
+        bool _liningLogged;
 
         int BlendVersion()
         {
@@ -346,12 +354,38 @@ namespace Surgeo.Demo
                 if (r != null && !r.bounds.Intersects(near)) continue;
                 Mesh m = Give != null ? Give.BuiltMesh(f) : f.sharedMesh;
                 if (m == null || !m.isReadable) continue;
-                var side = SideOf(f, m, clear, most, i == 0);
+                if (i == 0)
+                {
+                    // The lining, triangle by triangle: its front is the side the gas is on (it has no one winding:
+                    // 6 of its 300 triangles in the field told a side from the field's lining, c29).
+                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); _liningSides[g + 1]++; return g; } });
+                    continue;
+                }
+                var side = SideOf(f, m, clear, most, false);
                 // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
                 if (!side.exposed) continue;
                 list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach });
             }
             return list.ToArray();
+        }
+
+        /// <summary>
+        /// Which side of a triangle the gas is on, from the clearance field 1.5 to 6 voxels out along its normal: 1 along
+        /// it, -1 against it, 0 when neither side or both (a sheet with gas on both sides, or no gas near).
+        /// </summary>
+        static int GasSide(ScopeClearance clear, Vector3 centre, Vector3 normal)
+        {
+            float vox = Mathf.Max(0.0015f, clear.Voxel);
+            for (float o = 1.5f * vox; o <= 6.01f * vox; o += 0.5f * vox)
+            {
+                int wf = clear.Where(centre + normal * o), wb = clear.Where(centre - normal * o);
+                if (wf < 0 || wb < 0) return 0;
+                bool gf = wf == 0, gb = wb == 0;
+                if (gf && !gb) return 1;
+                if (gb && !gf) return -1;
+                if (gf) return 0;
+            }
+            return 0;
         }
 
         /// <summary>

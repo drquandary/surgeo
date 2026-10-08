@@ -100,6 +100,13 @@ namespace Surgeo.Demo
             public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
             public readonly List<Vector3> Local = new List<Vector3>(8192);
             public int[] Stamp = new int[0];
+            // The triangles near the soft bodies and their vertices, for the mesh and the region they were found for.
+            public readonly List<int> Region = new List<int>(4096);
+            public readonly List<int> RegionVerts = new List<int>(4096);
+            public bool[] Mark = new bool[0];
+            public Mesh RegionMesh;
+            public int RegionVersion = -1;
+            public Bounds RegionBox;
         }
         readonly Dictionary<string, StaticDrawn> _static = new Dictionary<string, StaticDrawn>();
         StaticDrawn _lining;
@@ -118,7 +125,7 @@ namespace Surgeo.Demo
                 {
                     Directory.CreateDirectory(OutputFolder);
                     _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_surface_check.csv"), false, new UTF8Encoding(false));
-                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z,from_end_mm");
+                    _csv.WriteLine("time,step,kind,what,in,depth_mm,x,y,z,from_end_mm,as_built_mm");
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Surface probe: no csv (" + e.Message + ")."); }
@@ -223,6 +230,7 @@ namespace Surgeo.Demo
                 float wo = 0f, wb = 0f, built = 0f;
                 string organ = "";
                 Vector3 atO = Vector3.zero, atB = Vector3.zero;
+                int iO = -1, iB = -1;
                 bool first = d.Base == null;
                 if (first) d.Base = new float[d.Count];
                 for (int i = 0; i < d.Count; i++)
@@ -235,14 +243,16 @@ namespace Surgeo.Demo
                     float depth = Behind(sd, p);
                     if (first) { d.Base[i] = depth; built = Mathf.Max(built, depth); continue; }
                     if (i < d.Base.Length) depth -= d.Base[i];
-                    if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; } }
-                    else if (depth > wb) { wb = depth; atB = p; }
+                    if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; iO = i; } }
+                    else if (depth > wb) { wb = depth; atB = p; iB = i; }
                 }
                 if (first) Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " as built lies at most " + (built * 1000f).ToString("0.0") + " mm in the static anatomy (left out; only deeper than that counts).");
                 if (wo > inOrgan) { inOrgan = wo; nOrgan = d.Body.name + " in " + organ; }
                 if (wb > behind) { behind = wb; nBehind = d.Body.name; }
-                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO);
-                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB);
+                // How deep the same point lies in the organ as built (with the blends, without the pushes off the shafts):
+                // tells whether the soft body went into the organ or the drawn organ was pushed onto it.
+                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, BaseOf(d, iO)) : -1f);
+                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, BaseOf(d, iB)) : -1f);
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -283,19 +293,50 @@ namespace Surgeo.Demo
                     if (!_trisOf.TryGetValue(m, out int[] tris) || _trisVersion[m] != version) { _trisOf[m] = tris = m.triangles; _trisVersion[m] = version; }
                     sd.Tris = tris;
                 }
+                long cost = FrameCost.Begin();
                 m.GetVertices(sd.Local);
                 int n = sd.Local.Count;
                 if (sd.World.Length < n) sd.World = new Vector3[n];
                 Matrix4x4 w = sd.Filter.transform.localToWorldMatrix;
-                for (int k = 0; k < n; k++) sd.World[k] = w.MultiplyPoint3x4(sd.Local[k]);
-                foreach (List<int> list in sd.Cells.Values) list.Clear();
-                Vector3 qlo = _queryBox.min, qhi = _queryBox.max;
-                for (int t = 0; t + 2 < sd.Tris.Length; t += 3)
+                // The triangles near the soft bodies (within 3 cm round the query box) are found again only when the
+                // query box leaves that region or the mesh changes; each sample moves only their vertices (all of the
+                // lining's vertices and triangles every sample had cost 80 to 140 ms, c29).
+                bool remake = sd.RegionMesh != m || sd.RegionVersion != version || !sd.RegionBox.Contains(_queryBox.min) || !sd.RegionBox.Contains(_queryBox.max);
+                if (remake)
+                {
+                    sd.RegionMesh = m;
+                    sd.RegionVersion = version;
+                    sd.RegionBox = _queryBox;
+                    sd.RegionBox.Expand(2f * 0.03f);
+                    for (int k = 0; k < n; k++) sd.World[k] = w.MultiplyPoint3x4(sd.Local[k]);
+                    sd.Region.Clear();
+                    sd.RegionVerts.Clear();
+                    if (sd.Mark.Length < n) sd.Mark = new bool[n];
+                    else System.Array.Clear(sd.Mark, 0, sd.Mark.Length);
+                    Vector3 rlo = sd.RegionBox.min, rhi = sd.RegionBox.max;
+                    for (int t = 0; t + 2 < sd.Tris.Length; t += 3)
+                    {
+                        int a = sd.Tris[t], b = sd.Tris[t + 1], c = sd.Tris[t + 2];
+                        if (a >= n || b >= n || c >= n) continue;
+                        Vector3 lo = Vector3.Min(sd.World[a], Vector3.Min(sd.World[b], sd.World[c])), hi = Vector3.Max(sd.World[a], Vector3.Max(sd.World[b], sd.World[c]));
+                        if (hi.x < rlo.x || lo.x > rhi.x || hi.y < rlo.y || lo.y > rhi.y || hi.z < rlo.z || lo.z > rhi.z) continue;
+                        sd.Region.Add(t);
+                        if (!sd.Mark[a]) { sd.Mark[a] = true; sd.RegionVerts.Add(a); }
+                        if (!sd.Mark[b]) { sd.Mark[b] = true; sd.RegionVerts.Add(b); }
+                        if (!sd.Mark[c]) { sd.Mark[c] = true; sd.RegionVerts.Add(c); }
+                    }
+                    sd.Cells.Clear();
+                }
+                else
+                {
+                    foreach (int k in sd.RegionVerts) if (k < n) sd.World[k] = w.MultiplyPoint3x4(sd.Local[k]);
+                    foreach (List<int> list in sd.Cells.Values) list.Clear();
+                }
+                foreach (int t in sd.Region)
                 {
                     int a = sd.Tris[t], b = sd.Tris[t + 1], c = sd.Tris[t + 2];
                     if (a >= n || b >= n || c >= n) continue;
                     Vector3 lo = Vector3.Min(sd.World[a], Vector3.Min(sd.World[b], sd.World[c])), hi = Vector3.Max(sd.World[a], Vector3.Max(sd.World[b], sd.World[c]));
-                    if (hi.x < qlo.x || lo.x > qhi.x || hi.y < qlo.y || lo.y > qhi.y || hi.z < qlo.z || lo.z > qhi.z) continue;
                     for (int x = Mathf.FloorToInt(lo.x / StaticCell); x <= Mathf.FloorToInt(hi.x / StaticCell); x++)
                         for (int y = Mathf.FloorToInt(lo.y / StaticCell); y <= Mathf.FloorToInt(hi.y / StaticCell); y++)
                             for (int z = Mathf.FloorToInt(lo.z / StaticCell); z <= Mathf.FloorToInt(hi.z / StaticCell); z++)
@@ -305,6 +346,7 @@ namespace Surgeo.Demo
                                 list.Add(t);
                             }
                 }
+                FrameCost.End("Surface probe organ meshes", cost);
             }
             float best = float.MaxValue, depth = 0f;
             int cx = Mathf.FloorToInt(p.x / StaticCell), cy = Mathf.FloorToInt(p.y / StaticCell), cz = Mathf.FloorToInt(p.z / StaticCell);
@@ -340,15 +382,46 @@ namespace Surgeo.Demo
             return best < float.MaxValue ? Mathf.Max(0f, depth) : 0f;
         }
 
+        static float BaseOf(Drawn d, int i) => d.Base != null && i >= 0 && i < d.Base.Length ? d.Base[i] : 0f;
+
+        /// <summary>How far (m) the point lies behind the organ's mesh as built (the blends' shape, not the pushes), less its depth when first looked at; -1 when not known.</summary>
+        float BuiltBehind(StaticDrawn drawn, Vector3 p, float baseDepth)
+        {
+            if (drawn == null || drawn.Filter == null || Surgeon.Give == null) return -1f;
+            Mesh built = Surgeon.Give.BuiltMesh(drawn.Filter);
+            if (built == null || !built.isReadable) return -1f;
+            int ver = MeshBlend.VersionOf(built) * 31 + built.vertexCount;
+            if (!_builtCache.TryGetValue(built, out var cached) || cached.ver != ver) _builtCache[built] = cached = (ver, built.vertices, built.triangles);
+            Vector3[] v = cached.v;
+            int[] t = cached.t;
+            Matrix4x4 w = drawn.Filter.transform.localToWorldMatrix;
+            float best = float.MaxValue, depth = 0f;
+            for (int k = 0; k + 2 < t.Length; k += 3)
+            {
+                Vector3 a = w.MultiplyPoint3x4(v[t[k]]);
+                if ((a - p).sqrMagnitude > 0.0009f) continue;
+                Vector3 b = w.MultiplyPoint3x4(v[t[k + 1]]), c = w.MultiplyPoint3x4(v[t[k + 2]]);
+                float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                if (d2 >= best) continue;
+                best = d2;
+                Vector3 nrm = Vector3.Cross(b - a, c - a);
+                depth = nrm.sqrMagnitude > 1e-20f ? -Vector3.Dot(p - near, nrm.normalized) : 0f;
+            }
+            return best < float.MaxValue ? Mathf.Max(0f, depth - baseDepth) : 0f;
+        }
+
+        readonly Dictionary<Mesh, (int ver, Vector3[] v, int[] t)> _builtCache = new Dictionary<Mesh, (int, Vector3[], int[])>();
+
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f)
+        void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f, float built = -1f)
         {
             if (_csv == null) return;
             Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
             Vector3 c = patient != null ? patient.InverseTransformPoint(at) : at;
             _csv.WriteLine(Time.time.ToString("F2") + "," + _phase + "," + kind + "," + what.Replace(',', ' ') + "," + inName.Replace(',', ' ') + "," + (depth * 1000f).ToString("F1") + "," +
-                           c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4") + "," + (fromEnd >= 0f ? (fromEnd * 1000f).ToString("F0") : ""));
+                           c.x.ToString("F4") + "," + c.y.ToString("F4") + "," + c.z.ToString("F4") + "," + (fromEnd >= 0f ? (fromEnd * 1000f).ToString("F0") : "") + "," +
+                           (built >= 0f ? (built * 1000f).ToString("F1") : ""));
         }
 
         void Refresh(Drawn d)

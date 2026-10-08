@@ -36,6 +36,12 @@ namespace Surgeo.Runtime
             public bool Flip;
             [Tooltip("How deep (world metres) behind a one sided triangle of this mesh a particle is still pushed out (0: StaticBackReach); less than the organ is thick, or a particle beside a thin organ would be pushed through it.")]
             public float BackReach;
+            /// <summary>
+            /// When set, each triangle's front on its own (one sided triangles only): called with its centre and unit
+            /// winding normal (world), it returns 1 (the front is along the normal), -1 (against it) or 0 (two sided).
+            /// For a surface with no one winding (a lining made of an inner and an outer sheet).
+            /// </summary>
+            [NonSerialized] public Func<Vector3, Vector3, int> Front;
         }
 
         [Tooltip("Static surfaces (they do not move) whose triangles this body collides with, two sided: own mesh assets, not the drawn meshes (static batching replaces a static part's drawn mesh with a combined one in a build).")]
@@ -292,9 +298,10 @@ namespace Surgeo.Runtime
                     {
                         fn = Vector3.Cross(pb - pa, pc - pa);
                         fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * (f.Flip ? -1f : 1f) : Vector3.zero;
+                        if (f.Front != null && fn.sqrMagnitude > 0f) fn *= f.Front((pa + pb + pc) * (1f / 3f), fn);
                     }
                     nrm.Add(fn);
-                    reach.Add(f.OneSided ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f);
+                    reach.Add(f.OneSided && fn.sqrMagnitude > 0f ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f);
                 }
             }
             _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray(); _staticR = reach.ToArray();
