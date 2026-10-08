@@ -365,7 +365,7 @@ namespace Surgeo.Demo
                         // The joined particles are held where they are built, in the organ they go on into (the organ's
                         // blends move them with it): kept out of the contact and held only by the body's soft rest support,
                         // they sank: the soft ileum 9 mm deeper into the bowel it joins and pulled its neighbours with it (l42).
-                        int embedded = EmbedJoined && JoinedToStatic(kv.Key) ? Embed(kv.Key, kv.Value.Joined) : 0;
+                        int embedded = EmbedJoined && JoinedToStatic(kv.Key) ? Embed(kv.Key, kv.Value.Joined, ContinuesStatic(kv.Key, organs) ? EmbedCollar : 0f) : 0;
                         if (follow != null)
                         {
                             if (embedded > 0 && _embedOwner.TryGetValue(kv.Key, out int eo) && !follow.Owners.Contains(eo)) follow.Owners.Add(eo);
@@ -412,10 +412,22 @@ namespace Surgeo.Demo
 
         [Tooltip("The particles of a body that lie in an organ as built (where it goes on into it) are held at their place (-surgeo-lap-no-embed to leave them to the rest support).")]
         public bool EmbedJoined = true;
+        [Tooltip("Where a soft body goes on into a static part of the same organ (the soft ileum into the static ileum), the particles this far (m, at rest) round the joined ones are held too.")]
+        public float EmbedCollar = 0.006f;
+
+        /// <summary>True when the body goes on into a static part of the same organ (their names without the catalog id are the same).</summary>
+        static bool ContinuesStatic(SoftBodyObject body, List<string> organs)
+        {
+            if (body == null || organs == null) return false;
+            string Bare(string n) => System.Text.RegularExpressions.Regex.Replace(n, @"\bFJ\d+\b", "").Trim();
+            string own = Bare(body.name);
+            foreach (string o in organs) if (own.Length > 0 && Bare(o) == own) return true;
+            return false;
+        }
         readonly Dictionary<SoftBodyObject, int> _embedOwner = new Dictionary<SoftBodyObject, int>();
 
         /// <summary>Holds each joined particle at its rest place (stiff, under an owner of the body's own); returns how many.</summary>
-        int Embed(SoftBodyObject body, bool[] joined)
+        int Embed(SoftBodyObject body, bool[] joined, float collar)
         {
             if (body == null || body.State == null || joined == null) return 0;
             if (!_embedOwner.TryGetValue(body, out int owner)) _embedOwner[body] = owner = GrabOwnerIds.Next();
@@ -423,9 +435,41 @@ namespace Surgeo.Demo
             SoftBodyState s = body.State;
             Matrix4x4 m = body.SimToWorld;
             int n = 0;
-            for (int i = 0; i < joined.Length && i < s.ParticleCount; i++)
+            // A collar round the joined particles too (EmbedCollar): the soft tube bends a little way from the static one
+            // it goes on into, not at its very end, where its wall crossed the static tube's (the soft ileum 4 to 5 mm in
+            // the static one at the joint as the grasper drew it aside, l44).
+            bool[] hold = joined;
+            if (collar > 0f)
             {
-                if (!joined[i]) continue;
+                hold = (bool[])joined.Clone();
+                Vec3[] rp = s.RestPositions ?? s.Positions;
+                float c2 = collar * body.WorldToSimScale;
+                c2 *= c2;
+                var cells = new Dictionary<long, List<int>>();
+                float cell = Mathf.Max(1e-4f, collar * body.WorldToSimScale), inv = 1f / cell;
+                for (int i = 0; i < joined.Length && i < s.ParticleCount; i++)
+                {
+                    if (!joined[i]) continue;
+                    long k = CellKey(Mathf.FloorToInt(rp[i].x * inv), Mathf.FloorToInt(rp[i].y * inv), Mathf.FloorToInt(rp[i].z * inv));
+                    if (!cells.TryGetValue(k, out var list)) cells[k] = list = new List<int>(8);
+                    list.Add(i);
+                }
+                for (int i = 0; i < s.ParticleCount && i < hold.Length; i++)
+                {
+                    if (hold[i]) continue;
+                    int cx = Mathf.FloorToInt(rp[i].x * inv), cy = Mathf.FloorToInt(rp[i].y * inv), cz = Mathf.FloorToInt(rp[i].z * inv);
+                    for (int x = cx - 1; x <= cx + 1 && !hold[i]; x++)
+                        for (int y = cy - 1; y <= cy + 1 && !hold[i]; y++)
+                            for (int z = cz - 1; z <= cz + 1 && !hold[i]; z++)
+                            {
+                                if (!cells.TryGetValue(CellKey(x, y, z), out var list)) continue;
+                                foreach (int j in list) if ((rp[i] - rp[j]).LengthSq <= c2) { hold[i] = true; break; }
+                            }
+                }
+            }
+            for (int i = 0; i < hold.Length && i < s.ParticleCount; i++)
+            {
+                if (!hold[i]) continue;
                 Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions != null && i < s.RestPositions.Length ? s.RestPositions[i] : s.Positions[i]));
                 body.AddAttachment(i, rest, 1e-5f, 1f, owner, 0f);
                 n++;
@@ -484,7 +528,10 @@ namespace Surgeo.Demo
                     // 6 of its 300 triangles in the field told a side from the field's lining, c29), else the side the
                     // body's middle is on (the body lies in the cavity: two sided where no gas was near, the lining the
                     // shafts pushed went 14 to 18 mm over the gall bladder, c36).
-                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = most, Front = (c, n) => { int g = GasSide(clear, c, n); if (g == 0) g = Vector3.Dot(n, centre - c) >= 0f ? 1 : -1; _liningSides[g + 1]++; return g; }, ReachAt = (c, n) => TissueBehind(clear, c, n, most) });
+                    // It reaches LiningBackReach behind (the wall is thick: a particle of the ileocaecal junction that got 9 mm
+                    // behind it, past the 8 mm the organs reach, stayed there, l44).
+                    float liningMost = Mathf.Max(most, LiningBackReach);
+                    list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = true, BackReach = liningMost, Front = (c, n) => { int g = GasSide(clear, c, n); _liningSides[g + 1]++; if (g == 0) g = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, centre - c) >= 0f ? 1 : -1); return g; }, ReachAt = (c, n) => TissueBehind(clear, c, n, liningMost) });
                     continue;
                 }
                 var side = SideOf(f, m, clear, most, false);
@@ -836,6 +883,12 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Lap surgeon: the bed of " + bed.name + " rides on " + (names.Count > 0 ? string.Join(", ", names) : "nothing (its points lie on no static organ)") + " as drawn.");
             }
         }
+
+        [Tooltip("How far (m) behind the lining a soft particle is still pushed out to its front (half the wall behind it at most).")]
+        public float LiningBackReach = 0.014f;
+
+        [Tooltip("Where no gas is near a lining triangle (the organs pack the back of the cavity): 0 its winding faces the cavity (true of 98 % of those with gas near), 1 the side the body's middle is on.")]
+        public int LiningNoGas = 0;
 
         static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 

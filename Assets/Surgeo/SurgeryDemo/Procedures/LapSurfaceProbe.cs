@@ -292,13 +292,6 @@ namespace Surgeo.Demo
                         d.LastOrgan[i] = null;
                         int where = clear.Where(p);
                         if (where == 2) o = clear.OrganAt(p);
-                        else if (first && where == 1)
-                        {
-                            // On a surface voxel at the first look: its depth in the organ next to it is part of the body
-                            // as built too (left out, it counted 4 mm the first time the field put it in the liver, c35).
-                            o = NextOrgan(clear, p);
-                            if (o == null) continue;
-                        }
                         else continue;
                         StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
                         if (sd == null) continue;
@@ -354,7 +347,11 @@ namespace Surgeo.Demo
             if (_liningSide.TryGetValue(tri, out sbyte known)) return known;
             ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
             int g = clear != null ? LapSurgeonBase.GasSide(clear, centre, normal) : 0;
-            if (g == 0) g = Vector3.Dot(normal, _bodyCentre - centre) >= 0f ? 1 : -1;
+            // No gas near (the organs pack the back of the cavity): the winding, which faces the gas for 98 % of the
+            // triangles that have gas near (16,909 of 17,200). By the middle of the body being measured, the side of a
+            // triangle under the ileocaecal junction went with the junction's middle, behind the lining, and its
+            // vertices in front read 9 mm behind (l44).
+            if (g == 0) g = 1;
             _liningSide[tri] = (sbyte)g;
             return g;
         }
