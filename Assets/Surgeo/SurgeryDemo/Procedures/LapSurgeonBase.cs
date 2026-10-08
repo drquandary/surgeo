@@ -978,7 +978,9 @@ namespace Surgeo.Demo
             Vector3 first = pivot + dir * best;
             float into = Vector3.Distance(first, goal);
             if (into <= Mathf.Max(allow, allowAtLeast)) return goal;
-            Vector3 stop = pivot + dir * Mathf.Max(0.01f, best - 0.005f);
+            // Not back into the cannula and the wall (drawn back to 1 cm past the pivot, the shafts went into the wall past
+            // their cannulas, l50): at least 1 cm past the cannula's end.
+            Vector3 stop = pivot + dir * Mathf.Max(MinShaftDepth(port), best - 0.005f);
             if (log) Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal lay " + (into * 1000f).ToString("0") + " mm past the surface of " + what + " from its port: stopped 5 mm short of it.");
             return stop;
         }
@@ -1023,8 +1025,10 @@ namespace Surgeo.Demo
                 {
                     Vector3 pivot = port.transform.position, dir = (kept - pivot).normalized;
                     Vector3 q = kept;
+                    float least = MinShaftDepth(port);
                     for (int k = 1; k <= 15; k++)
                     {
+                        if (Vector3.Dot(kept - dir * (0.002f * k) - pivot, dir) < least) break;
                         q = kept - dir * (0.002f * k);
                         if (!Squeezes(inst, port, q)) break;
                     }
@@ -1042,6 +1046,13 @@ namespace Surgeo.Demo
         }
 
         readonly List<Vector3> _squeezePts = new List<Vector3>(4096);
+
+        /// <summary>How far (m) past its pivot a tip may be drawn back: 1 cm past the port's cannula end (1 cm past the pivot without a port).</summary>
+        static float MinShaftDepth(Trocar port)
+        {
+            if (port == null) return 0.01f;
+            return Mathf.Max(0.01f, Vector3.Dot(port.TipPosition - port.transform.position, port.transform.forward) + 0.01f);
+        }
 
         /// <summary>
         /// True when the instrument, its tip at the point, presses a soft body onto the static anatomy: a soft particle

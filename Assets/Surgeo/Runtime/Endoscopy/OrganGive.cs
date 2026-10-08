@@ -1023,7 +1023,7 @@ namespace Surgeo.Runtime
 
         /// <summary>
         /// 0 for a way that carries the surface into no tissue; else how much (1 for the lining; for an organ, the soft
-        /// particles it would cover): for the lining, a way that does not go into the wall (more than 75 degrees off its side away from the
+        /// particles it would cover): for the lining, a way that does not go into the wall (more than 37 degrees off its side away from the
         /// gas; along the shaft, when the field there is not the wall); for an organ, a way whose push covers a soft
         /// body's particle (the particle, moved back by the push it gets there, lies in the organ as built, and it does
         /// not now).
@@ -1039,7 +1039,9 @@ namespace Surgeo.Runtime
                     float side = WallSide(tip + dir * 0.004f) + WallSide(tip + dir * 0.008f);
                     return side > 0f ? 0 : 1;
                 }
-                return Vector3.Dot(dir, _liningOut) >= 0.25f ? 0 : 1;
+                // Within 37 degrees of it (at 60 to 70 degrees off, the push along the wall swept the lining 3.6 mm over the
+                // gall bladder lying against it, c49).
+                return Vector3.Dot(dir, _liningOut) >= 0.8f ? 0 : 1;
             }
             if (_softPts.Count == 0 || push < 0.001f) return 0;
             Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);
