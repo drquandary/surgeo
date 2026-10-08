@@ -79,6 +79,8 @@ namespace Surgeo.Demo
             foreach (SoftBodyObject b in Ileum) if (b != null) yield return b;
         }
 
+        protected override bool JoinedToStatic(SoftBodyObject body) => true;
+
         protected override void ResetCase()
         {
             if (Loop != null) Loop.gameObject.SetActive(true);

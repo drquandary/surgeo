@@ -322,6 +322,14 @@ namespace Surgeo.Demo
         /// <summary>The soft bodies that collide with the static anatomy near them (the case's: the gall bladder; the appendix and the ileum).</summary>
         protected virtual IEnumerable<SoftBodyObject> StaticContactBodies() { yield break; }
 
+        /// <summary>
+        /// True for a soft body that goes on into a static organ (the soft ileum into the bowel next to it, the appendix
+        /// into the caecum): its particles inside an organ as built are held back from the static contact until they
+        /// move. False (all its particles meet the static anatomy always) for one that only lies against organs (the
+        /// gall bladder: held back where it overlapped the liver as built, it went 12 mm into it, c35).
+        /// </summary>
+        protected virtual bool JoinedToStatic(SoftBodyObject body) => false;
+
         readonly Dictionary<SoftBodyObject, SoftBodySurfaceContact> _staticContacts = new Dictionary<SoftBodyObject, SoftBodySurfaceContact>();
         readonly Dictionary<MeshFilter, (bool oneSided, bool flip, float reach, bool exposed)> _sideOf = new Dictionary<MeshFilter, (bool, bool, float, bool)>();
         int _contactVersion = int.MinValue;
@@ -340,7 +348,8 @@ namespace Surgeo.Demo
             // 4 mm in it, c32.)
             if ((Director.Insufflation == null || Director.Insufflation.Weight <= 0f) && Director.Clearance.Static.Count > 0)
                 foreach (var kv in _staticContacts)
-                    if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null) kv.Value.Joined = JoinedAsBuilt(kv.Key, Director.Clearance);
+                    if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null)
+                        kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance) : new bool[kv.Key.State.ParticleCount];
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
@@ -362,7 +371,7 @@ namespace Surgeo.Demo
                 Bounds region = body;
                 region.Expand(2f * 0.05f);
                 _contactRegion[kv.Key] = region;
-                if (kv.Value.Joined == null) kv.Value.Joined = JoinedAsBuilt(kv.Key, clear);
+                if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
@@ -649,12 +658,17 @@ namespace Surgeo.Demo
             float allow = working ? 0.006f : 0f;
             HeldBy(inst, _heldScratch);
             Vector3 pivot = port.transform.position;
+            Vector3 axisDir = goal - pivot;
+            if (axisDir.sqrMagnitude < 1e-10f) return goal;
+            axisDir.Normalize();
+            Vector3 side1 = Vector3.Cross(axisDir, Mathf.Abs(axisDir.y) < 0.9f ? Vector3.up : Vector3.right).normalized, side2 = Vector3.Cross(axisDir, side1);
             float best = float.MaxValue;
             string what = null;
             foreach (SoftBodyObject b in _allSoft)
             {
                 if (b == null || !b.isActiveAndEnabled || b.State == null || _heldScratch.Contains(b)) continue;
                 Bounds box = b.WorldBounds;
+                box.Expand(2f * (inst.ShaftRadius + 0.001f));
                 Bounds seg = new Bounds(pivot, Vector3.zero);
                 seg.Encapsulate(goal);
                 if (!box.Intersects(seg)) continue;
@@ -663,9 +677,15 @@ namespace Surgeo.Demo
                 if (!_worldScratch.TryGetValue(b, out Vector3[] world) || world.Length < n) _worldScratch[b] = world = new Vector3[n];
                 Matrix4x4 m = b.SimToWorld;
                 for (int i = 0; i < n; i++) world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
-                if (!SegmentCrosses(pivot, goal, world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out Vector3 hit)) continue;
-                float t = Vector3.Distance(pivot, hit);
-                if (t < best) { best = t; what = b.name; }
+                // The axis and four lines along the shaft's surface (its radius and 1 mm out): the axis alone let the
+                // shaft's side graze the gall bladder 2.5 mm deep (c35).
+                for (int k = 0; k < 5; k++)
+                {
+                    Vector3 o = k == 0 ? Vector3.zero : (k == 1 ? side1 : k == 2 ? -side1 : k == 3 ? side2 : -side2) * (inst.ShaftRadius + 0.001f);
+                    if (!SegmentCrosses(pivot + o, goal + o, world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out Vector3 hit)) continue;
+                    float t = Vector3.Dot(hit - pivot, axisDir);
+                    if (t < best) { best = t; what = b.name; }
+                }
             }
             if (what == null) return goal;
             Vector3 dir = (goal - pivot).normalized;
@@ -1012,13 +1032,30 @@ namespace Surgeo.Demo
         readonly Dictionary<Transform, Vector3> _fullScale = new Dictionary<Transform, Vector3>();
 
         /// <summary>Shows a thing growing to its full size (a bag unfolding out of its introducer) instead of appearing whole.</summary>
-        protected IEnumerator ShowGrowing(Transform t, float seconds, float from = 0.12f)
+        protected IEnumerator ShowGrowing(Transform t, float seconds, float from = 0.12f, float to = 1f)
         {
             if (t == null) yield break;
             if (!_fullScale.TryGetValue(t, out Vector3 full)) _fullScale[t] = full = t.localScale;
             t.localScale = full * from;
             t.gameObject.SetActive(true);
-            yield return Tween(seconds, s => t.localScale = full * Mathf.Lerp(from, 1f, s));
+            yield return Tween(seconds, s => t.localScale = full * Mathf.Lerp(from, to, s));
+        }
+
+        /// <summary>
+        /// True when the bag's pouch (its axis from the ring down to depth, at the scale) lies in the gas with the
+        /// introducer's tip at the point (the pouch hangs from the ring 3.5 cm below the tip, on the instrument's down).
+        /// </summary>
+        protected bool PouchInGas(Trocar port, Vector3 tip, float scale, float depth)
+        {
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown || port == null) return true;
+            Vector3 axis = (tip - port.transform.position).normalized;
+            Vector3 up = Vector3.ProjectOnPlane(Anterior, axis);
+            if (up.sqrMagnitude < 1e-8f) return true;
+            Quaternion rot = Quaternion.LookRotation(axis, up.normalized);
+            for (float d = 0f; d <= depth + 1e-5f; d += 0.006f)
+                if (clear.Where(tip + rot * (new Vector3(0f, -0.035f - d, 0.02f) * scale)) == 2) return false;
+            return true;
         }
 
         protected IEnumerator Jaws(LapInstrument inst, float to, float seconds)
@@ -1128,7 +1165,15 @@ namespace Surgeo.Demo
             if (!_worldScratch.TryGetValue(body, out Vector3[] world) || world.Length < n) _worldScratch[body] = world = new Vector3[n];
             Matrix4x4 m = body.SimToWorld;
             for (int i = 0; i < n; i++) world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
-            return !SegmentCrosses(pivot, pivot + dir * ((len - spare) / len), world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out _);
+            Vector3 end = pivot + dir * ((len - spare) / len), axis = dir / len;
+            // The axis and four lines along a 5 mm shaft's surface, 1 mm out.
+            Vector3 side1 = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.9f ? Vector3.up : Vector3.right).normalized, side2 = Vector3.Cross(axis, side1);
+            for (int k = 0; k < 5; k++)
+            {
+                Vector3 o = k == 0 ? Vector3.zero : (k == 1 ? side1 : k == 2 ? -side1 : k == 3 ? side2 : -side2) * 0.0035f;
+                if (SegmentCrosses(pivot + o, end + o, world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out _)) return false;
+            }
+            return true;
         }
 
         static bool SegmentCrosses(Vector3 p0, Vector3 p1, Vector3[] world, int[] tris, int slots, out Vector3 first)

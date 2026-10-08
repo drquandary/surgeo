@@ -186,8 +186,18 @@ namespace Surgeo.Demo
                 {
                     if (d.Count == 0) continue;
                     bool held = _held.Contains(d.Body);
-                    foreach (Capsule c in _caps)
+                    foreach (Capsule c0 in _caps)
                     {
+                        Capsule c = c0;
+                        // Tissue the jaws hold bunches at their root: for a held body the shaft is checked up to 6 mm
+                        // short of the jaws' hinge (the clevis is part of the jaws; tissue deep in them met it, c35).
+                        if (held && c.Kind == 0 && inst.JawA != null)
+                        {
+                            Vector3 ab = c.B - c.A;
+                            float len = ab.magnitude;
+                            if (len <= 0.007f) continue;
+                            c.B = c.A + ab * ((len - 0.006f) / len);
+                        }
                         float depth = Depth(c, d, out Vector3 at);
                         if (depth <= 0f) continue;
                         string what = inst.name + " in " + d.Body.name;
@@ -272,8 +282,16 @@ namespace Surgeo.Demo
                         d.LastAt[i] = p;
                         d.LastSample[i] = _sampleIndex;
                         d.LastOrgan[i] = null;
-                        if (clear.Where(p) != 2) continue;
-                        o = clear.OrganAt(p);
+                        int where = clear.Where(p);
+                        if (where == 2) o = clear.OrganAt(p);
+                        else if (first && where == 1)
+                        {
+                            // On a surface voxel at the first look: its depth in the organ next to it is part of the body
+                            // as built too (left out, it counted 4 mm the first time the field put it in the liver, c35).
+                            o = NextOrgan(clear, p);
+                            if (o == null) continue;
+                        }
+                        else continue;
                         StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
                         if (sd == null) continue;
                         depth = Behind(sd, p);
@@ -419,6 +437,18 @@ namespace Surgeo.Demo
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
             return best < float.MaxValue ? Mathf.Max(0f, depth) : 0f;
+        }
+
+        /// <summary>The organ ("" behind the lining) in tissue 1.5 voxels from the point along an axis, or null.</summary>
+        static string NextOrgan(ScopeClearance clear, Vector3 p)
+        {
+            float o = 1.5f * Mathf.Max(0.0015f, clear.Voxel);
+            for (int k = 0; k < 6; k++)
+            {
+                Vector3 q = p + (k == 0 ? Vector3.right : k == 1 ? Vector3.left : k == 2 ? Vector3.up : k == 3 ? Vector3.down : k == 4 ? Vector3.forward : Vector3.back) * o;
+                if (clear.Where(q) == 2) return clear.OrganAt(q);
+            }
+            return null;
         }
 
         static float BaseOf(Drawn d, int i) => d.Base != null && i >= 0 && i < d.Base.Length ? d.Base[i] : 0f;

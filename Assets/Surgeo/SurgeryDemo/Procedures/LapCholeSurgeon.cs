@@ -379,14 +379,16 @@ namespace Surgeo.Demo
             if (Artery != null && ClipApplier != null && PortEpigastric != null)
             {
                 yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
-                foreach (float t in new[] { 0.32f, 0.46f, 0.78f })
+                // The gall bladder's clip at 72 % of the artery (at 78 % the 10 mm applier's shaft went 4.7 mm into the
+                // gall bladder's neck, c35); divided at 59 %, between it and the next.
+                foreach (float t in new[] { 0.32f, 0.46f, 0.72f })
                 {
                     yield return PlaceClip(Artery, ArteryLine, t, 0.0011f, 0.004f);
                     if (Procedure != null) Procedure.ArteryClips++;
                     if (_clips.Count == 1) Moment("12a_first_clip");
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
-                yield return Divide(Artery, ArteryLine, 0.62f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
+                yield return Divide(Artery, ArteryLine, 0.59f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
                 _arteryFree.Clear();
                 _arteryFree.AddRange(FreePieces(Artery));
                 int followA = GoWithGallbladder(Artery, _arteryFree);
@@ -482,14 +484,16 @@ namespace Surgeo.Demo
                     Vector3 side = bedSide;
                     bool clear = false;
                     int turned = 0;
-                    for (int k = 0; k <= 8 && !clear; k++)
+                    // Both ways round, the smaller turn first (one way only, 4 of 8 strokes found no clear turn, c35).
+                    for (int k = 0; k <= 16 && !clear; k++)
                     {
-                        side = Quaternion.AngleAxis(turn * 15f * k, ax0) * bedSide;
+                        float angle = (k % 2 == 1 ? 1f : -1f) * turn * 15f * ((k + 1) / 2);
+                        side = Quaternion.AngleAxis(angle, ax0) * bedSide;
                         Vector3 sa = c0 + side * (r0 + 0.001f), sb = c1 + side * (r0 + 0.001f);
                         // Clear of the gall bladder and of the stumps of the duct and the artery (the shaft went through
                         // the artery's stump in c30).
                         clear = ShaftClearOfAll(PortEpigastric, sa, 0.002f) && ShaftClearOfAll(PortEpigastric, sb, 0.002f);
-                        turned = k * 15;
+                        turned = Mathf.RoundToInt(angle * turn);
                     }
                     Debug.Log("[Surgeo] Lap surgeon: bed stroke " + (i + 1) + ": on the rim turned " + turned + " degrees towards the port" + (clear ? "" : ", no turn clear (each point of the stroke kept clear)") + ".");
                     Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
@@ -529,9 +533,20 @@ namespace Surgeo.Demo
             if (Bag != null && PortEpigastric != null && Gallbladder != null)
             {
                 yield return InsertInto(Bag, PortEpigastric, 0.07f, 2.2f);
-                // The bag unfolds out of its introducer (it had appeared whole).
-                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f);
-                Vector3 mouth = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f;
+                // The bag unfolds out of its introducer (it had appeared whole), at 60 % of its size (the gall bladder
+                // packed at 40 % fits), with its pouch in the gas: the introducer's tip drawn up in 1 cm steps until the
+                // pouch below it lies clear of the organs (the whole pouch, 9 cm deep, hung into the liver and the gall
+                // bladder was packed 14 mm into segment III, c35).
+                const float bagScale = 0.6f;
+                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f, 0.12f, bagScale);
+                Vector3 mouth0 = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f, mouth = mouth0;
+                int lifted = 0;
+                for (; lifted <= 6; lifted++)
+                {
+                    mouth = mouth0 + Anterior * (0.01f * lifted);
+                    if (PouchInGas(PortEpigastric, mouth, bagScale, 0.05f)) break;
+                }
+                Debug.Log("[Surgeo] Lap surgeon: the bag's mouth " + (Mathf.Min(lifted, 6) * 10) + " mm above where it was set" + (lifted > 6 ? ", its pouch still meets the organs" : ", its pouch in the gas") + ".");
                 Scope(mouth, 0.09f);
                 yield return MoveTip(Bag, PortEpigastric, mouth, 1.8f);
                 // The fundus is let go of first, then the pouch's grasper lowers the gall bladder 3 cm into the bag and
@@ -557,7 +572,8 @@ namespace Surgeo.Demo
                 // The peritoneum that came off with it is in the bag too.
                 if (Calot != null) Calot.gameObject.SetActive(false);
                 yield return Wait(0.6f);
-                if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.5f, s)); }
+                // Drawn shut a little (to half, the pouch would be smaller than the gall bladder packed in it).
+                if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.85f, s)); }
                 yield return Withdraw(Bag, 2.6f);
                 if (Procedure != null) Procedure.SpecimenOut = true;
                 if (GrasperMedial != null) yield return Withdraw(GrasperMedial, 1.4f);

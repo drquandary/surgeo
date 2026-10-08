@@ -140,7 +140,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   surfaces, not the simulation's particles. Each instrument is a set of capsules (the cannula past the wall, the shaft
   to where its working end starts, each jaw or the working end); for every drawn soft body it finds the least distance
   from each capsule's axis to the body's drawn triangles and counts the samples where a surface comes inside a capsule
-  by more than 1 mm (2 mm for jaws in the tissue they hold). Every drawn vertex of the soft bodies that the clearance
+  by more than 1 mm (2 mm for jaws in the tissue they hold; for a body the jaws hold, the shaft is checked up to 6 mm
+  short of the jaws' hinge, where the held tissue bunches at the jaws' root). Every drawn vertex of the soft bodies that the clearance
   field puts in tissue is measured against the nearest drawn triangle of that organ, or of the lining: how far behind
   it the vertex lies, less how far it lay there as built, counted over 3 mm. It writes `lap_surface_check.csv` (with
   how deep a flagged point lies in the organ as built, without the pushes off the shafts) and logs every step and a
