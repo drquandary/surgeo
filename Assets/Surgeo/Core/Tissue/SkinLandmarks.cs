@@ -120,7 +120,16 @@ namespace Surgeo.Core.Tissue
             return t * t * (3f - 2f * t);
         }
 
-        public float Weight(Vec3 p) => Fade(RightFull, RightNone, p.x) * Fade(LowFull, LowNone, p.y);
+        /// <summary>A place the slide leaves (the bowel held at the ileocaecal junction): none of it within AnchorNone, all of it from AnchorFull on (no anchor when AnchorFull is 0).</summary>
+        public Vec3 Anchor;
+        public float AnchorNone, AnchorFull;
+
+        public float Weight(Vec3 p)
+        {
+            float w = Fade(RightFull, RightNone, p.x) * Fade(LowFull, LowNone, p.y);
+            if (AnchorFull > AnchorNone) w *= Fade(AnchorFull, AnchorNone, (p - Anchor).Length);
+            return w;
+        }
 
         public Vec3 Shift(Vec3 p) => Direction * (Distance * Weight(p));
     }

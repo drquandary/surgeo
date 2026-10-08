@@ -43,6 +43,26 @@ namespace Surgeo.Editor.BodyParts3D
 
             public const string AppendicularArteryId = "FJ3410";
             public override OrganSlide Tilt => LapSlide();
+
+            /// <summary>
+            /// The small bowel slides away with the tilt, but not where the ileum is held at the caecum: no slide within 3 cm
+            /// of the ileocaecal junction, all of it from 9 cm on (the static terminal ileum slid 5 cm into the
+            /// mesoappendix and away from the soft ileum it goes on into, l48).
+            /// </summary>
+            public override OrganSlide TiltFor(LapContext x)
+            {
+                OrganSlide s = LapSlide();
+                BodyPartEntry icj = x.Catalog.Find(IleocaecalJunctionId);
+                if (icj?.Mesh != null)
+                {
+                    s.Anchor = CoreConvert.ToVec3(icj.Mesh.bounds.center);
+                    s.AnchorNone = 0.03f;
+                    s.AnchorFull = 0.09f;
+                }
+                return s;
+            }
+
+            public const string IleocaecalJunctionId = "FJ2599";
             public override bool Tilts(BodyPartEntry p) => LapIsSmallBowel(p);
 
             // What BuildSoft made, for the ports, the views and the surgeon.
@@ -97,8 +117,10 @@ namespace Surgeo.Editor.BodyParts3D
                     BuildSettings ileumSettings = organSettings.Clone();
                     ileumSettings.VoxelResolution = 18;
                     SoftBodyObject b = CreateBody(e.Mesh, e.Name + " " + e.Id, "GenericSoft", SimulationMode.Volume, ileumSettings, x.Group(e.Look), catalog.MaterialFor(e.Look), false, out BuildReport r);
-                    // A soft hold on its rest shape: the grasper can lift the loop out of the way of the appendix.
-                    b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = 0.12f;
+                    // A soft hold on its rest shape: the grasper can lift the loop out of the way of the appendix. The
+                    // ileocaecal junction is held firmer (it is fixed at the caecum: at 0.12 it sagged 19 mm and 7 mm into
+                    // the ileum next to it, l48), the ileum a little firmer (it sank 10 mm at its joint).
+                    b.gameObject.AddComponent<SoftBodyRestSupport>().Compliance = id == IleocaecalJunctionId ? 0.02f : 0.06f;
                     LogReport(e.Name, r);
                     _ileum.Add(b);
                     x.SoftBodies.Add(b);

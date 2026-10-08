@@ -198,6 +198,8 @@ namespace Surgeo.Editor.BodyParts3D
             public virtual Pneumoperitoneum Dome => LapDome();
             /// <summary>How the organs slide when the table is tilted for the operation.</summary>
             public abstract OrganSlide Tilt { get; }
+            /// <summary>The tilt's slide for this patient (the catalog at hand): Tilt unless the case anchors it.</summary>
+            public virtual OrganSlide TiltFor(LapContext x) => Tilt;
             /// <summary>The organ parts that slide with the tilt.</summary>
             public abstract bool Tilts(BodyPartEntry p);
             /// <summary>Other organ moves the operation makes (a liver lifted by the retraction of the fundus).</summary>
@@ -467,7 +469,7 @@ namespace Surgeo.Editor.BodyParts3D
                 Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + slidParts + " organ parts move, up to " + (slide.Distance * 1000f).ToString("0") + " mm.");
                 return blend;
             }
-            MeshBlend tilt = OrganBlend("Table tilt", c.Tilt, c.Tilts);
+            MeshBlend tilt = OrganBlend("Table tilt", c.TiltFor(x), c.Tilts);
             x.Tilt = tilt;
             var organBlends = new List<MeshBlend> { tilt };
             foreach (LapOrganMove move in c.Moves(x))

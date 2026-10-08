@@ -177,6 +177,10 @@ namespace Surgeo.Demo
                     c.Reach = 0.003f;
                     // 1.5 mm (4 mm let the mesoappendix sag 4 mm into the ascending colon before anything moved it, l33).
                     c.ActiveDistance = 0.0015f;
+                    // Held at their place (EmbedJoined), the joined particles stay out of the contact altogether: let in
+                    // once they moved 1.5 mm, a mesoappendix root particle was pushed out of the colon's back, 10 mm behind
+                    // the lining (l48).
+                    if (EmbedJoined) c.ActiveDistance = 1f;
                     c.Friction = 0.3f;
                     c.MaxTriangles = 6144;
                     c.LogStatic = false;
