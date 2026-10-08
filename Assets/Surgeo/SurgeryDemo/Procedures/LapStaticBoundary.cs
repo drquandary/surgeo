@@ -49,6 +49,7 @@ namespace Surgeo.Demo
         bool _finished;
         int _logged;
         readonly HashSet<long> _stepParticles = new HashSet<long>();
+        readonly Dictionary<string, int> _stepByBody = new Dictionary<string, int>();
 
         sealed class Shape
         {
@@ -58,6 +59,9 @@ namespace Surgeo.Demo
             public float Sign = 1f;
             public bool Use = true;
             public bool Known;
+            // How deep (m) a point can lie in the organ at all: 3 times its volume over its area (a convex body's
+            // inradius is at most that), and 2 mm; the lining: no limit.
+            public float MaxDepth = float.MaxValue;
             public Mesh Mesh;
             public int[] Tris = Array.Empty<int>();
             public readonly List<Vector3> Local = new List<Vector3>(4096);
@@ -151,6 +155,13 @@ namespace Surgeo.Demo
         {
             if (_phase >= 0 && (StepMoves > 0 || _phase > 0))
                 Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + ".");
+            if (_stepByBody.Count > 0)
+            {
+                var sb = new StringBuilder();
+                foreach (var kv in _stepByBody) sb.Append(sb.Length > 0 ? ", " : "").Append(kv.Key).Append(' ').Append(kv.Value);
+                Debug.Log("[Surgeo] Static boundary step " + _phase + " moves by body: " + sb + ".");
+            }
+            _stepByBody.Clear();
             StepMoves = 0;
             StepDeepest = 0f;
             StepDeepestWhat = "";
@@ -287,6 +298,9 @@ namespace Surgeo.Demo
             if (s.Lining) { s.Use = true; return; }
             Vector3[] v = m.vertices;
             int[] t = m.triangles;
+            Matrix4x4 tw = s.Filter.transform.localToWorldMatrix;
+            var wv = new Vector3[v.Length];
+            for (int i = 0; i < v.Length; i++) wv[i] = tw.MultiplyPoint3x4(v[i]);
             var weld = new Dictionary<Vector3Int, int>(v.Length);
             var id = new int[v.Length];
             for (int i = 0; i < v.Length; i++)
@@ -296,10 +310,12 @@ namespace Surgeo.Demo
                 id[i] = k;
             }
             var edges = new Dictionary<long, int>(t.Length);
-            double volume = 0.0;
+            double volume = 0.0, worldVolume = 0.0, area = 0.0;
             for (int k = 0; k + 2 < t.Length; k += 3)
             {
                 volume += Vector3.Dot(v[t[k]], Vector3.Cross(v[t[k + 1]], v[t[k + 2]])) / 6.0;
+                worldVolume += Vector3.Dot(wv[t[k]], Vector3.Cross(wv[t[k + 1]], wv[t[k + 2]])) / 6.0;
+                area += 0.5 * Vector3.Cross(wv[t[k + 1]] - wv[t[k]], wv[t[k + 2]] - wv[t[k]]).magnitude;
                 for (int e = 0; e < 3; e++)
                 {
                     int p = id[t[k + e]], q = id[t[k + (e + 1) % 3]];
@@ -315,6 +331,7 @@ namespace Surgeo.Demo
             float det = s.Filter.transform.localToWorldMatrix.determinant;
             s.Use = closed;
             s.Sign = (volume < 0.0) != (det < 0f) ? -1f : 1f;
+            if (area > 0.0) s.MaxDepth = 3f * (float)(System.Math.Abs(worldVolume) / area) + 0.002f;
             if (!closed) Debug.Log("[Surgeo] Static boundary: " + s.Filter.name + " is not closed (" + open + " of " + edges.Count + " edges used once): left to the contacts.");
             else if (s.Sign < 0f) Debug.Log("[Surgeo] Static boundary: " + s.Filter.name + "'s winding faces in: its outward side is against it.");
         }
@@ -391,6 +408,7 @@ namespace Surgeo.Demo
                     {
                         StepMoves++;
                         TotalMoves++;
+                        _stepByBody[soft.name] = _stepByBody.TryGetValue(soft.name, out int had) ? had + 1 : 1;
                         _stepParticles.Add(((long)b.Index << 32) | (uint)i);
                         string what = soft.name + (worst.Lining ? " behind the lining" : " in " + worst.Filter.name);
                         if (over > StepDeepest) { StepDeepest = over; StepDeepestWhat = what; }
@@ -426,7 +444,7 @@ namespace Surgeo.Demo
 
         /// <summary>
         /// How far the static surfaces near p moved this frame: the most a vertex of a shape moved, for each shape whose
-        /// moved vertices lie within that, a centimetre (a triangle's size) and Reach of p.
+        /// moved vertices lie within that, 3 cm (a lining triangle's size) and Reach of p.
         /// </summary>
         float MovedNear(Vector3 p)
         {
@@ -435,7 +453,7 @@ namespace Surgeo.Demo
             {
                 if (sh.Moved <= most) continue;
                 Bounds box = sh.MovedBox;
-                box.Expand(2f * (sh.Moved + 0.01f + Reach));
+                box.Expand(2f * (sh.Moved + 0.03f + Reach));
                 if (box.Contains(p)) most = sh.Moved;
             }
             return most;
@@ -445,7 +463,7 @@ namespace Surgeo.Demo
         {
             if (sh.Moved <= 0f) return 0f;
             Bounds box = sh.MovedBox;
-            box.Expand(2f * (sh.Moved + 0.01f + Reach));
+            box.Expand(2f * (sh.Moved + 0.03f + Reach));
             return box.Contains(p) ? sh.Moved : 0f;
         }
 
@@ -502,6 +520,9 @@ namespace Surgeo.Demo
                     if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
                     if (where != 2 || gridOrgan == null || gridOrgan.Length != 0) continue;
                 }
+                // Deeper than the organ can hold a point (a duct 0.8 mm across read 35.7 mm deep where the clearance
+                // field named it for a voxel of the liver round it, c59): not a reading.
+                if (dep > sh.MaxDepth) { Doubted++; continue; }
                 float bd = Base(b, i, sh);
                 float over = dep - bd;
                 if (over <= bestOver) continue;

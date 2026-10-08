@@ -45,8 +45,8 @@ namespace Surgeo.Runtime
         public float MaxPush = 0.045f;
         [Tooltip("How fast the push grows and comes back (per second).")]
         public float Grow = 60f, Relax = 4f;
-        [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it.")]
-        public float MaxPushRate = 0.12f, MaxPushStep = 0.006f;
+        [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it; 0: no limit (the laparoscopy's static boundary puts back what a push carries a surface over; capped at 0.12, the organs were left up to 10 mm in the shafts, c51, c59).")]
+        public float MaxPushRate = 0f, MaxPushStep = 0.006f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
         [Tooltip("The lining gives way to a shaft too.")]

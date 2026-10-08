@@ -117,10 +117,15 @@ namespace Surgeo.Demo
         protected override IEnumerable<SoftBodyObject> StaticContactBodies()
         {
             if (Gallbladder != null && Gallbladder.Body != null) yield return Gallbladder.Body;
-            // The cystic artery and duct too (the divided artery's stump went 7 to 10 mm behind the lining and 4 mm into
-            // the left portal vein, c49); their ends in the vessels and ducts they join are held there (JoinedToStatic).
-            if (Artery != null && Artery.Body != null) yield return Artery.Body;
-            if (Duct != null && Duct.Body != null) yield return Duct.Body;
+            // Not the cystic artery and duct: the thin tubes among the hilum's two sided vessels were pushed through them,
+            // the artery 10 to 19 mm off its place and into segments IV and V as the contact began (c51, c59), so the
+            // first clip took none of it. The static boundary keeps them out of the anatomy (the divided artery's stump
+            // had gone 7 to 10 mm behind the lining, c49).
+            if (SurgeoCommandLine.Has("-surgeo-lap-tube-contact"))
+            {
+                if (Artery != null && Artery.Body != null) yield return Artery.Body;
+                if (Duct != null && Duct.Body != null) yield return Duct.Body;
+            }
         }
 
         /// <summary>The artery and the duct go on into the hepatic artery and the common hepatic duct; the gall bladder only lies against the liver.</summary>

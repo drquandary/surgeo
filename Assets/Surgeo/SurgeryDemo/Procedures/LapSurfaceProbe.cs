@@ -482,7 +482,8 @@ namespace Surgeo.Demo
                 }
                 FrameCost.End("Surface probe organ meshes", cost);
             }
-            float best = float.MaxValue, depth = 0f;
+            float best = float.MaxValue;
+            Vector3 nearAt = Vector3.zero, sum = Vector3.zero;
             int cx = Mathf.FloorToInt(p.x / StaticCell), cy = Mathf.FloorToInt(p.y / StaticCell), cz = Mathf.FloorToInt(p.z / StaticCell);
             // Ring by ring out from the point's cell (each triangle once); a triangle in ring r + 1 lies at least r cells
             // away, so the search stops when the nearest found is nearer (all 125 cells for every point in tissue had
@@ -504,22 +505,26 @@ namespace Surgeo.Demo
                                 sd.Stamp[t / 3] = _query;
                                 Vector3 a = sd.World[sd.Tris[t]], b = sd.World[sd.Tris[t + 1]], c = sd.World[sd.Tris[t + 2]];
                                 float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
-                                if (d2 >= best) continue;
-                                best = d2;
+                                // Triangles that share the nearest point (an edge, a corner) tell its side together: their
+                                // normals summed (by the first one alone, a point beside a convex edge read as inside).
+                                bool tie = best < float.MaxValue && (near - nearAt).sqrMagnitude <= 1e-12f;
+                                if (!tie && d2 >= best) continue;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
-                                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                                if (nrm.sqrMagnitude <= 1e-20f) continue;
                                 nrm.Normalize();
                                 // The lining has no one winding: its front is the side the gas is on, else the side the
                                 // body's middle is on (as the contact takes it; by the winding, a vertex in front of a
                                 // triangle wound outwards counted as behind the lining, c38).
                                 if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
-                                depth = -Vector3.Dot(p - near, nrm); _lastTri = t;
+                                if (!tie) { best = d2; nearAt = near; sum = nrm; _lastTri = t; }
+                                else sum += nrm;
                             }
                         }
                 float reached = r * StaticCell;
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
-            return best < float.MaxValue ? Mathf.Max(0f, depth) : 0f;
+            if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
+            return Mathf.Max(0f, -Vector3.Dot(p - nearAt, sum.normalized));
         }
 
         /// <summary>The organ ("" behind the lining) in tissue 1.5 voxels from the point along an axis, or null.</summary>
@@ -655,7 +660,8 @@ namespace Surgeo.Demo
         {
             tri = -1;
             if (r == null) return 0f;
-            float best = float.MaxValue, depth = 0f;
+            float best = float.MaxValue;
+            Vector3 nearAt = Vector3.zero, sum = Vector3.zero;
             int cx = Mathf.FloorToInt(p.x / RefCell), cy = Mathf.FloorToInt(p.y / RefCell), cz = Mathf.FloorToInt(p.z / RefCell);
             _query++;
             int triCount = r.Tris.Length / 3;
@@ -674,21 +680,22 @@ namespace Surgeo.Demo
                                 _refStamp[t / 3] = _query;
                                 Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
                                 float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
-                                if (d2 >= best) continue;
-                                best = d2;
-                                tri = t;
+                                bool tie = best < float.MaxValue && (near - nearAt).sqrMagnitude <= 1e-12f;
+                                if (!tie && d2 >= best) continue;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
-                                if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                                if (nrm.sqrMagnitude <= 1e-20f) continue;
                                 nrm.Normalize();
                                 if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
-                                depth = -Vector3.Dot(p - near, nrm);
+                                if (!tie) { best = d2; nearAt = near; sum = nrm; tri = t; }
+                                else sum += nrm;
                             }
                         }
                 // A triangle in the next ring lies at least ring cells away.
                 float reached = ring * RefCell;
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
-            return best < float.MaxValue ? depth : 0f;
+            if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
+            return -Vector3.Dot(p - nearAt, sum.normalized);
         }
 
         int[] _refStamp = new int[0];
