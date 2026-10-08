@@ -35,8 +35,19 @@ namespace Surgeo.Runtime
         public float LiftDistance;
         public float LiftRightFull, LiftRightNone = 1f, LiftLowFull = 1f, LiftLowNone = 2f;
 
+        [Header("On the organ's drawn surface")]
+        [Tooltip("The organs under the bed as they are drawn (with their blends and the pushes off the shafts). When set, each held place keeps its place on its nearest triangle of them (its share along two of its edges and its height off it, at least Gap) and the lift is not used: held at their rest places, the gall bladder's bed lay 4 mm in liver segment V as built and 8 mm once the liver moved (c39).")]
+        public List<MeshFilter> Surfaces = new List<MeshFilter>();
+        [Tooltip("The least height (m) of a held place off the surface it is on.")]
+        public float Gap = 0.001f;
+        [Tooltip("A held place farther (m) than this from every surface keeps its rest place.")]
+        public float BindReach = 0.012f;
+
         public int HeldCount { get; private set; }
         public float Released { get; private set; }
+        /// <summary>Held places on the surfaces, and how far (m) the most was moved out of them as built.</summary>
+        public int BoundCount { get; private set; }
+        public float LargestLift { get; private set; }
 
         struct Item { public int Particle; public int Band; public Vector3 Rest; }
 
@@ -56,16 +67,228 @@ namespace Surgeo.Runtime
             if (_items.Count == 0) return;
             float w = Follow != null ? Follow.Weight : 0f;
             Matrix4x4 toSim = body.WorldToSim;
+            bool on = Surfaces.Count > 0 && Bound(body);
             var items = body.State.Attachments.Items;
             int count = body.State.Attachments.Count;
             for (int j = 0; j < count; j++)
             {
                 if (System.Array.IndexOf(_owners, items[j].Owner) < 0) continue;
                 if (!_restOf.TryGetValue(items[j].Particle, out Vector3 rest)) continue;
-                Vector3 local = rest + (_lift != null && w > 0f ? CoreConvert.ToVector3(_lift.Shift(CoreConvert.ToVec3(rest))) * w : Vector3.zero);
-                Vector3 world = Space != null ? Space.TransformPoint(local) : local;
+                Vector3 world;
+                if (on && _bind.TryGetValue(items[j].Particle, out Bind bd)) world = PlaceOf(bd);
+                else
+                {
+                    Vector3 local = rest + (_lift != null && w > 0f ? CoreConvert.ToVector3(_lift.Shift(CoreConvert.ToVec3(rest))) * w : Vector3.zero);
+                    world = Space != null ? Space.TransformPoint(local) : local;
+                }
                 items[j].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(world));
             }
+        }
+
+        // ------------------------------------------------------------------ on the drawn surface
+
+        struct Bind { public int Surface, A, B, C; public float U, V, H, Sign; }
+
+        sealed class Surf
+        {
+            public MeshFilter Filter;
+            public Mesh Mesh;
+            public long Key = long.MinValue;
+            public readonly List<Vector3> Local = new List<Vector3>(16384);
+            public Vector3[] World = new Vector3[0];
+            public int[] Used = new int[0];
+        }
+
+        readonly Dictionary<int, Bind> _bind = new Dictionary<int, Bind>();
+        Surf[] _surfs;
+        bool _bindTried;
+
+        /// <summary>True when the held places are bound to the surfaces (bound the first time, at the bed as built), the surfaces' drawn vertices read again when they changed.</summary>
+        bool Bound(SoftBodyObject body)
+        {
+            if (!_bindTried) { _bindTried = true; BindAll(body); }
+            if (_bind.Count == 0 || _surfs == null) return false;
+            foreach (Surf s in _surfs)
+            {
+                if (s == null || s.Filter == null) continue;
+                Mesh m = s.Filter.sharedMesh;
+                if (m == null || !m.isReadable) continue;
+                long key = ((long)m.GetInstanceID() << 32) ^ ((long)MeshBlend.VersionOf(m) << 16) ^ OrganGive.Writes;
+                if (key == s.Key && m == s.Mesh) continue;
+                if (m.vertexCount != s.World.Length) continue; // another mesh: the places stay where they were last
+                s.Key = key;
+                s.Mesh = m;
+                m.GetVertices(s.Local);
+                Matrix4x4 tw = s.Filter.transform.localToWorldMatrix;
+                foreach (int i in s.Used) s.World[i] = tw.MultiplyPoint3x4(s.Local[i]);
+            }
+            return true;
+        }
+
+        Vector3 PlaceOf(Bind bd)
+        {
+            Vector3[] v = _surfs[bd.Surface].World;
+            Vector3 a = v[bd.A], e1 = v[bd.B] - a, e2 = v[bd.C] - a;
+            Vector3 n = Vector3.Cross(e1, e2);
+            float len = n.magnitude;
+            n = len > 1e-12f ? n * (bd.Sign / len) : Vector3.zero;
+            return a + e1 * bd.U + e2 * bd.V + n * bd.H;
+        }
+
+        /// <summary>
+        /// Each held particle's rest place on its nearest triangle of the surfaces (within BindReach): its shares along
+        /// the triangle's two edges and its height off it, on the side the body lies (the triangle's normal turned to the
+        /// body's middle). A place under the surface, or nearer it than Gap, is lifted to Gap, and the places round it
+        /// (within 6 mm) by as much, so the body's layers keep their order.
+        /// </summary>
+        void BindAll(SoftBodyObject body)
+        {
+            _bind.Clear();
+            BoundCount = 0;
+            LargestLift = 0f;
+            if (Surfaces.Count == 0 || _items.Count == 0) return;
+            SoftBodyState st = body.State;
+            Matrix4x4 simToWorld = body.SimToWorld;
+            Vector3 centre = Vector3.zero;
+            for (int i = 0; i < st.ParticleCount; i++) centre += simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]));
+            centre /= Mathf.Max(1, st.ParticleCount);
+            var places = new Vector3[_items.Count];
+            Bounds box = default;
+            for (int k = 0; k < _items.Count; k++)
+            {
+                places[k] = Space != null ? Space.TransformPoint(_items[k].Rest) : _items[k].Rest;
+                if (k == 0) box = new Bounds(places[k], Vector3.zero); else box.Encapsulate(places[k]);
+            }
+            box.Expand(2f * BindReach);
+            // The surfaces' triangles near the bed, in cells.
+            _surfs = new Surf[Surfaces.Count];
+            float cell = Mathf.Max(0.004f, BindReach * 0.5f), inv = 1f / cell;
+            var cells = new Dictionary<long, List<(int s, int t)>>();
+            var tris = new int[Surfaces.Count][];
+            for (int si = 0; si < Surfaces.Count; si++)
+            {
+                MeshFilter f = Surfaces[si];
+                Mesh m = f != null ? f.sharedMesh : null;
+                if (m == null || !m.isReadable) continue;
+                var s = new Surf { Filter = f, Mesh = m };
+                m.GetVertices(s.Local);
+                s.World = new Vector3[s.Local.Count];
+                Matrix4x4 tw = f.transform.localToWorldMatrix;
+                for (int i = 0; i < s.Local.Count; i++) s.World[i] = tw.MultiplyPoint3x4(s.Local[i]);
+                tris[si] = m.triangles;
+                _surfs[si] = s;
+                int[] t = tris[si];
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    Vector3 c = (s.World[t[k]] + s.World[t[k + 1]] + s.World[t[k + 2]]) / 3f;
+                    if (!box.Contains(c)) continue;
+                    long key = CellKey(Mathf.FloorToInt(c.x * inv), Mathf.FloorToInt(c.y * inv), Mathf.FloorToInt(c.z * inv));
+                    if (!cells.TryGetValue(key, out var list)) cells[key] = list = new List<(int, int)>(8);
+                    list.Add((si, k));
+                }
+            }
+            var heights = new float[_items.Count];
+            var binds = new Bind[_items.Count];
+            var found = new bool[_items.Count];
+            int r = Mathf.CeilToInt(BindReach / cell);
+            for (int k = 0; k < _items.Count; k++)
+            {
+                Vector3 p = places[k];
+                int cx = Mathf.FloorToInt(p.x * inv), cy = Mathf.FloorToInt(p.y * inv), cz = Mathf.FloorToInt(p.z * inv);
+                float best = BindReach * BindReach;
+                for (int x = cx - r; x <= cx + r; x++)
+                    for (int y = cy - r; y <= cy + r; y++)
+                        for (int z = cz - r; z <= cz + r; z++)
+                        {
+                            if (!cells.TryGetValue(CellKey(x, y, z), out var list)) continue;
+                            foreach (var (si, t) in list)
+                            {
+                                Vector3[] v = _surfs[si].World;
+                                int[] tr = tris[si];
+                                float d2 = PointTriangleDistanceSq(p, v[tr[t]], v[tr[t + 1]], v[tr[t + 2]]);
+                                if (d2 >= best) continue;
+                                best = d2;
+                                binds[k] = new Bind { Surface = si, A = tr[t], B = tr[t + 1], C = tr[t + 2] };
+                                found[k] = true;
+                            }
+                        }
+                if (!found[k]) continue;
+                Bind bd = binds[k];
+                Vector3[] w = _surfs[bd.Surface].World;
+                Vector3 a = w[bd.A], e1 = w[bd.B] - a, e2 = w[bd.C] - a;
+                Vector3 n = Vector3.Cross(e1, e2);
+                float len = n.magnitude;
+                if (len < 1e-12f) { found[k] = false; continue; }
+                n /= len;
+                bd.Sign = Vector3.Dot(n, centre - a) >= 0f ? 1f : -1f;
+                n *= bd.Sign;
+                Vector3 q = p - a;
+                bd.H = Vector3.Dot(q, n);
+                Vector3 inPlane = q - n * bd.H;
+                float d11 = Vector3.Dot(e1, e1), d12 = Vector3.Dot(e1, e2), d22 = Vector3.Dot(e2, e2);
+                float det = d11 * d22 - d12 * d12;
+                if (Mathf.Abs(det) < 1e-20f) { found[k] = false; continue; }
+                float b1 = Vector3.Dot(inPlane, e1), b2 = Vector3.Dot(inPlane, e2);
+                bd.U = (b1 * d22 - b2 * d12) / det;
+                bd.V = (b2 * d11 - b1 * d12) / det;
+                binds[k] = bd;
+                heights[k] = bd.H;
+            }
+            // Lifted to Gap where they lie under it, the places round them (6 mm) as much.
+            const float Round = 0.006f;
+            for (int k = 0; k < _items.Count; k++)
+            {
+                if (!found[k]) continue;
+                float lift = 0f;
+                for (int j = 0; j < _items.Count; j++)
+                {
+                    if (!found[j] || heights[j] >= Gap) continue;
+                    if ((places[j] - places[k]).sqrMagnitude > Round * Round) continue;
+                    lift = Mathf.Max(lift, Gap - heights[j]);
+                }
+                Bind bd = binds[k];
+                bd.H = heights[k] + lift;
+                _bind[_items[k].Particle] = bd;
+                LargestLift = Mathf.Max(LargestLift, lift);
+            }
+            BoundCount = _bind.Count;
+            // The vertices the binds use are the only ones read again.
+            for (int si = 0; si < _surfs.Length; si++)
+            {
+                if (_surfs[si] == null) continue;
+                var used = new HashSet<int>();
+                foreach (Bind bd in _bind.Values) if (bd.Surface == si) { used.Add(bd.A); used.Add(bd.B); used.Add(bd.C); }
+                _surfs[si].Used = new int[used.Count];
+                used.CopyTo(_surfs[si].Used);
+            }
+            var names = new List<string>();
+            foreach (Surf s in _surfs) if (s != null && s.Used.Length > 0) names.Add(s.Filter.name);
+            Debug.Log("[Surgeo] Tissue bed of " + body.name + ": " + BoundCount + " of " + _items.Count + " held places on the drawn surface of " + (names.Count > 0 ? string.Join(", ", names) : "nothing") + ", the deepest " + (LargestLift * 1000f).ToString("0.0") + " mm under it as built lifted out to " + (Gap * 1000f).ToString("0.0") + " mm off it.");
+        }
+
+        static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
+
+        static float PointTriangleDistanceSq(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+        {
+            // Ericson, closest point on a triangle.
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) return ap.sqrMagnitude;
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) return bp.sqrMagnitude;
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f) { float v = d1 / (d1 - d3); return (p - (a + ab * v)).sqrMagnitude; }
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) return cp.sqrMagnitude;
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f) { float w = d2 / (d2 - d6); return (p - (a + ac * w)).sqrMagnitude; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) { float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return (p - (b + (c - b) * w)).sqrMagnitude; }
+            float denom = 1f / (va + vb + vc);
+            float vv = vb * denom, ww = vc * denom;
+            return (p - (a + ab * vv + ac * ww)).sqrMagnitude;
         }
 
         readonly Dictionary<int, Vector3> _restOf = new Dictionary<int, Vector3>();

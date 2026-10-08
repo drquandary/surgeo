@@ -76,9 +76,12 @@ namespace Surgeo.Demo
             // How deep each vertex lay in the static anatomy at the first look (the body as built: a fold's root under
             // the lining, a duct's end at its junction): only what goes deeper than that counts.
             public float[] Base;
-            public readonly HashSet<long> FirstKeys = new HashSet<long>();
-            public float FirstBlend;
             public readonly Dictionary<(long, string), float> BaseAt = new Dictionary<(long, string), float>();
+            // Each drawn vertex's rest place (world; the renderers keep it in a uv channel): the material point it draws,
+            // whatever its number.
+            public readonly List<Vector3> RestLocal = new List<Vector3>(4096);
+            public Vector3[] RestWorld = new Vector3[0];
+            public int RestCount;
             // Each vertex's last measure in the static anatomy: where it was, the organ ("" the lining, null none), the depth, the sample.
             public Vector3[] LastAt = new Vector3[0];
             public float[] LastDepth = new float[0];
@@ -264,16 +267,7 @@ namespace Surgeo.Demo
                 Vector3 atO = Vector3.zero, atB = Vector3.zero;
                 int iO = -1, iB = -1;
                 bool first = d.Base == null;
-                if (first)
-                {
-                    d.Base = new float[0];
-                    // Every vertex's place at the first look, by position (the drawn vertices are numbered again after
-                    // the first look: kept by number, a resting vertex's baseline went to another, c38).
-                    d.FirstKeys.Clear();
-                    d.BaseAt.Clear();
-                    d.FirstBlend = blendKey;
-                    for (int i = 0; i < d.Count; i++) d.FirstKeys.Add(PlaceKey(d.World[i]));
-                }
+                if (first) d.Base = new float[0];
                 _bodyCentre = d.Box.center;
                 if (d.LastAt.Length < d.Count) { d.LastAt = new Vector3[d.Count + d.Count / 4]; d.LastDepth = new float[d.LastAt.Length]; d.LastOrgan = new string[d.LastAt.Length]; d.LastSample = new int[d.LastAt.Length]; }
                 for (int i = 0; i < d.Count; i++)
@@ -312,39 +306,24 @@ namespace Surgeo.Demo
                         d.LastOrgan[i] = o;
                         d.LastDepth[i] = depth;
                     }
-                    // How deep a vertex lay in the organ as built where it lay at the first look (by position, for each
-                    // organ): measured against the organ's built shape (the blends', without the pushes), the first time
-                    // the vertex is in that organ while it still lies where it lay at the first look. A vertex that has
-                    // moved gets none; a push of the organ onto a resting vertex is not in the built shape either.
-                    long key = PlaceKey(p);
-                    float baseDepth = 0f;
-                    // (Only while the blends stand as at the first look: a blend that moves an organ onto a resting
-                    // vertex later is not the body as built.)
-                    if (d.FirstKeys.Contains(key) && (first || blendKey == d.FirstBlend))
-                    {
-                        var bk = (key, o);
-                        if (!d.BaseAt.TryGetValue(bk, out baseDepth))
-                        {
-                            StaticDrawn sdb = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn fb) ? fb : null) : _lining;
-                            float asBuilt = sdb != null ? BuiltBehind(sdb, p, 0f) : 0f;
-                            // The built shape's depth itself (not the drawn one: the sight had pushed the drawn liver off a
-                            // resting vertex at the first look, and it counted 3.7 mm once let back, c37).
-                            baseDepth = Mathf.Max(0f, asBuilt);
-                            d.BaseAt[bk] = baseDepth;
-                        }
-                    }
-                    if (first) { built = Mathf.Max(built, baseDepth); continue; }
+                    // How deep the vertex's material point lay in the organ as built (its rest place against the organ's
+                    // shape with the gas in, the table flat, nothing lifted, nothing pushed): only what goes deeper than
+                    // that counts. A soft tube's end inside the static tube it continues, a bed in its fossa. (Kept by the
+                    // first look's place, a vertex that moved 0.5 mm before it was looked at again lost its baseline: the
+                    // gall bladder's 4 mm in segment V counted from step 4 on, c39.)
+                    float baseDepth = RestBase(d, i, o);
+                    if (first) built = Mathf.Max(built, baseDepth);
                     depth -= baseDepth;
                     if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; iO = i; } }
                     else if (depth > wb) { wb = depth; atB = p; iB = i; }
                 }
-                if (first) Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " as built lies at most " + (built * 1000f).ToString("0.0") + " mm in the static anatomy (left out; only deeper than that counts).");
+                if (first) Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " as built lies at most " + (built * 1000f).ToString("0.0") + " mm in the static anatomy where it lies in it at the first look (" + d.RestCount + " rest places; only deeper than as built counts).");
                 if (wo > inOrgan) { inOrgan = wo; nOrgan = d.Body.name + " in " + organ; }
                 if (wb > behind) { behind = wb; nBehind = d.Body.name; }
                 // How deep the same point lies in the organ as built (with the blends, without the pushes off the shafts):
                 // tells whether the soft body went into the organ or the drawn organ was pushed onto it.
-                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, BaseOf(d, iO, atO, organ)) : -1f);
-                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, BaseOf(d, iB, atB, "")) : -1f);
+                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f);
+                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f);
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -509,7 +488,116 @@ namespace Surgeo.Demo
         /// <summary>A place quantised to 0.5 mm (a resting vertex keeps its key).</summary>
         static long PlaceKey(Vector3 p) => Key(Mathf.FloorToInt(p.x * 2000f), Mathf.FloorToInt(p.y * 2000f), Mathf.FloorToInt(p.z * 2000f));
 
-        float BaseOf(Drawn d, int i, Vector3 p, string organ) => d.BaseAt.TryGetValue((PlaceKey(p), organ), out float b) ? b : 0f;
+        /// <summary>How deep (m) the drawn vertex's material point lay in the organ ("" the lining) as built: its rest place against the organ's reference shape (kept by rest place, 0.5 mm, and organ).</summary>
+        float RestBase(Drawn d, int i, string organ)
+        {
+            if (i < 0 || i >= d.RestCount || organ == null) return 0f;
+            Vector3 r = d.RestWorld[i];
+            var key = (PlaceKey(r), organ);
+            if (d.BaseAt.TryGetValue(key, out float b)) return b;
+            StaticDrawn sd = organ.Length > 0 ? (_static.TryGetValue(organ, out StaticDrawn f) ? f : null) : _lining;
+            b = sd != null ? Mathf.Max(0f, RefDepth(sd, r)) : 0f;
+            d.BaseAt[key] = b;
+            return b;
+        }
+
+        sealed class RefShapeData
+        {
+            public Mesh Mesh;
+            public Vector3[] World;
+            public int[] Tris;
+            public readonly Dictionary<long, List<int>> Cells = new Dictionary<long, List<int>>();
+        }
+
+        readonly Dictionary<MeshFilter, RefShapeData> _ref = new Dictionary<MeshFilter, RefShapeData>();
+        const float RefCell = 0.01f;
+
+        /// <summary>
+        /// The organ's shape as built, the reference for the baseline: with the gas in (the insufflation's end shape),
+        /// the table flat and nothing lifted (the start shape of the tilt and the moves), without the pushes off the
+        /// shafts; triangles in 1 cm cells.
+        /// </summary>
+        RefShapeData RefShape(MeshFilter f)
+        {
+            if (f == null) return null;
+            if (_ref.TryGetValue(f, out RefShapeData have)) return have;
+            Mesh m = null;
+            string from = "as drawn";
+            LapDirector dir = Surgeon.Director;
+            if (dir != null && dir.Insufflation != null)
+                foreach (MeshBlend.Entry e in dir.Insufflation.Entries)
+                    if (e.Filter == f && e.To != null) { m = e.To; from = "the gas's end shape"; break; }
+            if (m == null && dir != null && dir.TableTilt != null)
+                foreach (MeshBlend.Entry e in dir.TableTilt.Entries)
+                    if (e.Filter == f && e.From != null) { m = e.From; from = "the tilt's start shape"; break; }
+            if (m == null && dir != null)
+                foreach (MeshBlend b in dir.Moves)
+                {
+                    if (b == null || m != null) continue;
+                    foreach (MeshBlend.Entry e in b.Entries)
+                        if (e.Filter == f && e.From != null) { m = e.From; from = b.Label + "'s start shape"; break; }
+                }
+            if (m == null && Surgeon.Give != null) { m = Surgeon.Give.BuiltMesh(f); from = "as built (no push)"; }
+            if (m == null) m = f.sharedMesh;
+            RefShapeData r = null;
+            if (m != null && m.isReadable)
+            {
+                r = new RefShapeData { Mesh = m, World = m.vertices, Tris = m.triangles };
+                Matrix4x4 tw = f.transform.localToWorldMatrix;
+                for (int i = 0; i < r.World.Length; i++) r.World[i] = tw.MultiplyPoint3x4(r.World[i]);
+                for (int t = 0; t + 2 < r.Tris.Length; t += 3)
+                {
+                    Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    for (int x = Mathf.FloorToInt(lo.x / RefCell); x <= Mathf.FloorToInt(hi.x / RefCell); x++)
+                        for (int y = Mathf.FloorToInt(lo.y / RefCell); y <= Mathf.FloorToInt(hi.y / RefCell); y++)
+                            for (int z = Mathf.FloorToInt(lo.z / RefCell); z <= Mathf.FloorToInt(hi.z / RefCell); z++)
+                            {
+                                long key = Key(x, y, z);
+                                if (!r.Cells.TryGetValue(key, out List<int> list)) r.Cells[key] = list = new List<int>(8);
+                                list.Add(t);
+                            }
+                }
+            }
+            _ref[f] = r;
+            Debug.Log("[Surgeo] Surface probe: the baseline of " + f.name + " is measured against its shape " + from + (r == null ? " (not readable: none)" : "") + ".");
+            return r;
+        }
+
+        /// <summary>How far (m) the point lies behind the organ's reference shape (negative in front; 0 with no triangle within 1 cm).</summary>
+        float RefDepth(StaticDrawn sd, Vector3 p)
+        {
+            RefShapeData r = RefShape(sd.Filter);
+            if (r == null) return 0f;
+            float best = float.MaxValue, depth = 0f;
+            int cx = Mathf.FloorToInt(p.x / RefCell), cy = Mathf.FloorToInt(p.y / RefCell), cz = Mathf.FloorToInt(p.z / RefCell);
+            _query++;
+            int triCount = r.Tris.Length / 3;
+            if (_refStamp.Length < triCount) _refStamp = new int[triCount];
+            for (int x = cx - 1; x <= cx + 1; x++)
+                for (int y = cy - 1; y <= cy + 1; y++)
+                    for (int z = cz - 1; z <= cz + 1; z++)
+                    {
+                        if (!r.Cells.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                        foreach (int t in list)
+                        {
+                            if (_refStamp[t / 3] == _query) continue;
+                            _refStamp[t / 3] = _query;
+                            Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
+                            float d2 = SurfaceGeometry.PointTriangleDistanceSq(p, a, b, c, out Vector3 near);
+                            if (d2 >= best) continue;
+                            best = d2;
+                            Vector3 nrm = Vector3.Cross(b - a, c - a);
+                            if (nrm.sqrMagnitude <= 1e-20f) { depth = 0f; continue; }
+                            nrm.Normalize();
+                            if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
+                            depth = -Vector3.Dot(p - near, nrm);
+                        }
+                    }
+            return best <= RefCell * RefCell ? depth : 0f;
+        }
+
+        int[] _refStamp = new int[0];
 
         /// <summary>How far (m) the point lies behind the organ's mesh as built (the blends' shape, not the pushes), less its depth when first looked at; -1 when not known.</summary>
         float BuiltBehind(StaticDrawn drawn, Vector3 p, float baseDepth)
@@ -562,16 +650,20 @@ namespace Surgeo.Demo
             if (m == null || !m.isReadable) return;
             int version = m.vertexCount;
             for (int s = 0; s < m.subMeshCount; s++) version += 7919 * (int)m.GetIndexCount(s);
+            Matrix4x4 toWorld = d.Filter.transform.localToWorldMatrix;
             if (m != d.Mesh || d.TriVersion != version)
             {
                 d.Mesh = m;
                 d.Tris = m.triangles;
                 d.TriVersion = version;
+                m.GetUVs(SoftBodyRenderer.RestPositionUVChannel, d.RestLocal);
+                d.RestCount = d.RestLocal.Count;
+                if (d.RestWorld.Length < d.RestCount) d.RestWorld = new Vector3[d.RestCount + d.RestCount / 4];
+                for (int i = 0; i < d.RestCount; i++) d.RestWorld[i] = toWorld.MultiplyPoint3x4(d.RestLocal[i]);
             }
             m.GetVertices(d.Local);
             int n = d.Local.Count;
             if (d.World.Length < n) d.World = new Vector3[n + n / 4];
-            Matrix4x4 toWorld = d.Filter.transform.localToWorldMatrix;
             Bounds box = new Bounds(n > 0 ? toWorld.MultiplyPoint3x4(d.Local[0]) : Vector3.zero, Vector3.zero);
             for (int i = 0; i < n; i++) { Vector3 w = toWorld.MultiplyPoint3x4(d.Local[i]); d.World[i] = w; box.Encapsulate(w); }
             d.Count = n;

@@ -156,6 +156,15 @@ namespace Surgeo.Runtime
         readonly List<LapInstrument> _gone = new List<LapInstrument>();
         readonly Vector3[] _dirs = new Vector3[Ways];
         readonly float[] _need = new float[Ways];
+        readonly float[] _score = new float[Ways];
+        readonly bool[] _looked = new bool[Ways];
+        readonly List<Vector3> _softPts = new List<Vector3>(8192);
+        Vector3 _liningOut;
+        bool _liningOutKnown;
+
+        /// <summary>Pushes that went another way than the one needing the least push (a way into the cavity for the lining, onto a soft body for an organ), and those that found no other.</summary>
+        public int WaysTurned { get; private set; }
+        public int WaysNoneFree { get; private set; }
         // The ports' cannulas: pressed like shafts, each under a key of its own.
         readonly Dictionary<Trocar, LapInstrument> _portKeys = new Dictionary<Trocar, LapInstrument>();
         // The camera's line of sight (SetSight): pressed on the organs like a shaft, under its own key.
@@ -843,22 +852,42 @@ namespace Surgeo.Runtime
                 if ((rel - axis * sa).sqrMagnitude >= r * r) continue;
                 needAhead = Mathf.Max(needAhead, len + r - sa);
             }
-            int best = 0;
-            float bestScore = float.MaxValue;
             for (int k = 0; k < Ways; k++)
             {
                 float score = _need[k] + 0.002f * (1f - Vector3.Dot(_dirs[k], back)) * 0.5f;
                 if (c != null && c.TargetDir.sqrMagnitude > 0f) score += 0.003f * (1f - Vector3.Dot(_dirs[k], c.TargetDir)) * 0.5f;
-                if (score < bestScore) { bestScore = score; best = k; }
+                _score[k] = score;
+                _looked[k] = false;
             }
-            float need = _need[best];
-            Vector3 dir = _dirs[best];
-            bool tent = false;
-            if (needAhead > 0f)
+            float aheadScore = needAhead > 0f ? needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? 0.003f * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f) : float.MaxValue;
+            bool aheadLooked = needAhead <= 0f;
+            // A way that would carry the surface into tissue is taken only when every way would (it scores 1 m more): the
+            // lining gives way into the wall, never out into the cavity (pushed the least way, it came out in front of a
+            // shaft under it and over the held fundus: the gall bladder 13 to 15 mm behind it, c39); an organ is not
+            // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
+            // l40). The ways are looked at from the least score up, until none left can do better.
+            WaysContext(lining, world, a, ab, l2, lo, hi, tMin, tMax, r);
+            int best = -2, plain = -2;
+            float bestScore = float.MaxValue, plainScore = float.MaxValue;
+            for (int round = 0; round <= Ways; round++)
             {
-                float score = needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? 0.003f * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f);
-                if (score < bestScore) { need = needAhead; dir = axis; tent = true; }
+                int pick = -2;
+                float low = float.MaxValue;
+                for (int k = 0; k < Ways; k++) if (!_looked[k] && _score[k] < low) { low = _score[k]; pick = k; }
+                if (!aheadLooked && aheadScore < low) { low = aheadScore; pick = -1; }
+                if (pick == -2 || low >= bestScore) break;
+                if (low < plainScore) { plainScore = low; plain = pick; }
+                float penalty;
+                if (pick >= 0) { _looked[pick] = true; penalty = WayPenalty(lining, f.name, a, ab, l2, tMin, tMax, _dirs[pick], Mathf.Min(most, _need[pick]), false); }
+                else { aheadLooked = true; penalty = WayPenalty(lining, f.name, a, ab, l2, tMin, tMax, axis, Mathf.Min(most, needAhead), true); }
+                if (low + penalty < bestScore) { bestScore = low + penalty; best = pick; }
             }
+            if (best == -2) best = 0;
+            if (best != plain) WaysTurned++;
+            if (bestScore >= 1f) WaysNoneFree++;
+            float need = best >= 0 ? _need[best] : needAhead;
+            Vector3 dir = best >= 0 ? _dirs[best] : axis;
+            bool tent = best == -1;
             if (need <= 0f) { NoPress(f, tool, c, a, b, lining); return; }
             if (c == null)
             {
@@ -882,6 +911,106 @@ namespace Surgeo.Runtime
             c.LastA = a;
             c.LastB = b;
             if (lining) _liningClear.Remove(tool); else _clearPose.Remove((f, tool));
+        }
+
+        /// <summary>
+        /// What the ways' penalties are worked out from: for the lining, its side away from the gas where the shaft meets
+        /// it (from the clearance field 4 and 8 mm round the lining's vertices near the shaft: gas or an organ on one
+        /// side, the wall on the other); for an organ, the soft bodies' particles near the pressed stretch.
+        /// </summary>
+        void WaysContext(bool lining, Vector3[] world, Vector3 a, Vector3 ab, float l2, float lo, float hi, float tMin, float tMax, float r)
+        {
+            _liningOutKnown = false;
+            _softPts.Clear();
+            if (Clearance == null || !Clearance.GasKnown) return;
+            if (lining)
+            {
+                Vector3 sum = Vector3.zero;
+                int n = 0;
+                float reach2 = (r + 0.006f) * (r + 0.006f);
+                foreach (int i in _near)
+                {
+                    Vector3 v = world[i];
+                    float t = Vector3.Dot(v - a, ab) / l2;
+                    if (t < lo || t > hi) continue;
+                    if ((v - (a + ab * Mathf.Clamp01(t))).sqrMagnitude > reach2) continue;
+                    sum += v;
+                    n++;
+                }
+                if (n == 0) return;
+                Vector3 at = sum / n;
+                Vector3 outward = Vector3.zero;
+                for (int k = 0; k < Ways; k++)
+                    for (int s = 1; s <= 2; s++)
+                        outward += _dirs[k] * WallSide(at + _dirs[k] * (0.004f * s));
+                // Twelve ways, two points each: at least a net of two that say the same.
+                if (outward.sqrMagnitude < 4f) return;
+                _liningOut = outward.normalized;
+                _liningOutKnown = true;
+                return;
+            }
+            Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);
+            Bounds box = new Bounds(from, Vector3.zero);
+            box.Encapsulate(to);
+            box.Expand(2f * (Core + Reach + MaxPush));
+            Clearance.SoftIn(box, _softPts);
+        }
+
+        /// <summary>+1 for the wall's side of the lining (tissue that is no organ), -1 for the cavity's (the gas, an organ), 0 on a surface or not known.</summary>
+        float WallSide(Vector3 q)
+        {
+            int w = Clearance.Where(q);
+            if (w == 0) return -1f;
+            if (w == 2) return Clearance.OrganAt(q).Length > 0 ? -1f : 1f;
+            return 0f;
+        }
+
+        /// <summary>
+        /// 0 for a way that carries the surface into no tissue; else 1 (and a little more for each soft particle it would
+        /// cover): for the lining, a way that does not go into the wall (more than 75 degrees off its side away from the
+        /// gas; along the shaft, when the field there is not the wall); for an organ, a way whose push covers a soft
+        /// body's particle (the particle, moved back by the push it gets there, lies in the organ as built, and it does
+        /// not now).
+        /// </summary>
+        float WayPenalty(bool lining, string organ, Vector3 a, Vector3 ab, float l2, float tMin, float tMax, Vector3 dir, float push, bool tent)
+        {
+            if (lining)
+            {
+                if (!_liningOutKnown) return 0f;
+                if (tent)
+                {
+                    Vector3 tip = a + ab;
+                    float side = WallSide(tip + dir * 0.004f) + WallSide(tip + dir * 0.008f);
+                    return side > 0f ? 0f : 1f;
+                }
+                return Vector3.Dot(dir, _liningOut) >= 0.25f ? 0f : 1f;
+            }
+            if (_softPts.Count == 0 || push < 0.001f) return 0f;
+            Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);
+            Vector3 s = to - from;
+            float s2 = s.sqrMagnitude;
+            float far = Core + Reach, column = push + Core;
+            int hits = 0;
+            foreach (Vector3 q in _softPts)
+            {
+                float t = s2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(q - from, s) / s2) : 0f;
+                Vector3 off = q - (from + s * t);
+                float sm = Vector3.Dot(off, dir);
+                // Behind the push the organ goes away from it.
+                if (sm <= 0f) continue;
+                float d = (off - dir * sm).magnitude;
+                if (d >= far) continue;
+                float dm = sm - column;
+                if (dm >= Reach) continue;
+                float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
+                w = w * w * (3f - 2f * w);
+                if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
+                float move = w * push;
+                if (move < 0.002f) continue;
+                if (Clearance.OrganAt(q) == organ) continue;
+                if (Clearance.OrganAt(q - dir * move) == organ || Clearance.OrganAt(q - dir * (0.5f * move)) == organ) hits++;
+            }
+            return hits > 0 ? 1f + 0.001f * hits : 0f;
         }
 
         void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b, bool lining)

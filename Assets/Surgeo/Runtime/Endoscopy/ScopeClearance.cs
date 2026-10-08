@@ -318,6 +318,30 @@ namespace Surgeo.Runtime
         [Tooltip("The soft bodies' surfaces lie this far (m) round their particles, for ToolClearance.")]
         public float SoftSkin = 0.0015f;
 
+        /// <summary>Adds to into the soft bodies' particles (world, this frame) in the box; returns how many were added.</summary>
+        public int SoftIn(Bounds box, List<Vector3> into)
+        {
+            Ensure();
+            int added = 0;
+            Vector3 lo = box.min, hi = box.max;
+            int x0 = Mathf.FloorToInt(lo.x / Cell), y0 = Mathf.FloorToInt(lo.y / Cell), z0 = Mathf.FloorToInt(lo.z / Cell);
+            int x1 = Mathf.FloorToInt(hi.x / Cell), y1 = Mathf.FloorToInt(hi.y / Cell), z1 = Mathf.FloorToInt(hi.z / Cell);
+            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 200000) return 0;
+            for (int x = x0; x <= x1; x++)
+                for (int y = y0; y <= y1; y++)
+                    for (int z = z0; z <= z1; z++)
+                    {
+                        if (!_soft.TryGetValue(Key(x, y, z), out List<Vector3> list)) continue;
+                        foreach (Vector3 q in list)
+                        {
+                            if (!box.Contains(q)) continue;
+                            into.Add(q);
+                            added++;
+                        }
+                    }
+            return added;
+        }
+
         /// <summary>Distance (m) from the point to the nearest surface, at most max.</summary>
         public float Distance(Vector3 p, float max = 0.05f)
         {
