@@ -74,6 +74,9 @@ namespace Surgeo.Demo
             public readonly Dictionary<int, sbyte> Front = new Dictionary<int, sbyte>();
             public RefShape Ref;
             public bool RefMade;
+            // The shape as first read (world), the reference when nothing else tells how it was built (no organ give).
+            public Vector3[] FirstWorld;
+            public int[] FirstTris;
         }
 
         sealed class RefShape
@@ -249,6 +252,7 @@ namespace Surgeo.Demo
                     s.World[k] = p;
                 }
                 s.Count = n;
+                if (s.FirstWorld == null) { s.FirstWorld = (Vector3[])s.World.Clone(); s.FirstTris = s.Tris; }
                 // A shape read for the first time: every particle is looked at again (not a jump of the shape).
                 s.Moved = first ? 0f : Mathf.Sqrt(moved);
                 if (first) { s.CellsDirty = true; _again = true; }
@@ -414,6 +418,8 @@ namespace Surgeo.Demo
             if (movedHere == 0) return;
             if (b.Layered != null) b.Layered.Refresh();
             else if (b.Solid != null) b.Solid.Refresh();
+            // A plain soft body draws in its step (its renderer binds the drawn mesh to the particles): drawn again here.
+            else if (soft.Renderer != null) soft.Renderer.Apply(s);
         }
 
         /// <summary>
@@ -634,11 +640,16 @@ namespace Surgeo.Demo
                         if (e.Filter == f && e.From != null) { m = e.From; break; }
                 }
             if (m == null && Surgeon.Give != null) m = Surgeon.Give.BuiltMesh(f);
-            if (m == null) m = f.sharedMesh;
-            if (m == null || !m.isReadable) return null;
-            var r = new RefShape { World = m.vertices, Tris = m.triangles };
-            Matrix4x4 tw = f.transform.localToWorldMatrix;
-            for (int k = 0; k < r.World.Length; k++) r.World[k] = tw.MultiplyPoint3x4(r.World[k]);
+            RefShape r;
+            if (m == null && sh.FirstWorld != null) r = new RefShape { World = sh.FirstWorld, Tris = sh.FirstTris };
+            else
+            {
+                if (m == null) m = f.sharedMesh;
+                if (m == null || !m.isReadable) return null;
+                r = new RefShape { World = m.vertices, Tris = m.triangles };
+                Matrix4x4 tw = f.transform.localToWorldMatrix;
+                for (int k = 0; k < r.World.Length; k++) r.World[k] = tw.MultiplyPoint3x4(r.World[k]);
+            }
             for (int t = 0; t + 2 < r.Tris.Length; t += 3)
             {
                 Vector3 a = r.World[r.Tris[t]], b = r.World[r.Tris[t + 1]], c = r.World[r.Tris[t + 2]];
