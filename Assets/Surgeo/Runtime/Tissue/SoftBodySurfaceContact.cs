@@ -34,6 +34,8 @@ namespace Surgeo.Runtime
             [Tooltip("One sided: the mesh is a closed surface or a lining whose triangles' winding faces out (Flip: in); a particle that got behind a triangle, straight behind it and at most StaticBackReach deep, is pushed out to the front (two sided triangles push it on through).")]
             public bool OneSided;
             public bool Flip;
+            [Tooltip("How deep (world metres) behind a one sided triangle of this mesh a particle is still pushed out (0: StaticBackReach); less than the organ is thick, or a particle beside a thin organ would be pushed through it.")]
+            public float BackReach;
         }
 
         [Tooltip("Static surfaces (they do not move) whose triangles this body collides with, two sided: own mesh assets, not the drawn meshes (static batching replaces a static part's drawn mesh with a combined one in a build).")]
@@ -92,21 +94,29 @@ namespace Surgeo.Runtime
         /// Replaces the static surfaces; their triangles are made again at the next step (the meshes as they are then: a
         /// mesh a blend moves is read again each time this is called).
         /// </summary>
-        public void SetStatic(StaticSurface[] surfaces)
+        public void SetStatic(StaticSurface[] surfaces) => SetStatic(surfaces, default);
+
+        /// <summary>The static surfaces, only their triangles in the region (world; size zero: all of them).</summary>
+        public void SetStatic(StaticSurface[] surfaces, Bounds region)
         {
             StaticSurfaces = surfaces ?? Array.Empty<StaticSurface>();
+            StaticRegion = region;
             _staticA = null;
         }
+
+        [Tooltip("Only the static triangles in this region (world) are kept (size zero: all).")]
+        public Bounds StaticRegion;
 
         private SoftBodyObject _body;
         private readonly Dictionary<int, Topology> _topologies = new Dictionary<int, Topology>();
         private readonly List<int> _scratchSub = new List<int>(4096);
-        private readonly List<(float d, Vec3 a, Vec3 b, Vec3 c, Vec3 n)> _candidates = new List<(float, Vec3, Vec3, Vec3, Vec3)>(1024);
+        private readonly List<(float d, Vec3 a, Vec3 b, Vec3 c, Vec3 n, float r)> _candidates = new List<(float, Vec3, Vec3, Vec3, Vec3, float)>(1024);
         private readonly HashSet<long> _cells = new HashSet<long>();
         // Static triangles in world space and a grid of them (cells of StaticCell, each triangle in every cell its
         // bounds grown by Reach touch).
         private const float StaticCell = 0.01f;
         private Vector3[] _staticA, _staticB, _staticC, _staticN;
+        private float[] _staticR;
         private int[] _staticStamp;
         private int _stamp;
         private readonly Dictionary<long, List<int>> _staticGrid = new Dictionary<long, List<int>>();
@@ -187,11 +197,13 @@ namespace Surgeo.Runtime
                         _staticStamp[t] = _stamp;
                         Vector3 a = _staticA[t], b = _staticB[t], c = _staticC[t];
                         Vector3 min = Vector3.Min(a, Vector3.Min(b, c)), max = Vector3.Max(a, Vector3.Max(b, c));
-                        if (!NearParticles(min - Vector3.one * cell, max + Vector3.one * cell, inv)) continue;
-                        float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
+                        // A one sided triangle also reaches the particles up to StaticBackReach behind it.
                         Vector3 fn = _staticN[t];
+                        float near = fn.sqrMagnitude > 0f ? Mathf.Max(cell, _staticR[t]) : cell;
+                        if (!NearParticles(min - Vector3.one * near, max + Vector3.one * near, inv)) continue;
+                        float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
                         Vec3 nSim = fn.sqrMagnitude > 0f ? CoreConvert.ToVec3(worldToSim.MultiplyVector(fn)).Normalized : Vec3.Zero;
-                        _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), nSim));
+                        _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), nSim, _staticR[t]));
                     }
                 }
             }
@@ -228,7 +240,7 @@ namespace Surgeo.Runtime
                     if (max.x < own.min.x || min.x > own.max.x || max.y < own.min.y || min.y > own.max.y || max.z < own.min.z || min.z > own.max.z) continue;
                     if (!NearParticles(min - Vector3.one * cell, max + Vector3.one * cell, inv)) continue;
                     float d = (((a + b + c) * (1f / 3f)) - centre).sqrMagnitude;
-                    _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), Vec3.Zero));
+                    _candidates.Add((d, CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(a)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(b)), CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(c)), Vec3.Zero, 0f));
                 }
             }
             // Static triangles carry a negative d while sorting so a cap never drops them before the moving ones.
@@ -242,11 +254,10 @@ namespace Surgeo.Runtime
             int count = Math.Min(_candidates.Count, Math.Max(0, MaxTriangles));
             int id = GetInstanceID();
             float staticThickness = StaticThickness * body.WorldToSimScale;
-            float backReach = StaticBackReach * body.WorldToSimScale;
             for (int i = 0; i < count; i++)
             {
                 var t = _candidates[i];
-                if (i < staticCount && t.n.LengthSq > 0.5f) shapes.Add(CollisionShape.TriangleFront(t.a, t.b, t.c, t.n, staticThickness * 0.5f, backReach, Friction, id));
+                if (i < staticCount && t.n.LengthSq > 0.5f) shapes.Add(CollisionShape.TriangleFront(t.a, t.b, t.c, t.n, staticThickness * 0.5f, t.r * body.WorldToSimScale, Friction, id));
                 else shapes.Add(CollisionShape.Triangle(t.a, t.b, t.c, i < staticCount ? staticThickness : thickness, Friction, id));
                 sources.Add(null);
             }
@@ -256,7 +267,7 @@ namespace Surgeo.Runtime
         /// <summary>World triangles of the static surfaces and their grid (once: static meshes do not move).</summary>
         private void BuildStatic()
         {
-            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>(); var nrm = new List<Vector3>();
+            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>(); var nrm = new List<Vector3>(); var reach = new List<float>();
             foreach (StaticSurface f in StaticSurfaces)
             {
                 Mesh m = f.Mesh;
@@ -265,9 +276,16 @@ namespace Surgeo.Runtime
                 Matrix4x4 toWorld = f.Transform.localToWorldMatrix;
                 Vector3[] v = m.vertices;
                 int[] t = m.triangles;
+                bool region = StaticRegion.size.sqrMagnitude > 0f;
+                Vector3 rlo = StaticRegion.min, rhi = StaticRegion.max;
                 for (int k = 0; k + 2 < t.Length; k += 3)
                 {
                     Vector3 pa = toWorld.MultiplyPoint3x4(v[t[k]]), pb = toWorld.MultiplyPoint3x4(v[t[k + 1]]), pc = toWorld.MultiplyPoint3x4(v[t[k + 2]]);
+                    if (region)
+                    {
+                        Vector3 lo = Vector3.Min(pa, Vector3.Min(pb, pc)), hi = Vector3.Max(pa, Vector3.Max(pb, pc));
+                        if (hi.x < rlo.x || lo.x > rhi.x || hi.y < rlo.y || lo.y > rhi.y || hi.z < rlo.z || lo.z > rhi.z) continue;
+                    }
                     a.Add(pa); b.Add(pb); c.Add(pc);
                     Vector3 fn = Vector3.zero;
                     if (f.OneSided)
@@ -276,17 +294,19 @@ namespace Surgeo.Runtime
                         fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * (f.Flip ? -1f : 1f) : Vector3.zero;
                     }
                     nrm.Add(fn);
+                    reach.Add(f.OneSided ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f);
                 }
             }
-            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray();
+            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray(); _staticR = reach.ToArray();
             _staticStamp = new int[_staticA.Length];
             _staticGrid.Clear();
             float grow = Mathf.Max(0.001f, Reach);
             const float inv = 1f / StaticCell;
             for (int t = 0; t < _staticA.Length; t++)
             {
-                Vector3 min = Vector3.Min(_staticA[t], Vector3.Min(_staticB[t], _staticC[t])) - Vector3.one * grow;
-                Vector3 max = Vector3.Max(_staticA[t], Vector3.Max(_staticB[t], _staticC[t])) + Vector3.one * grow;
+                float g = Mathf.Max(grow, _staticR[t]);
+                Vector3 min = Vector3.Min(_staticA[t], Vector3.Min(_staticB[t], _staticC[t])) - Vector3.one * g;
+                Vector3 max = Vector3.Max(_staticA[t], Vector3.Max(_staticB[t], _staticC[t])) + Vector3.one * g;
                 int x0 = Mathf.FloorToInt(min.x * inv), x1 = Mathf.FloorToInt(max.x * inv);
                 int y0 = Mathf.FloorToInt(min.y * inv), y1 = Mathf.FloorToInt(max.y * inv);
                 int z0 = Mathf.FloorToInt(min.z * inv), z1 = Mathf.FloorToInt(max.z * inv);

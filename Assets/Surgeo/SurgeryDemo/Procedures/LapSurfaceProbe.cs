@@ -131,7 +131,9 @@ namespace Surgeo.Demo
             if (++_tick % Mathf.Max(1, SampleEvery) != 0) return;
             if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
             ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            long cost = FrameCost.Begin();
             Sample(clear);
+            FrameCost.End("Surface probe", cost);
         }
 
         void Find()

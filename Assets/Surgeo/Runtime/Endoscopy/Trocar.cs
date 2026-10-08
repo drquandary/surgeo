@@ -47,7 +47,8 @@ namespace Surgeo.Runtime
             go.transform.SetParent(transform, false);
             _cannula = go.AddComponent<CapsuleCollider>();
             _cannula.direction = 2;
-            _cannula.radius = 0.5f * Diameter + 0.0016f;
+            // 2.6 mm over the cannula's bore: its wall, and room for a drawn triangle sagging between two particles held off it.
+            _cannula.radius = 0.5f * Diameter + 0.0026f;
             var rb = go.AddComponent<Rigidbody>();
             rb.isKinematic = true;
             rb.useGravity = false;

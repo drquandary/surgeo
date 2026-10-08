@@ -106,6 +106,13 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
+            long cost = FrameCost.Begin();
+            Probe();
+            FrameCost.End("Tool probe", cost);
+        }
+
+        void Probe()
+        {
             if (Surgeon == null || _done) return;
             if (!Surgeon.ScriptedRunActive)
             {

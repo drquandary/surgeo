@@ -261,21 +261,23 @@ namespace Surgeo.Runtime
             FrameCostProbe.Ensure();
             FrameCost.Clear();
             int hitches = 0, gcLast = System.GC.CollectionCount(0);
+            float worstLogged = 0f;
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
             if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
             run.BeginScriptedRun();
             Debug.Log("Surgeo: demo surgery started.");
             // Recording renders and saves every frame again (seconds per frame with ray tracing): the run may take much longer.
-            // The laparoscopic appendectomy plays about 4 minutes; 7 leaves room for slow frames.
-            float limit = string.IsNullOrEmpty(recordFolder) ? 420f : 3600f;
+            // The laparoscopic appendectomy plays about 4 minutes; 20 leave room for slow frames (a run cut short leaves
+            // its last steps unchecked).
+            float limit = string.IsNullOrEmpty(recordFolder) ? 1200f : 3600f;
             while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < limit)
             {
                 frames++;
                 float dt = Time.unscaledDeltaTime;
                 worst = Mathf.Max(worst, dt);
                 if (frames > 1) deltas.Add(dt);
-                // Long frames, with when they happened (the first 20).
+                // Long frames, with when they happened (the first 20, then each new worst and every 25th).
                 if (timings && frames > 1)
                 {
                     FrameTimingManager.CaptureFrameTimings();
@@ -287,8 +289,9 @@ namespace Surgeo.Runtime
                     }
                 }
                 int gcNow = System.GC.CollectionCount(0);
-                if (frames > 1 && dt > 0.25f && hitches++ < 20)
+                if (frames > 1 && dt > 0.25f && (hitches++ < 20 || dt > 1.2f * worstLogged || hitches % 25 == 0))
                 {
+                    worstLogged = Mathf.Max(worstLogged, dt);
                     // The soft bodies with the slowest last step (step, collision gather, shapes).
                     var bodies = new List<(float ms, string line)>();
                     foreach (var b in FindObjectsByType<Surgeo.Runtime.SoftBodyObject>(FindObjectsSortMode.None))
@@ -296,7 +299,7 @@ namespace Surgeo.Runtime
                     bodies.Sort((x, y) => y.ms.CompareTo(x.ms));
                     var top = new List<string>();
                     for (int k = 0; k < Mathf.Min(3, bodies.Count); k++) top.Add(bodies[k].line);
-                    Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run (garbage collections since the last frame " +
+                    Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + " (garbage collections since the last frame " +
                               (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report() + ".");
                 }
                 FrameCost.Clear();

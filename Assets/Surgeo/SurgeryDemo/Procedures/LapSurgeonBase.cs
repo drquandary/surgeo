@@ -148,7 +148,10 @@ namespace Surgeo.Demo
                 foreach (LapInstrument i in Tools)
                 {
                     if (i == null || i.Tip == null || i.Tool == LapTool.VeressNeedle || i.Tool == LapTool.Scalpel || i.Tool == LapTool.Scope) continue;
-                    i.AddShaftCollider(0.1f, i.JawA != null ? 0.004f : 0.003f);
+                    // Up to where the working end starts (its round end reaches a little over the jaws' roots, the hook wire's
+                    // base): the 3 to 4 mm left bare there had let the hook's shaft 2 mm into the cystic duct. 1.5 mm over the
+                    // shaft: a drawn triangle between two particles held off the shaft sags towards it.
+                    i.AddShaftCollider(0.1f, 0f, 0.0015f);
                     n++;
                 }
                 // The cannulas too (a cannula 18 mm into the gas pushed into the gall bladder as the pouch came by).
@@ -288,30 +291,41 @@ namespace Surgeo.Demo
         protected virtual IEnumerable<SoftBodyObject> StaticContactBodies() { yield break; }
 
         readonly Dictionary<SoftBodyObject, SoftBodySurfaceContact> _staticContacts = new Dictionary<SoftBodyObject, SoftBodySurfaceContact>();
-        readonly Dictionary<MeshFilter, (bool oneSided, bool flip)> _sideOf = new Dictionary<MeshFilter, (bool, bool)>();
+        readonly Dictionary<MeshFilter, (bool oneSided, bool flip, float reach, bool exposed)> _sideOf = new Dictionary<MeshFilter, (bool, bool, float, bool)>();
         int _contactVersion = int.MinValue;
 
         /// <summary>
         /// The static triangles the soft bodies collide with are made again whenever the blends (the gas, the table tilt,
-        /// the organ moves) moved the meshes by 2.5 % of their way: the organs and the lining whose bounds come within 4 cm
-        /// of the body, as the blends leave them (not the organ give's pushes), one sided where the clearance field shows
-        /// which side is tissue.
+        /// the organ moves) moved the meshes by 2.5 % of their way, or the body moved 3 cm: the triangles within 5 cm of
+        /// the body of the organs and the lining that have gas beside them, as the blends leave them (not the organ give's
+        /// pushes), one sided where the clearance field shows which side is tissue.
         /// </summary>
         void RefreshStaticContacts()
         {
             if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
-            int v = BlendVersion();
-            if (v == _contactVersion) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
-            _contactVersion = v;
+            int v = BlendVersion();
+            bool blends = v != _contactVersion;
+            long cost = FrameCost.Begin();
             foreach (var kv in _staticContacts)
             {
                 if (kv.Key == null || kv.Value == null) continue;
-                kv.Value.SetStatic(StaticNear(kv.Key, clear));
+                // Again when the blends moved the meshes, or the body left the middle of its region by 3 cm.
+                Bounds body = kv.Key.WorldBounds;
+                if (!blends && _contactRegion.TryGetValue(kv.Key, out Bounds had) && (body.center - had.center).sqrMagnitude < 0.03f * 0.03f &&
+                    had.Contains(body.min) && had.Contains(body.max)) continue;
+                Bounds region = body;
+                region.Expand(2f * 0.05f);
+                _contactRegion[kv.Key] = region;
+                kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
+            _contactVersion = v;
+            FrameCost.End("Lap static contacts", cost);
         }
+
+        readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
 
         int BlendVersion()
         {
@@ -321,10 +335,8 @@ namespace Surgeo.Demo
             return h;
         }
 
-        SoftBodySurfaceContact.StaticSurface[] StaticNear(SoftBodyObject body, ScopeClearance clear)
+        SoftBodySurfaceContact.StaticSurface[] StaticNear(SoftBodyObject body, ScopeClearance clear, float most, Bounds near)
         {
-            Bounds near = body.WorldBounds;
-            near.Expand(0.08f);
             var list = new List<SoftBodySurfaceContact.StaticSurface>();
             for (int i = 0; i < clear.Static.Count; i++)
             {
@@ -334,20 +346,30 @@ namespace Surgeo.Demo
                 if (r != null && !r.bounds.Intersects(near)) continue;
                 Mesh m = Give != null ? Give.BuiltMesh(f) : f.sharedMesh;
                 if (m == null || !m.isReadable) continue;
-                var side = SideOf(f, m, clear);
-                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip });
+                var side = SideOf(f, m, clear, most);
+                // A mesh buried in others (a vessel in the liver) has no gas beside it: the body meets the outer one first.
+                if (!side.exposed) continue;
+                list.Add(new SoftBodySurfaceContact.StaticSurface { Mesh = m, Transform = f.transform, OneSided = side.oneSided, Flip = side.flip, BackReach = side.reach });
             }
             return list.ToArray();
         }
 
-        /// <summary>Which side of a static mesh is tissue, from the clearance field at 4 mm on either side of up to 200 of its triangles (once per mesh): one sided when one side clearly is.</summary>
-        (bool oneSided, bool flip) SideOf(MeshFilter f, Mesh m, ScopeClearance clear)
+        /// <summary>
+        /// Which side of a static mesh is tissue (once per mesh), from the clearance field on either side of up to 300 of
+        /// its triangles: at the first distance (1.5 to 4 voxels out) where neither side is on a surface, gas on one side
+        /// and tissue on the other tells the front. One sided when at least 8 triangles tell and 80 % of them agree; the
+        /// back reach is half of how deep the tissue goes behind the thinnest fifth of them (at most StaticBackReach, and
+        /// two sided when that is under 3 mm: a particle beside a thin organ must not be pushed through it).
+        /// </summary>
+        (bool oneSided, bool flip, float reach, bool exposed) SideOf(MeshFilter f, Mesh m, ScopeClearance clear, float most)
         {
             if (_sideOf.TryGetValue(f, out var known)) return known;
             Vector3[] v = m.vertices;
             int[] t = m.triangles;
             Matrix4x4 w = f.transform.localToWorldMatrix;
-            int tris = t.Length / 3, step = Mathf.Max(1, tris / 200), front = 0, back = 0, n = 0;
+            float vox = Mathf.Max(0.0015f, clear.Voxel);
+            int tris = t.Length / 3, step = Mathf.Max(1, tris / 300), gasFront = 0, gasBack = 0, n = 0, gas = 0, looked = 0;
+            var deep = new List<float>();
             for (int k = 0; k < tris; k += step)
             {
                 Vector3 a = w.MultiplyPoint3x4(v[t[3 * k]]), b = w.MultiplyPoint3x4(v[t[3 * k + 1]]), c = w.MultiplyPoint3x4(v[t[3 * k + 2]]);
@@ -355,15 +377,43 @@ namespace Surgeo.Demo
                 if (nn.sqrMagnitude < 1e-20f) continue;
                 nn.Normalize();
                 Vector3 centre = (a + b + c) / 3f;
-                int wf = clear.Where(centre + nn * 0.004f), wb = clear.Where(centre - nn * 0.004f);
-                if (wf < 0 || wb < 0) continue;
-                n++;
-                if (wf == 2) front++;
-                if (wb == 2) back++;
+                looked++;
+                bool sawGas = false;
+                for (float s2 = 1.5f; s2 <= 4.01f; s2 += 0.5f)
+                {
+                    float o = s2 * vox;
+                    int wf = clear.Where(centre + nn * o), wb = clear.Where(centre - nn * o);
+                    if (wf < 0 || wb < 0) break;
+                    if ((wf == 0 || wb == 0) && !sawGas) { sawGas = true; gas++; }
+                    if (wf == 1 || wb == 1) continue;
+                    n++;
+                    Vector3 inward;
+                    if (wf == 0 && wb == 2) { gasFront++; inward = -nn; }
+                    else if (wf == 2 && wb == 0) { gasBack++; inward = nn; }
+                    else break;
+                    // How deep the tissue goes behind the face: to the first gas, at most 2 cm.
+                    float d = o;
+                    while (d < 0.02f && clear.Where(centre + inward * (d + vox)) != 0) d += vox;
+                    deep.Add(d);
+                    break;
+                }
             }
-            (bool, bool) side = n < 10 ? (false, false) : back - front > 0.3f * n ? (true, false) : front - back > 0.3f * n ? (true, true) : (false, false);
+            int decided = gasFront + gasBack;
+            bool one = decided >= 8 && Mathf.Max(gasFront, gasBack) >= 0.8f * decided;
+            float reach = 0f, thin = 0f;
+            if (one)
+            {
+                deep.Sort();
+                thin = deep[deep.Count / 5];
+                reach = Mathf.Min(most, 0.5f * thin);
+                if (reach < 0.003f) { one = false; reach = 0f; }
+            }
+            // Exposed: gas beside at least 2 % of the triangles looked at (a vessel buried in the liver has none).
+            bool exposed = gas >= Mathf.Max(2, Mathf.CeilToInt(0.02f * looked));
+            var side = (one, one && gasBack > gasFront, reach, exposed);
             _sideOf[f] = side;
-            Debug.Log("[Surgeo] Lap surgeon: static contact with " + f.name + ": " + (side.Item1 ? (side.Item2 ? "one sided, its winding faces in" : "one sided") : "two sided") + " (" + n + " triangles looked at, tissue in front " + front + ", behind " + back + ").");
+            Debug.Log("[Surgeo] Lap surgeon: static contact with " + f.name + ": " + (!exposed ? "left out, buried (gas beside " + gas + " of " + looked + " triangles)" : one ? (side.Item2 ? "one sided, its winding faces in" : "one sided") + ", pushed out from " + (reach * 1000f).ToString("0.0") + " mm behind" : "two sided") +
+                      " (" + n + " triangles told gas or tissue: gas in front " + gasFront + ", behind " + gasBack + "; tissue behind the thinnest fifth " + (thin * 1000f).ToString("0") + " mm).");
             return side;
         }
 
