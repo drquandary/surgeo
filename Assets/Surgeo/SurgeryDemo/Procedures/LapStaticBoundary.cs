@@ -518,6 +518,24 @@ namespace Surgeo.Demo
                 box.Expand(2f * (r + 0.001f));
                 _shafts.Add((a, e, r, box, inst));
             }
+            // The cannulas too (their colliders; the cannula's wall and 1 mm: the suprapubic cannula came 4 mm into the
+            // soft ileum, l64).
+            void Cannula(Trocar port)
+            {
+                if (port == null || !port.gameObject.activeInHierarchy || port.Insertion < 0.999f) return;
+                Transform t = port.transform.Find("Cannula collider");
+                if (t == null || !t.TryGetComponent(out CapsuleCollider cap) || !cap.enabled) return;
+                float half = Mathf.Max(0f, 0.5f * cap.height - cap.radius);
+                Vector3 c = t.TransformPoint(cap.center), ax = t.TransformDirection(Vector3.forward);
+                float r = 0.5f * port.Diameter + 0.001f;
+                Vector3 a = c - ax * half, e = c + ax * half;
+                var box = new Bounds(a, Vector3.zero);
+                box.Encapsulate(e);
+                box.Expand(2f * (r + 0.001f));
+                _shafts.Add((a, e, r, box, null));
+            }
+            Cannula(Surgeon.CameraPort);
+            foreach (Trocar port in Surgeon.WorkingPorts) Cannula(port);
         }
 
         /// <summary>
@@ -541,7 +559,8 @@ namespace Surgeo.Demo
                 Vector3 a = a0, e = e0;
                 // Tissue the jaws hold bunches at their root: the shaft is kept clear of it up to 6 mm short of where the
                 // working end starts, as the surface probe checks it.
-                Surgeon.HeldBy(inst, _heldBy);
+                if (inst != null) Surgeon.HeldBy(inst, _heldBy);
+                else _heldBy.Clear();
                 if (_heldBy.Contains(soft))
                 {
                     Vector3 ax = e - a;
