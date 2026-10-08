@@ -116,6 +116,8 @@ namespace Surgeo.Demo
             // The state's particle version at the last frame (a cut moves rest places: every particle is looked at again).
             public int Version = int.MinValue;
             public int FieldVersion = int.MinValue;
+            // 1 an open sheet (a layered fold that is not a shell), -1 not, 0 not known yet.
+            public int Sheet;
             public MeshFilter Filter;
             // The drawn triangles (particle triplets for a body drawn at its particles, drawn vertex triplets for the
             // generic renderer's), made again when the drawn mesh's topology changes.
@@ -818,6 +820,10 @@ namespace Surgeo.Demo
             int movedCorners = 0;
             _movedAll.Clear();
             _sides.Clear();
+            // An open sheet (a fold, the peritoneum) a shaft goes through near its end tents over the end; a closed body
+            // (a duct, a bowel) goes off it sideways (slid along the hook, the cystic duct stayed threaded on it, c90).
+            if (b.Sheet == 0) { var lt = soft.GetComponent<LayeredTissueBody>(); b.Sheet = lt != null && lt.Spec != null && !lt.Spec.Shell ? 1 : -1; }
+            bool sheet = b.Sheet > 0;
             for (int pass = 0; pass < 8; pass++)
             {
                 if (generic) RenderMeshBinder.Apply(bind, s.Positions, raw, b.Drawn);
@@ -849,7 +855,7 @@ namespace Surgeo.Demo
                         Vector3 u;
                         float want = c.keep + Margin;
                         if (dist > 5e-5f) u = (near - axisAt) / dist;
-                        else if (c.kind == 0 && Vector3.Dot(B - near, dir) < 0.01f)
+                        else if (c.kind == 0 && sheet && Vector3.Dot(B - near, dir) < 0.01f)
                         {
                             // The shaft goes through it within 1 cm of where the working end starts: its corners within the
                             // shaft go off the end of the shaft along it, past the end by the radius, the others stay (a
