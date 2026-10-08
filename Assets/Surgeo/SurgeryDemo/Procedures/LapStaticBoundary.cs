@@ -18,9 +18,14 @@ namespace Surgeo.Demo
     /// where the clearance field puts the particle in the wall's tissue (as the surface probe), its front the side the
     /// gas is on (else its winding). The as built depth is the particle's rest place against the organ's shape with the
     /// gas in, the table flat and nothing lifted or pushed (as the surface probe's baseline): a tube's end in the vessel
-    /// it goes on into, a bed in its fossa. The contacts, beds and holds still do the work; this rule keeps what they
-    /// miss from ever being drawn. Every move is counted and the deep ones logged (what held the particle there), so
-    /// what goes wrong underneath stays in the open (-surgeo-lap-no-boundary to turn it off).
+    /// it goes on into, a bed in its fossa (kept by rest place, so that a cut that moves rest places is seen). A particle
+    /// is looked at again when it, or a shape near it, moved as far as it was from the nearest surface, when the clearance
+    /// field puts it in tissue where it did not at its last look, and after a cut. The instruments' shafts and cannulas
+    /// are kept clear too: the particles out of them, and the drawn triangles out of the capsules the surface probe checks
+    /// (a triangle between two particles kept out can still lie across a shaft). The contacts, beds and holds still do
+    /// the work; this rule keeps what they miss from ever being drawn. Every move is counted and the deep ones logged (what
+    /// held the particle there), and what the probe still finds is explained from the rule's side, so what goes wrong
+    /// underneath stays in the open (-surgeo-lap-no-boundary to turn it off).
     /// </summary>
     [DefaultExecutionOrder(300)]
     public sealed class LapStaticBoundary : MonoBehaviour
@@ -104,6 +109,19 @@ namespace Surgeo.Demo
             public SolidTissueRenderer Solid;
             public float[] Free = Array.Empty<float>();
             public Vector3[] Last = Array.Empty<Vector3>();
+            // The clearance field put the particle (the drawn vertex) in tissue at its last look: one kept there unmoved is
+            // left; one that was not in tissue then is looked at again as soon as the field puts it in tissue (the field is
+            // made again when the static surfaces move, and the surface probe reads it so).
+            public bool[] Tissue = Array.Empty<bool>();
+            public bool[] VTissue = Array.Empty<bool>();
+            // The state's particle version at the last frame (a cut moves rest places: every particle is looked at again).
+            public int Version = int.MinValue;
+            public MeshFilter Filter;
+            // The drawn triangles (particle triplets for a body drawn at its particles, drawn vertex triplets for the
+            // generic renderer's), made again when the drawn mesh's topology changes.
+            public Mesh SurfMesh;
+            public int SurfVersion = int.MinValue;
+            public int[] SurfTris = Array.Empty<int>();
             public int Seen;
             // A body the generic renderer draws (its drawn vertices bound to the simulation's triangles or tetrahedra,
             // not at its particles: the soft ileum, the ileocaecal junction): its drawn vertices are kept out too.
@@ -117,7 +135,10 @@ namespace Surgeo.Demo
         readonly List<Shape> _shapes = new List<Shape>();
         readonly List<Shape> _near = new List<Shape>();
         readonly List<Body> _bodies = new List<Body>();
-        readonly Dictionary<long, float> _base = new Dictionary<long, float>();
+        // The as built depth by body (and drawn or not), shape and rest place (0.5 mm), as the surface probe keeps it: by
+        // particle number it outlived a cut that moved the particle's rest place (the mesoappendix 9 to 12 mm behind the
+        // lining after it was divided, l75).
+        readonly Dictionary<(int, int, long), float> _base = new Dictionary<(int, int, long), float>();
         float _nextFind;
         int[] _stamp = new int[0];
         int _query;
@@ -145,7 +166,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + ".");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + "; drawn vertices bound to fixed particles only " + Unmovable + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) return;
@@ -204,7 +225,7 @@ namespace Surgeo.Demo
                 bool have = false;
                 foreach (Body b in _bodies) if (b.Soft == s) { have = true; break; }
                 if (have || s.GetComponent<MeshFilter>() == null || s.GetComponent<Renderer>() == null) continue;
-                _bodies.Add(new Body { Soft = s, Index = _bodies.Count, Layered = s.GetComponent<LayeredTissueRenderer>(), Solid = s.GetComponent<SolidTissueRenderer>() });
+                _bodies.Add(new Body { Soft = s, Index = _bodies.Count, Layered = s.GetComponent<LayeredTissueRenderer>(), Solid = s.GetComponent<SolidTissueRenderer>(), Filter = s.GetComponent<MeshFilter>() });
             }
         }
 
@@ -419,9 +440,19 @@ namespace Surgeo.Demo
                 int old = b.Free.Length;
                 Array.Resize(ref b.Free, n + n / 4);
                 Array.Resize(ref b.Last, b.Free.Length);
+                Array.Resize(ref b.Tissue, b.Free.Length);
                 for (int i = old; i < b.Free.Length; i++) b.Free[i] = -1f;
             }
-            Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
+            // A cut moved rest places (and with them the depths as built): every particle is looked at again.
+            if (b.Version != s.ParticleVersion)
+            {
+                if (b.Version != int.MinValue)
+                {
+                    for (int i = 0; i < b.Free.Length; i++) if (b.Free[i] > 0f) b.Free[i] = 0f;
+                    for (int v = 0; v < b.VFree.Length; v++) if (b.VFree[v] > 0f) b.VFree[v] = 0f;
+                }
+                b.Version = s.ParticleVersion;
+            }
             Vec3[] pos = s.Positions;
             float[] inv = s.InvMass;
             bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
@@ -430,49 +461,14 @@ namespace Surgeo.Demo
             {
                 if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
                 if (leaving && i < _leaving.Length && _leaving[i]) continue;
-                Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
-                // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
-                // surface it was farther from than that).
-                // -1: looked at for the first time (no history: any depth the organ can hold is taken).
-                float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : -1f;
-                if (b.Free[i] >= 0f)
-                {
-                    b.Free[i] -= step + MovedNear(p);
-                    b.Last[i] = p;
-                    if (b.Free[i] > 0f) continue;
-                }
-                b.Last[i] = p;
-                float free = Reach;
-                Shape lastShape = null;
-                Vector3 lastOut = Vector3.zero;
-                for (int round = 0; round < 4; round++)
-                {
-                    if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); break; }
-                    float over = depth - baseDepth;
-                    if (round == 0) Count(b, i, over, worst, s, p, toWorld);
-                    Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
-                    lastShape = worst;
-                    lastOut = outward;
-                    pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
-                    Vector3 nSim = toSim.MultiplyVector(outward);
-                    if (nSim.sqrMagnitude > 1e-20f && s.Velocities != null && i < s.Velocities.Length)
-                    {
-                        nSim.Normalize();
-                        Vector3 v = CoreConvert.ToVector3(s.Velocities[i]);
-                        float into = Vector3.Dot(v, nSim);
-                        if (into < 0f) s.Velocities[i] = CoreConvert.ToVec3(v - nSim * into);
-                    }
-                    p = to;
-                    b.Last[i] = p;
-                    movedHere++;
-                    free = 0f;
-                }
-                b.Free[i] = free;
+                if (KeepParticle(b, i, clear, false)) movedHere++;
             }
             movedHere += KeepOffShafts(b, clear);
-            if (b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null)
+            bool generic = b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null;
+            if (generic) movedHere += KeepDrawn(b, clear);
+            movedHere += KeepSurfaceOffShafts(b, clear, generic);
+            if (generic)
             {
-                movedHere += KeepDrawn(b, clear);
                 // A plain soft body draws in its step (its renderer binds the drawn mesh to the particles): drawn again here.
                 if (movedHere > 0) soft.Renderer.Apply(s);
                 return;
@@ -480,6 +476,80 @@ namespace Surgeo.Demo
             if (movedHere == 0) return;
             if (b.Layered != null) b.Layered.Refresh();
             else if (b.Solid != null) b.Solid.Refresh();
+        }
+
+        /// <summary>
+        /// One particle: looked at when it can have come deeper than it was kept out (what it and the shapes near it moved
+        /// since its last look, or the clearance field now puts it in tissue where it did not then; always with now), and
+        /// put back out of the shape it lies deepest in beyond its as built depth, round by round (a crease between two
+        /// shapes takes more than one). True when it moved.
+        /// </summary>
+        bool KeepParticle(Body b, int i, ScopeClearance clear, bool now)
+        {
+            SoftBodyObject soft = b.Soft;
+            SoftBodyState s = soft.State;
+            Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
+            Vec3[] pos = s.Positions;
+            Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+            // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
+            // surface it was farther from than that).
+            // -1: looked at for the first time (no history: any depth the organ can hold is taken).
+            float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : -1f;
+            if (b.Free[i] >= 0f)
+            {
+                b.Free[i] -= step + MovedNear(p);
+                b.Last[i] = p;
+                if (!now && b.Free[i] > 0f && (b.Tissue[i] || clear.Where(p) != 2)) return false;
+            }
+            b.Last[i] = p;
+            float free = Reach;
+            Shape lastShape = null;
+            Vector3 lastOut = Vector3.zero;
+            bool moved = false, cleared = false;
+            for (int round = 0; round < Rounds; round++)
+            {
+                if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); cleared = true; break; }
+                float over = depth - baseDepth;
+                if (round == 0) Count(b, i, over, worst, s, p, toWorld);
+                Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
+                lastShape = worst;
+                lastOut = outward;
+                pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
+                Vector3 nSim = toSim.MultiplyVector(outward);
+                if (nSim.sqrMagnitude > 1e-20f && s.Velocities != null && i < s.Velocities.Length)
+                {
+                    nSim.Normalize();
+                    Vector3 v = CoreConvert.ToVector3(s.Velocities[i]);
+                    float into = Vector3.Dot(v, nSim);
+                    if (into < 0f) s.Velocities[i] = CoreConvert.ToVec3(v - nSim * into);
+                }
+                p = to;
+                b.Last[i] = p;
+                moved = true;
+                free = 0f;
+            }
+            if (!cleared) Left(b, i, p, clear);
+            bool tissue = clear.Where(p) == 2;
+            b.Tissue[i] = tissue;
+            // In tissue (as built, or put back to the surface): looked at again as soon as it moves at all.
+            if (tissue) free = Mathf.Min(free, 0.0001f);
+            b.Free[i] = free;
+            return moved;
+        }
+
+        const int Rounds = 8;
+        /// <summary>Particles and drawn vertices still deeper than as built after all the rounds (in all).</summary>
+        public int LeftDeep { get; private set; }
+        int _leftLogged;
+
+        /// <summary>Counts (and logs the first 20 of) the particles or drawn vertices (i &lt; 0) the rounds did not put out.</summary>
+        void Left(Body b, int i, Vector3 p, ScopeClearance clear)
+        {
+            if (!Deepest(b, i, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) return;
+            LeftDeep++;
+            if (_leftLogged >= 20) return;
+            _leftLogged++;
+            Debug.Log("[Surgeo] Static boundary: " + b.Soft.name + (i >= 0 ? " particle " + i : " drawn vertex " + (-1 - i)) + " still " + ((depth - baseDepth) * 1000f).ToString("0.0") + " mm deeper than as built " + (worst.Lining ? "behind the lining" : "in " + worst.Filter.name) + " after " + Rounds + " rounds (depth " + (depth * 1000f).ToString("0.0") + " mm, as built " + (baseDepth * 1000f).ToString("0.0") + " mm, outward " + outward.ToString("F2") + "); step " + Surgeon.PhaseIndex + ".");
         }
 
         /// <summary>
@@ -539,7 +609,30 @@ namespace Surgeo.Demo
             }
             Cannula(Surgeon.CameraPort);
             foreach (Trocar port in Surgeon.WorkingPorts) Cannula(port);
+            // And the capsules the surface probe checks (the shaft up to where the working end starts, the cannula from
+            // where its axis leaves the wall): the colliders stop short of the hinge, where the clip applier's shaft had the
+            // cystic duct's drawn surface 2.4 mm in it (c73). The particles out of them as out of the colliders; the drawn
+            // triangles too, to 0.5 mm inside their radius (the probe counts beyond 1 mm).
+            _surf.Clear();
+            foreach (LapInstrument inst in Surgeon.Tools)
+            {
+                _probeCaps.Clear();
+                if (LapSurfaceProbe.ShaftCapsules(Surgeon, inst, _probeCaps, out _, out _) == 0) continue;
+                foreach (LapSurfaceProbe.Capsule c in _probeCaps)
+                {
+                    if (c.Kind != 0 && c.Kind != 2) continue;
+                    float rp = c.Kind == 0 ? c.R + 0.0005f : c.R - 0.0006f;
+                    var box = new Bounds(c.A, Vector3.zero);
+                    box.Encapsulate(c.B);
+                    box.Expand(2f * (c.R + 0.002f));
+                    _shafts.Add((c.A, c.B, rp, box, c.Kind == 0 ? inst : null));
+                    _surf.Add((c.A, c.B, c.R - 0.0005f, box, c.Kind == 0 ? inst : null, c.Kind));
+                }
+            }
         }
+
+        readonly List<LapSurfaceProbe.Capsule> _probeCaps = new List<LapSurfaceProbe.Capsule>(4);
+        readonly List<(Vector3 a, Vector3 b, float keep, Bounds box, LapInstrument inst, int kind)> _surf = new List<(Vector3, Vector3, float, Bounds, LapInstrument, int)>(8);
 
         /// <summary>
         /// The body's particles inside an instrument's shaft (after the static rule: a particle put out of the liver or
@@ -611,6 +704,195 @@ namespace Surgeo.Demo
             return moved;
         }
 
+        readonly List<(Vector3 a, Vector3 b, float keep, Bounds box, LapInstrument inst, int kind)> _surfNear = new List<(Vector3, Vector3, float, Bounds, LapInstrument, int)>(4);
+        Vector3[] _push = new Vector3[0];
+        Vector3[] _world = new Vector3[0];
+        float[] _pushNeed = new float[0];
+        readonly List<int> _pushed = new List<int>(256);
+        readonly List<int> _movedAll = new List<int>(256);
+        bool[] _movedMark = new bool[0];
+        Vector3[] _pushWay = new Vector3[0];
+        readonly List<int> _meshTris = new List<int>(16384);
+        /// <summary>Corners of drawn triangles moved off a shaft or a cannula (in all).</summary>
+        public int SurfaceMoves { get; private set; }
+
+        /// <summary>The body's drawn triangles: particle triplets for a body drawn at its particles, drawn vertex triplets for the generic renderer's; false when there are none.</summary>
+        bool SurfaceTriangles(Body b, bool generic)
+        {
+            Mesh m = b.Filter != null ? b.Filter.sharedMesh : null;
+            if (m == null) return false;
+            int version = m.vertexCount;
+            for (int sub = 0; sub < m.subMeshCount; sub++) version += 7919 * (int)m.GetIndexCount(sub);
+            if (m == b.SurfMesh && version == b.SurfVersion) return b.SurfTris.Length > 0;
+            b.SurfMesh = m;
+            b.SurfVersion = version;
+            _meshTris.Clear();
+            var one = new List<int>(4096);
+            for (int sub = 0; sub < m.subMeshCount; sub++) { m.GetTriangles(one, sub); _meshTris.AddRange(one); }
+            if (generic) { b.SurfTris = _meshTris.ToArray(); return b.SurfTris.Length > 0; }
+            var tris = new List<int>(_meshTris.Count);
+            for (int t = 0; t + 2 < _meshTris.Count; t += 3)
+            {
+                int a = ParticleOfDrawn(b, _meshTris[t]), c = ParticleOfDrawn(b, _meshTris[t + 1]), d = ParticleOfDrawn(b, _meshTris[t + 2]);
+                if (a < 0 || c < 0 || d < 0 || a == c || c == d || a == d) continue;
+                tris.Add(a); tris.Add(c); tris.Add(d);
+            }
+            b.SurfTris = tris.ToArray();
+            return b.SurfTris.Length > 0;
+        }
+
+        static int ParticleOfDrawn(Body b, int vertex) => b.Layered != null ? b.Layered.ParticleOf(vertex) : b.Solid != null ? b.Solid.ParticleOf(vertex) : -1;
+
+        /// <summary>
+        /// The body's drawn triangles out of the shafts and the cannulas the surface probe checks, to 0.5 mm inside their
+        /// radius: its particles kept out of a shaft leave a triangle between them across it (the coarse soft ileum over the
+        /// suprapubic grasper's shaft and in the suprapubic cannula, the mesoappendix on the suction's shaft, l75). Each
+        /// triangle nearer the axis than that goes off it at right angles to the axis on the side its nearest point is
+        /// (one the axis goes through: to the side its middle is, until all its corners are past it), its corners by the
+        /// most any of their triangles needs; up to three passes. A particle that this puts in the static anatomy goes out
+        /// of it along the crease of the two ways. Returns how many corners moved.
+        /// </summary>
+        int KeepSurfaceOffShafts(Body b, ScopeClearance clear, bool generic)
+        {
+            if (_surf.Count == 0 || b.Filter == null) return 0;
+            SoftBodyObject soft = b.Soft;
+            Bounds body = soft.WorldBounds;
+            body.Expand(0.008f);
+            _surfNear.Clear();
+            foreach (var c in _surf) if (c.box.Intersects(body)) _surfNear.Add(c);
+            if (_surfNear.Count == 0) return 0;
+            if (!SurfaceTriangles(b, generic)) return 0;
+            SoftBodyState s = soft.State;
+            Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
+            RenderBindingData bind = generic ? soft.RenderState.Binding : null;
+            int[] raw = generic ? s.Surface.RawTriangles : null;
+            int count = generic ? Mathf.Min(bind.Entries.Length, soft.RenderState.VertexCount) : s.ParticleCount;
+            if (_push.Length < count) { _push = new Vector3[count + count / 4]; _pushNeed = new float[_push.Length]; _movedMark = new bool[_push.Length]; _pushWay = new Vector3[_push.Length]; }
+            if (generic && b.Drawn.Length < count) b.Drawn = new Vec3[count];
+            bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
+            int[] tris = b.SurfTris;
+            int movedCorners = 0;
+            _movedAll.Clear();
+            for (int pass = 0; pass < 3; pass++)
+            {
+                if (generic) RenderMeshBinder.Apply(bind, s.Positions, raw, b.Drawn);
+                Vec3[] src = generic ? b.Drawn : s.Positions;
+                if (_world.Length < count) _world = new Vector3[_push.Length];
+                for (int k = 0; k < count; k++) _world[k] = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(src[k]));
+                _pushed.Clear();
+                foreach (var c in _surfNear)
+                {
+                    Vector3 A = c.a, B = c.b;
+                    if (c.kind == 0 && c.inst != null && c.inst.JawA != null)
+                    {
+                        Surgeon.HeldBy(c.inst, _heldBy);
+                        if (_heldBy.Contains(soft))
+                        {
+                            Vector3 ax0 = B - A;
+                            float len0 = ax0.magnitude;
+                            if (len0 <= 0.007f) continue;
+                            B = A + ax0 * ((len0 - 0.006f) / len0);
+                        }
+                    }
+                    Vector3 ab = B - A;
+                    float l2 = ab.sqrMagnitude;
+                    if (l2 < 1e-12f) continue;
+                    Vector3 dir = ab / Mathf.Sqrt(l2);
+                    Vector3 lo = c.box.min, hi = c.box.max;
+                    float keep2 = c.keep * c.keep;
+                    for (int t = 0; t + 2 < tris.Length; t += 3)
+                    {
+                        int ia = tris[t], ib = tris[t + 1], ic = tris[t + 2];
+                        if (ia >= count || ib >= count || ic >= count) continue;
+                        Vector3 pa = _world[ia], pb = _world[ib], pc = _world[ic];
+                        if (Mathf.Max(pa.x, Mathf.Max(pb.x, pc.x)) < lo.x || Mathf.Min(pa.x, Mathf.Min(pb.x, pc.x)) > hi.x) continue;
+                        if (Mathf.Max(pa.y, Mathf.Max(pb.y, pc.y)) < lo.y || Mathf.Min(pa.y, Mathf.Min(pb.y, pc.y)) > hi.y) continue;
+                        if (Mathf.Max(pa.z, Mathf.Max(pb.z, pc.z)) < lo.z || Mathf.Min(pa.z, Mathf.Min(pb.z, pc.z)) > hi.z) continue;
+                        float d2 = SurfaceGeometry.SegmentTriangleDistanceSq(A, B, pa, pb, pc, out Vector3 near);
+                        if (d2 >= keep2) continue;
+                        float dist = Mathf.Sqrt(d2);
+                        Vector3 axisAt = A + ab * Mathf.Clamp01(Vector3.Dot(near - A, ab) / l2);
+                        Vector3 u;
+                        float need;
+                        if (dist > 1e-4f)
+                        {
+                            u = (near - axisAt) / dist;
+                            need = c.keep + Margin - dist;
+                        }
+                        else
+                        {
+                            // The axis goes through it: to the side its middle is, until all its corners are past the shaft.
+                            Vector3 off = (pa + pb + pc) / 3f - axisAt;
+                            off -= dir * Vector3.Dot(off, dir);
+                            if (off.sqrMagnitude < 1e-10f) off = Vector3.Cross(dir, Vector3.Cross(pb - pa, pc - pa));
+                            if (off.sqrMagnitude < 1e-14f) off = Vector3.Cross(dir, Mathf.Abs(dir.y) < 0.9f ? Vector3.up : Vector3.right);
+                            u = off.normalized;
+                            float least = Mathf.Min(Vector3.Dot(pa - A, u), Mathf.Min(Vector3.Dot(pb - A, u), Vector3.Dot(pc - A, u)));
+                            need = c.keep + Margin - least;
+                        }
+                        if (need <= 0f) continue;
+                        Push(ia, u, need); Push(ib, u, need); Push(ic, u, need);
+                    }
+                }
+                if (_pushed.Count == 0) break;
+                foreach (int i in _pushed)
+                {
+                    Vector3 d = _push[i];
+                    _pushNeed[i] = 0f;
+                    _push[i] = Vector3.zero;
+                    Vector3 nSim = toSim.MultiplyVector(d);
+                    if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
+                    if (generic)
+                    {
+                        if (!MoveBound(s, bind, raw, i, toSim.MultiplyVector(d), nSim)) continue;
+                        if (i < b.VFree.Length) b.VFree[i] = 0f;
+                    }
+                    else
+                    {
+                        if (s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f) continue;
+                        if (leaving && i < _leaving.Length && _leaving[i]) continue;
+                        Shift(s, i, CoreConvert.ToVec3(toSim.MultiplyVector(d)), nSim);
+                        if (i < b.Free.Length) b.Free[i] = 0f;
+                        if (!_movedMark[i]) { _movedMark[i] = true; _movedAll.Add(i); _pushWay[i] = Vector3.zero; }
+                        _pushWay[i] += d;
+                    }
+                    movedCorners++;
+                }
+            }
+            // Out of the static anatomy again where that put a particle in it: along the crease of the way it was pushed
+            // off the shaft and the surface's outward way.
+            foreach (int i in _movedAll)
+            {
+                _movedMark[i] = false;
+                Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
+                Vector3 way = _pushWay[i];
+                if (!Deepest(b, i, p, way.magnitude, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) continue;
+                float over = depth - baseDepth;
+                Vector3 u = way.sqrMagnitude > 1e-12f ? way.normalized : outward;
+                Vector3 sum = u + outward;
+                Vector3 to;
+                if (sum.sqrMagnitude > 1e-6f)
+                {
+                    sum.Normalize();
+                    float along = Mathf.Max(0.2f, Vector3.Dot(sum, outward));
+                    to = p + sum * ((over + Margin) / along);
+                }
+                else to = p + outward * (over + Margin);
+                s.Positions[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
+                if (i < b.Last.Length) { b.Last[i] = to; b.Free[i] = 0f; }
+            }
+            SurfaceMoves += movedCorners;
+            return movedCorners;
+        }
+
+        void Push(int i, Vector3 u, float need)
+        {
+            if (need <= _pushNeed[i]) return;
+            if (_pushNeed[i] <= 0f) _pushed.Add(i);
+            _pushNeed[i] = need;
+            _push[i] = u * need;
+        }
+
         /// <summary>
         /// The drawn vertices of a body the generic renderer draws (bound to the simulation's triangles or tetrahedra):
         /// each that lies deeper in the static anatomy than its rest place did is put back by moving the particles it is
@@ -632,6 +914,7 @@ namespace Surgeo.Demo
                 int old = b.VFree.Length;
                 Array.Resize(ref b.VFree, nv);
                 Array.Resize(ref b.VLast, nv);
+                Array.Resize(ref b.VTissue, nv);
                 for (int k = old; k < nv; k++) b.VFree[k] = -1f;
             }
             // The drawn vertices' rest places (made again when the body's particles change).
@@ -644,55 +927,49 @@ namespace Surgeo.Demo
             RenderMeshBinder.Apply(bind, s.Positions, raw, b.Drawn);
             Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
             int moved = 0;
+            bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
             for (int v = 0; v < nv; v++)
             {
                 Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(b.Drawn[v]));
+                // A vertex bound to particles on their way out in the bag goes out with them.
+                if (leaving && Bound(bind, raw, v, _ids, _w) > 0 && _ids[0] < _leaving.Length && _leaving[_ids[0]]) continue;
                 float step = b.VFree[v] >= 0f ? (p - b.VLast[v]).magnitude : -1f;
                 if (b.VFree[v] >= 0f)
                 {
                     b.VFree[v] -= step + MovedNear(p);
                     b.VLast[v] = p;
-                    if (b.VFree[v] > 0f) continue;
+                    if (b.VFree[v] > 0f && (b.VTissue[v] || clear.Where(p) != 2)) goto shafts;
                 }
                 b.VLast[v] = p;
-                float free = Reach;
-                Shape lastShape = null;
-                Vector3 lastOut = Vector3.zero;
-                for (int round = 0; round < 4; round++)
                 {
-                    if (!Deepest(b, -1 - v, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); break; }
-                    float over = depth - baseDepth;
-                    if (round == 0) Count(b, -1 - v, over, worst, s, p, toWorld);
-                    Vector3 delta = Crease(worst, outward, lastShape, lastOut) * (over + Margin);
-                    lastShape = worst;
-                    lastOut = outward;
-                    Vec3 dSim = CoreConvert.ToVec3(toSim.MultiplyVector(delta));
-                    ref RenderBindingEntry e = ref bind.Entries[v];
-                    int a = -1, c1 = -1, c2 = -1, c3 = -1;
-                    switch (e.Kind)
+                    float free = Reach;
+                    Shape lastShape = null;
+                    Vector3 lastOut = Vector3.zero;
+                    bool cleared = false;
+                    for (int round = 0; round < Rounds; round++)
                     {
-                        case BindingKind.Triangle:
-                            int sl = e.Element * 3;
-                            if (sl >= 0 && sl + 2 < raw.Length && raw[sl] >= 0) { a = raw[sl]; c1 = raw[sl + 1]; c2 = raw[sl + 2]; }
-                            break;
-                        case BindingKind.Tetrahedron:
-                            int t = e.Element * 4;
-                            if (t >= 0 && t + 3 < bind.BindingTets.Length) { a = bind.BindingTets[t]; c1 = bind.BindingTets[t + 1]; c2 = bind.BindingTets[t + 2]; c3 = bind.BindingTets[t + 3]; }
-                            break;
-                        case BindingKind.NearestParticles:
-                            a = e.Element; c1 = e.Element2; c2 = e.Element3;
-                            break;
+                        if (!Deepest(b, -1 - v, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); cleared = true; break; }
+                        float over = depth - baseDepth;
+                        if (round == 0) Count(b, -1 - v, over, worst, s, p, toWorld);
+                        Vector3 delta = Crease(worst, outward, lastShape, lastOut) * (over + Margin);
+                        lastShape = worst;
+                        lastOut = outward;
+                        Vector3 nSim = toSim.MultiplyVector(outward);
+                        if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
+                        if (!MoveBound(s, bind, raw, v, toSim.MultiplyVector(delta), nSim)) { cleared = true; Unmovable++; break; }
+                        // Where it is bound to fixed particles it moves less than delta: where it is now, from the binding.
+                        p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(BoundAt(s, bind, raw, v)));
+                        b.VLast[v] = p;
+                        moved++;
+                        free = 0f;
                     }
-                    if (a < 0) break;
-                    Vector3 nSim = toSim.MultiplyVector(outward);
-                    if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
-                    Shift(s, a, dSim, nSim); Shift(s, c1, dSim, nSim); Shift(s, c2, dSim, nSim); Shift(s, c3, dSim, nSim);
-                    p += delta;
-                    b.VLast[v] = p;
-                    moved++;
-                    free = 0f;
+                    if (!cleared) Left(b, -1 - v, p, clear);
+                    bool tissue = clear.Where(p) == 2;
+                    b.VTissue[v] = tissue;
+                    if (tissue) free = Mathf.Min(free, 0.0001f);
+                    b.VFree[v] = free;
                 }
-                b.VFree[v] = free;
+                shafts:
                 // Out of the instruments' shafts and the cannulas too, the same way (the soft ileum's drawn surface lay
                 // across the scissors' and the suprapubic grasper's shafts, l64).
                 if (_shafts.Count > 0 && OffShafts(b, v, ref p, bind, raw, s, toSim)) { moved++; b.VFree[v] = 0f; b.VLast[v] = p; }
@@ -726,28 +1003,10 @@ namespace Surgeo.Demo
                 Vector3 radial = dist > 1e-6f ? d / dist : Vector3.Cross(ab, Vector3.up).normalized;
                 if (radial.sqrMagnitude < 0.5f) radial = Vector3.Cross(ab, Vector3.right).normalized;
                 Vector3 delta = radial * (r + Margin - dist);
-                Vec3 dSim = CoreConvert.ToVec3(toSim.MultiplyVector(delta));
                 Vector3 nSim = toSim.MultiplyVector(radial);
                 if (nSim.sqrMagnitude > 1e-20f) nSim.Normalize();
-                ref RenderBindingEntry en = ref bind.Entries[v];
-                int i0 = -1, i1 = -1, i2 = -1, i3 = -1;
-                switch (en.Kind)
-                {
-                    case BindingKind.Triangle:
-                        int sl = en.Element * 3;
-                        if (sl >= 0 && sl + 2 < raw.Length && raw[sl] >= 0) { i0 = raw[sl]; i1 = raw[sl + 1]; i2 = raw[sl + 2]; }
-                        break;
-                    case BindingKind.Tetrahedron:
-                        int tt = en.Element * 4;
-                        if (tt >= 0 && tt + 3 < bind.BindingTets.Length) { i0 = bind.BindingTets[tt]; i1 = bind.BindingTets[tt + 1]; i2 = bind.BindingTets[tt + 2]; i3 = bind.BindingTets[tt + 3]; }
-                        break;
-                    case BindingKind.NearestParticles:
-                        i0 = en.Element; i1 = en.Element2; i2 = en.Element3;
-                        break;
-                }
-                if (i0 < 0) continue;
-                Shift(s, i0, dSim, nSim); Shift(s, i1, dSim, nSim); Shift(s, i2, dSim, nSim); Shift(s, i3, dSim, nSim);
-                p += delta;
+                if (!MoveBound(s, bind, raw, v, toSim.MultiplyVector(delta), nSim)) continue;
+                p = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(BoundAt(s, bind, raw, v)));
                 ShaftMoves++;
                 any = true;
             }
@@ -764,6 +1023,104 @@ namespace Surgeo.Demo
             Vector3 v = CoreConvert.ToVector3(s.Velocities[i]);
             float into = Vector3.Dot(v, n);
             if (into < 0f) s.Velocities[i] = CoreConvert.ToVec3(v - n * into);
+        }
+
+        readonly int[] _ids = new int[4];
+        readonly float[] _w = new float[4];
+        /// <summary>Drawn vertices that could not be moved (bound to fixed particles only), in all.</summary>
+        public int Unmovable { get; private set; }
+
+        /// <summary>The particles a drawn vertex is bound to and their weights (up to 4); how many (0 when unbound).</summary>
+        static int Bound(RenderBindingData bind, int[] raw, int v, int[] ids, float[] w)
+        {
+            if (v < 0 || v >= bind.Entries.Length) return 0;
+            ref RenderBindingEntry e = ref bind.Entries[v];
+            switch (e.Kind)
+            {
+                case BindingKind.Triangle:
+                    int sl = e.Element * 3;
+                    if (sl < 0 || sl + 2 >= raw.Length || raw[sl] < 0) return 0;
+                    ids[0] = raw[sl]; ids[1] = raw[sl + 1]; ids[2] = raw[sl + 2];
+                    w[0] = e.Weights.x; w[1] = e.Weights.y; w[2] = e.Weights.z;
+                    return 3;
+                case BindingKind.Tetrahedron:
+                    int t = e.Element * 4;
+                    if (t < 0 || t + 3 >= bind.BindingTets.Length) return 0;
+                    ids[0] = bind.BindingTets[t]; ids[1] = bind.BindingTets[t + 1]; ids[2] = bind.BindingTets[t + 2]; ids[3] = bind.BindingTets[t + 3];
+                    w[0] = e.Weights.x; w[1] = e.Weights.y; w[2] = e.Weights.z; w[3] = e.W4;
+                    return 4;
+                case BindingKind.NearestParticles:
+                    if (e.Element < 0) return 0;
+                    ids[0] = e.Element; ids[1] = e.Element2; ids[2] = e.Element3;
+                    w[0] = e.Weights.x; w[1] = e.Weights.y; w[2] = e.Weights.z;
+                    return 3;
+            }
+            return 0;
+        }
+
+        /// <summary>Where the drawn vertex is now (simulation space), from its binding.</summary>
+        static Vec3 BoundAt(SoftBodyState s, RenderBindingData bind, int[] raw, int v)
+        {
+            ref RenderBindingEntry e = ref bind.Entries[v];
+            Vec3[] q = s.Positions;
+            switch (e.Kind)
+            {
+                case BindingKind.Triangle:
+                    {
+                        int sl = e.Element * 3;
+                        Vec3 pa = q[raw[sl]], pb = q[raw[sl + 1]], pc = q[raw[sl + 2]];
+                        Vec3 p = pa * e.Weights.x + pb * e.Weights.y + pc * e.Weights.z;
+                        if (e.Offset != 0f)
+                        {
+                            Vec3 nrm = Vec3.Cross(pb - pa, pc - pa);
+                            float len = nrm.Length;
+                            if (len > 1e-12f) p += nrm * (e.Offset / len);
+                        }
+                        return p;
+                    }
+                case BindingKind.Tetrahedron:
+                    {
+                        int t = e.Element * 4;
+                        int[] tt = bind.BindingTets;
+                        return q[tt[t]] * e.Weights.x + q[tt[t + 1]] * e.Weights.y + q[tt[t + 2]] * e.Weights.z + q[tt[t + 3]] * e.W4;
+                    }
+                default:
+                    return q[e.Element] * e.Weights.x + q[e.Element2] * e.Weights.y + q[e.Element3] * e.Weights.z;
+            }
+        }
+
+        /// <summary>
+        /// Moves a drawn vertex by d (simulation space) by moving the particles it is bound to: all of them by d when all are
+        /// free (its weights sum to 1); where some are fixed (the ileocaecal junction's joined end) the free ones by d over
+        /// their weights' sum, so that the vertex still goes by d (by the same way moved, it had gone only part of the way
+        /// and stayed 15 mm behind the lining, l75); false when it is bound to fixed particles only.
+        /// </summary>
+        bool MoveBound(SoftBodyState s, RenderBindingData bind, int[] raw, int v, Vector3 d, Vector3 n)
+        {
+            int k = Bound(bind, raw, v, _ids, _w);
+            if (k == 0) return false;
+            float sum = 0f, sq = 0f;
+            int free = 0;
+            for (int j = 0; j < k; j++)
+            {
+                int i = _ids[j];
+                if (i < 0 || i >= s.ParticleCount || (s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f)) { _w[j] = float.NaN; continue; }
+                free++;
+                sum += _w[j];
+                sq += _w[j] * _w[j];
+            }
+            if (free == 0) return false;
+            for (int j = 0; j < k; j++)
+            {
+                if (float.IsNaN(_w[j])) continue;
+                float f;
+                if (free == k) f = 1f;
+                else if (sum > 0.25f) f = 1f / sum;
+                else if (sq > 0.01f) f = _w[j] / sq;
+                else return false;
+                Shift(s, _ids[j], CoreConvert.ToVec3(d * f), n);
+            }
+            return true;
         }
 
         /// <summary>Counts a put back (the first round of a particle or a drawn vertex, i &lt; 0) and logs the deep ones.</summary>
@@ -994,21 +1351,19 @@ namespace Surgeo.Demo
         /// <summary>How deep (m) the particle's rest place lies in the shape as built (0 outside); kept per particle and shape.</summary>
         float Base(Body b, int i, Shape sh)
         {
-            // A drawn vertex (i < 0: vertex -1 - i) by its own rest place, a particle by its own.
-            long key = ((long)(b.Index * 2 + (i < 0 ? 1 : 0)) << 48) | ((long)sh.Slot << 32) | (uint)(i < 0 ? -1 - i : i);
-            if (_base.TryGetValue(key, out float have)) return have;
+            // A drawn vertex (i < 0: vertex -1 - i) by its own rest place, a particle by its own; kept by the rest place
+            // (0.5 mm, as the surface probe), not by the number.
             SoftBodyState s = b.Soft.State;
+            Vec3 restSim;
+            if (i >= 0 && s.RestPositions != null && i < s.RestPositions.Length) restSim = s.RestPositions[i];
+            else if (i < 0 && -1 - i < b.DrawnRest.Length) restSim = b.DrawnRest[-1 - i];
+            else return 0f;
+            Vector3 rest = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(restSim));
+            var key = (b.Index * 2 + (i < 0 ? 1 : 0), sh.Slot, Key(Mathf.FloorToInt(rest.x * 2000f), Mathf.FloorToInt(rest.y * 2000f), Mathf.FloorToInt(rest.z * 2000f)));
+            if (_base.TryGetValue(key, out float have)) return have;
             float d = 0f;
-            Vec3 restSim = default;
-            bool known = false;
-            if (i >= 0 && s.RestPositions != null && i < s.RestPositions.Length) { restSim = s.RestPositions[i]; known = true; }
-            else if (i < 0 && -1 - i < b.DrawnRest.Length) { restSim = b.DrawnRest[-1 - i]; known = true; }
-            if (known)
-            {
-                Vector3 rest = b.Soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(restSim));
-                RefShape r = RefOf(sh);
-                if (r != null) d = Mathf.Max(0f, RefDepth(r, sh, rest));
-            }
+            RefShape r = RefOf(sh);
+            if (r != null) d = Mathf.Max(0f, RefDepth(r, sh, rest));
             _base[key] = d;
             return d;
         }
@@ -1102,6 +1457,91 @@ namespace Surgeo.Demo
             }
             if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
             return -Vector3.Dot(p - nearAt, sum.normalized);
+        }
+
+        // ------------------------------------------------------------------ what it makes of a point the surface probe flagged
+
+        /// <summary>
+        /// The rule's look at a drawn vertex of the body that the surface probe found deeper than as built in the organ (""
+        /// the lining) after the rule had run this frame: the particle it draws (or the particles it is bound to), whether
+        /// the rule had left it and why (how far it may move unlooked at, whether the field put it in tissue at its last
+        /// look), the field's word now, and what a look now finds (the shape's reading and its depth as built).
+        /// </summary>
+        public string Explain(SoftBodyObject soft, int vertex, Vector3 p, string organ)
+        {
+            Body b = null;
+            foreach (Body x in _bodies) if (x.Soft == soft) { b = x; break; }
+            if (b == null) return "not one of its bodies";
+            if (!Live(b)) return "not looked at (off, or leaving in the bag)";
+            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            if (clear == null) return "no clearance field";
+            int doubted = Doubted;
+            var sb = new StringBuilder();
+            int where = clear.Where(p);
+            sb.Append("field ").Append(where).Append(where == 2 ? " '" + clear.OrganAt(p) + "'" : "");
+            SoftBodyState s = soft.State;
+            int i;
+            if (b.Layered != null || b.Solid != null)
+            {
+                i = ParticleOfDrawn(b, vertex);
+                if (i < 0 || i >= s.ParticleCount) return sb.Append("; vertex ").Append(vertex).Append(" draws no particle").ToString();
+                Vector3 at = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
+                sb.Append("; particle ").Append(i).Append(s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f ? " fixed" : "")
+                  .Append(", ").Append((Vector3.Distance(at, p) * 1000f).ToString("0.0")).Append(" mm from the vertex")
+                  .Append(i < b.Free.Length ? ", may move " + (b.Free[i] * 1000f).ToString("0.00") + " mm unlooked at, in tissue at its last look " + b.Tissue[i] + ", " + (Vector3.Distance(at, b.Last[i]) * 1000f).ToString("0.0") + " mm from where it was last kept" : ", never looked at");
+            }
+            else if (soft.RenderState != null && soft.RenderState.Binding != null)
+            {
+                i = -1 - vertex;
+                int k = Bound(soft.RenderState.Binding, s.Surface.RawTriangles, vertex, _ids, _w);
+                sb.Append("; drawn vertex ").Append(vertex).Append(" bound to");
+                for (int j = 0; j < k; j++) sb.Append(' ').Append(_ids[j]).Append(s.InvMass != null && _ids[j] >= 0 && _ids[j] < s.InvMass.Length && s.InvMass[_ids[j]] <= 0f ? "(fixed)" : "").Append('x').Append(_w[j].ToString("0.00"));
+                if (vertex < b.VFree.Length) sb.Append(", may move ").Append((b.VFree[vertex] * 1000f).ToString("0.00")).Append(" mm unlooked at, in tissue at its last look ").Append(b.VTissue[vertex]);
+            }
+            else return sb.Append("; drawn by no renderer it knows").ToString();
+            // The shape the probe read, as the rule reads it now.
+            Shape named = null;
+            foreach (Shape sh in _shapes) if (organ.Length == 0 ? sh.Lining : sh.Filter != null && sh.Filter.name == organ) { named = sh; break; }
+            bool deep = Deepest(b, i, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out _, out float nearest);
+            if (named == null) sb.Append("; ").Append(organ.Length == 0 ? "the lining" : organ).Append(" is not one of its shapes");
+            else
+            {
+                if (!named.Use) sb.Append("; ").Append(named.Filter.name).Append(" is not used (not closed)");
+                if (!named.InRegion) sb.Append("; ").Append(named.Filter.name).Append(" was not near the bodies this frame");
+                Rings(named, p, 0.031f);
+                if (_seen[named.Slot] == _look) sb.Append("; its reading ").Append((_depth[named.Slot] * 1000f).ToString("0.0")).Append(" mm, ").Append((Mathf.Sqrt(_best[named.Slot]) * 1000f).ToString("0.0")).Append(" mm from its nearest triangle, as built ").Append((Base(b, i, named) * 1000f).ToString("0.0")).Append(" mm, deepest it can hold ").Append(named.MaxDepth > 1f ? "any" : (named.MaxDepth * 1000f).ToString("0.0") + " mm");
+                else sb.Append("; no triangle of it within 31 mm");
+            }
+            sb.Append(deep ? "; a look now puts it back from " + (worst.Lining ? "the lining" : worst.Filter.name) + " (" + ((depth - baseDepth) * 1000f).ToString("0.0") + " mm over)" : "; a look now finds nothing over (nearest " + (nearest * 1000f).ToString("0.0") + " mm)");
+            Doubted = doubted;
+            return sb.ToString();
+        }
+
+        /// <summary>What the rule makes of the body's drawn surface in the capsule the surface probe checks: whether it keeps the body out of a capsule there, and how near the axis its nearest particle is.</summary>
+        public string ExplainShaft(SoftBodyObject soft, LapSurfaceProbe.Capsule c, Vector3 at)
+        {
+            Body b = null;
+            foreach (Body x in _bodies) if (x.Soft == soft) { b = x; break; }
+            if (b == null) return "not one of its bodies";
+            var sb = new StringBuilder();
+            float bestA = float.MaxValue;
+            foreach (var s in _surf) bestA = Mathf.Min(bestA, Vector3.Distance(s.a, c.A) + Vector3.Distance(s.b, c.B));
+            sb.Append(bestA < 0.001f ? "keeps it out of the same capsule" : "has no such capsule (nearest ends " + (bestA * 1000f).ToString("0.0") + " mm off)");
+            SoftBodyState st = soft.State;
+            Vector3 ab = c.B - c.A;
+            float l2 = Mathf.Max(1e-12f, ab.sqrMagnitude), least = float.MaxValue;
+            int li = -1;
+            for (int i = 0; i < st.ParticleCount; i++)
+            {
+                Vector3 p = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[i]));
+                if ((p - at).sqrMagnitude > 0.01f * 0.01f) continue;
+                Vector3 q = c.A + ab * Mathf.Clamp01(Vector3.Dot(p - c.A, ab) / l2);
+                float d = Vector3.Distance(p, q);
+                if (d < least) { least = d; li = i; }
+            }
+            if (li >= 0) sb.Append("; its nearest particle within 1 cm of the point (").Append(li).Append(st.InvMass != null && st.InvMass[li] <= 0f ? ", fixed" : "").Append(") lies ").Append((least * 1000f).ToString("0.0")).Append(" mm from the axis (radius ").Append((c.R * 1000f).ToString("0.0")).Append(" mm)");
+            sb.Append("; drawn corners moved off the shafts in all ").Append(SurfaceMoves);
+            return sb.ToString();
         }
 
         /// <summary>What holds the particle: its attachments as owner:compliance:how far (mm) from the target ("free": none; "fixed": no mass).</summary>

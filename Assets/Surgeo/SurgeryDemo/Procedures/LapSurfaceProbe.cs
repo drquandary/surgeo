@@ -60,7 +60,7 @@ namespace Surgeo.Demo
                 BehindLining + " (most " + W(WBehind, NBehind) + "); readings deeper than the organ can hold, not counted, " + Impossible;
         }
 
-        struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
+        public struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
 
         sealed class Drawn
         {
@@ -97,6 +97,7 @@ namespace Surgeo.Demo
         StreamWriter _csv;
         readonly List<Drawn> _drawn = new List<Drawn>();
         readonly List<Capsule> _caps = new List<Capsule>(8);
+        int _explained;
         readonly List<SoftBodyObject> _held = new List<SoftBodyObject>(4);
         readonly Dictionary<Transform, (Vector3 a, Vector3 b, float r)> _jawShape = new Dictionary<Transform, (Vector3, Vector3, float)>();
         float _nextFind;
@@ -232,6 +233,11 @@ namespace Surgeo.Demo
                             Vector3 ab = c.B - c.A;
                             float fromEnd = ab.magnitude - Vector3.Dot(at - c.A, ab.sqrMagnitude > 1e-12f ? ab.normalized : Vector3.forward);
                             Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at, fromEnd);
+                            if (c.Kind != 1 && Surgeon.Boundary != null && _explained < 40)
+                            {
+                                _explained++;
+                                Debug.Log("[Surgeo] Surface probe: " + what + " " + (depth * 1000f).ToString("0.0") + " mm inside the " + (c.Kind == 0 ? "shaft" : "cannula") + ", " + (fromEnd * 1000f).ToString("0") + " mm from its end; the static boundary: " + Surgeon.Boundary.ExplainShaft(d.Body, c, at) + ".");
+                            }
                         }
                     }
                 }
@@ -350,6 +356,12 @@ namespace Surgeo.Demo
                 if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f, RestBase(d, iO, organ), iO >= 0 && iO < d.RestCount ? Vector3.Distance(atO, d.RestWorld[iO]) : -1f, HoldsOf(d, iO));
                 if (wb > 0.006f && _liningLooks < 12 && _lining != null && clear != null) LiningLook(d, atB, wb, clear);
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f, HoldsOf(d, iB));
+                // What the static boundary makes of the same point (it should have put it back): its look at it now.
+                if (Surgeon.Boundary != null && _explained < 40)
+                {
+                    if (wo > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wo * 1000f).ToString("0.0") + " mm in " + organ + " (base " + (RestBase(d, iO, organ) * 1000f).ToString("0.0") + " mm), vertex " + iO + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iO, atO, organ) + "."); }
+                    if (wb > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining (base " + (RestBase(d, iB, "") * 1000f).ToString("0.0") + " mm), vertex " + iB + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iB, atB, "") + "."); }
+                }
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -800,29 +812,45 @@ namespace Surgeo.Demo
             d.Box = box;
         }
 
-        /// <summary>The instrument's capsules now (false when it is not in a port fully in).</summary>
-        bool Capsules(LapInstrument inst)
+        /// <summary>
+        /// The capsules of an instrument's cannula (Kind 2: from where its axis leaves the wall to the cannula's end) and
+        /// shaft (Kind 0: from the cannula's end, or the wall's, to where the working end starts), as the probe checks
+        /// them; the static boundary keeps the soft bodies out of the same ones. Returns 0 when the instrument is not in a
+        /// port fully in, 1 when its tip is within its cannula (only the cannula's capsule), 2 when it is past it (work:
+        /// where its working end starts and from: where its shaft starts, along its axis from the pivot).
+        /// </summary>
+        public static int ShaftCapsules(LapSurgeonBase surgeon, LapInstrument inst, List<Capsule> into, out float work, out float from)
         {
-            _caps.Clear();
-            if (inst == null || inst.Tip == null || !inst.gameObject.activeInHierarchy || inst.Tool == LapTool.VeressNeedle || inst.Tool == LapTool.Scope) return false;
+            work = from = 0f;
+            if (inst == null || inst.Tip == null || !inst.gameObject.activeInHierarchy || inst.Tool == LapTool.VeressNeedle || inst.Tool == LapTool.Scope) return 0;
             Trocar port = inst.Port;
-            if (port == null || port.Insertion < 0.999f) return false;
+            if (port == null || port.Insertion < 0.999f) return 0;
             Vector3 pivot = port.transform.position, axis = inst.transform.forward;
             float depth = Vector3.Dot(inst.Tip.position - pivot, axis);
             float inside = port.Inside;
-            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+            ScopeClearance clear = surgeon != null && surgeon.Director != null ? surgeon.Director.Clearance : null;
             float wall = clear != null && clear.GasKnown ? LapSurgeonBase.WallEnd(clear, pivot, port.transform.forward) : 0.03f;
             if (inside > wall + 0.001f)
-                _caps.Add(new Capsule { A = pivot + port.transform.forward * wall, B = pivot + port.transform.forward * inside, R = 0.5f * port.Diameter + 0.0016f, Kind = 2 });
-            if (depth <= inside) return _caps.Count > 0;
+                into.Add(new Capsule { A = pivot + port.transform.forward * wall, B = pivot + port.transform.forward * inside, R = 0.5f * port.Diameter + 0.0016f, Kind = 2 });
+            if (depth <= inside) return 1;
             // Where the working end starts, along the axis from the pivot.
-            float work;
             Transform hinge = inst.JawA != null ? inst.JawA.parent : null;
             if (hinge != null && hinge != inst.transform) work = Vector3.Dot(hinge.position - pivot, axis);
             else if (inst.Tool == LapTool.Hook) work = depth - 0.009f;
             else work = depth - 0.003f;
-            float from = Mathf.Max(inside, wall);
-            if (work > from + 0.001f) _caps.Add(new Capsule { A = pivot + axis * from, B = pivot + axis * work, R = inst.ShaftRadius, Kind = 0 });
+            from = Mathf.Max(inside, wall);
+            if (work > from + 0.001f) into.Add(new Capsule { A = pivot + axis * from, B = pivot + axis * work, R = inst.ShaftRadius, Kind = 0 });
+            return 2;
+        }
+
+        /// <summary>The instrument's capsules now (false when it is not in a port fully in).</summary>
+        bool Capsules(LapInstrument inst)
+        {
+            _caps.Clear();
+            int k = ShaftCapsules(Surgeon, inst, _caps, out float work, out float from);
+            if (k == 0) return false;
+            if (k == 1) return _caps.Count > 0;
+            Vector3 pivot = inst.Port.transform.position, axis = inst.transform.forward;
             if (inst.JawA != null) AddJaw(inst.JawA);
             if (inst.JawB != null) AddJaw(inst.JawB);
             if (inst.JawA == null)

@@ -343,7 +343,10 @@ namespace Surgeo.Demo
                     yield return Jaws(GrasperRight, 1f, 0.3f);
                     LetGo(_ownerRight);
                     yield return Wait(0.8f);
-                    yield return MoveTip(GrasperRight, PortSuprapubic, into + Anterior * 0.03f, 1.0f);
+                    // Back out of the pouch along its own axis (3 cm toward the port), not 3 cm to the front: turned up
+                    // to the front wall it ran 15 mm through the wall past its cannula (l64, l72, l75).
+                    Vector3 pivotR = PortSuprapubic.transform.position;
+                    yield return MoveTip(GrasperRight, PortSuprapubic, into - (into - pivotR).normalized * 0.03f, 1.0f);
                 }
                 // The bag closes over the appendix and comes out with the port.
                 int bagged = BagSpecimen();
