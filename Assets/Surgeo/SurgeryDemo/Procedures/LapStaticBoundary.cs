@@ -156,11 +156,19 @@ namespace Surgeo.Demo
         readonly Dictionary<long, List<int>> _shapesIn = new Dictionary<long, List<int>>();
         bool _indexDirty = true;
 
+        /// <summary>What the rule saw at its last frame (for tests and logs): why it stopped, or how many bodies, shapes and looks.</summary>
+        public string Describe() => "last frame " + _lastFrame + " (" + _lastWhy + "); bodies " + _bodies.Count + ", shapes " + _shapes.Count + " (near " + _near.Count + ", moving " + _moving.Count + "); particles looked at " + Looked + ", moves " + TotalMoves + ", doubted " + Doubted;
+        /// <summary>Particles and drawn vertices looked at (in all).</summary>
+        public int Looked { get; private set; }
+        int _lastFrame = -1;
+        string _lastWhy = "never ran";
+
         void LateUpdate()
         {
-            if (Surgeon == null || Surgeon.Director == null) return;
+            _lastFrame = Time.frameCount;
+            if (Surgeon == null || Surgeon.Director == null) { _lastWhy = "no surgeon or director"; return; }
             ScopeClearance clear = Surgeon.Director.Clearance;
-            if (clear == null || clear.Static.Count == 0) return;
+            if (clear == null || clear.Static.Count == 0) { _lastWhy = "no clearance field or no static shapes"; return; }
             if (Surgeon.PhaseIndex != _phase) Flush();
             if (Surgeon.ScriptedRunFinished && !_finished)
             {
@@ -169,11 +177,12 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + "; drawn vertices bound to fixed particles only " + Unmovable + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
-            if (!clear.GasKnown) return;
+            if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
             long cost = FrameCost.Begin();
             if (_shapes.Count == 0) MapShapes(clear);
             if (Time.time >= _nextFind) { FindBodies(); _nextFind = Time.time + 2f; }
-            if (!Region()) { FrameCost.End("Static boundary", cost); return; }
+            if (!Region()) { _lastWhy = "no live body"; FrameCost.End("Static boundary", cost); return; }
+            _lastWhy = "ran";
             ReadShapes();
             _moving.Clear();
             foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
@@ -502,6 +511,7 @@ namespace Surgeo.Demo
                 if (!now && b.Free[i] > 0f && (b.Tissue[i] || clear.Where(p) != 2)) return false;
             }
             b.Last[i] = p;
+            Looked++;
             float free = Reach;
             Shape lastShape = null;
             Vector3 lastOut = Vector3.zero;

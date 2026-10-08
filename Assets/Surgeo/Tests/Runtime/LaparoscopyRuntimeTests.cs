@@ -282,6 +282,15 @@ namespace Surgeo.Tests
         [UnityTest]
         public IEnumerator StaticBoundaryPutsBackWhatLiesInAnOrganDeeperThanAsBuilt()
         {
+            // Without gravity: held only at its ends, the tube can sag away from where the organ comes down.
+            Vector3 g = Physics.gravity;
+            Physics.gravity = Vector3.zero;
+            try { yield return StaticBoundaryCase(); }
+            finally { Physics.gravity = g; }
+        }
+
+        IEnumerator StaticBoundaryCase()
+        {
             LayeredTissueBody tube = Tube(out _);
             SoftBodyObject body = tube.Body;
             Vector3 c = new Vector3(0f, 1f, 0f);
@@ -329,7 +338,8 @@ namespace Surgeo.Tests
             var boundary = bg.AddComponent<Surgeo.Demo.LapStaticBoundary>();
             boundary.Surgeon = surgeon;
             for (int i = 0; i < 10; i++) yield return null;
-            Assert.AreEqual(0, boundary.TotalMoves, "what lies in an organ as built (the tube's end in the joined organ) stays");
+            Assert.AreEqual(0, boundary.TotalMoves, "what lies in an organ as built (the tube's end in the joined organ) stays: " + boundary.Describe());
+            Assert.Greater(boundary.Looked, 0, "the boundary looked at the tube: " + boundary.Describe());
 
             // The organ comes down 2 cm in one frame (a push, a blend): 8 mm into the tube's top.
             var moved = new Vector3[ov.Length];
@@ -338,8 +348,13 @@ namespace Surgeo.Tests
             down.RecalculateBounds();
             organ.sharedMesh = down;
             Vector3 centre = organAt - new Vector3(0f, 0.02f, 0f);
+            // How deep the tube's free particles lie in the organ now (before the boundary's next look).
+            float came = 0f;
+            for (int i = 0; i < body.State.ParticleCount; i++)
+                if (body.State.InvMass[i] > 0f) came = Mathf.Max(came, 0.015f - Vector3.Distance(body.GetParticleWorldPosition(i), centre));
             for (int i = 0; i < 10; i++) yield return null;
-            Assert.Greater(boundary.TotalMoves, 0, "the particles the organ came onto were put back");
+            Assert.Greater(came, 0.003f, "the organ came onto the tube");
+            Assert.Greater(boundary.TotalMoves, 0, "the particles the organ came " + (came * 1000f).ToString("0.0") + " mm onto were put back: " + boundary.Describe());
             // What was drawn last frame (a coroutine goes on after the physics and before the boundary of this frame,
             // so the drawn mesh, not the particles, is what the picture showed): no free particle's vertex lies more
             // than the tolerance in the organ.
