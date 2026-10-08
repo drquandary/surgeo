@@ -846,8 +846,9 @@ namespace Surgeo.Demo
                             // through the mesoappendix, l80; all its corners pushed past the end, each next triangle too
                             // and the whole sheet with them, and the hook stayed through the cystic duct, c81): it tents
                             // over the end, its sides pushed off the shaft as any triangle near it.
-                            // A large triangle with no corner within the shaft goes past the end whole.
-                            bool any = Within(pa, A, dir, want) || Within(pb, A, dir, want) || Within(pc, A, dir, want);
+                            // A large triangle with no corner within the shaft still to go past the end goes past it whole
+                            // (one corner already past it and two far out: the endoloop's pusher stayed through it, l86).
+                            bool any = Behind(pa, A, B, dir, want) || Behind(pb, A, B, dir, want) || Behind(pc, A, B, dir, want);
                             Slide(generic, s, bind, raw, ia, pa, A, B, dir, want, any);
                             Slide(generic, s, bind, raw, ib, pb, A, B, dir, want, any);
                             Slide(generic, s, bind, raw, ic, pc, A, B, dir, want, any);
@@ -975,6 +976,9 @@ namespace Surgeo.Demo
             if (onlyWithin && !Within(p, A, dir, want)) return;
             Corner(generic, s, bind, raw, v, dir, want - Vector3.Dot(p - B, dir));
         }
+
+        /// <summary>True when p lies within the shaft (nearer its axis line than want) and not yet want past its end B.</summary>
+        static bool Behind(Vector3 p, Vector3 A, Vector3 B, Vector3 dir, float want) => Within(p, A, dir, want) && Vector3.Dot(p - B, dir) < want;
 
         /// <summary>True when p lies nearer the axis line (through A along dir) than want.</summary>
         static bool Within(Vector3 p, Vector3 A, Vector3 dir, float want)
