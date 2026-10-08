@@ -176,7 +176,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ".");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -710,6 +710,8 @@ namespace Surgeo.Demo
                 if (_toolPose.TryGetValue(inst, out Pose was) && ((was.position - now.position).sqrMagnitude > 1e-12f || Quaternion.Angle(was.rotation, now.rotation) > 0.01f))
                 {
                     float dNow = ToolDepth(inst, out string inNow);
+                    ToolChecks++;
+                    if (dNow > ToolDeepest) { ToolDeepest = dNow; ToolDeepestWhat = inst.name + " in " + inNow; }
                     if (dNow > 0.001f)
                     {
                         t.SetPositionAndRotation(was.position, was.rotation);
@@ -755,6 +757,11 @@ namespace Surgeo.Demo
                 _toolPose[inst] = now;
             }
         }
+
+        /// <summary>Instrument moves looked at, and the deepest a move took a shaft into a soft body before it was held (in all).</summary>
+        public int ToolChecks { get; private set; }
+        public float ToolDeepest { get; private set; }
+        string ToolDeepestWhat = "";
 
         /// <summary>Instruments drawn back out of a soft body that came onto them (in all).</summary>
         public int ToolYields { get; private set; }
