@@ -76,9 +76,9 @@ namespace Surgeo.Demo
             // How deep each vertex lay in the static anatomy at the first look (the body as built: a fold's root under
             // the lining, a duct's end at its junction): only what goes deeper than that counts.
             public float[] Base;
-            public bool[] BaseSet = new bool[0];
-            public string[] BaseOrgan = new string[0];
-            public Vector3[] FirstAt = new Vector3[0];
+            public readonly HashSet<long> FirstKeys = new HashSet<long>();
+            public float FirstBlend;
+            public readonly Dictionary<(long, string), float> BaseAt = new Dictionary<(long, string), float>();
             // Each vertex's last measure in the static anatomy: where it was, the organ ("" the lining, null none), the depth, the sample.
             public Vector3[] LastAt = new Vector3[0];
             public float[] LastDepth = new float[0];
@@ -233,13 +233,14 @@ namespace Surgeo.Demo
             long costOrgans = FrameCost.Begin();
             _sampleIndex++;
             MapStatic(clear);
-            float staticKey = OrganGive.Writes;
+            float blendKey = 0f;
             if (Surgeon.Director != null)
             {
-                if (Surgeon.Director.Insufflation != null) staticKey += 1e6f * Surgeon.Director.Insufflation.Weight;
-                if (Surgeon.Director.TableTilt != null) staticKey += 3e6f * Surgeon.Director.TableTilt.Weight;
-                foreach (MeshBlend m in Surgeon.Director.Moves) if (m != null) staticKey += 7e6f * m.Weight;
+                if (Surgeon.Director.Insufflation != null) blendKey += 1e6f * Surgeon.Director.Insufflation.Weight;
+                if (Surgeon.Director.TableTilt != null) blendKey += 3e6f * Surgeon.Director.TableTilt.Weight;
+                foreach (MeshBlend m in Surgeon.Director.Moves) if (m != null) blendKey += 7e6f * m.Weight;
             }
+            float staticKey = OrganGive.Writes + blendKey;
             // Every 10th sample all again (a wall dent writes the lining without the organ give).
             bool staticSame = staticKey == _staticKey && _sampleIndex % 10 != 0;
             _staticKey = staticKey;
@@ -265,11 +266,13 @@ namespace Surgeo.Demo
                 bool first = d.Base == null;
                 if (first)
                 {
-                    d.Base = new float[d.Count];
-                    d.BaseSet = new bool[d.Count];
-                    d.BaseOrgan = new string[d.Count];
-                    d.FirstAt = new Vector3[d.Count];
-                    for (int i = 0; i < d.Count; i++) d.FirstAt[i] = d.World[i];
+                    d.Base = new float[0];
+                    // Every vertex's place at the first look, by position (the drawn vertices are numbered again after
+                    // the first look: kept by number, a resting vertex's baseline went to another, c38).
+                    d.FirstKeys.Clear();
+                    d.BaseAt.Clear();
+                    d.FirstBlend = blendKey;
+                    for (int i = 0; i < d.Count; i++) d.FirstKeys.Add(PlaceKey(d.World[i]));
                 }
                 if (d.LastAt.Length < d.Count) { d.LastAt = new Vector3[d.Count + d.Count / 4]; d.LastDepth = new float[d.LastAt.Length]; d.LastOrgan = new string[d.LastAt.Length]; d.LastSample = new int[d.LastAt.Length]; }
                 for (int i = 0; i < d.Count; i++)
@@ -308,37 +311,29 @@ namespace Surgeo.Demo
                         d.LastOrgan[i] = o;
                         d.LastDepth[i] = depth;
                     }
-                    if (first)
+                    // How deep a vertex lay in the organ as built where it lay at the first look (by position, for each
+                    // organ): measured against the organ's built shape (the blends', without the pushes), the first time
+                    // the vertex is in that organ while it still lies where it lay at the first look. A vertex that has
+                    // moved gets none; a push of the organ onto a resting vertex is not in the built shape either.
+                    long key = PlaceKey(p);
+                    float baseDepth = 0f;
+                    // (Only while the blends stand as at the first look: a blend that moves an organ onto a resting
+                    // vertex later is not the body as built.)
+                    if (d.FirstKeys.Contains(key) && (first || blendKey == d.FirstBlend))
                     {
-                        // As built: against the organ's built shape (the blends', without the pushes; the sight had pushed
-                        // the drawn liver off a resting vertex at the first look, and it counted 3.7 mm once let back, c37).
-                        StaticDrawn sd0 = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f0) ? f0 : null) : _lining;
-                        float b0 = sd0 != null ? BuiltBehind(sd0, p, 0f) : depth;
-                        d.Base[i] = b0 >= 0f ? b0 : depth;
-                        d.BaseSet[i] = true;
-                        d.BaseOrgan[i] = o;
-                        built = Mathf.Max(built, d.Base[i]);
-                        continue;
-                    }
-                    // A vertex first measured in tissue later that has not moved since the first look: how deep it lies
-                    // in the organ as built (the blends' shape, not the pushes) is part of the body as built (the field
-                    // put it in the liver only after it was built again: 3.7 mm counted at rest, c36). A push of the
-                    // organ onto it is not: the built shape does not have it.
-                    // (Also when the field puts it in another organ than at the first look: its depth there is measured
-                    // against that organ's triangles, c37.)
-                    if (i < d.BaseSet.Length && (!d.BaseSet[i] || d.BaseOrgan[i] != o))
-                    {
-                        d.BaseSet[i] = true;
-                        d.BaseOrgan[i] = o;
-                        d.Base[i] = 0f;
-                        if (i < d.FirstAt.Length && (p - d.FirstAt[i]).sqrMagnitude < 0.25e-6f)
+                        var bk = (key, o);
+                        if (!d.BaseAt.TryGetValue(bk, out baseDepth))
                         {
                             StaticDrawn sdb = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn fb) ? fb : null) : _lining;
                             float asBuilt = sdb != null ? BuiltBehind(sdb, p, 0f) : 0f;
-                            d.Base[i] = Mathf.Max(0f, Mathf.Min(depth, asBuilt));
+                            // The built shape's depth itself (not the drawn one: the sight had pushed the drawn liver off a
+                            // resting vertex at the first look, and it counted 3.7 mm once let back, c37).
+                            baseDepth = Mathf.Max(0f, asBuilt);
+                            d.BaseAt[bk] = baseDepth;
                         }
                     }
-                    if (i < d.Base.Length) depth -= d.Base[i];
+                    if (first) { built = Mathf.Max(built, baseDepth); continue; }
+                    depth -= baseDepth;
                     if (o.Length > 0) { if (depth > wo) { wo = depth; organ = o; atO = p; iO = i; } }
                     else if (depth > wb) { wb = depth; atB = p; iB = i; }
                 }
@@ -347,8 +342,8 @@ namespace Surgeo.Demo
                 if (wb > behind) { behind = wb; nBehind = d.Body.name; }
                 // How deep the same point lies in the organ as built (with the blends, without the pushes off the shafts):
                 // tells whether the soft body went into the organ or the drawn organ was pushed onto it.
-                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, BaseOf(d, iO)) : -1f);
-                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, BaseOf(d, iB)) : -1f);
+                if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, BaseOf(d, iO, atO, organ)) : -1f);
+                if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, BaseOf(d, iB, atB, "")) : -1f);
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -490,7 +485,10 @@ namespace Surgeo.Demo
             return null;
         }
 
-        static float BaseOf(Drawn d, int i) => d.Base != null && i >= 0 && i < d.Base.Length ? d.Base[i] : 0f;
+        /// <summary>A place quantised to 0.5 mm (a resting vertex keeps its key).</summary>
+        static long PlaceKey(Vector3 p) => Key(Mathf.FloorToInt(p.x * 2000f), Mathf.FloorToInt(p.y * 2000f), Mathf.FloorToInt(p.z * 2000f));
+
+        float BaseOf(Drawn d, int i, Vector3 p, string organ) => d.BaseAt.TryGetValue((PlaceKey(p), organ), out float b) ? b : 0f;
 
         /// <summary>How far (m) the point lies behind the organ's mesh as built (the blends' shape, not the pushes), less its depth when first looked at; -1 when not known.</summary>
         float BuiltBehind(StaticDrawn drawn, Vector3 p, float baseDepth)
