@@ -66,7 +66,8 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   energy device's smoke.
 * The cannulas show in the gas (`LapSurgeonBase.FitCannulaDepths`, `Trocar.Deeper`): a placed working port's cannula
   goes in until 18 mm of it lies past where its axis leaves the wall (from the clearance field), at most 3 cm more than
-  its 4 cm past the pivot and never less, sliding there at 2 cm/s as its axis turns with the instrument; a port going in
+  its 4 cm past the pivot and never less, sliding there at 6 cm/s as its axis turns with the instrument (at 2 cm/s the
+  suprapubic grasper turning round tissue was 19 mm past its cannula in the wall); a port going in
   or out keeps its depth. With 4 cm past the pivot the subcostal cannulas of the cholecystectomy ended in the wall, and
   the graspers seemed to come straight out of the lining. `-surgeo-lap-short-cannulas` keeps the 4 cm.
 * The surgeon (`LapSurgeonBase`): every instrument moves as a lever about its port; graspers hold soft tissue with
@@ -173,10 +174,13 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   * The cannulas and the shafts, up to where the working end starts, have colliders the soft bodies are pushed off
     (2.6 mm over the cannula's bore, 1.5 mm over the shaft: a drawn triangle between two particles held off a shaft
     sags towards it).
-  * Jaws that hold tissue stop 10 mm from the static anatomy on their way (or as near as they start), and no held
-    point of the tissue goes into it (`HeldGoal`, `HeldTissueClearance` 0: it may touch; kept 1.5 mm off in 3 mm voxels,
-    the fundus went 8 of 28 mm): the tissue goes with the jaws, and with the jaws kept clear the held fundus still went
-    10 mm behind the lining. A move stopped early
+  * Jaws that hold tissue stop 10 mm from the static anatomy on their way (or as near as they start; in the
+    appendectomy with the static boundary on 4 mm: at 10 mm the grasper carrying the appendix to the bag went 3 of
+    58 mm), and no held point of the tissue goes into it (`HeldGoal`, `HeldTissueClearance` 0: it may touch; kept
+    1.5 mm off in 3 mm voxels, the fundus went 8 of 28 mm): the tissue goes with the jaws, and with the jaws kept clear
+    the held fundus still went 10 mm behind the lining. With the static boundary on only the jaws are kept off: the
+    boundary puts the held tissue back out of the anatomy (held points on the liver from the start, the pouch could
+    not be drawn out at all). A move stopped early
     slides along what stopped it, or turns up to 40 degrees, whichever goes farthest the way it was asked. The liver's
     edge lifts before the fundus is pushed up over it, so the fundus's way is checked against the liver as lifted.
   * The main soft bodies (the gall bladder; the appendix, the mesoappendix and the soft ileum; not the cystic artery
@@ -252,11 +256,14 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     far). The as built depth is the
     particle's rest place against the organ's shape with the gas in, the table flat and nothing lifted or pushed (the
     surface probe's baseline). A particle is looked at again only when it and the surfaces near it moved more, together,
-    than it was from the nearest surface. A particle between two surfaces (the hepatic artery under the lining) that is
+    than it was from the nearest surface; a particle looked at for the first time (a new one from a cut) is looked for
+    as deep as the organ can hold a point (new particles of the cut mesoappendix born inside the ileum had stayed
+    there). A particle between two surfaces (the hepatic artery under the lining) that is
     put out of one into the other goes out along the crease between them. The instruments' shafts (their colliders,
-    0.5 mm over the shaft; for a body the jaws hold, up to 6 mm short of the working end) are kept clear of the soft
-    particles the same way, along the crease where the static anatomy lies behind (put out of segment IV, the cystic
-    duct had gone through the hook's shaft). A body the generic renderer draws (the soft ileum, the ileocaecal
+    0.5 mm over the shaft; for a body the jaws hold, up to 6 mm short of the working end) and the inserted ports'
+    cannulas (their wall and 1 mm) are kept clear of the soft particles, and of the generic renderer's drawn vertices,
+    the same way, along the crease where the static anatomy lies behind (put out of segment IV, the cystic duct had gone
+    through the hook's shaft; the suprapubic cannula came 4 mm into the soft ileum). A body the generic renderer draws (the soft ileum, the ileocaecal
     junction: drawn vertices bound to the simulation's triangles or tetrahedra) has its drawn vertices kept out too, each
     put back by moving the particles it is bound to the same way. The contacts, beds and holds still do the work; what they miss (the contact
     had pushed the cystic artery's end, linked to the gall bladder, 9.7 mm through into segment V; the bed's bands
