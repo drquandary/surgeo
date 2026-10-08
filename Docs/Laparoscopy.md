@@ -137,15 +137,19 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
   the cannula), and an instrument out of a cannula that shows less than 10 mm in the gas (it seems to come out of the
   lining; with the least shown). It writes `lap_tool_check.csv` and logs every step. `-surgeo-lap-straight-paths`
   plays the old paths (and no organ give) for comparison.
-* The surface probe (`LapSurfaceProbe`, started with the tool probe): every 5 physics steps it measures the drawn
-  surfaces, not the simulation's particles. Each instrument is a set of capsules (the cannula past the wall, the shaft
+* The surface probe (`LapSurfaceProbe`, started with the tool probe): at the end of a frame (after the static boundary
+  and the renderers: what the picture shows) once 5 physics steps have passed, it measures the drawn surfaces, not the
+  simulation's particles (in a physics step it had read the generic renderer's bodies as their step left them, a state
+  never drawn when a frame takes two steps). Each instrument is a set of capsules (the cannula past the wall, the shaft
   to where its working end starts, each jaw or the working end); for every drawn soft body it finds the least distance
   from each capsule's axis to the body's drawn triangles and counts the samples where a surface comes inside a capsule
   by more than 1 mm (2 mm for jaws in the tissue they hold; for a body the jaws hold, the shaft is checked up to 6 mm
   short of the jaws' hinge, where the held tissue bunches at the jaws' root). Every drawn vertex of the soft bodies that the clearance
   field puts in tissue is measured against the nearest drawn triangle of that organ, or of the lining: how far behind
   it the vertex lies (where triangles share the nearest point, an edge or a corner, by their normals summed: by the
-  first one's alone, a point beside a convex edge read as inside), less how far its material point lay there as built (its rest place, which the renderers keep
+  first one's alone, a point beside a convex edge read as inside; a reading deeper than the organ can hold a point, 3
+  times its volume over its area and 2 mm, is not counted but counted apart: 7.6 mm in the left portal vein's trunk,
+  whose volume over area is 1.5 mm, read the far wall of a tube a push had sheared), less how far its material point lay there as built (its rest place, which the renderers keep
   in a uv channel, against the organ's shape with the gas in, the table flat, nothing lifted and nothing pushed), counted
   over 3 mm. Kept by rest place, the baseline follows the material point whatever the drawn vertex's number and
   wherever it has moved (kept by the first look's place, a vertex that moved 0.5 mm lost it). It writes
@@ -218,9 +222,15 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     segments' faces against each other, which meet at the gall bladder's fossa: 296 of them) is no boundary: no place
     is put on it and the static contact leaves it out (held 1 mm off such a face, the gall bladder lay 12 mm inside
     segment V).
-  * The lining may be pushed as far as an organ (45 mm; at 25 mm the hook's shaft under the peritoneum over the hilum
-    was left 13 to 19 mm under it), and a push grows at once (at 60 per second the epigastric cannula going in left
-    segment IV 6 mm in it for a frame or two); it comes back at 4 per second.
+  * An organ and the lining may be pushed up to 60 mm (at 45 mm the hook's and the clip applier's shafts were left 15
+    to 18 mm in the hilum's vessels and under its peritoneum; at 25 mm for the lining, 13 to 19 mm), and a push grows
+    at once (at 60 per second the epigastric cannula going in left segment IV 6 mm in it for a frame or two); it comes
+    back at 4 per second. With the static boundary on, a way that carries a surface over a soft body (or the lining out
+    into the cavity) counts 5 mm more than its push (`OrganGive.TissuePenalty`), not 1 m: the boundary puts back what a
+    push carries a surface over.
+  * A move's guard keeps a working end no deeper in a soft body than it may go (6 mm, and 2 mm more), even when the
+    move began deeper (a hook stroke that began 10 to 15 mm past the surface it first met kept the hook there, its shaft
+    across the cystic duct).
   * The lining's front where no gas is near it (the organs pack the back of the cavity) is its winding, which faces the
     gas for 98 % of the triangles that have gas near; the contact reaches 14 mm behind it. The organ give tells the
     lining's wall side from the field, else from the lining's own normals.
