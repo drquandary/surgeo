@@ -176,7 +176,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + ".");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -188,6 +188,7 @@ namespace Surgeo.Demo
             ReadShapes();
             _moving.Clear();
             foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
+            if (GuardTools) StopTools(clear);
             Shafts();
             foreach (Body b in _bodies) Keep(b, clear);
             FrameCost.End("Static boundary", cost);
@@ -678,6 +679,131 @@ namespace Surgeo.Demo
                     _surf.Add((c.A, c.B, c.R - 0.0005f, box, c.Kind == 0 ? inst : null, c.Kind));
                 }
             }
+        }
+
+        // ------------------------------------------------------------------ the instruments stop at the soft tissue
+
+        [Tooltip("An instrument whose move this frame would take its shaft or cannula deeper into a soft body's drawn surface (more than 1 mm, the surface probe's count) is held where it was.")]
+        public bool GuardTools = true;
+        /// <summary>Instrument moves held back because they went into a soft body (in all).</summary>
+        public int ToolStops { get; private set; }
+        readonly Dictionary<LapInstrument, Pose> _toolPose = new Dictionary<LapInstrument, Pose>();
+        readonly Dictionary<Body, Vector3[]> _surfWorld = new Dictionary<Body, Vector3[]>();
+        int _toolStopsLogged;
+
+        /// <summary>
+        /// The instruments do not go through the soft bodies: an instrument the surgeon moved this frame so that its shaft
+        /// or cannula (the capsules the surface probe checks) lies deeper in a soft body's drawn surface than 1 mm, and
+        /// deeper than from where it was, is put back where it was (it stops at the tissue, as a hand feels it). Moving
+        /// out, or along with what lies on it, goes on. A shaft through a body cannot be undone by moving the body: a
+        /// sheet the rod goes through stays threaded however it is shoved (the hook through the cystic duct, the
+        /// endoloop's pusher through the mesoappendix, c90, l91); so it is not let in.
+        /// </summary>
+        void StopTools(ScopeClearance clear)
+        {
+            _surfWorld.Clear();
+            foreach (LapInstrument inst in Surgeon.Tools)
+            {
+                if (inst == null || !inst.gameObject.activeInHierarchy || inst.Port == null || inst.Port.Insertion < 0.999f) { if (inst != null) _toolPose.Remove(inst); continue; }
+                Transform t = inst.transform;
+                var now = new Pose(t.position, t.rotation);
+                if (_toolPose.TryGetValue(inst, out Pose was) && ((was.position - now.position).sqrMagnitude > 1e-12f || Quaternion.Angle(was.rotation, now.rotation) > 0.01f))
+                {
+                    float dNow = ToolDepth(inst, out string inNow);
+                    if (dNow > 0.001f)
+                    {
+                        t.SetPositionAndRotation(was.position, was.rotation);
+                        float dWas = ToolDepth(inst, out _);
+                        if (dNow > Mathf.Max(dWas, 0.001f) + 0.0001f)
+                        {
+                            ToolStops++;
+                            if (_toolStopsLogged < 30)
+                            {
+                                _toolStopsLogged++;
+                                Debug.Log("[Surgeo] Static boundary: " + inst.name + " held where it was: the move went " + (dNow * 1000f).ToString("0.0") + " mm into " + inNow + " (" + (dWas * 1000f).ToString("0.0") + " mm where it was); step " + Surgeon.PhaseIndex + ".");
+                            }
+                            now = was;
+                        }
+                        else t.SetPositionAndRotation(now.position, now.rotation);
+                    }
+                }
+                _toolPose[inst] = now;
+            }
+        }
+
+        /// <summary>How deep (m) the instrument's shaft and cannula capsules (as the surface probe checks them) lie in the soft bodies' drawn surfaces now: the radius less the least distance from the axis to a drawn triangle.</summary>
+        float ToolDepth(LapInstrument inst, out string what)
+        {
+            what = "";
+            _probeCaps.Clear();
+            if (LapSurfaceProbe.ShaftCapsules(Surgeon, inst, _probeCaps, out _, out _) == 0) return 0f;
+            float most = 0f;
+            foreach (LapSurfaceProbe.Capsule c in _probeCaps)
+            {
+                if (c.Kind != 0 && c.Kind != 2) continue;
+                var box = new Bounds(c.A, Vector3.zero);
+                box.Encapsulate(c.B);
+                box.Expand(2f * c.R);
+                Vector3 lo = box.min, hi = box.max;
+                if (c.Kind == 0 && inst.JawA != null) Surgeon.HeldBy(inst, _heldBy); else _heldBy.Clear();
+                foreach (Body b in _bodies)
+                {
+                    if (!Live(b) || !box.Intersects(b.Soft.WorldBounds)) continue;
+                    Vector3 A = c.A, B = c.B;
+                    if (_heldBy.Contains(b.Soft))
+                    {
+                        Vector3 ab0 = B - A;
+                        float len = ab0.magnitude;
+                        if (len <= 0.007f) continue;
+                        B = A + ab0 * ((len - 0.006f) / len);
+                    }
+                    Vector3[] w = SurfWorld(b);
+                    if (w == null) continue;
+                    int[] tris = b.SurfTris;
+                    float best = c.R * c.R;
+                    for (int k = 0; k + 2 < tris.Length; k += 3)
+                    {
+                        int ia = tris[k], ib = tris[k + 1], ic = tris[k + 2];
+                        if (ia >= w.Length || ib >= w.Length || ic >= w.Length) continue;
+                        Vector3 pa = w[ia], pb = w[ib], pc = w[ic];
+                        if (Mathf.Max(pa.x, Mathf.Max(pb.x, pc.x)) < lo.x || Mathf.Min(pa.x, Mathf.Min(pb.x, pc.x)) > hi.x) continue;
+                        if (Mathf.Max(pa.y, Mathf.Max(pb.y, pc.y)) < lo.y || Mathf.Min(pa.y, Mathf.Min(pb.y, pc.y)) > hi.y) continue;
+                        if (Mathf.Max(pa.z, Mathf.Max(pb.z, pc.z)) < lo.z || Mathf.Min(pa.z, Mathf.Min(pb.z, pc.z)) > hi.z) continue;
+                        float d2 = SurfaceGeometry.SegmentTriangleDistanceSq(A, B, pa, pb, pc, out _);
+                        if (d2 < best) best = d2;
+                    }
+                    float depth = c.R - Mathf.Sqrt(best);
+                    if (depth > most) { most = depth; what = b.Soft.name; }
+                }
+            }
+            return most;
+        }
+
+        /// <summary>The body's drawn vertices (world) for this frame's tool checks; null when it has no drawn triangles.</summary>
+        Vector3[] SurfWorld(Body b)
+        {
+            if (_surfWorld.TryGetValue(b, out Vector3[] have)) return have;
+            SoftBodyObject soft = b.Soft;
+            SoftBodyState s = soft.State;
+            bool generic = b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null;
+            Vector3[] w = null;
+            if (b.Filter != null && SurfaceTriangles(b, generic))
+            {
+                Vec3[] src = s.Positions;
+                int count = s.ParticleCount;
+                if (generic)
+                {
+                    count = Mathf.Min(soft.RenderState.Binding.Entries.Length, soft.RenderState.VertexCount);
+                    if (b.Drawn.Length < count) b.Drawn = new Vec3[count];
+                    RenderMeshBinder.Apply(soft.RenderState.Binding, s.Positions, s.Surface.RawTriangles, b.Drawn);
+                    src = b.Drawn;
+                }
+                w = new Vector3[count];
+                Matrix4x4 m = soft.SimToWorld;
+                for (int k = 0; k < count; k++) w[k] = m.MultiplyPoint3x4(CoreConvert.ToVector3(src[k]));
+            }
+            _surfWorld[b] = w;
+            return w;
         }
 
         readonly List<LapSurfaceProbe.Capsule> _probeCaps = new List<LapSurfaceProbe.Capsule>(4);
