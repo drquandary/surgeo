@@ -407,21 +407,12 @@ namespace Surgeo.Demo
 
         /// <summary>How far (m) the point lies behind the static mesh as drawn now: along the normal of its nearest triangle within 2 cm (0 in front of it or with none near).</summary>
         /// <summary>1 when the lining triangle's front (the gas side, else the side the body being measured is on) is along its winding, -1 against it; kept per triangle.</summary>
-        float LiningFront(int tri, Vector3 centre, Vector3 normal)
-        {
-            if (_liningSide.TryGetValue(tri, out sbyte known)) return known;
-            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
-            int g = clear != null ? LapSurgeonBase.GasSide(clear, centre, normal) : 0;
-            // No gas near (the organs pack the back of the cavity): the winding, which faces the gas for 98 % of the
-            // triangles that have gas near (16,909 of 17,200). By the middle of the body being measured, the side of a
-            // triangle under the ileocaecal junction went with the junction's middle, behind the lining, and its
-            // vertices in front read 9 mm behind (l44).
-            if (g == 0) g = 1;
-            _liningSide[tri] = (sbyte)g;
-            return g;
-        }
+        // The lining's front: the surgeon's one answer, which the static boundary reads too (the side the gas is on when
+        // first asked, else the winding: by the middle of the body being measured, the side of a triangle under the
+        // ileocaecal junction went with the junction's middle, behind the lining, and its vertices in front read 9 mm
+        // behind, l44).
+        float LiningFront(int tri, Vector3 centre, Vector3 normal) => Surgeon.LiningFront(tri, centre, normal);
 
-        readonly Dictionary<int, sbyte> _liningSide = new Dictionary<int, sbyte>();
         Vector3 _bodyCentre;
 
         int _lastTri = -1;
@@ -440,7 +431,7 @@ namespace Surgeo.Demo
             if (t < 0) { Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining: no drawn triangle near."); return; }
             Vector3 a = _lining.World[_lining.Tris[t]], b = _lining.World[_lining.Tris[t + 1]], c = _lining.World[_lining.Tris[t + 2]];
             Vector3 centre = (a + b + c) / 3f, n = Vector3.Cross(b - a, c - a).normalized;
-            sbyte front = _liningSide.TryGetValue(t, out sbyte f) ? f : (sbyte)0;
+            sbyte front = (sbyte)LiningFront(t, centre, n);
             int gas = LapSurgeonBase.GasSide(clear, centre, n);
             float moved = -1f;
             Mesh built = Surgeon.Give != null ? Surgeon.Give.BuiltMesh(_lining.Filter) : null;

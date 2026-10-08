@@ -665,6 +665,18 @@ namespace Surgeo.Runtime
         /// Call after changing the topology of the state from outside (a custom cutter): refreshes the bounds, wakes the
         /// solver (which re uploads the changed constraints), marks the particle hash dirty and fires TopologyChanged.
         /// </summary>
+        /// <summary>
+        /// Particles were moved from outside the solver (a rule that puts them back out of the static anatomy): the
+        /// particle hash and the bounds are made again (a body asleep keeps both from its last step, and a search near a
+        /// shaft found its particles where they had been, not where they were).
+        /// </summary>
+        public void NotifyPositionsMoved()
+        {
+            if (State == null) return;
+            _hashDirty = true;
+            State.UpdateBounds();
+        }
+
         public void NotifyTopologyChanged()
         {
             if (State == null) return;

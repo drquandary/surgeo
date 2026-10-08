@@ -622,6 +622,25 @@ namespace Surgeo.Demo
             return reach < 0.002f ? 0f : reach;
         }
 
+        readonly Dictionary<int, sbyte> _liningFront = new Dictionary<int, sbyte>();
+
+        /// <summary>
+        /// The front of the lining's triangle (its first index): 1 along its winding, -1 against it; the side the gas is
+        /// on when first asked, else the winding (the winding faces the gas for 98 % of the triangles that have gas near).
+        /// One answer for the surface probe and the static boundary: each kept its own, asked at different times, and as
+        /// the field was made again the gas side of a triangle by Calot's triangle came out the other way, so the probe
+        /// read the peritoneum there 8.1 mm behind the lining and the boundary 8.1 mm in front of it (c77).
+        /// </summary>
+        public float LiningFront(int tri, Vector3 centre, Vector3 normal)
+        {
+            if (_liningFront.TryGetValue(tri, out sbyte known)) return known;
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            int g = clear != null && clear.GasKnown ? GasSide(clear, centre, normal) : 0;
+            if (g == 0) g = 1;
+            _liningFront[tri] = (sbyte)g;
+            return g;
+        }
+
         /// <summary>
         /// Which side of a triangle the gas is on, from the clearance field 1.5 to 6 voxels out along its normal: 1 along
         /// it, -1 against it, 0 when neither side or both (a sheet with gas on both sides, or no gas near).

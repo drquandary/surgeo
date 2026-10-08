@@ -266,20 +266,36 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     nearest point, a point beyond the transverse mesocolon's rim read 45 mm in it and the gall bladder was thrown that
     far). The as built depth is the
     particle's rest place against the organ's shape with the gas in, the table flat and nothing lifted or pushed (the
-    surface probe's baseline). A particle is looked at again only when it and the surfaces near it moved more, together,
-    than it was from the nearest surface; a particle looked at for the first time (a new one from a cut) is looked for
-    as deep as the organ can hold a point (new particles of the cut mesoappendix born inside the ileum had stayed
-    there). A particle between two surfaces (the hepatic artery under the lining) that is
-    put out of one into the other goes out along the crease between them. The instruments' shafts (their colliders,
-    0.5 mm over the shaft; for a body the jaws hold, up to 6 mm short of the working end) and the inserted ports'
-    cannulas (their wall and 1 mm) are kept clear of the soft particles, and of the generic renderer's drawn vertices,
-    the same way, along the crease where the static anatomy lies behind (put out of segment IV, the cystic duct had gone
-    through the hook's shaft; the suprapubic cannula came 4 mm into the soft ileum). A body the generic renderer draws (the soft ileum, the ileocaecal
-    junction: drawn vertices bound to the simulation's triangles or tetrahedra) has its drawn vertices kept out too, each
-    put back by moving the particles it is bound to the same way. The contacts, beds and holds still do the work; what they miss (the contact
-    had pushed the cystic artery's end, linked to the gall bladder, 9.7 mm through into segment V; the bed's bands
-    pulled the gall bladder into the lifted liver) is never drawn. Every move is counted per step (`Static boundary
-    step N`) and the deep ones logged with what held the particle, so what goes wrong underneath stays in the open.
+    surface probe's baseline), kept by rest place (0.5 mm) as the probe keeps it: kept by particle number it outlived a
+    cut that moved rest places, and the divided mesoappendix lay 9 to 12 mm behind the lining. A particle is looked at
+    again when it and the surfaces near it moved more, together, than it was from the nearest surface, when the
+    clearance field puts it in tissue where it did not at its last look (the field is made again when the static
+    surfaces move), and after a cut; one in tissue is looked at again as soon as it moves at all. A particle looked at
+    for the first time (a new one from a cut) is looked for as deep as the organ can hold a point (new particles of the
+    cut mesoappendix born inside the ileum had stayed there). A particle between two surfaces (the hepatic artery under
+    the lining) that is put out of one into the other goes out along the crease between them, up to 8 rounds; one still
+    deeper after them is counted and logged. The instruments' shafts (their colliders, 0.5 mm over the shaft; for a body
+    the jaws hold, up to 6 mm short of the working end) and the inserted ports' cannulas (their wall and 1 mm) are kept
+    clear of the soft particles, and of the generic renderer's drawn vertices, the same way, along the crease where the
+    static anatomy lies behind (put out of segment IV, the cystic duct had gone through the hook's shaft; the suprapubic
+    cannula came 4 mm into the soft ileum); so are the capsules the surface probe checks (the shaft up to where the
+    working end starts: the collider stops short of the clip applier's hinge, where the cystic duct lay 2.4 mm in it).
+    The drawn triangles too are kept out of those capsules, to 0.5 mm inside their radius: particles kept out of a
+    shaft leave the triangle between them lying across it (the coarse soft ileum over the suprapubic grasper's shaft,
+    the mesoappendix on the suction's). Each such triangle goes off the axis at right angles on the side its nearest
+    point is (one the axis goes through: to the side its middle is, until all its corners are past the shaft), its
+    corners by the most any of their triangles needs, up to three passes; a particle this puts in the static anatomy
+    goes out of it along the crease of the two ways. A body the generic renderer draws (the soft ileum, the ileocaecal
+    junction: drawn vertices bound to the simulation's triangles or tetrahedra) has its drawn vertices kept out too,
+    each put back by moving the particles it is bound to: all of them by the same way when all are free; where some are
+    fixed (the ileocaecal junction's joined end), the free ones by that way over their weights' sum, so that the vertex
+    still goes all the way (moved by the same way, it went only part of it and stayed 15 mm behind the lining). The
+    contacts, beds and holds still do the work; what they miss (the contact had pushed the cystic artery's end, linked
+    to the gall bladder, 9.7 mm through into segment V; the bed's bands pulled the gall bladder into the lifted liver)
+    is never drawn. Every move is counted per step (`Static boundary step N`) and the deep ones logged with what held
+    the particle; each point the surface probe still flags is explained from the boundary's side (the particle, how far
+    it could move unlooked at, the field's word, what a look now finds), so what goes wrong underneath stays in the
+    open.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
