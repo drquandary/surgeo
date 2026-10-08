@@ -64,8 +64,8 @@ namespace Surgeo.Demo
         public float CannulaShows = 0.018f;
         [Tooltip("The most a cannula goes in beyond its InsideLength (m): its valve head stays clear of the skin.")]
         public float CannulaMostDeeper = 0.03f;
-        [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument.")]
-        public float CannulaSlide = 0.02f;
+        [Tooltip("How fast (m/s) a cannula slides to its depth as its axis turns with the instrument (at 20 mm/s the suprapubic grasper turning round tissue was 19 mm past its cannula in the wall, l64).")]
+        public float CannulaSlide = 0.06f;
         public bool FitCannulas = true;
 
         [Header("Soft bodies against the static anatomy")]
@@ -764,6 +764,9 @@ namespace Surgeo.Demo
         [Tooltip("Jaws that hold tissue stop this far (m) from the static anatomy on their way (the tissue round them is that thick).")]
         public float HeldClearance = 0.01f;
 
+        /// <summary>How far jaws that hold tissue stop from the static anatomy (HeldClearance; a case may take less).</summary>
+        protected virtual float JawsClearance => HeldClearance;
+
         /// <summary>
         /// The goal of jaws that hold tissue, cut short where their way from from would bring them nearer the static
         /// anatomy (the organs as built, the lining) than HeldClearance, or than they are at the start when that is less:
@@ -779,7 +782,7 @@ namespace Surgeo.Demo
             float len = d.magnitude;
             if (len < 1e-4f) return to;
             d /= len;
-            float need = Mathf.Min(HeldClearance, clear.ToolClearance(from, 0.03f, false));
+            float need = Mathf.Min(JawsClearance, clear.ToolClearance(from, 0.03f, false));
             // The tissue the jaws hold goes with them, moved as they move: each of its held points (at most 200 looked at)
             // keeps HeldTissueClearance from the static anatomy (or what it has at the start, when that is less) and goes
             // into none of it. The jaws kept clear, the fundus they held went 10 mm behind the lining (c39).

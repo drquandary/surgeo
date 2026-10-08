@@ -431,7 +431,8 @@ namespace Surgeo.Demo
                 Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
                 // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
                 // surface it was farther from than that).
-                float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : 0f;
+                // -1: looked at for the first time (no history: any depth the organ can hold is taken).
+                float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : -1f;
                 if (b.Free[i] >= 0f)
                 {
                     b.Free[i] -= step + MovedNear(p);
@@ -643,7 +644,7 @@ namespace Surgeo.Demo
             for (int v = 0; v < nv; v++)
             {
                 Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(b.Drawn[v]));
-                float step = b.VFree[v] >= 0f ? (p - b.VLast[v]).magnitude : 0f;
+                float step = b.VFree[v] >= 0f ? (p - b.VLast[v]).magnitude : -1f;
                 if (b.VFree[v] >= 0f)
                 {
                     b.VFree[v] -= step + MovedNear(p);
@@ -757,6 +758,11 @@ namespace Surgeo.Demo
         bool Deepest(Body b, int i, Vector3 p, float step, ScopeClearance clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)
         {
             worst = null; depth = 0f; baseDepth = 0f; outward = Vector3.zero; nearest = Reach;
+            // A particle looked at for the first time (a new one from a cut, or every one when the rule begins) has no
+            // history to bound its depth by: looked for as deep as the organ can hold a point (new particles of the cut
+            // mesoappendix born inside the ileum stayed there, l64).
+            bool first = step < 0f;
+            if (first) step = 0f;
             _look++;
             long key = Key(Mathf.FloorToInt(p.x / CellSize), Mathf.FloorToInt(p.y / CellSize), Mathf.FloorToInt(p.z / CellSize));
             float reach2 = Reach * Reach;
@@ -785,7 +791,7 @@ namespace Surgeo.Demo
                     box.Expand(2f * 0.012f);
                     if (!box.Contains(p)) continue;
                 }
-                float far = step + MovedNear(sh, p) + Tolerance;
+                float far = first ? 0.012f : step + MovedNear(sh, p) + Tolerance;
                 if (far <= Reach)
                 {
                     if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
@@ -819,7 +825,7 @@ namespace Surgeo.Demo
                 // (Tolerance, and how far each moved this frame) is not taken unless the clearance field puts the
                 // particle in that shape's tissue too: at a thin organ's edge or where two organs' faces meet, the
                 // nearest point's side is not the inside.
-                if (dep > Reach && over > Tolerance + step + MovedNear(sh, p) + 0.001f)
+                if (!first && dep > Reach && over > Tolerance + step + MovedNear(sh, p) + 0.001f)
                 {
                     if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
                     bool agrees = where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name);
