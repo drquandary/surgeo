@@ -276,23 +276,104 @@ namespace Surgeo.Runtime
             LastTriangleCount = count;
         }
 
-        /// <summary>World triangles of the static surfaces and their grid (once: static meshes do not move).</summary>
+        /// <summary>
+        /// For each static mesh, the triangles near the region (3 cm round it) with each one's front and back reach (the
+        /// callbacks are asked once), and the vertices they use: found again only when the region leaves that or the
+        /// mesh changes its triangles; each build then reads the mesh's vertices and moves only those (a drawn organ the
+        /// shafts push changes shape every frame).
+        /// </summary>
+        private sealed class StaticCache
+        {
+            public Bounds Region;
+            public int IndexCount = -1;
+            public int[] Tris = new int[0];
+            public float[] Side = new float[0];
+            public float[] Reach = new float[0];
+            public int[] Verts = new int[0];
+            public Transform Transform;
+            public Matrix4x4 Matrix;
+        }
+
+        private readonly Dictionary<Mesh, StaticCache> _staticCache = new Dictionary<Mesh, StaticCache>();
+        private readonly List<Vector3> _staticLocal = new List<Vector3>(8192);
+        private Vector3[] _staticWorld = new Vector3[0];
+
+        /// <summary>The static meshes changed shape (a push): the triangles are read again at the next step.</summary>
+        public void MarkStaticDirty() => _staticA = null;
+
+        /// <summary>World triangles of the static surfaces in the region and their grid (made again after SetStatic or MarkStaticDirty).</summary>
         private void BuildStatic()
         {
             var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>(); var nrm = new List<Vector3>(); var reach = new List<float>();
+            bool region = StaticRegion.size.sqrMagnitude > 0f;
+            Vector3 rlo = StaticRegion.min, rhi = StaticRegion.max;
             foreach (StaticSurface f in StaticSurfaces)
             {
                 Mesh m = f.Mesh;
                 if (m == null || f.Transform == null) continue;
                 if (!m.isReadable) { Debug.LogWarning("Surgeo: " + name + ": static surface '" + m.name + "' is not readable; left out."); continue; }
                 Matrix4x4 toWorld = f.Transform.localToWorldMatrix;
-                Vector3[] v = m.vertices;
-                int[] t = m.triangles;
-                bool region = StaticRegion.size.sqrMagnitude > 0f;
-                Vector3 rlo = StaticRegion.min, rhi = StaticRegion.max;
-                for (int k = 0; k + 2 < t.Length; k += 3)
+                int indexCount = 0;
+                for (int sm = 0; sm < m.subMeshCount; sm++) indexCount += (int)m.GetIndexCount(sm);
+                m.GetVertices(_staticLocal);
+                int nv = _staticLocal.Count;
+                if (_staticWorld.Length < nv) _staticWorld = new Vector3[nv + nv / 4];
+                _staticCache.TryGetValue(m, out StaticCache cache);
+                bool fresh = cache == null || cache.IndexCount != indexCount || cache.Transform != f.Transform || cache.Matrix != toWorld ||
+                             (region && (!cache.Region.Contains(rlo) || !cache.Region.Contains(rhi)));
+                if (fresh)
                 {
-                    Vector3 pa = toWorld.MultiplyPoint3x4(v[t[k]]), pb = toWorld.MultiplyPoint3x4(v[t[k + 1]]), pc = toWorld.MultiplyPoint3x4(v[t[k + 2]]);
+                    cache = new StaticCache { IndexCount = indexCount, Transform = f.Transform, Matrix = toWorld };
+                    cache.Region = StaticRegion;
+                    cache.Region.Expand(2f * 0.03f);
+                    Vector3 clo = cache.Region.min, chi = cache.Region.max;
+                    for (int i = 0; i < nv; i++) _staticWorld[i] = toWorld.MultiplyPoint3x4(_staticLocal[i]);
+                    int[] t = m.triangles;
+                    var tris = new List<int>(); var side = new List<float>(); var rch = new List<float>(); var used = new HashSet<int>();
+                    for (int k = 0; k + 2 < t.Length; k += 3)
+                    {
+                        int ia = t[k], ib = t[k + 1], ic = t[k + 2];
+                        if (ia >= nv || ib >= nv || ic >= nv) continue;
+                        Vector3 pa = _staticWorld[ia], pb = _staticWorld[ib], pc = _staticWorld[ic];
+                        if (region)
+                        {
+                            Vector3 lo = Vector3.Min(pa, Vector3.Min(pb, pc)), hi = Vector3.Max(pa, Vector3.Max(pb, pc));
+                            if (hi.x < clo.x || lo.x > chi.x || hi.y < clo.y || lo.y > chi.y || hi.z < clo.z || lo.z > chi.z) continue;
+                        }
+                        float sd = 0f, r = 0f;
+                        if (f.OneSided)
+                        {
+                            Vector3 fn = Vector3.Cross(pb - pa, pc - pa);
+                            if (fn.sqrMagnitude > 1e-20f)
+                            {
+                                fn = fn.normalized;
+                                sd = f.Flip ? -1f : 1f;
+                                if (f.Front != null) sd *= f.Front((pa + pb + pc) * (1f / 3f), fn * sd);
+                                if (sd != 0f)
+                                {
+                                    r = f.BackReach > 0f ? f.BackReach : StaticBackReach;
+                                    if (f.ReachAt != null) r = Mathf.Min(r, f.ReachAt((pa + pb + pc) * (1f / 3f), fn * sd));
+                                    if (r <= 0f) { sd = 0f; r = 0f; }
+                                }
+                            }
+                        }
+                        tris.Add(ia); tris.Add(ib); tris.Add(ic); side.Add(sd); rch.Add(r);
+                        used.Add(ia); used.Add(ib); used.Add(ic);
+                    }
+                    cache.Tris = tris.ToArray(); cache.Side = side.ToArray(); cache.Reach = rch.ToArray();
+                    cache.Verts = new int[used.Count];
+                    used.CopyTo(cache.Verts);
+                    _staticCache[m] = cache;
+                }
+                else
+                {
+                    foreach (int i in cache.Verts) if (i < nv) _staticWorld[i] = toWorld.MultiplyPoint3x4(_staticLocal[i]);
+                }
+                for (int k = 0, j = 0; k + 2 < cache.Tris.Length; k += 3, j++)
+                {
+                    int ia = cache.Tris[k], ib = cache.Tris[k + 1], ic = cache.Tris[k + 2];
+                    if (ia >= nv || ib >= nv || ic >= nv) continue;
+                    Vector3 pa = _staticWorld[ia], pb = _staticWorld[ib], pc = _staticWorld[ic];
                     if (region)
                     {
                         Vector3 lo = Vector3.Min(pa, Vector3.Min(pb, pc)), hi = Vector3.Max(pa, Vector3.Max(pb, pc));
@@ -300,25 +381,19 @@ namespace Surgeo.Runtime
                     }
                     a.Add(pa); b.Add(pb); c.Add(pc);
                     Vector3 fn = Vector3.zero;
-                    if (f.OneSided)
+                    if (cache.Side[j] != 0f)
                     {
                         fn = Vector3.Cross(pb - pa, pc - pa);
-                        fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * (f.Flip ? -1f : 1f) : Vector3.zero;
-                        if (f.Front != null && fn.sqrMagnitude > 0f) fn *= f.Front((pa + pb + pc) * (1f / 3f), fn);
-                    }
-                    float r = f.OneSided && fn.sqrMagnitude > 0f ? (f.BackReach > 0f ? f.BackReach : StaticBackReach) : 0f;
-                    if (r > 0f && f.ReachAt != null)
-                    {
-                        r = Mathf.Min(r, f.ReachAt((pa + pb + pc) * (1f / 3f), fn));
-                        if (r <= 0f) fn = Vector3.zero;
+                        fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * cache.Side[j] : Vector3.zero;
                     }
                     nrm.Add(fn);
-                    reach.Add(r);
+                    reach.Add(fn.sqrMagnitude > 0f ? cache.Reach[j] : 0f);
                 }
             }
             _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray(); _staticR = reach.ToArray();
-            _staticStamp = new int[_staticA.Length];
-            _staticGrid.Clear();
+            if (_staticStamp == null || _staticStamp.Length < _staticA.Length) _staticStamp = new int[_staticA.Length + _staticA.Length / 4];
+            // The cells' lists are kept and emptied (the triangles are read again often while the shafts push the organs).
+            foreach (List<int> list in _staticGrid.Values) list.Clear();
             float grow = Mathf.Max(0.001f, Reach);
             const float inv = 1f / StaticCell;
             for (int t = 0; t < _staticA.Length; t++)

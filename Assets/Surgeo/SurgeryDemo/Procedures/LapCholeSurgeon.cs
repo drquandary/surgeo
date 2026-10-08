@@ -474,7 +474,9 @@ namespace Surgeo.Demo
                     {
                         side = Quaternion.AngleAxis(turn * 15f * k, ax0) * bedSide;
                         Vector3 sa = c0 + side * (r0 + 0.001f), sb = c1 + side * (r0 + 0.001f);
-                        if (ShaftClearOf(PortEpigastric, Gallbladder.Body, sa, 0.002f) && ShaftClearOf(PortEpigastric, Gallbladder.Body, sb, 0.002f)) break;
+                        // Clear of the gall bladder and of the stumps of the duct and the artery (the shaft went through
+                        // the artery's stump in c30).
+                        if (ShaftClearOfAll(PortEpigastric, sa, 0.002f) && ShaftClearOfAll(PortEpigastric, sb, 0.002f)) break;
                     }
                     Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
                     Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
@@ -517,17 +519,20 @@ namespace Surgeo.Demo
                 Vector3 mouth = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f;
                 Scope(mouth, 0.09f);
                 yield return MoveTip(Bag, PortEpigastric, mouth, 1.8f);
-                // The graspers put the gall bladder in and let go.
-                if (GrasperMedial != null && PortMedial != null && BagPouch != null)
-                {
-                    yield return MoveTip(GrasperMedial, PortMedial, BagPoint(BagPouch, 0f), 2.2f);
-                    yield return Jaws(GrasperMedial, 1f, 0.3f);
-                    LetGo(_ownerPouch);
-                }
+                // The fundus is let go of first, then the pouch's grasper lowers the gall bladder 3 cm into the bag and
+                // lets go (carried in while the fundus was still held, it stretched past the introducer's end and the
+                // cannulas: the introducer 4 mm in it, c30).
                 if (GrasperLateral != null)
                 {
                     yield return Jaws(GrasperLateral, 1f, 0.3f);
                     LetGo(_ownerFundus);
+                    if (PortLateral != null) yield return MoveTip(GrasperLateral, PortLateral, GrasperLateral.Tip.position + (PortLateral.transform.position - GrasperLateral.Tip.position).normalized * 0.02f, 0.6f);
+                }
+                if (GrasperMedial != null && PortMedial != null && BagPouch != null)
+                {
+                    yield return MoveTip(GrasperMedial, PortMedial, BagPoint(BagPouch, 0.03f), 2.2f);
+                    yield return Jaws(GrasperMedial, 1f, 0.3f);
+                    LetGo(_ownerPouch);
                 }
                 int bagged = BagSpecimen();
                 Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");

@@ -115,7 +115,9 @@ namespace Surgeo.Demo
         int _query;
         readonly Dictionary<Mesh, int[]> _trisOf = new Dictionary<Mesh, int[]>();
         readonly Dictionary<Mesh, int> _trisVersion = new Dictionary<Mesh, int>();
-        const float StaticCell = 0.01f;
+        // 5 mm cells: the nearest triangle of a point in tissue is mostly found in the 27 cells round it (1 cm cells held
+        // 4 times the triangles to test).
+        const float StaticCell = 0.005f;
 
         void Start()
         {
@@ -356,7 +358,7 @@ namespace Surgeo.Demo
             _query++;
             int triCount = sd.Tris.Length / 3;
             if (sd.Stamp.Length < triCount) sd.Stamp = new int[triCount];
-            for (int r = 0; r <= 2; r++)
+            for (int r = 0; r <= 4; r++)
             {
                 for (int x = cx - r; x <= cx + r; x++)
                     for (int y = cy - r; y <= cy + r; y++)

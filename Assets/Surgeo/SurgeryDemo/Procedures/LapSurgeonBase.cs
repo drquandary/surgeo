@@ -296,9 +296,9 @@ namespace Surgeo.Demo
 
         /// <summary>
         /// The static triangles the soft bodies collide with are made again whenever the blends (the gas, the table tilt,
-        /// the organ moves) moved the meshes by 2.5 % of their way, or the body moved 3 cm: the triangles within 5 cm of
-        /// the body of the organs and the lining that have gas beside them, as the blends leave them (not the organ give's
-        /// pushes), one sided where the clearance field shows which side is tissue.
+        /// the organ moves) moved the meshes by 2.5 % of their way, the organ give pushed a drawn organ or the lining (at
+        /// most 10 times a second), or the body moved 3 cm: the triangles within 5 cm of the body of the organs (not
+        /// buried in others) and the lining, as drawn, one sided where the organ's closed mesh or the gas tells its front.
         /// </summary>
         void RefreshStaticContacts()
         {
@@ -308,6 +308,11 @@ namespace Surgeo.Demo
             if (!clear.GasKnown) return;
             int v = BlendVersion();
             bool blends = v != _contactVersion;
+            // The drawn organs and lining changed shape (the shafts push them): the soft bodies meet them as drawn, read
+            // again at most 10 times a second (against the shapes as built, a pushed liver went 7 mm into the gall
+            // bladder: c30, where every flagged point lay 0 mm in the liver as built).
+            if (!blends && OrganGive.Writes != _givesSeen && Time.time - _givesAt >= 0.1f) blends = true;
+            if (blends) { _givesSeen = OrganGive.Writes; _givesAt = Time.time; }
             long cost = FrameCost.Begin();
             foreach (var kv in _staticContacts)
             {
@@ -333,6 +338,8 @@ namespace Surgeo.Demo
 
         readonly Dictionary<SoftBodyObject, Bounds> _contactRegion = new Dictionary<SoftBodyObject, Bounds>();
         readonly int[] _liningSides = new int[3];
+        int _givesSeen = -1;
+        float _givesAt = -1f;
         bool _liningLogged;
 
         int BlendVersion()
@@ -352,7 +359,8 @@ namespace Surgeo.Demo
                 if (f == null || !f.gameObject.activeInHierarchy) continue;
                 Renderer r = f.GetComponent<Renderer>();
                 if (r != null && !r.bounds.Intersects(near)) continue;
-                Mesh m = Give != null ? Give.BuiltMesh(f) : f.sharedMesh;
+                // As drawn: with the pushes off the shafts (the soft bodies are pushed with the organ, not into it).
+                Mesh m = f.sharedMesh;
                 if (m == null || !m.isReadable) continue;
                 if (i == 0)
                 {
@@ -1036,6 +1044,15 @@ namespace Surgeo.Demo
         /// the tip itself and packed 2 to 2.5 cm below it, above the mouth: onto the introducer and outside the bag.
         /// </summary>
         protected static Vector3 BagPoint(Transform bag, float depth) => bag.TransformPoint(new Vector3(0f, -0.035f - depth, 0.02f));
+
+        /// <summary>True when a shaft from the port's pivot to the point (less spare at its end) passes no surface of any active soft body.</summary>
+        protected bool ShaftClearOfAll(Trocar port, Vector3 point, float spare)
+        {
+            if (_allSoft == null) _allSoft = FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None);
+            foreach (SoftBodyObject b in _allSoft)
+                if (b != null && b.isActiveAndEnabled && b.State != null && !ShaftClearOf(port, b, point, spare)) return false;
+            return true;
+        }
 
         /// <summary>True when a shaft from the port's pivot to the point (less spare at its end) passes no surface of the body.</summary>
         protected bool ShaftClearOf(Trocar port, SoftBodyObject body, Vector3 point, float spare)

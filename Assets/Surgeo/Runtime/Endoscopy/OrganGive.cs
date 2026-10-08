@@ -325,6 +325,7 @@ namespace Surgeo.Runtime
             {
                 _liningOn = liningAny;
                 if (_liningOwner != null) _liningOwner.MarkDirty(Lining);
+                Writes++;
             }
             FrameCost.End("OrganGive write", cost2);
             Warm();
@@ -927,6 +928,7 @@ namespace Surgeo.Runtime
                 grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
             }
             p.Work.SetVertices(p.Current);
+            Writes++;
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
             p.Work.bounds = bb;
@@ -1015,10 +1017,13 @@ namespace Surgeo.Runtime
         /// <summary>The line of sight is pushing an organ now.</summary>
         public bool SightPushing { get; private set; }
 
+        /// <summary>Goes up whenever a drawn organ or the lining changes shape here (a push written or let go of): what collides with the drawn shapes reads them again.</summary>
+        public static int Writes { get; private set; }
+
         void Release(MeshFilter f, bool restore)
         {
             if (!_pushed.TryGetValue(f, out Pushed p)) return;
-            if (restore && f != null && f.sharedMesh == p.Work) f.sharedMesh = p.Basis.Mesh;
+            if (restore && f != null && f.sharedMesh == p.Work) { f.sharedMesh = p.Basis.Mesh; Writes++; }
             if (p.Renderer != null) p.Renderer.rayTracingMode = p.Mode;
             if (!restore && p.Work != null) { _works.Remove(f); Destroy(p.Work); }
             _pushed.Remove(f);
