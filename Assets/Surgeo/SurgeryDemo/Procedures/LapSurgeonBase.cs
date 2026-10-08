@@ -71,6 +71,8 @@ namespace Surgeo.Demo
         [Header("Soft bodies against the static anatomy")]
         [Tooltip("The case's main soft bodies (StaticContactBodies: the gall bladder; the appendix and the ileum) collide with the static organs and the lining near them, one sided, as the blends leave them (-surgeo-lap-no-static-contact to leave it): the gall bladder had gone 9 mm into the liver and 7 to 12 mm behind the lining.")]
         public bool StaticContacts = true;
+        [Tooltip("A goal the shaft reaches only through a soft body is stopped 5 mm short of it (SoftClearGoal; -surgeo-lap-no-soft-goals to leave it): a working end (scissors, clips, sealer, hook, loop) may be up to 6 mm in the tissue it works on, nothing else in any.")]
+        public bool SoftGoals = true;
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
         public int MovesAround { get; private set; }
         public int MovesBlocked { get; private set; }
@@ -123,6 +125,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-no-director")) DirectCamera = false;
             if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-short-cannulas") || StraightPaths) { FitCannulas = false; Debug.Log("[Surgeo] Lap surgeon: the cannulas keep their length past the pivot (-surgeo-lap-short-cannulas)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-soft-goals") || StraightPaths) { SoftGoals = false; Debug.Log("[Surgeo] Lap surgeon: goals behind soft tissue are kept (-surgeo-lap-no-soft-goals)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
             if (Give != null)
@@ -387,6 +390,53 @@ namespace Surgeo.Demo
             return goal;
         }
 
+        SoftBodyObject[] _allSoft;
+        readonly List<SoftBodyObject> _heldScratch = new List<SoftBodyObject>(4);
+
+        /// <summary>
+        /// The goal, or, when the shaft would reach it only through a soft body (the line from the pivot crosses the
+        /// body's surface before it), a point 5 mm short of where it first meets that surface. A working end (scissors,
+        /// clip applier, sealer, hook, loop, dissector) may go up to 6 mm into the tissue it works on (the crossing that
+        /// near the goal); a grasper, the bag, the suction into none; the bodies the instrument holds are left out. The
+        /// bag's mouth was set 2 cm in front of the appendix's rest centre, inside the lifted appendix; the hook went
+        /// through the gall bladder to its bed.
+        /// </summary>
+        protected Vector3 SoftClearGoal(LapInstrument inst, Trocar port, Vector3 goal)
+        {
+            if (!SoftGoals || inst == null || port == null) return goal;
+            if (_allSoft == null) _allSoft = FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None);
+            bool working = inst.Tool == LapTool.Scissors || inst.Tool == LapTool.ClipApplier || inst.Tool == LapTool.Sealer || inst.Tool == LapTool.Hook || inst.Tool == LapTool.LoopApplier || inst.Tool == LapTool.Dissector;
+            float allow = working ? 0.006f : 0f;
+            HeldBy(inst, _heldScratch);
+            Vector3 pivot = port.transform.position;
+            float best = float.MaxValue;
+            string what = null;
+            foreach (SoftBodyObject b in _allSoft)
+            {
+                if (b == null || !b.isActiveAndEnabled || b.State == null || _heldScratch.Contains(b)) continue;
+                Bounds box = b.WorldBounds;
+                Bounds seg = new Bounds(pivot, Vector3.zero);
+                seg.Encapsulate(goal);
+                if (!box.Intersects(seg)) continue;
+                SoftBodyState s = b.State;
+                int n = s.ParticleCount;
+                var world = new Vector3[n];
+                Matrix4x4 m = b.SimToWorld;
+                for (int i = 0; i < n; i++) world[i] = m.MultiplyPoint3x4(CoreConvert.ToVector3(s.Positions[i]));
+                if (!SegmentCrosses(pivot, goal, world, s.Surface.RawTriangles, s.Surface.TriangleSlotCount, out Vector3 hit)) continue;
+                float t = Vector3.Distance(pivot, hit);
+                if (t < best) { best = t; what = b.name; }
+            }
+            if (what == null) return goal;
+            Vector3 dir = (goal - pivot).normalized;
+            Vector3 first = pivot + dir * best;
+            float into = Vector3.Distance(first, goal);
+            if (into <= allow) return goal;
+            Vector3 stop = pivot + dir * Mathf.Max(0.01f, best - 0.005f);
+            Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal lay " + (into * 1000f).ToString("0") + " mm past the surface of " + what + " from its port: stopped 5 mm short of it.");
+            return stop;
+        }
+
         /// <summary>Where a line from a pivot in the wall leaves the wall (m along it): its first point not in the wall (in the gas, on a surface, in an organ); at most 8 cm.</summary>
         public static float WallEnd(ScopeClearance clear, Vector3 pivot, Vector3 axis)
         {
@@ -507,6 +557,7 @@ namespace Surgeo.Demo
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
             if (Holding(inst)) to = OutOfStatic(inst, port, to);
+            to = SoftClearGoal(inst, port, to);
             List<Vector3> way = Way(inst, port, from, to);
             if (way == null) { yield return Tween(seconds, s => Through(inst, port, Vector3.Lerp(from, to, s), roll)); yield break; }
             yield return Tween(seconds * 1.3f, s => Through(inst, port, Along(from, way, s), roll));
@@ -518,6 +569,7 @@ namespace Surgeo.Demo
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
             Vector3 pivot = port.transform.position;
+            to = SoftClearGoal(inst, port, to);
             List<Vector3> way = Way(inst, port, from, to);
             float time = way == null ? seconds : seconds * 1.3f;
             yield return Tween(time, s =>
