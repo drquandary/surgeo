@@ -541,11 +541,13 @@ namespace Surgeo.Demo
             // forth between them: it stays where it was least deep, not where the last round left it).
             Vector3 bestP = p;
             float bestOver = float.MaxValue;
+            int planes = 0;
             for (int round = 0; round < Rounds; round++)
             {
                 if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); cleared = true; break; }
                 float over = depth - baseDepth;
                 if (over < bestOver) { bestOver = over; bestP = p; }
+                if (round < _planeN.Length) { _planeN[round] = outward; _planeD[round] = Vector3.Dot(outward, p) + over; planes = round + 1; }
                 if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
                 lastShape = worst;
@@ -566,6 +568,23 @@ namespace Surgeo.Demo
             }
             if (!cleared)
             {
+                // Squeezed between surfaces: the place that is least deep in all of them at once (the surfaces met on the
+                // way taken as planes), when that is better than any the rounds found (the peritoneum over Calot's
+                // triangle between the lining and liver segment IV was left 3.1 mm behind the lining, c100).
+                if (planes >= 2)
+                {
+                    Vector3 x = bestP;
+                    for (int it = 0; it < 60; it++)
+                    {
+                        int worstK = -1;
+                        float worstV = 0f;
+                        for (int k = 0; k < planes; k++) { float v = _planeD[k] - Vector3.Dot(_planeN[k], x); if (v > worstV) { worstV = v; worstK = k; } }
+                        if (worstK < 0) break;
+                        x += _planeN[worstK] * (worstV * (it < 20 ? 1f : 0.5f));
+                    }
+                    if (Deepest(b, i, x, 0f, clear, out _, out float dx, out float bx, out _, out _)) { if (dx - bx < bestOver) { bestOver = dx - bx; bestP = x; } }
+                    else { bestOver = 0f; bestP = x; }
+                }
                 float last = Left(b, i, p, clear, bestOver);
                 if (last > bestOver) { p = bestP; pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p)); b.Last[i] = p; }
             }
@@ -580,6 +599,8 @@ namespace Surgeo.Demo
         }
 
         const int Rounds = 8;
+        readonly Vector3[] _planeN = new Vector3[Rounds];
+        readonly float[] _planeD = new float[Rounds];
         /// <summary>Particles and drawn vertices still deeper than as built after all the rounds (in all).</summary>
         public int LeftDeep { get; private set; }
         int _leftLogged;
