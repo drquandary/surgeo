@@ -80,6 +80,8 @@ namespace Surgeo.Runtime
         sealed class Basis
         {
             public Mesh Mesh;
+            // The blend's write count of the mesh when the basis was made (MeshBlend.VersionOf).
+            public int Version;
             public Vector3[] Local, World;
             public Bounds Bounds;
             public Vector3 Origin;
@@ -210,6 +212,7 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter f in Organs)
                 {
                     if (f == null || !f.gameObject.activeInHierarchy) continue;
+                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
                     Basis basis = BasisOf(f);
                     if (basis == null || !basis.Bounds.Intersects(box)) continue;
                     Press(f, basis, tool, a, b, r, false);
@@ -242,6 +245,7 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter f in Organs)
                 {
                     if (f == null || !f.gameObject.activeInHierarchy) continue;
+                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
                     Basis basis = BasisOf(f);
                     if (basis == null || !basis.Bounds.Intersects(box)) continue;
                     Press(f, basis, key, a, b, r, false);
@@ -262,6 +266,7 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter f in Organs)
                 {
                     if (f == null || !f.gameObject.activeInHierarchy) continue;
+                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
                     Basis basis = BasisOf(f);
                     if (basis == null || !basis.Bounds.Intersects(box)) continue;
                     Press(f, basis, _sightKey, _sightA, _sightB, _sightR, false, false);
@@ -615,14 +620,33 @@ namespace Surgeo.Runtime
             if (_pushed.TryGetValue(f, out Pushed p))
             {
                 if (shown == p.Work) return p.Basis;
-                // Something else changed the mesh (a blend): start again from it.
+                // A blend put another shape on the mesh (the table tilt sliding the bowel past a cannula): the pushes stay
+                // and are worked out again on the new shape (started again from nothing, they lagged a step behind the
+                // blend every frame of it and left up to 7 mm of bowel in the cannula).
+                if (shown != null && shown.isReadable && shown.vertexCount == p.Basis.Local.Length)
+                {
+                    Basis nb = MakeBasis(shown, f.transform);
+                    _bases[f] = nb;
+                    p.Basis = nb;
+                    System.Array.Copy(nb.Local, p.Current, Mathf.Min(nb.Local.Length, p.Current.Length));
+                    p.Touched.Clear();
+                    p.TouchedSet.Clear();
+                    p.SeamDirty = true;
+                    foreach (Contact c in p.Contacts.Values) { c.LastA = new Vector3(float.MaxValue, 0f, 0f); c.LastB = c.LastA; }
+                    f.sharedMesh = p.Work;
+                    return nb;
+                }
+                // Another mesh: start again from it.
                 Release(f, false);
             }
             if (shown == null || !shown.isReadable) return null;
             if (_works.TryGetValue(f, out Mesh w) && shown == w) return null;
-            if (_bases.TryGetValue(f, out Basis b) && b.Mesh == shown) return b;
+            // The same mesh a blend is still writing (the table tilt): its shape is taken again (the bowel had been
+            // pressed where it lay when the tilt began), and the poses found clear of it are looked at again.
+            if (_bases.TryGetValue(f, out Basis b) && b.Mesh == shown && b.Version == MeshBlend.VersionOf(shown)) return b;
             b = MakeBasis(shown, f.transform);
             _bases[f] = b;
+            ForgetClear(f);
             return b;
         }
 
@@ -641,6 +665,22 @@ namespace Surgeo.Runtime
             return _liningBasis;
         }
 
+        void ForgetClear(MeshFilter f)
+        {
+            foreach (LapInstrument t in Tools) _clearPose.Remove((f, t));
+            foreach (LapInstrument k in _portKeys.Values) _clearPose.Remove((f, k));
+            if (_sightKey != null) _clearPose.Remove((f, _sightKey));
+        }
+
+        /// <summary>The organ's renderer bounds now (cached renderer): a cheap test before its basis is looked at.</summary>
+        bool Near(MeshFilter f, Bounds box)
+        {
+            if (!_renderers.TryGetValue(f, out Renderer r)) { r = f.GetComponent<Renderer>(); _renderers[f] = r; }
+            return r == null || r.bounds.Intersects(box);
+        }
+
+        readonly Dictionary<MeshFilter, Renderer> _renderers = new Dictionary<MeshFilter, Renderer>();
+
         Basis MakeBasis(Mesh shown, Transform t)
         {
             long cost = FrameCost.Begin();
@@ -653,7 +693,7 @@ namespace Surgeo.Runtime
         {
             shown.GetVertices(_tmp);
             int n = _tmp.Count;
-            var b = new Basis { Mesh = shown, Local = _tmp.ToArray(), World = new Vector3[n] };
+            var b = new Basis { Mesh = shown, Version = MeshBlend.VersionOf(shown), Local = _tmp.ToArray(), World = new Vector3[n] };
             Matrix4x4 m = t.localToWorldMatrix;
             var bounds = new Bounds(n > 0 ? m.MultiplyPoint3x4(_tmp[0]) : t.position, Vector3.zero);
             for (int i = 0; i < n; i++) { b.World[i] = m.MultiplyPoint3x4(_tmp[i]); bounds.Encapsulate(b.World[i]); }

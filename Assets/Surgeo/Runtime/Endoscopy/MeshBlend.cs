@@ -133,6 +133,7 @@ namespace Surgeo.Runtime
             int[] idx = _moved[i];
             for (int j = 0; j < idx.Length; j++) { int k = idx[j]; v[k] = a[k] + (b[k] - a[k]) * w; }
             _work[i].SetVertices(v);
+            s_Versions[_work[i]] = (s_Versions.TryGetValue(_work[i], out int ver) ? ver : 0) + 1;
             Vector3[] na = _fromN[i], nb = _toN[i], nn = _curN[i];
             if (nn != null)
             {
@@ -146,10 +147,15 @@ namespace Surgeo.Runtime
 
         static Bounds Encapsulate(Bounds a, Bounds b) { a.Encapsulate(b); return a; }
 
+        static readonly System.Collections.Generic.Dictionary<Mesh, int> s_Versions = new System.Collections.Generic.Dictionary<Mesh, int>();
+
+        /// <summary>How many times a blend wrote this working mesh's vertices (0 for any other mesh): a reader that keeps its own copy of a mesh's shape (OrganGive) knows when to take it again.</summary>
+        public static int VersionOf(Mesh m) => m != null && s_Versions.TryGetValue(m, out int v) ? v : 0;
+
         void OnDestroy()
         {
             if (_work == null) return;
-            foreach (Mesh m in _work) if (m != null) Destroy(m);
+            foreach (Mesh m in _work) if (m != null) { s_Versions.Remove(m); Destroy(m); }
         }
     }
 }
