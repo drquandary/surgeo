@@ -470,18 +470,29 @@ namespace Surgeo.Demo
             float[] inv = s.InvMass;
             bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
             int movedHere = 0;
-            for (int i = 0; i < n; i++)
-            {
-                if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
-                if (leaving && i < _leaving.Length && _leaving[i]) continue;
-                if (KeepParticle(b, i, clear, false)) movedHere++;
-            }
-            if (movedHere > 0) soft.NotifyPositionsMoved();
-            movedHere += KeepOffShafts(b, clear);
             bool generic = b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null;
-            if (generic) movedHere += KeepDrawn(b, clear);
-            movedHere += KeepSurfaceOffShafts(b, clear, generic);
-            if (movedHere > 0) soft.NotifyPositionsMoved();
+            // The static anatomy, the shafts and the drawn triangles in turn, again while a turn moved something (each can
+            // put back what another moved: the soft ileum pushed off the suprapubic shaft lay 6.2 and 8.5 mm behind the
+            // lining after its look, l88), at most three turns.
+            for (int turn = 0; turn < 3; turn++)
+            {
+                int movedTurn = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
+                    if (leaving && i < _leaving.Length && _leaving[i]) continue;
+                    if (KeepParticle(b, i, clear, false)) movedTurn++;
+                }
+                if (movedTurn > 0) soft.NotifyPositionsMoved();
+                // What the shafts and the drawn triangles move after the static look: looked at again next turn.
+                int after = KeepOffShafts(b, clear);
+                if (generic) movedTurn += KeepDrawn(b, clear);
+                after += KeepSurfaceOffShafts(b, clear, generic);
+                movedTurn += after;
+                if (movedTurn > 0) soft.NotifyPositionsMoved();
+                movedHere += movedTurn;
+                if (after == 0) break;
+            }
             if (generic)
             {
                 // A plain soft body draws in its step (its renderer binds the drawn mesh to the particles): drawn again here.
