@@ -480,14 +480,18 @@ namespace Surgeo.Demo
                     Vector3 toPort = Vector3.ProjectOnPlane(PortEpigastric.transform.position - c0, ax0);
                     float turn = Vector3.SignedAngle(bedSide, toPort, ax0) >= 0f ? 1f : -1f;
                     Vector3 side = bedSide;
-                    for (int k = 0; k <= 8; k++)
+                    bool clear = false;
+                    int turned = 0;
+                    for (int k = 0; k <= 8 && !clear; k++)
                     {
                         side = Quaternion.AngleAxis(turn * 15f * k, ax0) * bedSide;
                         Vector3 sa = c0 + side * (r0 + 0.001f), sb = c1 + side * (r0 + 0.001f);
                         // Clear of the gall bladder and of the stumps of the duct and the artery (the shaft went through
                         // the artery's stump in c30).
-                        if (ShaftClearOfAll(PortEpigastric, sa, 0.002f) && ShaftClearOfAll(PortEpigastric, sb, 0.002f)) break;
+                        clear = ShaftClearOfAll(PortEpigastric, sa, 0.002f) && ShaftClearOfAll(PortEpigastric, sb, 0.002f);
+                        turned = k * 15;
                     }
+                    Debug.Log("[Surgeo] Lap surgeon: bed stroke " + (i + 1) + ": on the rim turned " + turned + " degrees towards the port" + (clear ? "" : ", no turn clear (each point of the stroke kept clear)") + ".");
                     Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
                     Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
                     yield return MoveTip(Hook, PortEpigastric, a, 0.8f);
@@ -497,7 +501,8 @@ namespace Surgeo.Demo
                     float tt0 = t0, tt1 = t1;
                     yield return Tween(1.4f, s =>
                     {
-                        Through(Hook, PortEpigastric, Vector3.Lerp(aa, bb, s), 0f);
+                        // Each point of the stroke clear of the soft bodies (the hook's own end may be 6 mm in the tissue).
+                        Through(Hook, PortEpigastric, SoftClearGoal(Hook, PortEpigastric, Vector3.Lerp(aa, bb, s), false), 0f);
                         if (Smoke != null) Smoke.transform.position = Hook.Tip.position;
                         if (Bed != null) Bed.Release(Mathf.Lerp(tt0, tt1, s));
                         _bedFade?.Set(Mathf.Lerp(tt0, tt1, s));
@@ -543,6 +548,9 @@ namespace Surgeo.Demo
                     yield return MoveTip(GrasperMedial, PortMedial, BagPoint(BagPouch, 0.03f), 2.2f);
                     yield return Jaws(GrasperMedial, 1f, 0.3f);
                     LetGo(_ownerPouch);
+                    // Back 3 cm towards its port before the gall bladder is packed into the bag (packed past it, the
+                    // gall bladder went through the grasper's shaft, c34).
+                    yield return MoveTip(GrasperMedial, PortMedial, GrasperMedial.Tip.position + (PortMedial.transform.position - GrasperMedial.Tip.position).normalized * 0.03f, 0.6f);
                 }
                 int bagged = BagSpecimen();
                 Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");

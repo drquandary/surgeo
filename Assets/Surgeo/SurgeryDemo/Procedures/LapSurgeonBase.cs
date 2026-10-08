@@ -170,11 +170,13 @@ namespace Surgeo.Demo
                     if (c == null) c = b.gameObject.AddComponent<SoftBodySurfaceContact>();
                     c.StaticThickness = 0.002f;
                     c.StaticBackReach = 0.008f;
-                    c.Reach = 0.006f;
+                    // 3 mm round the particles (and their step's travel): 6 mm gathered 5,200 triangles round the gall
+                    // bladder, more than the cap, and the cap leaves out the farthest from its centre, its ends (c34).
+                    c.Reach = 0.003f;
                     // 1.5 mm (4 mm let the mesoappendix sag 4 mm into the ascending colon before anything moved it, l33).
                     c.ActiveDistance = 0.0015f;
                     c.Friction = 0.3f;
-                    c.MaxTriangles = 4096;
+                    c.MaxTriangles = 6144;
                     c.LogStatic = false;
                     _staticContacts[b] = c;
                     // Joined: in an organ as built, before the gas and the table move the anatomy (found after them, the
@@ -588,13 +590,14 @@ namespace Surgeo.Demo
         }
 
         [Tooltip("Jaws that hold tissue stop this far (m) from the static anatomy on their way (the tissue round them is that thick).")]
-        public float HeldClearance = 0.008f;
+        public float HeldClearance = 0.015f;
 
         /// <summary>
         /// The goal of jaws that hold tissue, cut short where their way from from would bring them nearer the static
         /// anatomy (the organs as built, the lining) than HeldClearance, or than they are at the start when that is less:
         /// the tissue goes with the jaws and nothing pushes it out of an organ it is drawn into (the fundus pushed 3.5 cm
-        /// up went 8 mm into liver segment V and 10 mm behind the lining, c28).
+        /// up went 8 mm into liver segment V and 10 mm behind the lining, c28; 8 mm off, the fundus round the jaws still
+        /// met the lining the fundus grasper's shaft pushed, c34: 15 mm).
         /// </summary>
         Vector3 HeldGoal(LapInstrument inst, Vector3 from, Vector3 to)
         {
@@ -947,6 +950,10 @@ namespace Surgeo.Demo
             // In along the axis, turned the same way all the way: placed through the pivot while its tip was still
             // outside, the instrument pointed out of the body (its handle 30 cm into the patient) until the tip passed it.
             inst.Port = port;
+            // Not into a soft body on the port's line: stopped 5 mm short of it, past the cannula (the bag's introducer
+            // went 7 cm in along the epigastric port's line through the lifted gall bladder, c34).
+            float reach = Vector3.Dot(SoftClearGoal(inst, port, pivot + axis * depth, false) - pivot, axis);
+            if (reach < depth) depth = Mathf.Max(reach, port.Inside + 0.01f);
             yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * Mathf.Lerp(-0.14f, depth, s) - along * tipOffset, along));
         }
 
