@@ -176,7 +176,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ".");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ".");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -727,9 +727,37 @@ namespace Surgeo.Demo
                         else t.SetPositionAndRotation(now.position, now.rotation);
                     }
                 }
+                // Still in a soft body (the tissue came onto the shaft, the gall bladder drawn up onto the hook, c96): drawn
+                // back along its axis, up to 1 cm, to where it is out (or least in).
+                float dIn = ToolDepth(inst, out string inBody);
+                if (dIn > 0.001f)
+                {
+                    Vector3 back = -t.forward;
+                    float bestD = dIn, bestS = 0f;
+                    for (float sBack = 0.001f; sBack <= 0.0101f && bestD > 0.0005f; sBack += 0.001f)
+                    {
+                        t.SetPositionAndRotation(now.position + back * sBack, now.rotation);
+                        float d = ToolDepth(inst, out _);
+                        if (d < bestD - 0.0001f) { bestD = d; bestS = sBack; }
+                    }
+                    t.SetPositionAndRotation(now.position + back * bestS, now.rotation);
+                    if (bestS > 0f)
+                    {
+                        ToolYields++;
+                        now = new Pose(t.position, t.rotation);
+                        if (_toolStopsLogged < 30)
+                        {
+                            _toolStopsLogged++;
+                            Debug.Log("[Surgeo] Static boundary: " + inst.name + " drawn back " + (bestS * 1000f).ToString("0") + " mm out of " + inBody + " (" + (dIn * 1000f).ToString("0.0") + " mm in, now " + (bestD * 1000f).ToString("0.0") + " mm); step " + Surgeon.PhaseIndex + ".");
+                        }
+                    }
+                }
                 _toolPose[inst] = now;
             }
         }
+
+        /// <summary>Instruments drawn back out of a soft body that came onto them (in all).</summary>
+        public int ToolYields { get; private set; }
 
         /// <summary>How deep (m) the instrument's shaft and cannula capsules (as the surface probe checks them) lie in the soft bodies' drawn surfaces now: the radius less the least distance from the axis to a drawn triangle.</summary>
         float ToolDepth(LapInstrument inst, out string what)
