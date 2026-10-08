@@ -28,6 +28,8 @@ namespace Surgeo.Demo
         public float Reach = 0.03f;
         [Tooltip("Only the moves of the organs the body touches as built (a vertex within Touch of a particle): the body goes with what it is fixed to, not with an organ that slides past it.")]
         public float Touch = 0.005f;
+        [Tooltip("Meshes whose moves are not taken (the lining, lifted by the gas with the wall).")]
+        public List<MeshFilter> Exclude = new List<MeshFilter>();
 
         Vector3[] _field;            // per particle per blend: the shift at weight 1 (world)
         int _particles, _blends;
@@ -125,6 +127,9 @@ namespace Surgeo.Demo
                 foreach (MeshBlend.Entry e in blend.Entries)
                 {
                     if (e.Filter == null || e.From == null || e.To == null || !e.From.isReadable || !e.To.isReadable) continue;
+                    // Vessels run past the bowel; the lining and the wall go with the gas, not with the organs.
+                    string n = e.Filter.name;
+                    if (Exclude.Contains(e.Filter) || n.Contains("artery") || n.Contains("vein") || n.Contains("peritoneum")) continue;
                     Vector3[] f = e.From.vertices, t = e.To.vertices;
                     if (f.Length != t.Length) continue;
                     Matrix4x4 m = e.Filter.transform.localToWorldMatrix;

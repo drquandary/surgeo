@@ -179,9 +179,6 @@ namespace Surgeo.Demo
                     c.MaxTriangles = 6144;
                     c.LogStatic = false;
                     _staticContacts[b] = c;
-                    // Joined: in an organ as built, before the gas and the table move the anatomy (found after them, the
-                    // gall bladder's part the gas had moved the liver onto counted as joined and stayed 4 mm in it, c32).
-                    if (Director != null && Director.Clearance != null) c.Joined = JoinedAsBuilt(b, Director.Clearance);
                     if (FollowBlends && Director != null)
                     {
                         var owners = new List<int>();
@@ -201,6 +198,9 @@ namespace Surgeo.Demo
                             foreach (MeshBlend m in Director.Moves) if (m != null) blends.Add(m);
                             BlendFollow follow = b.GetComponent<BlendFollow>() ?? b.gameObject.AddComponent<BlendFollow>();
                             follow.Body = b;
+                            // Not the lining (the gas lifts it with the wall: the ileocaecal junction went 21 mm behind it,
+                            // l35) and not the vessels.
+                            if (Director.Clearance != null && Director.Clearance.Static.Count > 0) follow.Exclude.Add(Director.Clearance.Static[0]);
                             follow.Owners = owners;
                             follow.Blends = blends.ToArray();
                         }
@@ -336,7 +336,9 @@ namespace Surgeo.Demo
         {
             if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
             // The joined particles as the scene is built (before the gas moves the anatomy), as soon as the bodies are ready.
-            if (Director.Insufflation == null || Director.Insufflation.Weight <= 0f)
+            // (Found after the gas, the gall bladder's part the gas had moved the liver onto counted as joined and stayed
+            // 4 mm in it, c32.)
+            if ((Director.Insufflation == null || Director.Insufflation.Weight <= 0f) && Director.Clearance.Static.Count > 0)
                 foreach (var kv in _staticContacts)
                     if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null) kv.Value.Joined = JoinedAsBuilt(kv.Key, Director.Clearance);
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
@@ -381,6 +383,9 @@ namespace Surgeo.Demo
             if (body == null || body.State == null) return null;
             int n = body.State.ParticleCount, joined = 0;
             var into = new bool[n];
+            // OrganAt reads the field without building it (it was read before anything had: every particle came out
+            // free, the appendix's base and the ileum's ends were pushed out of the bowel they join, l35).
+            clear.StaticSurfaceDistance(body.GetParticleWorldPosition(0), 0.001f);
             for (int i = 0; i < n; i++)
             {
                 into[i] = clear.OrganAt(body.GetParticleWorldPosition(i)).Length > 0;
