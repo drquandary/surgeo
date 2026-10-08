@@ -46,7 +46,7 @@ namespace Surgeo.Runtime
         [Tooltip("How fast the push grows and comes back (per second).")]
         public float Grow = 60f, Relax = 4f;
         [Tooltip("The most a pressed surface moves (m/s), and in one frame (m).")]
-        public float MaxPushRate = 0.04f, MaxPushStep = 0.003f;
+        public float MaxPushRate = 0.12f, MaxPushStep = 0.006f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
         [Tooltip("The lining gives way to a shaft too.")]
@@ -496,7 +496,8 @@ namespace Surgeo.Runtime
                 Vector3 want = dir * m;
                 // A pressed surface moves at most MaxPushRate, and MaxPushStep a frame: the soft bodies' contact with it
                 // pushes them on ahead of it (the clip applier's push put segment IV 13 mm over the gall bladder in one
-                // go, deeper than the contact reaches, c47).
+                // go, deeper than the contact reaches, c47; at 40 mm/s and 3 mm a frame the organs lagged up to 36 mm
+                // behind the shafts, c49).
                 if (c.Pressing && MaxPushRate > 0f)
                 {
                     Vector3 d = want - c.Push;

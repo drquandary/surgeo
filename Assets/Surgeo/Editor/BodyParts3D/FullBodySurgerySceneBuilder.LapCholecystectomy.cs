@@ -72,7 +72,9 @@ namespace Surgeo.Editor.BodyParts3D
             }
 
             /// <summary>The lift of the liver's lower edge when the fundus is pushed up over it (catalog frame).</summary>
-            public static OrganSlide LiverLift => new OrganSlide { Direction = new Vec3(0f, 0.86f, 0.5f).Normalized, Distance = 0.02f, RightFull = 0.0f, RightNone = 0.07f, LowFull = 1.07f, LowNone = 1.16f };
+            // 3.5 cm (2 cm left segment IV over the line from the epigastric port to Calot's triangle: the clip applier
+            // went 15 mm into it and the organ give pushed it onto the gall bladder, c49).
+            public static OrganSlide LiverLift => new OrganSlide { Direction = new Vec3(0f, 0.86f, 0.5f).Normalized, Distance = 0.035f, RightFull = 0.0f, RightNone = 0.07f, LowFull = 1.07f, LowNone = 1.16f };
 
             public static bool LiverMoves(BodyPartEntry p)
             {

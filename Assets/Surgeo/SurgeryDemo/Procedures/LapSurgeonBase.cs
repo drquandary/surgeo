@@ -900,8 +900,8 @@ namespace Surgeo.Demo
 
         static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        [Tooltip("The tissue jaws hold keeps this far (m) from the static anatomy as they move it (or what it has at the start, when that is less), and goes into none of it.")]
-        public float HeldTissueClearance = 0.0015f;
+        [Tooltip("The tissue jaws hold keeps this far (m) from the static anatomy as they move it (or what it has at the start, when that is less), and goes into none of it (0: it may touch it, as the fundus slides on the liver; kept 1.5 mm off, measured in 3 mm voxels, the fundus went 8 of 28 mm, c49).")]
+        public float HeldTissueClearance = 0f;
         LapInstrument _gripping;
         readonly List<Vector3> _heldPts = new List<Vector3>(512);
         readonly List<(Vector3 p, float need)> _heldLook = new List<(Vector3, float)>(256);
