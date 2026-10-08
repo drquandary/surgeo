@@ -36,6 +36,8 @@ namespace Surgeo.Demo
         public bool FollowShape;
 
         public int SupportedCount { get; private set; }
+        /// <summary>The owner id of this support's attachments.</summary>
+        public int Owner => _owner;
         public int SoftenedCount => _softened.Count;
         public int ReleasedCount => _released.Count;
 

@@ -71,6 +71,8 @@ namespace Surgeo.Demo
         [Header("Soft bodies against the static anatomy")]
         [Tooltip("The case's main soft bodies (StaticContactBodies: the gall bladder; the appendix and the ileum) collide with the static organs and the lining near them, one sided, as the blends leave them (-surgeo-lap-no-static-contact to leave it): the gall bladder had gone 9 mm into the liver and 7 to 12 mm behind the lining.")]
         public bool StaticContacts = true;
+        [Tooltip("Where those soft bodies are held (their rest support, a fold's pinned root) moves with the static anatomy the blends move (BlendFollow; -surgeo-lap-no-blend-follow to leave it): held where they were built, the soft ileum sank 10 mm behind the lining and into the ascending colon as the table tilt slid the bowel past it.")]
+        public bool FollowBlends = true;
         [Tooltip("A goal the shaft reaches only through a soft body is stopped 5 mm short of it (SoftClearGoal; -surgeo-lap-no-soft-goals to leave it): a working end (scissors, clips, sealer, hook, loop) may be up to 6 mm in the tissue it works on, nothing else in any.")]
         public bool SoftGoals = true;
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
@@ -126,6 +128,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-straight-paths")) { StraightPaths = true; Debug.Log("[Surgeo] Lap surgeon: the old straight instrument paths (-surgeo-lap-straight-paths)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-short-cannulas") || StraightPaths) { FitCannulas = false; Debug.Log("[Surgeo] Lap surgeon: the cannulas keep their length past the pivot (-surgeo-lap-short-cannulas)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-soft-goals") || StraightPaths) { SoftGoals = false; Debug.Log("[Surgeo] Lap surgeon: goals behind soft tissue are kept (-surgeo-lap-no-soft-goals)."); }
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-blend-follow") || StraightPaths) { FollowBlends = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies are held where they were built (-surgeo-lap-no-blend-follow)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
             if (Give != null)
@@ -168,11 +171,31 @@ namespace Surgeo.Demo
                     c.StaticThickness = 0.002f;
                     c.StaticBackReach = 0.008f;
                     c.Reach = 0.006f;
-                    c.ActiveDistance = 0.004f;
+                    // 1.5 mm (4 mm let the mesoappendix sag 4 mm into the ascending colon before anything moved it, l33).
+                    c.ActiveDistance = 0.0015f;
                     c.Friction = 0.3f;
                     c.MaxTriangles = 4096;
                     c.LogStatic = false;
                     _staticContacts[b] = c;
+                    if (FollowBlends && Director != null)
+                    {
+                        var owners = new List<int>();
+                        SoftBodyRestSupport rest = b.GetComponent<SoftBodyRestSupport>();
+                        if (rest != null) owners.Add(rest.Owner);
+                        foreach (SheetAnchors a in FindObjectsByType<SheetAnchors>(FindObjectsSortMode.None))
+                            if (a != null && a.Sheet == b) owners.Add(a.PinOwner);
+                        if (owners.Count > 0)
+                        {
+                            var blends = new List<MeshBlend>();
+                            if (Director.Insufflation != null) blends.Add(Director.Insufflation);
+                            if (Director.TableTilt != null) blends.Add(Director.TableTilt);
+                            foreach (MeshBlend m in Director.Moves) if (m != null) blends.Add(m);
+                            BlendFollow follow = b.GetComponent<BlendFollow>() ?? b.gameObject.AddComponent<BlendFollow>();
+                            follow.Body = b;
+                            follow.Owners = owners;
+                            follow.Blends = blends.ToArray();
+                        }
+                    }
                 }
                 Debug.Log("[Surgeo] Lap surgeon: " + _staticContacts.Count + " soft bodies collide with the static organs and the lining near them.");
             }

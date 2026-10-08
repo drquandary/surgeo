@@ -31,6 +31,8 @@ namespace Surgeo.Runtime
         public bool Turn;
 
         public int PinnedCount { get; private set; }
+        /// <summary>The owner id of the pinned particles' attachments.</summary>
+        public int PinOwner => _ownerPin;
         public int LinkedCount { get; private set; }
 
         struct Link { public int Sheet, Follow, A, B; public Vector3 Offset; }
