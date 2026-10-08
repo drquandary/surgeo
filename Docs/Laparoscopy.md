@@ -312,7 +312,17 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     is never drawn. Every move is counted per step (`Static boundary step N`) and the deep ones logged with what held
     the particle; each point the surface probe still flags is explained from the boundary's side (the particle, how far
     it could move unlooked at, the field's word, what a look now finds), so what goes wrong underneath stays in the
-    open.
+    open. The static look, the shafts and the drawn triangles run in turns, again while the shafts or the triangles
+    moved something after the look (at most three turns): each can put back what another moved. A particle the
+    clearance field puts in tissue is looked at every frame, as the probe reads every vertex the field puts in tissue.
+    Triangle normals are made unit by their own length: Unity's normalized gives zero under 1e-5, so a triangle with
+    sides under about 3 mm had no normal and the depth in it read 0 (for the probe too).
+  * The instruments stop at the soft tissue: an instrument the surgeon moved this frame so that its shaft or cannula
+    (the probe's capsules) lies more than 1 mm into a soft body's drawn surface, and deeper than where it was, is put
+    back where it was (moving out, or along with what lies on it, goes on). A rod through a sheet cannot be undone by
+    moving the sheet: shoved off sideways or slid off the end, the cystic duct stayed threaded on the hook and the
+    mesoappendix on the endoloop's pusher; so the shaft is not let in. Counted (`instrument moves held back at the soft
+    tissue`) and the first 30 logged.
 * The step recogniser (`LapProcedure`): the opening and closing steps from the scene's state (blend weights, the
   pressure, ports inserted, the scope's tip past the camera port, the specimen out, ports out, closed), plus the case's
   own steps.
