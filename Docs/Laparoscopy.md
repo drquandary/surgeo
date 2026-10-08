@@ -259,7 +259,10 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     particle from 5 mm cells; deeper, ring by ring, where the clearance field puts the particle in that organ or the
     organ or the particle moved that far in the frame; where triangles tie for nearest at an edge or a corner, the
     deepest reading counts and the way out is their normals summed); the lining only where the clearance field puts
-    the particle in the wall's tissue, its front the gas side, as the surface probe reads it. A reading deeper than the
+    the particle in the wall's tissue, its front the gas side when first asked, else the winding: one answer the surgeon
+    keeps for both the boundary and the surface probe (each had kept its own, asked at different times, and as the field
+    was made again a triangle by Calot's triangle came out the other way: the probe read the peritoneum there 8.1 mm
+    behind the lining and the boundary 8.1 mm in front of it). A reading deeper than the
     organ can hold a point (3 times its volume over its area, and 2 mm: a caudate lobe duct 0.8 mm across read 35.7 mm)
     is not taken, nor one deeper than the particle and the surface near it can have gone since they were last kept
     apart, unless the clearance field puts the particle in that organ too (taken as the deepest of the triangles at the
@@ -270,11 +273,17 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     cut that moved rest places, and the divided mesoappendix lay 9 to 12 mm behind the lining. A particle is looked at
     again when it and the surfaces near it moved more, together, than it was from the nearest surface, when the
     clearance field puts it in tissue where it did not at its last look (the field is made again when the static
-    surfaces move), and after a cut; one in tissue is looked at again as soon as it moves at all. A particle looked at
+    surfaces move), after a cut, and after the field is made again (what the field says of a point decides where the
+    lining counts and how deep an organ is looked in: a mesoappendix particle held at its root stayed 15.4 mm behind the
+    lining, looked at last when the field put it in an organ); one in tissue is looked at again as soon as it moves at
+    all. A shape the field puts the particle in is looked for even outside the box of its triangles near the bodies
+    (the soft ileum 13.9 mm in the descending colon lay 26 mm from the colon's nearest triangle). After the boundary
+    moves a body's particles its particle hash and bounds are made again (a body asleep keeps both from its last step,
+    and the search near a shaft found its particles where they had been). A particle looked at
     for the first time (a new one from a cut) is looked for as deep as the organ can hold a point (new particles of the
     cut mesoappendix born inside the ileum had stayed there). A particle between two surfaces (the hepatic artery under
-    the lining) that is put out of one into the other goes out along the crease between them, up to 8 rounds; one still
-    deeper after them is counted and logged. The instruments' shafts (their colliders, 0.5 mm over the shaft; for a body
+    the lining) that is put out of one into the other goes out along the crease between them, up to 8 rounds, and is
+    left where the rounds found it least deep; one still deeper after them is counted and logged. The instruments' shafts (their colliders, 0.5 mm over the shaft; for a body
     the jaws hold, up to 6 mm short of the working end) and the inserted ports' cannulas (their wall and 1 mm) are kept
     clear of the soft particles, and of the generic renderer's drawn vertices, the same way, along the crease where the
     static anatomy lies behind (put out of segment IV, the cystic duct had gone through the hook's shaft; the suprapubic
@@ -283,9 +292,17 @@ laparoscope, F1 to F4 room views, F5 to F7 scope views.
     The drawn triangles too are kept out of those capsules, to 0.5 mm inside their radius: particles kept out of a
     shaft leave the triangle between them lying across it (the coarse soft ileum over the suprapubic grasper's shaft,
     the mesoappendix on the suction's). Each such triangle goes off the axis at right angles on the side its nearest
-    point is (one the axis goes through: to the side its middle is, until all its corners are past the shaft), its
-    corners by the most any of their triangles needs, up to three passes; a particle this puts in the static anatomy
-    goes out of it along the crease of the two ways. A body the generic renderer draws (the soft ileum, the ileocaecal
+    point is, all its corners past that distance. One the axis goes through within 1 cm of where the working end starts
+    goes off the end of the shaft along it, all its corners past the end by the radius (a sheet a rod goes through
+    cannot be shoved off it sideways: pushed ahead of the shaft it tents over it; the endoloop's pusher had stayed
+    through the mesoappendix); one the axis goes through farther back goes to the one side the body is shoved to off
+    that shaft (the way most of the body near the axis lies, turned toward the gas: shoved each to the side of its own
+    middle, the triangles round one coarse tetrahedron pulled it both ways and the ileum stayed threaded on the
+    suprapubic grasper). Each corner goes by the most any of its triangles needs, kept per particle (a tetrahedron's
+    drawn vertices had each moved it again), up to eight passes; a particle this puts in the static anatomy goes out
+    of it along the crease of the two ways, or round the shaft along the surface where they are opposed (the clip
+    applier pressed the peritoneum 5.3 mm into the portal vein), and a generic body's drawn vertices are looked at
+    again. A body the generic renderer draws (the soft ileum, the ileocaecal
     junction: drawn vertices bound to the simulation's triangles or tetrahedra) has its drawn vertices kept out too,
     each put back by moving the particles it is bound to: all of them by the same way when all are free; where some are
     fixed (the ileocaecal junction's joined end), the free ones by that way over their weights' sum, so that the vertex

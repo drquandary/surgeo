@@ -354,7 +354,20 @@ namespace Surgeo.Tests
                 if (body.State.InvMass[i] > 0f) came = Mathf.Max(came, 0.015f - Vector3.Distance(body.GetParticleWorldPosition(i), centre));
             for (int i = 0; i < 10; i++) yield return null;
             Assert.Greater(came, 0.003f, "the organ came onto the tube");
-            Assert.Greater(boundary.TotalMoves, 0, "the particles the organ came " + (came * 1000f).ToString("0.0") + " mm onto were put back: " + boundary.Describe());
+            // What the boundary makes of the deepest free particle now (its drawn vertex).
+            int deepest = -1;
+            float deep = float.MinValue;
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                if (body.State.InvMass[i] <= 0f) continue;
+                float d = 0.015f - Vector3.Distance(body.GetParticleWorldPosition(i), centre);
+                if (d > deep) { deep = d; deepest = i; }
+            }
+            var lay = body.GetComponent<LayeredTissueRenderer>();
+            int vtx = -1;
+            for (int v = 0; v < lay.VertexCount && vtx < 0; v++) if (lay.ParticleOf(v) == deepest) vtx = v;
+            string seen = vtx >= 0 ? boundary.Explain(body, vtx, body.GetParticleWorldPosition(deepest), "organ") : "no drawn vertex";
+            Assert.Greater(boundary.TotalMoves, 0, "the particles the organ came " + (came * 1000f).ToString("0.0") + " mm onto were put back: " + boundary.Describe() + "; the deepest now " + (deep * 1000f).ToString("0.0") + " mm: " + seen);
             // What was drawn last frame (a coroutine goes on after the physics and before the boundary of this frame,
             // so the drawn mesh, not the particles, is what the picture showed): no free particle's vertex lies more
             // than the tolerance in the organ.
