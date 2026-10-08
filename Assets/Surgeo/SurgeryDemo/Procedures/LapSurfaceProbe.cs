@@ -430,7 +430,7 @@ namespace Surgeo.Demo
             int t = _lastTri;
             if (t < 0) { Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining: no drawn triangle near."); return; }
             Vector3 a = _lining.World[_lining.Tris[t]], b = _lining.World[_lining.Tris[t + 1]], c = _lining.World[_lining.Tris[t + 2]];
-            Vector3 centre = (a + b + c) / 3f, n = Vector3.Cross(b - a, c - a).normalized;
+            Vector3 centre = (a + b + c) / 3f, n = Unit(Vector3.Cross(b - a, c - a));
             sbyte front = (sbyte)LiningFront(t, centre, n);
             int gas = LapSurgeonBase.GasSide(clear, centre, n);
             float moved = -1f;
@@ -555,7 +555,7 @@ namespace Surgeo.Demo
                                 if (!tie && d2 >= best) continue;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
                                 if (nrm.sqrMagnitude <= 1e-20f) continue;
-                                nrm.Normalize();
+                                nrm = Unit(nrm);
                                 // The lining has no one winding: its front is the side the gas is on, else the side the
                                 // body's middle is on (as the contact takes it; by the winding, a vertex in front of a
                                 // triangle wound outwards counted as behind the lining, c38).
@@ -568,7 +568,7 @@ namespace Surgeo.Demo
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
             if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
-            return Mathf.Max(0f, -Vector3.Dot(p - nearAt, sum.normalized));
+            return Mathf.Max(0f, -Vector3.Dot(p - nearAt, Unit(sum)));
         }
 
         /// <summary>The organ ("" behind the lining) in tissue 1.5 voxels from the point along an axis, or null.</summary>
@@ -728,7 +728,7 @@ namespace Surgeo.Demo
                                 if (!tie && d2 >= best) continue;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
                                 if (nrm.sqrMagnitude <= 1e-20f) continue;
-                                nrm.Normalize();
+                                nrm = Unit(nrm);
                                 if (sd == _lining) nrm *= LiningFront(t, (a + b + c) / 3f, nrm);
                                 if (!tie) { best = d2; nearAt = near; sum = nrm; tri = t; }
                                 else sum += nrm;
@@ -739,7 +739,7 @@ namespace Surgeo.Demo
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
             if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
-            return -Vector3.Dot(p - nearAt, sum.normalized);
+            return -Vector3.Dot(p - nearAt, Unit(sum));
         }
 
         int[] _refStamp = new int[0];
@@ -764,6 +764,9 @@ namespace Surgeo.Demo
         readonly Dictionary<Mesh, (int ver, Vector3[] v, int[] t)> _builtCache = new Dictionary<Mesh, (int, Vector3[], int[])>();
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
+
+        /// <summary>v at length 1 (Vector3.normalized gives zero below 1e-5: the normal of a triangle with sides under about 3 mm, so the depth in a small organ read 0, the boundary's test).</summary>
+        static Vector3 Unit(Vector3 v) { float m = v.magnitude; return m > 1e-20f ? v / m : Vector3.zero; }
 
         void Row(string kind, string what, string inName, float depth, Vector3 at, float fromEnd = -1f, float built = -1f, float baseDepth = -1f, float moved = -1f, string holds = "")
         {

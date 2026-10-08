@@ -514,7 +514,7 @@ namespace Surgeo.Demo
             {
                 b.Free[i] -= step + MovedNear(p);
                 b.Last[i] = p;
-                if (!now && b.Free[i] > 0f && (b.Tissue[i] || clear.Where(p) != 2)) return false;
+                if (!now && b.Free[i] > 0f && clear.Where(p) != 2) return false;
             }
             b.Last[i] = p;
             Looked++;
@@ -556,8 +556,10 @@ namespace Surgeo.Demo
             }
             bool tissue = clear.Where(p) == 2;
             b.Tissue[i] = tissue;
-            // In tissue (as built, or put back to the surface): looked at again as soon as it moves at all.
-            if (tissue) free = Mathf.Min(free, 0.0001f);
+            // In tissue (as built, or put back to the surface): looked at again every frame, as the surface probe reads
+            // every vertex the field puts in tissue (kept while it moved under 0.1 mm, an ileocaecal junction vertex lay
+            // 14.8 mm behind the lining unlooked at, l84).
+            if (tissue) free = 0f;
             b.Free[i] = free;
             return moved;
         }
@@ -1113,7 +1115,7 @@ namespace Surgeo.Demo
                 {
                     b.VFree[v] -= step + MovedNear(p);
                     b.VLast[v] = p;
-                    if (b.VFree[v] > 0f && (b.VTissue[v] || clear.Where(p) != 2)) goto shafts;
+                    if (b.VFree[v] > 0f && clear.Where(p) != 2) goto shafts;
                 }
                 b.VLast[v] = p;
                 {
@@ -1141,7 +1143,7 @@ namespace Surgeo.Demo
                     if (!cleared) Left(b, -1 - v, p, clear, float.MaxValue);
                     bool tissue = clear.Where(p) == 2;
                     b.VTissue[v] = tissue;
-                    if (tissue) free = Mathf.Min(free, 0.0001f);
+                    if (tissue) free = 0f;
                     b.VFree[v] = free;
                 }
                 shafts:
@@ -1469,7 +1471,7 @@ namespace Surgeo.Demo
                 if (!tie && d2 >= _nBest) continue;
                 Vector3 nrm = Vector3.Cross(b - a, c - a);
                 if (nrm.sqrMagnitude <= 1e-20f) continue;
-                nrm.Normalize();
+                nrm = Unit(nrm);
                 nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
                 if (!tie) { _nBest = d2; _nAt = near; _nSum = nrm; _nP = p; }
                 else _nSum += nrm;
@@ -1483,7 +1485,7 @@ namespace Surgeo.Demo
             if (_nBest == float.MaxValue) { _seen[slot] = -1; return; }
             _seen[slot] = _look;
             _best[slot] = _nBest;
-            Vector3 n = _nSum.sqrMagnitude > 1e-12f ? _nSum.normalized : Vector3.zero;
+            Vector3 n = _nSum.sqrMagnitude > 1e-12f ? Unit(_nSum) : Vector3.zero;
             // Behind the nearest point by the normals of the triangles that share it summed (one triangle: its own; at
             // an edge or a corner: theirs together). Taken as the deepest of them, a point beyond a thin organ's rim
             // read as 45 mm in it (the transverse mesocolon) and was thrown that far (c55).
@@ -1615,7 +1617,7 @@ namespace Surgeo.Demo
                                 if (!tie && d2 >= best) continue;
                                 Vector3 nrm = Vector3.Cross(b - a, c - a);
                                 if (nrm.sqrMagnitude <= 1e-20f) continue;
-                                nrm.Normalize();
+                                nrm = Unit(nrm);
                                 nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
                                 if (!tie) { best = d2; nearAt = near; sum = nrm; }
                                 else sum += nrm;
@@ -1625,7 +1627,7 @@ namespace Surgeo.Demo
                 if (best < float.MaxValue && best <= reached * reached) break;
             }
             if (best == float.MaxValue || sum.sqrMagnitude < 1e-12f) return 0f;
-            return -Vector3.Dot(p - nearAt, sum.normalized);
+            return -Vector3.Dot(p - nearAt, Unit(sum));
         }
 
         // ------------------------------------------------------------------ what it makes of a point the surface probe flagged
@@ -1770,5 +1772,8 @@ namespace Surgeo.Demo
         }
 
         static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
+
+        /// <summary>v at length 1 (Vector3.normalized gives zero below 1e-5: the normal of a triangle with sides under about 3 mm, so the depth in a small organ read 0, the boundary's test).</summary>
+        static Vector3 Unit(Vector3 v) { float m = v.magnitude; return m > 1e-20f ? v / m : Vector3.zero; }
     }
 }
