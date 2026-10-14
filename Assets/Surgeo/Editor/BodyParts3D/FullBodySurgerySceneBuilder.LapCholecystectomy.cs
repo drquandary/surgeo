@@ -163,7 +163,7 @@ namespace Surgeo.Editor.BodyParts3D
                 {
                     float best = float.MaxValue;
                     if (grid.TryGetValue(Key(C(p.x), C(p.y), C(p.z)), out var list))
-                        foreach (var tri in list) best = Math.Min(best, Vec3.Distance(p, ContactDistance.PointTriangle(p, tri.a, tri.b, tri.c)));
+                        foreach (var tri in list) best = Math.Min(best, Vec3.Distance(p, MathUtil.ClosestPointOnTriangle(p, tri.a, tri.b, tri.c, out _)));
                     return best;
                 }
                 bool Inside(Vec3 p)
