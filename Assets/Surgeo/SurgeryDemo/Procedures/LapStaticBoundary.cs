@@ -656,6 +656,15 @@ namespace Surgeo.Demo
             return true;
         }
 
+        /// <summary>Keeps one body out of the static anatomy again now (a late rule after this one moved it).</summary>
+        public void KeepAgain(SoftBodyObject soft)
+        {
+            if (soft == null || _shapes.Count == 0 || Surgeon == null || Surgeon.Director == null) return;
+            ScopeClearance clear = Surgeon.Director.Clearance;
+            if (clear == null || !clear.GasKnown) return;
+            foreach (Body b in _bodies) if (b.Soft == soft) { Keep(b, clear); return; }
+        }
+
         /// <summary>
         /// Where a hold may keep the particle (one boss per particle): a hold's target (world) that lies deeper in a static
         /// organ, or behind the lining, than the particle lay there as built is put out as this rule would put the particle

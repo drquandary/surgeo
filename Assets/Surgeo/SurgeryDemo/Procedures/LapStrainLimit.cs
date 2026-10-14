@@ -31,11 +31,15 @@ namespace Surgeo.Demo
         public float GraspCompliance = 1e-6f;
         [Tooltip("After the strain limit: no volume element is left turned inside out or flatter than this share of its rest volume (negative: off). Its corners are moved apart along its volume gradient, the grasped ones staying.")]
         public float MinVolumeShare = -1f;
-        [Range(1, 32)] public int VolumePasses = 8;
+        [Range(1, 32)] public int VolumePasses = 16;
         [Tooltip("A corner moves at most this far (m) in one pass of the volume correction (a nearly flat element has a small gradient and asked for 33 mm, run s3h).")]
         public float VolumeMaxMove = 0.0005f;
-        [Tooltip("Grasped corners take this share of a volume correction and their grasp's target goes with them (an element turned over when the jaws closed stays turned over if the grasp keeps it).")]
-        public float GraspVolumeShare = 0.25f;
+        [Tooltip("Grasped corners take this share of a volume correction and their grasp's target goes with them (0: they stay; a share moved the pouch grasp's targets apart over the steps, run s3i).")]
+        public float GraspVolumeShare = 0f;
+        [Tooltip("Corners held at this compliance (m/N) or stiffer that are not grasped (the bed) stay in the volume correction: the bed sets its targets again every step and drew them back (run s3i: 170 inverted elements with a bed corner from step 9).")]
+        public float BedVolumeCompliance = 1e-4f;
+        [Tooltip("The volume correction again after the late rules (the static boundary), and the boundary once more for the body: at step 14 the boundary turned over 1,000 elements of the bed it let go (run s3i).")]
+        public bool LateVolume = true;
 
         float[] _mass = new float[0], _lambda = new float[0], _volMass = new float[0];
         bool[] _grasped = new bool[0];
@@ -61,12 +65,16 @@ namespace Surgeo.Demo
             System.Array.Clear(_grasped, 0, n);
             var att = s.Attachments.Items;
             for (int k = 0; k < s.Attachments.Count; k++)
-                if (att[k].Mode == AttachmentMode.Point && att[k].Compliance <= GraspCompliance && att[k].Particle >= 0 && att[k].Particle < n)
+            {
+                if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n) continue;
+                int q = att[k].Particle;
+                if (att[k].Compliance <= GraspCompliance)
                 {
-                    int q = att[k].Particle;
                     _mass[q] = 0f;
                     if (!_grasped[q]) { _grasped[q] = true; _volMass[q] *= GraspVolumeShare; }
                 }
+                else if (att[k].Compliance <= BedVolumeCompliance) _volMass[q] = 0f;
+            }
             Vec3[] pos = s.Positions;
             System.Array.Copy(pos, _before, n);
             System.Array.Clear(_lambda, 0, m);
@@ -192,6 +200,41 @@ namespace Surgeo.Demo
             _left = Mathf.Max(_left, last);
         }
 
+        int _lateTurned, _lateLeft;
+
+        /// <summary>After the late rules: the volume correction again (the grasped and bed corners staying), then the static boundary once more for the body, so it has the last word on clipping.</summary>
+        void LateUpdate()
+        {
+            if (!LateVolume || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
+            SoftBodyObject body = Body();
+            if (body == null || body.State == null || body.ExternallyStepped || body.IsRigid) return;
+            SoftBodyState s = body.State;
+            int n = s.ParticleCount;
+            if (_volMass.Length < n || _before.Length < n) return;
+            long cost = FrameCost.Begin();
+            System.Array.Copy(s.InvMass, _volMass, n);
+            var att = s.Attachments.Items;
+            for (int k = 0; k < s.Attachments.Count; k++)
+                if (att[k].Mode == AttachmentMode.Point && att[k].Particle >= 0 && att[k].Particle < n && att[k].Compliance <= BedVolumeCompliance) _volMass[att[k].Particle] = 0f;
+            Vec3[] pos = s.Positions;
+            System.Array.Copy(pos, _before, n);
+            int turned = _turned, left = _left;
+            Uninvert(s, body.WorldToSimScale);
+            _lateTurned += _turned - turned; _turned = turned;
+            _lateLeft = Mathf.Max(_lateLeft, _left); _left = left;
+            bool moved = false;
+            for (int i = 0; i < n && !moved; i++) if (pos[i] != _before[i]) moved = true;
+            if (moved)
+            {
+                body.NotifyPositionsMoved();
+                LapStaticBoundary boundary = Surgeon.Boundary;
+                if (boundary != null && boundary.isActiveAndEnabled) boundary.KeepAgain(body);
+                var layered = body.GetComponent<LayeredTissueRenderer>();
+                if (layered != null) layered.Refresh();
+            }
+            FrameCost.End("Strain limit late", cost);
+        }
+
         static float WorstExtension(SoftBodyState s)
         {
             float most = 0f;
@@ -212,8 +255,8 @@ namespace Surgeo.Demo
             if (_phase >= 0 && _steps > 0)
                 Debug.Log(new StringBuilder("[Surgeo] Strain limit, step ").Append(_phase).Append(": ").Append(_steps).Append(" steps; particles moved ").Append(_moved)
                     .Append(" (the most ").Append(_mostMove.ToString("0.0")).Append(" mm); longest extension after the solver ").Append(_mostBefore.ToString("0.0"))
-                    .Append(" mm, after the limit ").Append(_mostAfter.ToString("0.0")).Append(" mm").Append(MinVolumeShare >= 0f ? "; volume elements turned back " + _turned + " (still under " + (MinVolumeShare * 100f).ToString("0") + " % after the passes, the most in one step: " + _left + ")" : "").Append('.').ToString());
-            _steps = 0; _moved = 0; _turned = 0; _left = 0; _mostBefore = 0f; _mostAfter = 0f; _mostMove = 0f;
+                    .Append(" mm, after the limit ").Append(_mostAfter.ToString("0.0")).Append(" mm").Append(MinVolumeShare >= 0f ? "; volume elements turned back " + _turned + " (still under " + (MinVolumeShare * 100f).ToString("0") + " % after the passes, the most in one step: " + _left + ")" + (LateVolume ? "; after the late rules turned back " + _lateTurned + " (the most left " + _lateLeft + ")" : "") : "").Append('.').ToString());
+            _steps = 0; _moved = 0; _turned = 0; _left = 0; _lateTurned = 0; _lateLeft = 0; _mostBefore = 0f; _mostAfter = 0f; _mostMove = 0f;
         }
 
         void OnDisable() => Flush();

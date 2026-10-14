@@ -44,6 +44,7 @@ namespace Surgeo.Demo
         string _mostWhat = "";
         readonly Dictionary<int, int> _byOwner = new Dictionary<int, int>();
         readonly HashSet<int> _grasps = new HashSet<int>();
+        Dictionary<long, Vec3> _offsetPrev = new Dictionary<long, Vec3>(), _offsetNow = new Dictionary<long, Vec3>();
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
         bool _logged;
 
@@ -80,12 +81,13 @@ namespace Surgeo.Demo
             long cost = FrameCost.Begin();
             SoftBodyState s = body.State;
             Matrix4x4 toWorld = body.SimToWorld, toSim = body.WorldToSim;
-            if (Yield > 0f)
-            {
-                Surgeon.HoldsOn(body, _holds);
-                _grasps.Clear();
-                foreach (var (owner, _) in _holds) _grasps.Add(owner);
-            }
+            Surgeon.HoldsOn(body, _holds);
+            _grasps.Clear();
+            foreach (var (owner, _) in _holds) _grasps.Add(owner);
+            // A grasp's targets move with its jaws from where they are: what the guard put out last step is taken off first
+            // (its offset), so the grasp's cloud keeps its shape and the guard does not pile up (two pouch targets 0.58 mm
+            // apart at rest had come 11.6 mm apart, run s3i, step 14).
+            var swap = _offsetPrev; _offsetPrev = _offsetNow; _offsetNow = swap; _offsetNow.Clear();
             float yieldSim = Yield * body.WorldToSimScale;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
@@ -96,10 +98,13 @@ namespace Surgeo.Demo
                 if (items[k].Compliance > StiffCompliance || items[k].Mode != AttachmentMode.Point) continue;
                 int q = items[k].Particle;
                 if (q < 0 || q >= s.ParticleCount || (inv != null && q < inv.Length && inv[q] <= 0f)) continue;
+                long key = ((long)items[k].Owner << 32) | (uint)q;
+                bool grasp = _grasps.Contains(items[k].Owner);
+                if (grasp && _offsetPrev.TryGetValue(key, out Vec3 had)) items[k].Target -= had;
+                Vec3 wanted = items[k].Target;
                 if (guard)
                 {
                     // The same target as a few steps ago (a bed's place on an organ that has not moved): the same answer.
-                    long key = ((long)items[k].Owner << 32) | (uint)q;
                     if (k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key && _cacheIn[k] == items[k].Target)
                     {
                         if (_cacheMoved[k]) { items[k].Target = _cacheOut[k]; moved++; }
@@ -123,7 +128,12 @@ namespace Surgeo.Demo
                         }
                     }
                 }
-                if (Yield > 0f && items[k].Compliance <= YieldCompliance && !_grasps.Contains(items[k].Owner))
+                if (grasp)
+                {
+                    Vec3 off = items[k].Target - wanted;
+                    if (off.LengthSq > 0f) _offsetNow[key] = off;
+                }
+                if (Yield > 0f && items[k].Compliance <= YieldCompliance && !grasp)
                 {
                     Vec3 off = items[k].Target - pos[q];
                     float len = off.Length;

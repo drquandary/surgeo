@@ -140,25 +140,30 @@ namespace Surgeo.Demo
                 if (SurgeoCommandLine.Has("-surgeo-lap-hold-one-target")) guard.OneTarget = true;
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
-            // Experiment: the gall bladder does not meet the lining in its own step; the static boundary alone keeps it out of
-            // the lining (its lining contact pushed fundus particles 16 mm that the boundary and the clearance field put in the
-            // gas, and the fundus grasp drew them back, every frame: s3a, steps 8 to 14).
-            // Experiment: a strain limit after each step of the gall bladder (LapStrainLimit): -surgeo-lap-gb-strain-limit strain.
-            // And no volume element left turned inside out (-surgeo-lap-gb-no-inversion share of the rest volume).
-            bool hasLimit = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-strain-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sl) && sl >= 0f;
-            bool hasShare = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-no-inversion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float share) && share >= 0f;
-            if (hasLimit || hasShare)
+            // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is
+            // left turned inside out or under 10 % of its rest volume (LapStrainLimit; runs s3f to s3j). The values:
+            // -surgeo-lap-gb-strain-limit strain, -surgeo-lap-gb-no-inversion share (negative: that part off);
+            // -surgeo-lap-gb-no-strain-limit turns both off.
+            float sl = 0.5f, share = 0.1f;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-strain-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sla)) sl = sla;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-no-inversion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sha)) share = sha;
+            if (!SurgeoCommandLine.Has("-surgeo-lap-gb-no-strain-limit") && (sl >= 0f || share >= 0f))
             {
                 var lim = gameObject.AddComponent<LapStrainLimit>();
                 lim.Surgeon = this;
                 lim.Body = () => Gallbladder != null ? Gallbladder.Body : null;
                 lim.BodyName = "the gall bladder";
-                lim.MaximumStrain = hasLimit ? sl : -1f;
-                lim.MinVolumeShare = hasShare ? share : -1f;
+                lim.MaximumStrain = sl;
+                lim.MinVolumeShare = share;
                 lim.GraspCompliance = HoldCompliance;
             }
-            _gbNoLining = SurgeoCommandLine.Has("-surgeo-lap-gb-no-lining-contact");
-            if (_gbNoLining) Debug.Log("[Surgeo] Lap surgeon: the gall bladder does not meet the lining in its step; the static boundary keeps it out (-surgeo-lap-gb-no-lining-contact).");
+            else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
+            // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone
+            // keeps it out of the lining (its lining contact pushed fundus particles 16 mm that the boundary and the clearance
+            // field put in the gas, and the fundus grasp drew them back, every frame: runs s3a, s3c). -surgeo-lap-gb-lining-contact
+            // gives the contact back.
+            _gbNoLining = !SurgeoCommandLine.Has("-surgeo-lap-gb-lining-contact");
+            Debug.Log(_gbNoLining ? "[Surgeo] Lap surgeon: the gall bladder does not meet the lining in its step; the static boundary keeps it out." : "[Surgeo] Lap surgeon: the gall bladder meets the lining in its step (-surgeo-lap-gb-lining-contact).");
             // Diagnostic: which writer stretches the gall bladder's edges (StretchTrace).
             if (SurgeoCommandLine.Has("-surgeo-trace-stretch")) StretchTrace.Attach(this, () => Gallbladder != null ? Gallbladder.Body : null, "the gall bladder");
             // Diagnostic: the gall bladder's damage and stretch census, as the step leaves it and as drawn (GallbladderCensus).
