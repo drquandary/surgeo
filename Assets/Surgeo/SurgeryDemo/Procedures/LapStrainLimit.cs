@@ -34,6 +34,8 @@ namespace Surgeo.Demo
         [Range(1, 32)] public int VolumePasses = 16;
         [Tooltip("The strain limit and the volume correction take turns this many times (each with its share of the passes), the volume correction last: one after the other, the second undid the first (run m2: the strain limit after the late volume correction left 554 to 652 elements inverted as drawn).")]
         [Range(1, 8)] public int Rounds = 4;
+        [Tooltip("Strain limit passes of the late pass (on what is drawn): a tool that pushes the lining 18 mm moves many particles at once (run m6, step 12: 10.9 mm left after 16).")]
+        [Range(1, 64)] public int LatePasses = 48;
         [Tooltip("A corner moves at most this far (m) in one pass of the volume correction (a nearly flat element has a small gradient and asked for 33 mm, run s3h).")]
         public float VolumeMaxMove = 0.0005f;
         [Tooltip("Grasped corners take this share of a volume correction and their grasp's target goes with them (0: they stay; a share moved the pouch grasp's targets apart over the steps, run s3i).")]
@@ -166,7 +168,7 @@ namespace Surgeo.Demo
         void Project(SoftBodyState s, float scale, int m, bool late)
         {
             int rounds = Mathf.Clamp(Rounds, 1, 8);
-            int sp = Mathf.Max(1, Mathf.Clamp(Passes, 1, 64) / rounds), vp = Mathf.Max(1, Mathf.Clamp(VolumePasses, 1, 32) / rounds);
+            int sp = Mathf.Max(1, Mathf.Clamp(late ? LatePasses : Passes, 1, 64) / rounds), vp = Mathf.Max(1, Mathf.Clamp(VolumePasses, 1, 32) / rounds);
             for (int r = 0; r < rounds; r++)
             {
                 if (MaximumStrain >= 0f) { System.Array.Clear(_lambda, 0, m); MaximumDistances(s.Positions, _mass, s.Distance.Items, m, _lambda, MaximumStrain, sp); }

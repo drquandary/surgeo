@@ -181,6 +181,10 @@ namespace Surgeo.Demo
 
         bool _gbNoLining;
 
+        // The peritoneum over Calot's triangle squeezed between the lining and liver segment IV was the clipping sample that
+        // kept coming back (3.0 to 4.2 mm behind the lining, runs p1v, s3a, s3c, m4): the boundary searches round it.
+        protected override bool BoundarySearch => true;
+
         protected override bool LiningContactFor(SoftBodyObject body) => !(_gbNoLining && Gallbladder != null && body == Gallbladder.Body);
 
         protected override IEnumerable<SoftBodyObject> StaticContactBodies()

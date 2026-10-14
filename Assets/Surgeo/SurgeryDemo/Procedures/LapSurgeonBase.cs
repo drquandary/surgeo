@@ -235,7 +235,7 @@ namespace Surgeo.Demo
                 Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
                 Boundary.Surgeon = this;
                 // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
-                if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search")) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-boundary-search)."); }
+                if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
                 // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
                 // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
                 if (Give != null) Give.TissuePenalty = 0.005f;
@@ -552,6 +552,9 @@ namespace Surgeo.Demo
         public float GraspSupportRelease = 0f;
         /// <summary>Experiment (-surgeo-lap-no-lining-contact): the soft bodies do not collide with the lining.</summary>
         public static bool NoLiningContact => SurgeoCommandLine.Has("-surgeo-lap-no-lining-contact");
+
+        /// <summary>Whether the static boundary searches round a squeezed particle by default (a case may turn it on).</summary>
+        protected virtual bool BoundarySearch => false;
 
         /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
         protected virtual bool LiningContactFor(SoftBodyObject body) => true;
