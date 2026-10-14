@@ -32,6 +32,8 @@ namespace Surgeo.Demo
         [Tooltip("After the strain limit: no volume element is left turned inside out or flatter than this share of its rest volume (negative: off). Its corners are moved apart along its volume gradient, the grasped ones staying.")]
         public float MinVolumeShare = -1f;
         [Range(1, 32)] public int VolumePasses = 16;
+        [Tooltip("The strain limit and the volume correction take turns this many times (each with its share of the passes), the volume correction last: one after the other, the second undid the first (run m2: the strain limit after the late volume correction left 554 to 652 elements inverted as drawn).")]
+        [Range(1, 8)] public int Rounds = 4;
         [Tooltip("A corner moves at most this far (m) in one pass of the volume correction (a nearly flat element has a small gradient and asked for 33 mm, run s3h).")]
         public float VolumeMaxMove = 0.0005f;
         [Tooltip("Grasped corners take this share of a volume correction and their grasp's target goes with them (0: they stay; a share moved the pouch grasp's targets apart over the steps, run s3i).")]
@@ -81,11 +83,12 @@ namespace Surgeo.Demo
             float toMm = 1000f / Mathf.Max(1e-9f, body.WorldToSimScale);
             float worst = WorstExtension(s);
             if (worst * toMm > _mostBefore) _mostBefore = worst * toMm;
-            // Elements turned back first (the grasped corners take a share and their grasps go with them), then the strain
-            // limit (a volume correction must not leave an edge stretched: run s3h, 35 mm after the limit at step 8).
+            // The strain limit and the volume correction in turns (a volume correction alone after the limit left an edge
+            // 35 mm over rest, run s3h; the limit alone after the correction undid it, run m2); the grasped corners' share of a
+            // correction takes their grasp's targets with them.
+            Project(s, body.WorldToSimScale, m, false);
             if (MinVolumeShare >= 0f)
             {
-                Uninvert(s, body.WorldToSimScale);
                 for (int k = 0; k < s.Attachments.Count; k++)
                 {
                     if (att[k].Mode != AttachmentMode.Point || att[k].Compliance > GraspCompliance) continue;
@@ -95,7 +98,6 @@ namespace Surgeo.Demo
                     if (d.LengthSq > 0f) att[k].Target += d;
                 }
             }
-            if (MaximumStrain >= 0f) MaximumDistances(pos, _mass, s.Distance.Items, m, _lambda, MaximumStrain, Mathf.Clamp(Passes, 1, 64));
             float dt = Time.fixedDeltaTime;
             Vec3[] vel = s.Velocities;
             int moved = 0;
@@ -160,14 +162,26 @@ namespace Surgeo.Demo
         /// Each volume element whose signed volume (on its rest volume's side) is under MinVolumeShare of its rest volume:
         /// its corners moved along the volume's gradient (mass weighted, grasped corners fixed) until it is not, pass by pass.
         /// </summary>
-        void Uninvert(SoftBodyState s, float scale)
+        /// <summary>The strain limit and the volume correction in turns (Rounds), the volume correction last.</summary>
+        void Project(SoftBodyState s, float scale, int m, bool late)
+        {
+            int rounds = Mathf.Clamp(Rounds, 1, 8);
+            int sp = Mathf.Max(1, Mathf.Clamp(Passes, 1, 64) / rounds), vp = Mathf.Max(1, Mathf.Clamp(VolumePasses, 1, 32) / rounds);
+            for (int r = 0; r < rounds; r++)
+            {
+                if (MaximumStrain >= 0f) { System.Array.Clear(_lambda, 0, m); MaximumDistances(s.Positions, _mass, s.Distance.Items, m, _lambda, MaximumStrain, sp); }
+                if (MinVolumeShare >= 0f) Uninvert(s, scale, vp, r == 0, r == rounds - 1);
+            }
+        }
+
+        void Uninvert(SoftBodyState s, float scale, int passes, bool count, bool last)
         {
             var vol = s.Volume.Items;
             int vc = s.Volume.Count;
             Vec3[] pos = s.Positions;
-            int last = 0;
+            int left = 0;
             float maxMove = VolumeMaxMove * scale;
-            for (int pass = 0; pass < Mathf.Clamp(VolumePasses, 1, 32); pass++)
+            for (int pass = 0; pass < passes; pass++)
             {
                 int bad = 0;
                 for (int i = 0; i < vc; i++)
@@ -193,11 +207,11 @@ namespace Surgeo.Demo
                     pos[c.C] += g2 * (dl * w2);
                     pos[c.D] += g3 * (dl * w3);
                 }
-                if (pass == 0) _turned += bad;
-                last = bad;
+                if (pass == 0 && count) _turned += bad;
+                left = bad;
                 if (bad == 0) break;
             }
-            _left = Mathf.Max(_left, last);
+            if (last) _left = Mathf.Max(_left, left);
         }
 
         int _lateTurned, _lateLeft;
@@ -224,17 +238,12 @@ namespace Surgeo.Demo
             Vec3[] pos = s.Positions;
             System.Array.Copy(pos, _before, n);
             int turned = _turned, left = _left;
-            Uninvert(s, body.WorldToSimScale);
+            // The strain limit with it (the late moves stretched an edge 18.3 mm as drawn, run s3j, step 10).
+            int m = s.Distance.Count;
+            if (_lambda.Length < m) _lambda = new float[s.Distance.Capacity];
+            Project(s, body.WorldToSimScale, m, true);
             _lateTurned += _turned - turned; _turned = turned;
             _lateLeft = Mathf.Max(_lateLeft, _left); _left = left;
-            // And the strain limit again (the late moves stretched an edge 18.3 mm as drawn, run s3j, step 10).
-            if (MaximumStrain >= 0f)
-            {
-                int m = s.Distance.Count;
-                if (_lambda.Length < m) _lambda = new float[s.Distance.Capacity];
-                System.Array.Clear(_lambda, 0, m);
-                MaximumDistances(pos, _mass, s.Distance.Items, m, _lambda, MaximumStrain, Mathf.Clamp(Passes, 1, 64));
-            }
             bool moved = false;
             for (int i = 0; i < n && !moved; i++) if (pos[i] != _before[i]) moved = true;
             if (moved)
