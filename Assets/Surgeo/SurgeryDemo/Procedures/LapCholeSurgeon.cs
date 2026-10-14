@@ -138,6 +138,11 @@ namespace Surgeo.Demo
                 // One target per particle: the rest support on a bed particle takes the bed's target (s1b, step 5: a bed
                 // particle 8 mm from its support target, the edges to its neighbours 8 mm over rest).
                 if (SurgeoCommandLine.Has("-surgeo-lap-hold-one-target")) guard.OneTarget = true;
+                // A bed whose place lies more than 5 mm deep in the anatomy (an organ pushed over it) holds its particle
+                // where it is (run m8, step 12: beds put up to 40 mm out drew their particles 13 mm off their neighbours as
+                // drawn). -surgeo-lap-bed-far metres (0: off).
+                guard.HoldWhereFar = 0.005f;
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-far"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bf)) guard.HoldWhereFar = bf;
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
             // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is

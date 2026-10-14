@@ -36,6 +36,8 @@ namespace Surgeo.Demo
         public float YieldCompliance = 1e-4f;
         [Tooltip("One target per particle: a softer hold on a particle a stiffer hold also holds (the rest support on a bed particle) is given the stiffer one's target, so the two never pull it two ways.")]
         public bool OneTarget;
+        [Tooltip("A stiff hold that is not a grasp (a bed) whose target would have to go out farther than this (m) holds its particle where it is instead (0: never).")]
+        public float HoldWhereFar = 0f;
 
         int _phase = -1;
         int _moved, _yielded, _frames, _copied;
@@ -57,7 +59,8 @@ namespace Surgeo.Demo
         bool[] _cacheMoved = new bool[0];
         int[] _cacheStep = new int[0], _cacheSerial = new int[0];
         long[] _cacheKey = new long[0];
-        int _step, _stale;
+        int _step, _stale, _far;
+        float _mostFar;
 
         void GrowCache(int capacity)
         {
@@ -132,7 +135,17 @@ namespace Surgeo.Demo
                         Vector3 was = w;
                         Vec3 inSim = items[k].Target;
                         bool put = boundary.HoldPlace(body, q, ref w, Extra);
-                        if (put) items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w));
+                        // A bed's place deep in the anatomy (an organ pushed over it): put out, it lay up to 40 mm from its
+                        // place and drew its particle that far from its neighbours (run m8, step 12); the bed holds the
+                        // particle where it is (kept out by the boundary) until its place is clear again.
+                        if (put && HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
+                        {
+                            items[k].Target = pos[q];
+                            _far++;
+                            float fd = (w - was).magnitude;
+                            if (fd > _mostFar) _mostFar = fd;
+                        }
+                        else if (put) items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w));
                         if (k >= _cacheIn.Length) GrowCache(s.Attachments.Capacity);
                         _cacheIn[k] = inSim; _cacheOut[k] = items[k].Target; _cacheMoved[k] = put; _cacheStep[k] = _step; _cacheKey[k] = key;
                         _cacheAt[k] = pos[q]; _cacheSerial[k] = boundary.MovedSerial;
@@ -209,11 +222,12 @@ namespace Surgeo.Demo
                     foreach (var kv in _byOwner) sb.Append(" o").Append(kv.Key).Append(' ').Append(kv.Value);
                     sb.Append(')');
                 }
+                if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm)");
                 if (OneTarget) sb.Append("; softer holds given their particle's stiffest hold's target ").Append(_copied).Append(" times");
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _far = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
