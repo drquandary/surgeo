@@ -161,11 +161,6 @@ namespace Surgeo.Demo
                 lim.MaximumStrain = sl;
                 lim.MinVolumeShare = share;
                 lim.GraspCompliance = HoldCompliance;
-                // After the late pass the static boundary has the last word; the particles it puts out stay there and the
-                // late pass runs again round them, twice (recorded run m10v, step 10: the boundary put a particle 9 mm
-                // out after the late pass and left an edge 10.9 mm over rest as drawn). -surgeo-lap-gb-late-rounds N.
-                lim.LateBoundaryRounds = 2;
-                if (int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-late-rounds"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int lr)) lim.LateBoundaryRounds = Mathf.Clamp(lr, 0, 4);
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone
