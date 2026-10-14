@@ -353,9 +353,53 @@ namespace Surgeo.Demo
             }
             if (_near.Count != _nearLast) { _nearLast = _near.Count; _indexDirty = true; }
             if (_indexDirty) Index();
+            // Where the static anatomy moved in this read (an organ or the lining pushed, a shape read for the first time).
+            List<Bounds> boxes = null;
+            foreach (Shape s in _near)
+            {
+                if (s.Moved <= 0f) continue;
+                if (boxes == null)
+                {
+                    MovedSerial++;
+                    boxes = _movedBoxes[MovedSerial % MovedKeep];
+                    if (boxes == null) _movedBoxes[MovedSerial % MovedKeep] = boxes = new List<Bounds>(8);
+                    boxes.Clear();
+                }
+                Bounds box = s.MovedBox;
+                box.Expand(2f * s.Moved);
+                boxes.Add(box);
+            }
         }
 
         int _nearLast = -1;
+
+        const int MovedKeep = 64;
+        readonly List<Bounds>[] _movedBoxes = new List<Bounds>[MovedKeep];
+
+        /// <summary>Counts the reads of the static shapes in which one near the bodies had moved.</summary>
+        public int MovedSerial { get; private set; }
+
+        /// <summary>
+        /// True when the static anatomy moved within margin (m) of p (world) in a read after the one counted serial (the
+        /// last MovedKeep such reads are kept; older ones count as moved): an answer worked out at serial may be stale.
+        /// </summary>
+        public bool MovedSince(int serial, Vector3 p, float margin)
+        {
+            if (serial >= MovedSerial) return false;
+            if (MovedSerial - serial >= MovedKeep) return true;
+            for (int k = serial + 1; k <= MovedSerial; k++)
+            {
+                List<Bounds> boxes = _movedBoxes[k % MovedKeep];
+                if (boxes == null) return true;
+                foreach (Bounds box in boxes)
+                {
+                    Bounds e = box;
+                    e.Expand(2f * margin);
+                    if (e.Contains(p)) return true;
+                }
+            }
+            return false;
+        }
 
         void Index()
         {
@@ -680,12 +724,18 @@ namespace Surgeo.Demo
             foreach (Body x in _bodies) if (x.Soft == soft) { b = x; break; }
             if (b == null || !Live(b) || particle < 0 || particle >= soft.State.ParticleCount) return false;
             Vector3 p = target;
+            // The target can lie as much deeper than its particle (which this rule keeps out) as it lies from it: looked for
+            // that deep. With no depth allowed, a held place an organ was pushed over was not seen deep in it (the clip
+            // applier pushed the hilum's vessels over the pouch's grasp and the bed; the grasp and the bed held their particles
+            // 18 and 28 mm into them while this rule put them out, run m7, step 12).
+            Vector3 at = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(soft.State.Positions[particle]));
+            float step = (p - at).magnitude;
             Shape lastShape = null;
             Vector3 lastOut = Vector3.zero;
             bool moved = false;
             for (int round = 0; round < Rounds; round++)
             {
-                if (!Deepest(b, particle, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) break;
+                if (!Deepest(b, particle, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) break;
                 float over = depth - baseDepth;
                 p += Crease(worst, outward, lastShape, lastOut) * (over + Margin + (round == 0 ? extra : 0f));
                 lastShape = worst;

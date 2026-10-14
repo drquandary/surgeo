@@ -48,19 +48,23 @@ namespace Surgeo.Demo
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
         bool _logged;
 
-        // Per attachment: the target last looked at, the answer, and when (fixed steps); kept CacheSteps steps.
+        // Per attachment: the target last looked at, the answer, when (fixed steps), where its particle was and the static
+        // anatomy's moved count then; kept CacheSteps steps, and only while neither the particle nor the anatomy near the
+        // target moved (kept while the clip applier pushed the hilum's vessels over held places, the answers were stale,
+        // run m7, step 12).
         const int CacheSteps = 10;
-        Vec3[] _cacheIn = new Vec3[0], _cacheOut = new Vec3[0];
+        Vec3[] _cacheIn = new Vec3[0], _cacheOut = new Vec3[0], _cacheAt = new Vec3[0];
         bool[] _cacheMoved = new bool[0];
-        int[] _cacheStep = new int[0];
+        int[] _cacheStep = new int[0], _cacheSerial = new int[0];
         long[] _cacheKey = new long[0];
-        int _step;
+        int _step, _stale;
 
         void GrowCache(int capacity)
         {
             int c = Mathf.Max(capacity, _cacheIn.Length * 2);
             System.Array.Resize(ref _cacheIn, c); System.Array.Resize(ref _cacheOut, c); System.Array.Resize(ref _cacheMoved, c);
             System.Array.Resize(ref _cacheStep, c); System.Array.Resize(ref _cacheKey, c);
+            System.Array.Resize(ref _cacheAt, c); System.Array.Resize(ref _cacheSerial, c);
         }
 
         void FixedUpdate()
@@ -89,6 +93,7 @@ namespace Surgeo.Demo
             // apart at rest had come 11.6 mm apart, run s3i, step 14).
             var swap = _offsetPrev; _offsetPrev = _offsetNow; _offsetNow = swap; _offsetNow.Clear();
             float yieldSim = Yield * body.WorldToSimScale;
+            float nearSim = 0.001f * body.WorldToSimScale;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
@@ -104,20 +109,33 @@ namespace Surgeo.Demo
                 Vec3 wanted = items[k].Target;
                 if (guard)
                 {
-                    // The same target as a few steps ago (a bed's place on an organ that has not moved): the same answer.
-                    if (k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key && _cacheIn[k] == items[k].Target)
+                    // The same target as a few steps ago, its particle where it was and the anatomy near it not moved since (a
+                    // bed's place on an organ that has not moved): the same answer.
+                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key && _cacheIn[k] == items[k].Target
+                                && (pos[q] - _cacheAt[k]).LengthSq <= nearSim * nearSim;
+                    Vector3 w = Vector3.zero;
+                    bool wKnown = false;
+                    if (same && boundary.MovedSerial != _cacheSerial[k])
+                    {
+                        w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                        wKnown = true;
+                        Vector3 at = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
+                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f)) { same = false; _stale++; }
+                    }
+                    if (same)
                     {
                         if (_cacheMoved[k]) { items[k].Target = _cacheOut[k]; moved++; }
                     }
                     else
                     {
-                        Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                        if (!wKnown) w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
                         Vector3 was = w;
                         Vec3 inSim = items[k].Target;
                         bool put = boundary.HoldPlace(body, q, ref w, Extra);
                         if (put) items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w));
                         if (k >= _cacheIn.Length) GrowCache(s.Attachments.Capacity);
                         _cacheIn[k] = inSim; _cacheOut[k] = items[k].Target; _cacheMoved[k] = put; _cacheStep[k] = _step; _cacheKey[k] = key;
+                        _cacheAt[k] = pos[q]; _cacheSerial[k] = boundary.MovedSerial;
                         if (put)
                         {
                             moved++;
@@ -184,7 +202,7 @@ namespace Surgeo.Demo
             if (_phase >= 0 && (_moved > 0 || _yielded > 0 || _copied > 0))
             {
                 var sb = new StringBuilder("[Surgeo] Hold guard, step ").Append(_phase).Append(": ");
-                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps");
+                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(')');
                 if (_moved > 0)
                 {
                     sb.Append(" (the most ").Append((_most * 1000f).ToString("0.0")).Append(" mm, ").Append(_mostWhat).Append("; by owner");
@@ -195,7 +213,7 @@ namespace Surgeo.Demo
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
