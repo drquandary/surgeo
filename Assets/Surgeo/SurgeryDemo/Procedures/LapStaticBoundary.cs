@@ -176,7 +176,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ", to one side too " + ToolSideYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -928,14 +928,42 @@ namespace Surgeo.Demo
                         if (d < bestD - 0.0001f) { bestD = d; bestS = sBack; }
                     }
                     t.SetPositionAndRotation(now.position + back * bestS, now.rotation);
-                    if (bestS > 0f)
+                    // Still in (the tissue lies along the shaft): the tip to one side too, about the port's pivot, up to
+                    // 1 cm, eight ways (drawn back 1 cm, the hook was left 1.6 mm in the cystic duct, run m9, step 10).
+                    float side = 0f;
+                    if (bestD > 0.001f)
+                    {
+                        Vector3 pivot = inst.Port.transform.position;
+                        var drawn = new Pose(t.position, t.rotation);
+                        Pose bestPose = drawn;
+                        Vector3 fwd = t.forward;
+                        float reach = Mathf.Max(0.05f, inst.Tip != null ? Vector3.Distance(inst.Tip.position, pivot) : 0.15f);
+                        Vector3 u0 = Vector3.Cross(fwd, Mathf.Abs(fwd.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
+                        Vector3 u1 = Vector3.Cross(fwd, u0);
+                        for (int k = 0; k < 8 && bestD > 0.0005f; k++)
+                        {
+                            float ang = k * Mathf.PI * 0.25f;
+                            Vector3 rotAxis = Vector3.Cross(fwd, u0 * Mathf.Cos(ang) + u1 * Mathf.Sin(ang));
+                            for (float mm = 0.002f; mm <= 0.0101f; mm += 0.002f)
+                            {
+                                t.SetPositionAndRotation(drawn.position, drawn.rotation);
+                                t.RotateAround(pivot, rotAxis, Mathf.Rad2Deg * mm / reach);
+                                float d = ToolDepth(inst, out _);
+                                if (d < bestD - 0.0001f) { bestD = d; bestPose = new Pose(t.position, t.rotation); side = mm; }
+                                if (d <= 0.0005f) break;
+                            }
+                        }
+                        t.SetPositionAndRotation(bestPose.position, bestPose.rotation);
+                        if (side > 0f) ToolSideYields++;
+                    }
+                    if (bestS > 0f || side > 0f)
                     {
                         ToolYields++;
                         now = new Pose(t.position, t.rotation);
                         if (_toolStopsLogged < 30)
                         {
                             _toolStopsLogged++;
-                            Debug.Log("[Surgeo] Static boundary: " + inst.name + " drawn back " + (bestS * 1000f).ToString("0") + " mm out of " + inBody + " (" + (dIn * 1000f).ToString("0.0") + " mm in, now " + (bestD * 1000f).ToString("0.0") + " mm); step " + Surgeon.PhaseIndex + ".");
+                            Debug.Log("[Surgeo] Static boundary: " + inst.name + " drawn back " + (bestS * 1000f).ToString("0") + " mm" + (side > 0f ? ", its tip " + (side * 1000f).ToString("0") + " mm to one side," : "") + " out of " + inBody + " (" + (dIn * 1000f).ToString("0.0") + " mm in, now " + (bestD * 1000f).ToString("0.0") + " mm); step " + Surgeon.PhaseIndex + ".");
                         }
                     }
                 }
@@ -950,6 +978,8 @@ namespace Surgeo.Demo
 
         /// <summary>Instruments drawn back out of a soft body that came onto them (in all).</summary>
         public int ToolYields { get; private set; }
+        /// <summary>Of those, the ones whose tip also went to one side about the port's pivot (in all).</summary>
+        public int ToolSideYields { get; private set; }
 
         /// <summary>How deep (m) the instrument's shaft and cannula capsules (as the surface probe checks them) lie in the soft bodies' drawn surfaces now: the radius less the least distance from the axis to a drawn triangle.</summary>
         float ToolDepth(LapInstrument inst, out string what)
