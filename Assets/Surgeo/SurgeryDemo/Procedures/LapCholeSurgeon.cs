@@ -33,6 +33,9 @@ namespace Surgeo.Demo
         public TissueBed Bed;
         [Tooltip("The gall bladder's soft hold on its rest shape: let go when it comes off its bed.")]
         public SoftBodyRestSupport GallbladderSupport;
+        /// <summary>The gall bladder's rest support compliance (m/N) once the fundus is held (0: unchanged). -surgeo-lap-gb-taken-support X. Not serialized: a build had saved the tried 0.5 into the scene and kept it after the default went back to 0 (run s1a).</summary>
+        [System.NonSerialized] public float TakenSupportCompliance = 0f; // 0.5 measured worse (p1t: step 12 longest 46 mm, gate 25 fails)
+        float _supportCompliance;
         [Tooltip("The liver bed's raw surface (a decal shown as the gall bladder comes off it).")]
         public GameObject BedDecal;
         public AppendectomyProcedure Pieces;
@@ -103,6 +106,63 @@ namespace Surgeo.Demo
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();
+            if (GallbladderSupport != null) { GallbladderSupport.FollowShape = true; _supportCompliance = GallbladderSupport.Compliance; } // see ResetCase
+            GraspSupportRelease = 0.012f;
+            // Experiment (plan step 2): the support follows 8 mm patches instead of the whole body, and lets go of nothing at a grasp.
+            if (SurgeoCommandLine.Has("-surgeo-lap-gb-local-support") && GallbladderSupport != null)
+            {
+                GallbladderSupport.FollowLocal = true;
+                GraspSupportRelease = 0f;
+                Debug.Log("[Surgeo] Lap surgeon: the gall bladder's rest support follows 8 mm patches; nothing is let go at a grasp (-surgeo-lap-gb-local-support).");
+            }
+            // The same patches, still letting go within 12 mm of a grasp (s1c changed both at once).
+            if (SurgeoCommandLine.Has("-surgeo-lap-gb-local-support-release") && GallbladderSupport != null)
+            {
+                GallbladderSupport.FollowLocal = true;
+                Debug.Log("[Surgeo] Lap surgeon: the gall bladder's rest support follows 8 mm patches and lets go within " + (GraspSupportRelease * 1000f).ToString("0") + " mm of a grasp (-surgeo-lap-gb-local-support-release).");
+            }
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-taken-support"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ts)) TakenSupportCompliance = ts;
+            // One boss per particle: no grasp or bed holds a gall bladder particle where the static boundary puts it out
+            // (LapHoldGuard; -surgeo-lap-no-hold-guard to turn it off). Optional: the bed gives way past a distance
+            // (-surgeo-lap-bed-yield metres).
+            if (!SurgeoCommandLine.Has("-surgeo-lap-no-hold-guard"))
+            {
+                var guard = gameObject.AddComponent<LapHoldGuard>();
+                guard.Surgeon = this;
+                guard.Body = () => Gallbladder != null ? Gallbladder.Body : null;
+                guard.BodyName = "the gall bladder";
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-yield"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float by)) guard.Yield = by;
+                // The rest support too (its targets, the gall bladder's shape moved as one, lay 2 mm in liver segment V
+                // from step 4 on, s1b): every hold is guarded.
+                if (SurgeoCommandLine.Has("-surgeo-lap-hold-guard-soft")) guard.StiffCompliance = float.MaxValue;
+                // One target per particle: the rest support on a bed particle takes the bed's target (s1b, step 5: a bed
+                // particle 8 mm from its support target, the edges to its neighbours 8 mm over rest).
+                if (SurgeoCommandLine.Has("-surgeo-lap-hold-one-target")) guard.OneTarget = true;
+            }
+            else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
+            // Experiment: the gall bladder does not meet the lining in its own step; the static boundary alone keeps it out of
+            // the lining (its lining contact pushed fundus particles 16 mm that the boundary and the clearance field put in the
+            // gas, and the fundus grasp drew them back, every frame: s3a, steps 8 to 14).
+            // Experiment: a strain limit after each step of the gall bladder (LapStrainLimit): -surgeo-lap-gb-strain-limit strain.
+            // And no volume element left turned inside out (-surgeo-lap-gb-no-inversion share of the rest volume).
+            bool hasLimit = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-strain-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sl) && sl >= 0f;
+            bool hasShare = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-no-inversion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float share) && share >= 0f;
+            if (hasLimit || hasShare)
+            {
+                var lim = gameObject.AddComponent<LapStrainLimit>();
+                lim.Surgeon = this;
+                lim.Body = () => Gallbladder != null ? Gallbladder.Body : null;
+                lim.BodyName = "the gall bladder";
+                lim.MaximumStrain = hasLimit ? sl : -1f;
+                lim.MinVolumeShare = hasShare ? share : -1f;
+                lim.GraspCompliance = HoldCompliance;
+            }
+            _gbNoLining = SurgeoCommandLine.Has("-surgeo-lap-gb-no-lining-contact");
+            if (_gbNoLining) Debug.Log("[Surgeo] Lap surgeon: the gall bladder does not meet the lining in its step; the static boundary keeps it out (-surgeo-lap-gb-no-lining-contact).");
+            // Diagnostic: which writer stretches the gall bladder's edges (StretchTrace).
+            if (SurgeoCommandLine.Has("-surgeo-trace-stretch")) StretchTrace.Attach(this, () => Gallbladder != null ? Gallbladder.Body : null, "the gall bladder");
+            // Diagnostic: the gall bladder's damage and stretch census, as the step leaves it and as drawn (GallbladderCensus).
+            if (SurgeoCommandLine.Has("-surgeo-gb-census")) GallbladderCensus.Attach(this, () => Gallbladder != null ? Gallbladder.Body : null);
             _neckShare = ShareOf(BiliaryLine, NeckIndex);
             _bedFade = new DecalProjectorFade(BedDecal);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
@@ -113,6 +173,10 @@ namespace Surgeo.Demo
                 if (t != null) _tubeAnchors[t] = ((Vector3[])t.Linked.Clone(), t.Radius);
             }
         }
+
+        bool _gbNoLining;
+
+        protected override bool LiningContactFor(SoftBodyObject body) => !(_gbNoLining && Gallbladder != null && body == Gallbladder.Body);
 
         protected override IEnumerable<SoftBodyObject> StaticContactBodies()
         {
@@ -131,6 +195,23 @@ namespace Surgeo.Demo
         /// <summary>The artery and the duct go on into the hepatic artery and the common hepatic duct; the gall bladder only lies against the liver.</summary>
         protected override bool JoinedToStatic(SoftBodyObject body) => Gallbladder == null || body != Gallbladder.Body;
 
+        /// <summary>
+        /// The gall bladder's static contact is thin (0.2 mm) and pushes nothing out from behind a face: 2 mm thick and
+        /// reaching 8 mm behind the organs' faces, the first contact step found 9,300 contacts up to 10.9 mm deep (the
+        /// organs as the gas left them, against the wall at its bed) and turned 4,400 of its 20,250 volume elements inside
+        /// out; thin and with no reach, 404 contacts, 2.1 mm, 148 (census p1n, p1q, 2026-10-14). The static boundary
+        /// still keeps it from going deeper into an organ than as built.
+        /// </summary>
+        protected override void TuneStaticContact(SoftBodyObject body, SoftBodySurfaceContact contact)
+        {
+            if (Gallbladder == null || body != Gallbladder.Body) return;
+            contact.StaticThickness = 0.0002f;
+            contact.StaticBackReach = 0.0001f;
+        }
+
+        /// <summary>The gall bladder is built clear of the organs; the few particles that could not be (the duodenum and the liver crowd its neck) stay out of the contact.</summary>
+        protected override bool ExemptInsideAsBuilt(SoftBodyObject body) => Gallbladder != null && body == Gallbladder.Body;
+
         protected override void ResetCase()
         {
             if (Clip != null) Clip.gameObject.SetActive(true);
@@ -143,7 +224,10 @@ namespace Surgeo.Demo
             }
             _clips.Clear();
             if (Bed != null) Bed.Restore();
-            if (GallbladderSupport != null) { GallbladderSupport.FollowShape = false; GallbladderSupport.enabled = true; }
+            // The rest support goes with the body as a whole from the start: held where it lay as built, it kept the
+            // gall bladder's free side in place while the bed lifted with the liver at step 8, and one edge stretched 35 mm
+            // (census p1j, 2026-10-14).
+            if (GallbladderSupport != null) { GallbladderSupport.FollowShape = true; GallbladderSupport.enabled = true; if (_supportCompliance > 0f) GallbladderSupport.Compliance = _supportCompliance; }
             _bedFade?.Set(0f);
             if (Calot != null && !Calot.gameObject.activeSelf) Calot.gameObject.SetActive(true);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
@@ -307,6 +391,15 @@ namespace Surgeo.Demo
                 int held = 0;
                 yield return GripSurface(GrasperLateral, PortLateral, Gallbladder.Body, fundus + Anterior * 0.006f, 0.02f, FundusGrabRadius, _ownerFundus, 2.0f, (g, h) => held = h);
                 Debug.Log("[Surgeo] Lap surgeon: fundus held at " + held + " particles.");
+                // Taken in the jaws, the gall bladder is carried and drawn: its rest support goes much softer (held at 0.05
+                // m/N, the part next to a drawn grasp stayed and the wall between stretched 27 to 37 mm, census p1s, steps
+                // 10 to 15, 2026-10-14). The bed and the wall's own stiffness keep its shape.
+                if (GallbladderSupport != null && TakenSupportCompliance > 0f)
+                {
+                    GallbladderSupport.Compliance = TakenSupportCompliance;
+                    GallbladderSupport.Pin();
+                    Debug.Log("[Surgeo] Lap surgeon: the gall bladder's rest support softened to " + TakenSupportCompliance + " m/N once the fundus is held.");
+                }
                 Moment("08a_fundus_held");
                 // The liver's edge lifts first, then the fundus goes up over it, its way checked against the liver as lifted
                 // (checked against the liver still down, the held fundus stopped 29 mm short of its goal, c41).

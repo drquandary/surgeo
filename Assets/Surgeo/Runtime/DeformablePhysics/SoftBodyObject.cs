@@ -127,6 +127,8 @@ namespace Surgeo.Runtime
         /// no render mesh, no binding, and the MeshFilter is left alone. Set before the runtime is initialized.
         /// </summary>
         [NonSerialized] public bool ExternalRenderer;
+        /// <summary>Another owner advances this body; the manager does not step it (the static boundary, the hold guard and the strain limit leave it alone too).</summary>
+        [NonSerialized] public bool ExternallyStepped;
         /// <summary>Replaces the built in surface cutter (a layered tissue body sets itself here).</summary>
         [NonSerialized] public ISoftBodyCutHandler CutHandler;
         [NonSerialized] public int MaxTrianglesPerCut = 64;
@@ -373,7 +375,7 @@ namespace Surgeo.Runtime
 
         internal bool ShouldStep()
         {
-            if (!IsReady || IsRigid || !isActiveAndEnabled) return false;
+            if (!IsReady || IsRigid || !isActiveAndEnabled || ExternallyStepped) return false;
             if (!SimulateWhenInvisible && _meshRenderer != null && !_meshRenderer.isVisible) return false;
             return true;
         }

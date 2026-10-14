@@ -99,6 +99,126 @@ namespace Surgeo.Editor.BodyParts3D
             TissueBed _bed;
             Vector3[] _calotCuts = Array.Empty<Vector3>();
 
+            /// <summary>
+            /// The swept gall bladder wall lies up to a few millimetres inside the liver as built (the sweep's round rings
+            /// against the liver's bed). Its vertices inside a liver part, or nearer than clearance to it, go in towards the
+            /// centre line until they are that far out, at most 60 % of the way. The rest shape then lies against the liver, not in it: the
+            /// static contact pushed the overlap out from up to 8 mm behind and turned 4,700 of the wall's 20,250 volume
+            /// elements inside out within a second of the scope coming in (census, 2026-10-13).
+            /// </summary>
+            static void OutOfOrgans(MeshData wall, List<Vec3> centre, LapContext x, float clearance)
+            {
+                if (x.StaticParts == null || x.Root == null) { Debug.LogWarning("Surgeo: no static parts; the gall bladder wall is not moved out of the liver."); return; }
+                var parts = new List<(Vec3[] v, int[] t, Bounds3 b)>();
+                var region = new Bounds3(wall.Positions[0], wall.Positions[0]);
+                foreach (Vec3 q in wall.Positions) { region.Min = Vec3.Min(region.Min, q); region.Max = Vec3.Max(region.Max, q); }
+                region.Expand(clearance + 0.005f);
+                var names = new List<string>();
+                // The region in world space (its eight corners), to compare with the parts' drawn bounds.
+                var worldRegion = new Bounds(x.Root.TransformPoint(CoreConvert.ToVector3(region.Min)), Vector3.zero);
+                for (int k = 0; k < 8; k++)
+                    worldRegion.Encapsulate(x.Root.TransformPoint(new Vector3((k & 1) == 0 ? region.Min.x : region.Max.x, (k & 2) == 0 ? region.Min.y : region.Max.y, (k & 4) == 0 ? region.Min.z : region.Max.z)));
+                foreach (var (part, go) in x.StaticParts)
+                {
+                    if (part == null || go == null) continue;
+                    // Every static organ near the wall (the liver's segments, the duodenum, the hilum's vessels): as built
+                    // the wall lay inside the duodenum too, and its contact and the bed pulled one particle 11.7 mm off
+                    // both its holds (census p1i).
+                    if (go.GetComponent<Renderer>() == null || !go.GetComponent<Renderer>().enabled) continue;
+                    MeshFilter f = go.GetComponent<MeshFilter>();
+                    if (f == null || f.sharedMesh == null) continue;
+                    if (x.Lining != null && go == x.Lining) continue;
+                    if (!go.GetComponent<Renderer>().bounds.Intersects(worldRegion)) continue;
+                    names.Add(part.Name);
+                    if (f == null || f.sharedMesh == null) continue;
+                    Vector3[] mv = f.sharedMesh.vertices;
+                    var v = new Vec3[mv.Length];
+                    for (int i = 0; i < mv.Length; i++) v[i] = CoreConvert.ToVec3(x.Root.InverseTransformPoint(f.transform.TransformPoint(mv[i])));
+                    var b = new Bounds3(v[0], v[0]);
+                    for (int i = 1; i < v.Length; i++) { b.Min = Vec3.Min(b.Min, v[i]); b.Max = Vec3.Max(b.Max, v[i]); }
+                    parts.Add((v, f.sharedMesh.triangles, b));
+                }
+                // The liver's triangles near the wall in a grid (cells of 4 mm), for the distance to its surface.
+                var near = new Bounds3(wall.Positions[0], wall.Positions[0]);
+                foreach (Vec3 q in wall.Positions) { near.Min = Vec3.Min(near.Min, q); near.Max = Vec3.Max(near.Max, q); }
+                near.Expand(clearance + 0.01f);
+                const float cell = 0.004f;
+                var grid = new Dictionary<long, List<(Vec3 a, Vec3 b, Vec3 c)>>();
+                long Key(int i, int j, int k) => ((long)(i & 0x1FFFFF) << 42) | ((long)(j & 0x1FFFFF) << 21) | (long)(k & 0x1FFFFF);
+                int C(float f) => (int)Math.Floor(f / cell);
+                foreach (var (v, t, b) in parts)
+                    for (int k = 0; k + 2 < t.Length; k += 3)
+                    {
+                        Vec3 a = v[t[k]], bb = v[t[k + 1]], c = v[t[k + 2]];
+                        Vec3 lo = Vec3.Min(Vec3.Min(a, bb), c) - new Vec3(clearance), hi = Vec3.Max(Vec3.Max(a, bb), c) + new Vec3(clearance);
+                        if (!new Bounds3(lo, hi).Intersects(near)) continue;
+                        for (int i = C(lo.x); i <= C(hi.x); i++) for (int j = C(lo.y); j <= C(hi.y); j++) for (int l = C(lo.z); l <= C(hi.z); l++)
+                        {
+                            long key = Key(i, j, l);
+                            if (!grid.TryGetValue(key, out var list)) grid[key] = list = new List<(Vec3, Vec3, Vec3)>();
+                            list.Add((a, bb, c));
+                        }
+                    }
+                float Gap(Vec3 p)
+                {
+                    float best = float.MaxValue;
+                    if (grid.TryGetValue(Key(C(p.x), C(p.y), C(p.z)), out var list))
+                        foreach (var tri in list) best = Math.Min(best, Vec3.Distance(p, ContactDistance.PointTriangle(p, tri.a, tri.b, tri.c)));
+                    return best;
+                }
+                bool Inside(Vec3 p)
+                {
+                    foreach (var (v, t, b) in parts)
+                    {
+                        if (p.x < b.Min.x || p.y < b.Min.y || p.z < b.Min.z || p.x > b.Max.x || p.y > b.Max.y || p.z > b.Max.z) continue;
+                        // Parity of a ray's crossings (a slightly tilted ray, so it does not run along edges).
+                        Vec3 d = new Vec3(0.8017f, 0.4529f, 0.3901f);
+                        int hits = 0;
+                        for (int k = 0; k + 2 < t.Length; k += 3)
+                        {
+                            Vec3 a = v[t[k]], e1 = v[t[k + 1]] - a, e2 = v[t[k + 2]] - a;
+                            Vec3 q = Vec3.Cross(d, e2); float det = Vec3.Dot(e1, q);
+                            if (Math.Abs(det) < 1e-14f) continue;
+                            float inv = 1f / det; Vec3 s0 = p - a; float u = Vec3.Dot(s0, q) * inv;
+                            if (u < 0f || u > 1f) continue;
+                            Vec3 r = Vec3.Cross(s0, e1); float w = Vec3.Dot(d, r) * inv;
+                            if (w < 0f || u + w > 1f) continue;
+                            if (Vec3.Dot(e2, r) * inv > 0f) hits++;
+                        }
+                        if ((hits & 1) == 1) return true;
+                    }
+                    return false;
+                }
+                Vec3 OnLine(Vec3 p)
+                {
+                    Vec3 best = centre[0]; float bd = float.MaxValue;
+                    for (int i = 0; i + 1 < centre.Count; i++)
+                    {
+                        Vec3 a = centre[i], ab = centre[i + 1] - a; float l = Vec3.Dot(ab, ab);
+                        float tt = l > 0f ? Math.Max(0f, Math.Min(1f, Vec3.Dot(p - a, ab) / l)) : 0f;
+                        Vec3 c = a + ab * tt; float dd = Vec3.DistanceSq(p, c);
+                        if (dd < bd) { bd = dd; best = c; }
+                    }
+                    return best;
+                }
+                int moved = 0, stuck = 0; float most = 0f;
+                for (int i = 0; i < wall.Positions.Length; i++)
+                {
+                    Vec3 p = wall.Positions[i];
+                    bool Clear(Vec3 q) => !Inside(q) && Gap(q) >= clearance;
+                    if (Clear(p)) continue;
+                    Vec3 c = OnLine(p); float len = Vec3.Distance(p, c);
+                    if (len < 1e-6f) continue;
+                    float lo = 0f, hi = 0.6f;
+                    if (!Clear(Vec3.Lerp(p, c, hi))) { stuck++; continue; }
+                    for (int it = 0; it < 14; it++) { float mid = 0.5f * (lo + hi); if (!Clear(Vec3.Lerp(p, c, mid))) lo = mid; else hi = mid; }
+                    Vec3 np = Vec3.Lerp(p, c, hi);
+                    most = Math.Max(most, Vec3.Distance(p, np));
+                    wall.Positions[i] = np; moved++;
+                }
+                Debug.Log("Surgeo: gall bladder wall off the static organs as built (at least " + (clearance * 1000f).ToString("0.0") + " mm): " + moved + " of " + wall.Positions.Length + " vertices moved in towards the centre line (most " + (most * 1000f).ToString("0.0") + " mm); " + stuck + " still too near at 60 % of the way (left); organs " + parts.Count + ": " + string.Join(", ", names) + ".");
+            }
+
             public override void BuildSoft(LapContext x)
             {
                 BodyPartCatalog catalog = x.Catalog;
@@ -141,6 +261,10 @@ namespace Surgeo.Editor.BodyParts3D
                 gbTubeRadii[1] = Math.Max(gbTubeRadii[1], line.Radii[neck - 1] * 1.12f);
                 MeshData ductWall = HollowOrganMesh.Sweep(ductTubePts, ductTubeRadii, 0.0009f, true, "CysticDuctWall");
                 MeshData wall = HollowOrganMesh.Sweep(gbTubePts, gbTubeRadii, 0.002f, true, "GallbladderWall");
+                // The static contact keeps a particle its radius (about 1 mm) and half the contact's thickness (1 mm) off the
+                // liver: a wall built nearer was pushed off through its own 0.9 mm thickness as the contact began (4,900 of
+                // its 20,250 volume elements inside out, census p1d, 2026-10-14).
+                OutOfOrgans(wall, gbTubePts, x, 0.0023f);
                 Debug.Log("Surgeo: biliary tube: junction " + _junction.ToString("F3") + ", cystic duct " + (line.DuctLength * 1000f).ToString("0") + " mm (" + ductWall.VertexCount + " vertices), neck " + _neck.ToString("F3") + ", fundus " + _fundus.ToString("F3") + "; gall bladder wall " + wall.VertexCount + " vertices.");
 
                 // ---- the gall bladder wall (its neck rim free: the duct goes into it)

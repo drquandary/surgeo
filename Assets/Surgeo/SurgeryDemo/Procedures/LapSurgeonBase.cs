@@ -172,6 +172,11 @@ namespace Surgeo.Demo
                     if (c == null) c = b.gameObject.AddComponent<SoftBodySurfaceContact>();
                     c.StaticThickness = 0.002f;
                     c.StaticBackReach = 0.008f;
+                    TuneStaticContact(b, c);
+                    // Experiments (logged): -surgeo-lap-static-back-reach M, -surgeo-lap-static-thickness M.
+                    if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-static-back-reach"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float br)) { c.StaticBackReach = br; Debug.Log("[Surgeo] Lap surgeon: static contact back reach " + br + " m for " + b.name + "."); }
+                    if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-static-cluster"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cl)) { c.StaticCluster = cl; Debug.Log("[Surgeo] Lap surgeon: static contact cluster " + cl + " m for " + b.name + "."); }
+                    if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-static-thickness"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float th)) { c.StaticThickness = th; Debug.Log("[Surgeo] Lap surgeon: static contact thickness " + th + " m for " + b.name + "."); }
                     // 3 mm round the particles (and their step's travel): 6 mm gathered 5,200 triangles round the gall
                     // bladder, more than the cap, and the cap leaves out the farthest from its centre, its ends (c34).
                     c.Reach = 0.003f;
@@ -229,6 +234,8 @@ namespace Surgeo.Demo
             {
                 Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
                 Boundary.Surgeon = this;
+                // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
+                if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search")) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-boundary-search)."); }
                 // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
                 // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
                 if (Give != null) Give.TissuePenalty = 0.005f;
@@ -359,6 +366,17 @@ namespace Surgeo.Demo
         /// </summary>
         protected virtual bool JoinedToStatic(SoftBodyObject body) => false;
 
+        /// <summary>
+        /// True for a body that only lies against organs but whose few particles still inside one as built (where the
+        /// organs crowd it) are left out of the static contact (not embedded; the static boundary keeps them from going
+        /// deeper than as built). Pushed out by the contact while its bed held them, one such particle sat 11.7 mm off
+        /// both its holds and the wall around it turned inside out (census p1i, 2026-10-14).
+        /// </summary>
+        protected virtual bool ExemptInsideAsBuilt(SoftBodyObject body) => false;
+
+        /// <summary>Per body changes to its static contact (after the defaults, before the experiment flags).</summary>
+        protected virtual void TuneStaticContact(SoftBodyObject body, SoftBodySurfaceContact contact) { }
+
         readonly Dictionary<SoftBodyObject, SoftBodySurfaceContact> _staticContacts = new Dictionary<SoftBodyObject, SoftBodySurfaceContact>();
         readonly Dictionary<MeshFilter, (bool oneSided, bool flip, float reach, bool exposed)> _sideOf = new Dictionary<MeshFilter, (bool, bool, float, bool)>();
         int _contactVersion = int.MinValue;
@@ -380,7 +398,7 @@ namespace Surgeo.Demo
                     if (kv.Key != null && kv.Value != null && kv.Value.Joined == null && kv.Key.State != null)
                     {
                         var organs = new List<string>();
-                        kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance, organs) : new bool[kv.Key.State.ParticleCount];
+                        kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance, organs) : ExemptInsideAsBuilt(kv.Key) ? JoinedAsBuilt(kv.Key, Director.Clearance, organs, ExemptSkin) : new bool[kv.Key.State.ParticleCount];
                         BlendFollow follow = kv.Key.GetComponent<BlendFollow>();
                         // The joined particles are held where they are built, in the organ they go on into (the organ's
                         // blends move them with it): kept out of the contact and held only by the body's soft rest support,
@@ -417,7 +435,7 @@ namespace Surgeo.Demo
                 Bounds region = body;
                 region.Expand(2f * 0.05f);
                 _contactRegion[kv.Key] = region;
-                if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : new bool[kv.Key.State.ParticleCount];
+                if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : ExemptInsideAsBuilt(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null, ExemptSkin) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
             _contactVersion = v;
@@ -528,7 +546,17 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The particles that lie inside a closed organ as the scene is built (where the body is joined to an organ: the appendix's base in the caecum, the ileum's ends in the bowel next to them).</summary>
-        static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear, List<string> organs)
+        /// <summary>For an exempt body (ExemptInsideAsBuilt): its particles nearer than this (m) to a static surface as built are left out of the contact too (the contact keeps a particle about its radius and half its triangles' thickness off them).</summary>
+        public float ExemptSkin = 0.0023f;
+        /// <summary>Radius (m) round a grasp where the body's rest support lets go (0: it keeps holding).</summary>
+        public float GraspSupportRelease = 0f;
+        /// <summary>Experiment (-surgeo-lap-no-lining-contact): the soft bodies do not collide with the lining.</summary>
+        public static bool NoLiningContact => SurgeoCommandLine.Has("-surgeo-lap-no-lining-contact");
+
+        /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
+        protected virtual bool LiningContactFor(SoftBodyObject body) => true;
+
+        static bool[] JoinedAsBuilt(SoftBodyObject body, ScopeClearance clear, List<string> organs, float near = 0f)
         {
             if (body == null || body.State == null) return null;
             int n = body.State.ParticleCount, joined = 0;
@@ -539,10 +567,10 @@ namespace Surgeo.Demo
             for (int i = 0; i < n; i++)
             {
                 string o = clear.OrganAt(body.GetParticleWorldPosition(i));
-                into[i] = o.Length > 0;
+                into[i] = o.Length > 0 || (near > 0f && clear.StaticSurfaceDistance(body.GetParticleWorldPosition(i), near) < near);
                 if (into[i]) { joined++; if (organs != null && !organs.Contains(o)) organs.Add(o); }
             }
-            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in an organ as built (held back from the static contact until they move 1.5 mm; " + (organs != null && organs.Count > 0 ? string.Join(", ", organs) : "none") + "); the rest meet it always.");
+            Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": " + joined + " of " + n + " particles lie in an organ as built" + (near > 0f ? " or within " + (near * 1000f).ToString("0.0") + " mm of one" : "") + " (held back from the static contact until they move 1.5 mm; " + (organs != null && organs.Count > 0 ? string.Join(", ", organs) : "none") + "); the rest meet it always.");
             return into;
         }
         readonly int[] _liningSides = new int[3];
@@ -571,6 +599,7 @@ namespace Surgeo.Demo
                 // As drawn: with the pushes off the shafts (the soft bodies are pushed with the organ, not into it).
                 Mesh m = f.sharedMesh;
                 if (m == null || !m.isReadable) continue;
+                if (i == 0 && (NoLiningContact || !LiningContactFor(body))) continue;
                 if (i == 0)
                 {
                     // The lining, triangle by triangle: its front is the side the gas is on (it has no one winding:
@@ -1802,6 +1831,17 @@ namespace Surgeo.Demo
             }
             foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
             if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
+            // The rest support lets go round the jaws: held where they lay as built (0.05 m/N), the particles next to the
+            // grasp stayed while the held ones went with the jaws, and the wall between them stretched 23 to 31 mm
+            // (census p1r, steps 10 and 12, 2026-10-14).
+            SoftBodyRestSupport support = GraspSupportRelease > 0f ? body.GetComponent<SoftBodyRestSupport>() : null;
+            if (support != null && _scratch.Count > 0)
+            {
+                _scratch.Clear();
+                body.FindParticlesNear(point, GraspSupportRelease, _scratch);
+                support.Release(_scratch);
+                Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": the rest support lets go of " + _scratch.Count + " particles within " + (GraspSupportRelease * 1000f).ToString("0") + " mm of the jaws.");
+            }
             return _scratch.Count;
         }
 
@@ -1817,12 +1857,26 @@ namespace Surgeo.Demo
 
         protected void AddHold(SoftBodyObject body, int owner, Transform follow) => _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
 
+        /// <summary>
+        /// Opt-in: true when another owner moves this hold's targets with its tool (a checked coupled step); the hold is
+        /// then not dragged here. Its last point still follows the tool, so a hold given back moves on from where it is.
+        /// </summary>
+        public Func<SoftBodyObject, int, bool> ExternalHold;
+
+        /// <summary>The holds on the body now: the owner and the transform each follows.</summary>
+        public void HoldsOn(SoftBodyObject body, List<(int owner, Transform point)> into)
+        {
+            into.Clear();
+            foreach (Hold h in _holds) if (h.Body == body && h.Body != null) into.Add((h.Owner, h.Point));
+        }
+
         protected void FollowHolds()
         {
             for (int i = 0; i < _holds.Count; i++)
             {
                 Hold h = _holds[i];
                 if (h.Body == null || h.Point == null) continue;
+                if (ExternalHold != null && ExternalHold(h.Body, h.Owner)) { h.Last = h.Point.position; _holds[i] = h; continue; }
                 Vector3 delta = h.Point.position - h.Last;
                 if (delta.sqrMagnitude < 1e-12f) continue;
                 h.Body.MoveAttachments(h.Owner, w => w + delta);

@@ -176,7 +176,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -190,7 +190,8 @@ namespace Surgeo.Demo
             foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
             if (GuardTools) StopTools(clear);
             Shafts();
-            foreach (Body b in _bodies) Keep(b, clear);
+            // A body a checked coupled step owns is not moved here (one writer per body).
+            foreach (Body b in _bodies) if (b.Soft == null || !b.Soft.ExternallyStepped) Keep(b, clear);
             if (GuardTools) YieldTools();
             FrameCost.End("Static boundary", cost);
         }
@@ -587,6 +588,16 @@ namespace Surgeo.Demo
                 }
                 float last = Left(b, i, p, clear, bestOver);
                 if (last > bestOver) { p = bestP; pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p)); b.Last[i] = p; }
+                // Still more than SearchOver deeper: the places round it, out to 5 mm, are tried for the one least deep
+                // in every shape at once (Search; the recorded run p1v left the peritoneum over Calot's triangle 4.2 mm
+                // and the gall bladder 3.6 mm behind the lining, squeezed).
+                float left = Mathf.Min(last, bestOver);
+                if (Search && left > SearchOver && SqueezeSearch(b, i, ref p, left, clear))
+                {
+                    pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p));
+                    b.Last[i] = p;
+                    moved = true;
+                }
             }
             bool tissue = clear.Where(p) == 2;
             b.Tissue[i] = tissue;
@@ -595,6 +606,84 @@ namespace Surgeo.Demo
             // 14.8 mm behind the lining unlooked at, l84).
             if (tissue) free = 0f;
             b.Free[i] = free;
+            return moved;
+        }
+
+        [Tooltip("A particle the rounds leave deeper than SearchOver (m) is moved to the least deep place round it, out to 5 mm, when there is one.")]
+        public bool Search;
+        public float SearchOver = 0.002f;
+        /// <summary>Squeezed particles searched round (in all), the searches that found a less deep place, and the most (m) left after a search.</summary>
+        public int Searched { get; private set; }
+        public int SearchFound { get; private set; }
+        public float SearchLeftMost { get; private set; }
+        static readonly Vector3[] SearchDirs = MakeSearchDirs();
+        static readonly float[] SearchRadii = { 0.001f, 0.002f, 0.0035f, 0.005f };
+
+        static Vector3[] MakeSearchDirs()
+        {
+            var list = new List<Vector3>(26);
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    for (int z = -1; z <= 1; z++)
+                        if (x != 0 || y != 0 || z != 0) list.Add(new Vector3(x, y, z).normalized);
+            return list.ToArray();
+        }
+
+        /// <summary>
+        /// A squeezed particle at p, now over deeper than as built in some shape: the place round it (26 ways, 1 to 5 mm,
+        /// nearest first) that is least deep in every shape at once; true when one is less deep by 0.1 mm or more (p is
+        /// set to it). Stops at the first ring that has a place within Tolerance.
+        /// </summary>
+        bool SqueezeSearch(Body b, int i, ref Vector3 p, float over, ScopeClearance clear)
+        {
+            Searched++;
+            Vector3 best = p;
+            float bestOver = over;
+            foreach (float r in SearchRadii)
+            {
+                foreach (Vector3 d in SearchDirs)
+                {
+                    Vector3 x = p + d * r;
+                    float o = Deepest(b, i, x, r, clear, out _, out float dep, out float bd, out _, out _) ? dep - bd : 0f;
+                    if (o < bestOver - 1e-4f) { bestOver = o; best = x; }
+                }
+                if (bestOver <= Tolerance) break;
+            }
+            if (bestOver > SearchLeftMost) SearchLeftMost = bestOver;
+            if (bestOver > over - 1e-4f) return false;
+            SearchFound++;
+            p = best;
+            return true;
+        }
+
+        /// <summary>
+        /// Where a hold may keep the particle (one boss per particle): a hold's target (world) that lies deeper in a static
+        /// organ, or behind the lining, than the particle lay there as built is put out as this rule would put the particle
+        /// out from there (Margin short of its as built depth) and extra farther, so the hold, the contacts and this rule ask
+        /// for one place. True when the target was moved; false when it is fine, or the body is not one this rule keeps.
+        /// </summary>
+        public bool HoldPlace(SoftBodyObject soft, int particle, ref Vector3 target, float extra)
+        {
+            if (soft == null || _shapes.Count == 0 || Surgeon == null || Surgeon.Director == null) return false;
+            ScopeClearance clear = Surgeon.Director.Clearance;
+            if (clear == null || !clear.GasKnown) return false;
+            Body b = null;
+            foreach (Body x in _bodies) if (x.Soft == soft) { b = x; break; }
+            if (b == null || !Live(b) || particle < 0 || particle >= soft.State.ParticleCount) return false;
+            Vector3 p = target;
+            Shape lastShape = null;
+            Vector3 lastOut = Vector3.zero;
+            bool moved = false;
+            for (int round = 0; round < Rounds; round++)
+            {
+                if (!Deepest(b, particle, p, 0f, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) break;
+                float over = depth - baseDepth;
+                p += Crease(worst, outward, lastShape, lastOut) * (over + Margin + (round == 0 ? extra : 0f));
+                lastShape = worst;
+                lastOut = outward;
+                moved = true;
+            }
+            if (moved) target = p;
             return moved;
         }
 
