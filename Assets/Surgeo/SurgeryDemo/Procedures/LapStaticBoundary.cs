@@ -1664,7 +1664,7 @@ namespace Surgeo.Demo
         /// The shape the particle lies deepest in beyond its as built depth (more than Tolerance): false when none. The
         /// nearest triangles of each shape near it (within Reach always; deeper when the clearance field puts it in that
         /// shape's tissue or the shape or the particle moved more than Reach this frame). nearest: how near the nearest
-        /// triangle of any shape is (Reach when none within it).
+        /// triangle of any shape is (Reach when none within it), zero on an interior side where distance is not clearance.
         /// </summary>
         bool Deepest(Body b, int i, Vector3 p, float step, ScopeClearance clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)
         {
@@ -1720,6 +1720,9 @@ namespace Surgeo.Demo
                 float d = Mathf.Sqrt(_best[sh.Slot]);
                 if (d < nearest) nearest = d;
                 float dep = _depth[sh.Slot];
+                // Interior distance is not clearance: an under-tolerance overlap can deepen before that distance is spent.
+                // Recheck interior points, including accepted as-built overlaps, rather than caching unsigned travel.
+                if (dep > 0f) nearest = 0f;
                 if (dep <= Tolerance) continue;
                 // The lining only where the field puts the particle in the wall's tissue (as the surface probe): in
                 // front of a lining triangle whose gas side is not known it may read behind.
