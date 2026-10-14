@@ -216,7 +216,7 @@ namespace Surgeo.Demo
 
         int _lateTurned, _lateLeft;
 
-        /// <summary>After the late rules: the volume correction again (the grasped and bed corners staying) and the strain limit, then the static boundary once more for the body, so it has the last word on clipping.</summary>
+        /// <summary>After the late rules, on what is drawn: the strain limit and the volume correction again (every particle may move), then the static boundary once more for the body, so it has the last word on clipping.</summary>
         void LateUpdate()
         {
             if (!LateVolume || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
@@ -226,15 +226,10 @@ namespace Surgeo.Demo
             int n = s.ParticleCount;
             if (_volMass.Length < n || _before.Length < n) return;
             long cost = FrameCost.Begin();
+            // What is drawn: every particle moves here, grasped and bed ones too (their holds draw them back in the next
+            // step; kept, a grasped particle the boundary had put 18 mm off its neighbours stayed so, run m4, step 12).
             System.Array.Copy(s.InvMass, _volMass, n);
             System.Array.Copy(s.InvMass, _mass, n);
-            var att = s.Attachments.Items;
-            for (int k = 0; k < s.Attachments.Count; k++)
-            {
-                if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n) continue;
-                if (att[k].Compliance <= BedVolumeCompliance) _volMass[att[k].Particle] = 0f;
-                if (att[k].Compliance <= GraspCompliance) _mass[att[k].Particle] = 0f;
-            }
             Vec3[] pos = s.Positions;
             System.Array.Copy(pos, _before, n);
             int turned = _turned, left = _left;
