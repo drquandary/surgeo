@@ -202,7 +202,7 @@ namespace Surgeo.Demo
 
         int _lateTurned, _lateLeft;
 
-        /// <summary>After the late rules: the volume correction again (the grasped and bed corners staying), then the static boundary once more for the body, so it has the last word on clipping.</summary>
+        /// <summary>After the late rules: the volume correction again (the grasped and bed corners staying) and the strain limit, then the static boundary once more for the body, so it has the last word on clipping.</summary>
         void LateUpdate()
         {
             if (!LateVolume || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
@@ -213,15 +213,28 @@ namespace Surgeo.Demo
             if (_volMass.Length < n || _before.Length < n) return;
             long cost = FrameCost.Begin();
             System.Array.Copy(s.InvMass, _volMass, n);
+            System.Array.Copy(s.InvMass, _mass, n);
             var att = s.Attachments.Items;
             for (int k = 0; k < s.Attachments.Count; k++)
-                if (att[k].Mode == AttachmentMode.Point && att[k].Particle >= 0 && att[k].Particle < n && att[k].Compliance <= BedVolumeCompliance) _volMass[att[k].Particle] = 0f;
+            {
+                if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n) continue;
+                if (att[k].Compliance <= BedVolumeCompliance) _volMass[att[k].Particle] = 0f;
+                if (att[k].Compliance <= GraspCompliance) _mass[att[k].Particle] = 0f;
+            }
             Vec3[] pos = s.Positions;
             System.Array.Copy(pos, _before, n);
             int turned = _turned, left = _left;
             Uninvert(s, body.WorldToSimScale);
             _lateTurned += _turned - turned; _turned = turned;
             _lateLeft = Mathf.Max(_lateLeft, _left); _left = left;
+            // And the strain limit again (the late moves stretched an edge 18.3 mm as drawn, run s3j, step 10).
+            if (MaximumStrain >= 0f)
+            {
+                int m = s.Distance.Count;
+                if (_lambda.Length < m) _lambda = new float[s.Distance.Capacity];
+                System.Array.Clear(_lambda, 0, m);
+                MaximumDistances(pos, _mass, s.Distance.Items, m, _lambda, MaximumStrain, Mathf.Clamp(Passes, 1, 64));
+            }
             bool moved = false;
             for (int i = 0; i < n && !moved; i++) if (pos[i] != _before[i]) moved = true;
             if (moved)
