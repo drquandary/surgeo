@@ -700,6 +700,24 @@ namespace Surgeo.Demo
             return true;
         }
 
+        /// <summary>
+        /// True when the point (world) would be a place this rule puts the particle out of: deeper in a static organ, or
+        /// behind the lining, than the particle lay there as built (looked for as deep as step, m, more), or inside an
+        /// instrument's shaft or a cannula this frame. False too when the body is not one this rule keeps.
+        /// </summary>
+        public bool Deeper(SoftBodyObject soft, int particle, Vector3 p, float step)
+        {
+            if (soft == null || _shapes.Count == 0 || Surgeon == null || Surgeon.Director == null) return false;
+            ScopeClearance clear = Surgeon.Director.Clearance;
+            if (clear == null || !clear.GasKnown) return false;
+            Body b = null;
+            foreach (Body x in _bodies) if (x.Soft == soft) { b = x; break; }
+            if (b == null || !Live(b) || particle < 0 || particle >= soft.State.ParticleCount) return false;
+            foreach (var (a, e, r, box, _) in _shafts)
+                if (box.Contains(p) && DistanceToAxis(p, a, e - a) < r) return true;
+            return Deepest(b, particle, p, Mathf.Max(0f, step), clear, out _, out _, out _, out _, out _);
+        }
+
         /// <summary>Keeps one body out of the static anatomy again now (a late rule after this one moved it).</summary>
         public void KeepAgain(SoftBodyObject soft)
         {
