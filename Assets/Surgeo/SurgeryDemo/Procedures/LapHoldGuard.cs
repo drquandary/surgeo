@@ -45,6 +45,8 @@ namespace Surgeo.Demo
         readonly Dictionary<int, int> _byOwner = new Dictionary<int, int>();
         readonly HashSet<int> _grasps = new HashSet<int>();
         Dictionary<long, Vec3> _offsetPrev = new Dictionary<long, Vec3>(), _offsetNow = new Dictionary<long, Vec3>();
+        readonly List<int> _graspIdx = new List<int>(256);
+        readonly Dictionary<int, Vec3> _ownerShift = new Dictionary<int, Vec3>();
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
         bool _logged;
 
@@ -130,8 +132,13 @@ namespace Surgeo.Demo
                 }
                 if (grasp)
                 {
+                    // A grasp's targets go out together: by the largest move any of them needs (put out one by one, two
+                    // fundus targets 0.96 mm apart at rest came 24 mm apart, run m3, step 12).
                     Vec3 off = items[k].Target - wanted;
-                    if (off.LengthSq > 0f) _offsetNow[key] = off;
+                    items[k].Target = wanted;
+                    _graspIdx.Add(k);
+                    int o = items[k].Owner;
+                    if (!_ownerShift.TryGetValue(o, out Vec3 most) || off.LengthSq > most.LengthSq) _ownerShift[o] = off;
                 }
                 if (Yield > 0f && items[k].Compliance <= YieldCompliance && !grasp)
                 {
@@ -146,6 +153,15 @@ namespace Surgeo.Demo
                     }
                 }
             }
+            foreach (int k in _graspIdx)
+            {
+                Vec3 shift = _ownerShift[items[k].Owner];
+                if (shift.LengthSq <= 0f) continue;
+                items[k].Target += shift;
+                _offsetNow[((long)items[k].Owner << 32) | (uint)items[k].Particle] = shift;
+            }
+            _graspIdx.Clear();
+            _ownerShift.Clear();
             if (OneTarget)
             {
                 // The stiffest point hold of each particle is its boss; every softer one takes its target.
