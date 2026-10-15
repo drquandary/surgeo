@@ -146,6 +146,11 @@ namespace Surgeo.Runtime
             /// <summary>Contacts of other organs this one touches (or lies in) where they press: it moves with them there.</summary>
             public readonly List<(Pushed owner, Contact c)> Seams = new List<(Pushed owner, Contact c)>();
             public bool Changed, SeamDirty;
+            // As last written (local), the vertices off their basis there, and whether a vertex is still on its way
+            // (MaxGiveSpeed): the mesh is written again until none is.
+            public Vector3[] Shown;
+            public readonly List<int> Off = new List<int>();
+            public bool Easing;
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
             public bool Lined, IsLining, IsWall;
         }
@@ -213,10 +218,13 @@ namespace Surgeo.Runtime
             if (Clearance != null) Clearance.MeshOf = BuiltMesh;
         }
 
+        float _dt = 0.02f;
+
         void LateUpdate()
         {
             long cost = FrameCost.Begin();
             float dt = Mathf.Max(1e-4f, Time.deltaTime);
+            _dt = dt;
             foreach (Pushed p in _pushed.Values) foreach (Contact c in p.Contacts.Values) c.Seen = false;
             foreach (Contact c in _liningContacts.Values) c.Seen = false;
             bool lining = GiveLining && Lining != null && Lining.gameObject.activeInHierarchy;
@@ -331,8 +339,8 @@ namespace Surgeo.Runtime
                 bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
                 bool own = false;
                 foreach (Contact c in p.Contacts.Values) if (c.Pressing || c.Push.sqrMagnitude > 0f) { own = true; break; }
-                if (!own && !lined && p.Seams.Count == 0) { _drop.Add(kv.Key); continue; }
-                bool write = p.Changed || p.SeamDirty || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
+                if (!own && !lined && p.Seams.Count == 0 && !p.Easing) { _drop.Add(kv.Key); continue; }
+                bool write = p.Changed || p.SeamDirty || p.Easing || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
                 p.SeamDirty = false;
                 if (!write) continue;
                 p.ShownLining = _liningVersion2;
@@ -688,6 +696,9 @@ namespace Surgeo.Runtime
                     _bases[f] = nb;
                     p.Basis = nb;
                     System.Array.Copy(nb.Local, p.Current, Mathf.Min(nb.Local.Length, p.Current.Length));
+                    System.Array.Copy(nb.Local, p.Shown, Mathf.Min(nb.Local.Length, p.Shown.Length));
+                    p.Off.Clear();
+                    p.Easing = false;
                     p.Touched.Clear();
                     p.TouchedSet.Clear();
                     p.SeamDirty = true;
@@ -1116,7 +1127,7 @@ namespace Surgeo.Runtime
                 _works[f] = work;
             }
             else work.SetVertices(basis.Local);
-            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone() };
+            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone(), Shown = (Vector3[])basis.Local.Clone() };
             f.sharedMesh = work;
             p.Renderer = f.GetComponent<MeshRenderer>();
             if (p.Renderer != null)
@@ -1149,11 +1160,37 @@ namespace Surgeo.Runtime
                 if (!_seamWeights.TryGetValue((p.Filter, owner.Filter), out float[] w) || w == null || w.Length != basis.World.Length) continue;
                 grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
             }
+            Ease(p);
             p.Work.SetVertices(p.Current);
             Writes++;
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);
             p.Work.bounds = bb;
+        }
+
+        /// <summary>
+        /// No vertex of a pushed mesh is drawn more than MaxGiveSpeed times the frame's time from where it was last drawn: it
+        /// goes on toward its place over the next frames (a push's magnitude limited alone still moved vertices 10.7 mm in a
+        /// frame where the pressed stretch slid along the colon, run j7v, step 5). Vertices on their way back to their
+        /// basis are kept in Touched, so the next write starts them from there.
+        /// </summary>
+        void Ease(Pushed p)
+        {
+            p.Easing = false;
+            if (MaxGiveSpeed <= 0f || p.Shown == null || p.Shown.Length != p.Current.Length) return;
+            float scale = Mathf.Abs(p.Filter.transform.lossyScale.x);
+            float cap = MaxGiveSpeed * _dt / Mathf.Max(1e-6f, scale), cap2 = cap * cap;
+            Vector3[] local = p.Basis.Local;
+            foreach (int i in p.Off) if (p.TouchedSet.Add(i)) p.Touched.Add(i);
+            p.Off.Clear();
+            foreach (int i in p.Touched)
+            {
+                Vector3 d = p.Current[i] - p.Shown[i];
+                float l2 = d.sqrMagnitude;
+                if (l2 > cap2) { p.Current[i] = p.Shown[i] + d * (cap / Mathf.Sqrt(l2)); p.Easing = true; }
+                p.Shown[i] = p.Current[i];
+                if (p.Current[i] != local[i]) p.Off.Add(i);
+            }
         }
 
         /// <summary>

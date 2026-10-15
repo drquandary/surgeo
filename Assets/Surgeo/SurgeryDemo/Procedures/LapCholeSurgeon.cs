@@ -134,7 +134,10 @@ namespace Surgeo.Demo
                 if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-yield"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float by)) guard.Yield = by;
                 // The rest support too (its targets, the gall bladder's shape moved as one, lay 2 mm in liver segment V
                 // from step 4 on, s1b): every hold is guarded.
-                if (SurgeoCommandLine.Has("-surgeo-lap-hold-guard-soft")) guard.StiffCompliance = float.MaxValue;
+                // On by default since run j7v: the rest support held gall bladder particles 2 to 3 mm in the liver, the
+                // boundary put them out once a frame and the picture showed them flicker 4 to 7 mm (steps 4 to 8);
+                // -surgeo-lap-hold-guard-stiff guards the stiff holds only, as before.
+                if (!SurgeoCommandLine.Has("-surgeo-lap-hold-guard-stiff")) guard.StiffCompliance = float.MaxValue;
                 // One target per particle: the rest support on a bed particle takes the bed's target (s1b, step 5: a bed
                 // particle 8 mm from its support target, the edges to its neighbours 8 mm over rest).
                 if (SurgeoCommandLine.Has("-surgeo-lap-hold-one-target")) guard.OneTarget = true;
@@ -155,9 +158,23 @@ namespace Surgeo.Demo
                     g.Body = () => t != null ? t.Body : null;
                     g.BodyName = name;
                     g.HoldWhereFar = guard.HoldWhereFar;
+                    g.StiffCompliance = guard.StiffCompliance;
                 }
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
+            // The static boundary after every step for the sheet over Calot's triangle and the two tubes (LapBoundaryStep).
+            if (!SurgeoCommandLine.Has("-surgeo-lap-boundary-frame-only"))
+            {
+                var bs = gameObject.AddComponent<LapBoundaryStep>();
+                bs.Surgeon = this;
+                foreach (LayeredTissueBody tissue in new[] { Calot, Duct, Artery })
+                {
+                    if (tissue == null) continue;
+                    LayeredTissueBody t = tissue;
+                    bs.Bodies.Add(() => t != null ? t.Body : null);
+                }
+                Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
+            }
             // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is
             // left turned inside out or under 10 % of its rest volume (LapStrainLimit; runs s3f to s3j). The values:
             // -surgeo-lap-gb-strain-limit strain, -surgeo-lap-gb-no-inversion share (negative: that part off);
