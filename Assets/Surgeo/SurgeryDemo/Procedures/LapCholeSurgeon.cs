@@ -195,6 +195,12 @@ namespace Surgeo.Demo
         // kept coming back (3.0 to 4.2 mm behind the lining, runs p1v, s3a, s3c, m4): the boundary searches round it.
         protected override bool BoundarySearch => true;
 
+        // A static organ the clip applier pushed over the gall bladder put particles and hold targets out of its nearest
+        // side, which can be its far side (the boundary moved a particle 28.9 mm out of liver segment IV, pushed 4 to 8 mm,
+        // run m7; the guard put targets up to 40 mm out, run m8; with later changes to the late pass, step 12 failed again,
+        // runs m11 to m13): out the way in instead.
+        protected override bool BoundaryWayIn => true;
+
         protected override bool LiningContactFor(SoftBodyObject body) => !(_gbNoLining && Gallbladder != null && body == Gallbladder.Body);
 
         protected override IEnumerable<SoftBodyObject> StaticContactBodies()

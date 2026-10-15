@@ -108,6 +108,8 @@ namespace Surgeo.Demo
             public SolidTissueRenderer Solid;
             public float[] Free = Array.Empty<float>();
             public Vector3[] Last = Array.Empty<Vector3>();
+            // The read of the static shapes whose motion was last counted for the particle (once a frame: the way in).
+            public int[] ShapeRead = Array.Empty<int>();
             // The clearance field put the particle (the drawn vertex) in tissue at its last look: one kept there unmoved is
             // left; one that was not in tissue then is looked at again as soon as the field puts it in tissue (the field is
             // made again when the static surfaces move, and the surface probe reads it so).
@@ -151,6 +153,8 @@ namespace Surgeo.Demo
         float[] _depth = new float[0];
         Vector3[] _normal = new Vector3[0];
         int[] _seen = new int[0];
+        int[] _tri = new int[0];
+        int _readSerial;
         int _look;
         bool[] _leaving;
         readonly List<Shape> _moving = new List<Shape>();
@@ -176,7 +180,7 @@ namespace Surgeo.Demo
             {
                 _finished = true;
                 Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ", to one side too " + ToolSideYields + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
+                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ", to one side too " + ToolSideYields + (WayIn ? "; put out the way they came in " + WayInMoves + ", hold targets put out toward their particle " + WayInHolds : "") + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
             }
             if (!Surgeon.ScriptedRunFinished) _finished = false;
             if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
@@ -230,6 +234,7 @@ namespace Surgeo.Demo
             _depth = new float[n];
             _normal = new Vector3[n];
             _seen = new int[n];
+            _tri = new int[n];
         }
 
         void FindBodies()
@@ -267,6 +272,7 @@ namespace Surgeo.Demo
         /// </summary>
         void ReadShapes()
         {
+            _readSerial++;
             _near.Clear();
             foreach (Shape s in _shapes)
             {
@@ -311,6 +317,7 @@ namespace Surgeo.Demo
                             s.MovedBox.Encapsulate(s.World[k]);
                         }
                     }
+                    s.Old[k] = first ? p : s.World[k];
                     s.World[k] = p;
                 }
                 // The moved triangles' extent (a big lining triangle with one corner moved moves over all its area).
@@ -498,6 +505,7 @@ namespace Surgeo.Demo
                 int old = b.Free.Length;
                 Array.Resize(ref b.Free, n + n / 4);
                 Array.Resize(ref b.Last, b.Free.Length);
+                Array.Resize(ref b.ShapeRead, b.Free.Length);
                 Array.Resize(ref b.Tissue, b.Free.Length);
                 for (int i = old; i < b.Free.Length; i++) b.Free[i] = -1f;
             }
@@ -570,6 +578,10 @@ namespace Surgeo.Demo
             // surface it was farther from than that).
             // -1: looked at for the first time (no history: any depth the organ can hold is taken).
             float step = b.Free[i] >= 0f ? (p - b.Last[i]).magnitude : -1f;
+            Vector3 was = b.Free[i] >= 0f ? b.Last[i] : p;
+            // The shapes' motion since the last read counts once a frame for the particle: at its first look.
+            bool firstLook = i < b.ShapeRead.Length && b.ShapeRead[i] != _readSerial;
+            if (i < b.ShapeRead.Length) b.ShapeRead[i] = _readSerial;
             if (b.Free[i] >= 0f)
             {
                 b.Free[i] -= step + MovedNear(p);
@@ -595,6 +607,14 @@ namespace Surgeo.Demo
                 if (round < _planeN.Length) { _planeN[round] = outward; _planeD[round] = Vector3.Dot(outward, p) + over; planes = round + 1; }
                 if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
+                // Out the way it came in, against its motion relative to the shape (the shape's own motion counted once a
+                // frame): a static organ pushed over it puts it out ahead of the organ, not out of the organ's far side.
+                if (round == 0 && WayIn && WayOut(b, i, worst, p, was, firstLook, step, clear, out Vector3 back, out Vector3 way))
+                {
+                    to = back;
+                    outward = way;
+                    WayInMoves++;
+                }
                 lastShape = worst;
                 lastOut = outward;
                 pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(to));
@@ -727,6 +747,52 @@ namespace Surgeo.Demo
             foreach (Body b in _bodies) if (b.Soft == soft) { Keep(b, clear); return; }
         }
 
+        [Tooltip("A particle in a static shape goes out the way it came in (against its motion relative to the shape, the shape's motion counted once a frame), and a hold's target toward its particle, where that way leads out within that motion and Reach; else out of the nearest side, as before.")]
+        public bool WayIn;
+        /// <summary>Particles put out the way they came in, and hold targets put out toward their particle (in all).</summary>
+        public int WayInMoves { get; private set; }
+        public int WayInHolds { get; private set; }
+
+        /// <summary>
+        /// Out of shape sh the way particle i came in: against its motion relative to the shape this frame (its own move
+        /// from where it was, less the shape's motion at the nearest triangle, counted once a frame), when that is at
+        /// least 0.5 mm, up to that far and Reach more. False when there is no such way out.
+        /// </summary>
+        bool WayOut(Body b, int i, Shape sh, Vector3 p, Vector3 was, bool countShape, float step, ScopeClearance clear, out Vector3 to, out Vector3 way)
+        {
+            to = p; way = Vector3.zero;
+            if (sh == null) return false;
+            Vector3 rel = p - was;
+            if (countShape) rel -= MotionAt(sh);
+            float len = rel.magnitude;
+            if (len < 0.0005f) return false;
+            way = -rel / len;
+            return ExitAlong(b, i, sh, p, way, len + Reach, Mathf.Max(0f, step), clear, out to);
+        }
+
+        /// <summary>How the shape moved at the nearest triangle the last look found in it (since the last read of the shapes).</summary>
+        Vector3 MotionAt(Shape sh)
+        {
+            int t = sh.Slot < _tri.Length ? _tri[sh.Slot] : -1;
+            if (t < 0 || t + 2 >= sh.Tris.Length || sh.Old.Length != sh.World.Length) return Vector3.zero;
+            int ia = sh.Tris[t], ib = sh.Tris[t + 1], ic = sh.Tris[t + 2];
+            int n = sh.World.Length;
+            if (ia >= n || ib >= n || ic >= n) return Vector3.zero;
+            return ((sh.World[ia] - sh.Old[ia]) + (sh.World[ib] - sh.Old[ib]) + (sh.World[ic] - sh.Old[ic])) / 3f;
+        }
+
+        /// <summary>From p along u (unit), the first place in 0.5 mm steps, up to most, where p is no deeper in shape sh than as built, and Margin farther; false when none.</summary>
+        bool ExitAlong(Body b, int i, Shape sh, Vector3 p, Vector3 u, float most, float step, ScopeClearance clear, out Vector3 to)
+        {
+            to = p;
+            for (float d = 0.0005f; d <= most + 1e-6f; d += 0.0005f)
+            {
+                Vector3 q = p + u * d;
+                if (!Deepest(b, i, q, step + d, clear, out Shape w, out _, out _, out _, out _) || w != sh) { to = q + u * Margin; return true; }
+            }
+            return false;
+        }
+
         /// <summary>
         /// Where a hold may keep the particle (one boss per particle): a hold's target (world) that lies deeper in a static
         /// organ, or behind the lining, than the particle lay there as built is put out as this rule would put the particle
@@ -755,6 +821,23 @@ namespace Surgeo.Demo
             {
                 if (!Deepest(b, particle, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) break;
                 float over = depth - baseDepth;
+                // Toward its particle (which this rule keeps out, on the side it belongs): the place out of the shape
+                // nearest to the target on that way, and extra farther (put out of the shape's nearest side, a target
+                // went through to its far side, up to 40 mm from its place, run m8, step 12).
+                if (round == 0 && WayIn)
+                {
+                    Vector3 toP = at - p;
+                    float len = toP.magnitude;
+                    if (len > 1e-4f && ExitAlong(b, particle, worst, p, toP / len, len + Reach, step, clear, out Vector3 q))
+                    {
+                        p = q + (toP / len) * extra;
+                        lastShape = worst;
+                        lastOut = toP / len;
+                        moved = true;
+                        WayInHolds++;
+                        continue;
+                    }
+                }
                 p += Crease(worst, outward, lastShape, lastOut) * (over + Margin + (round == 0 ? extra : 0f));
                 lastShape = worst;
                 lastOut = outward;
@@ -1856,6 +1939,7 @@ namespace Surgeo.Demo
 
         // The nearest triangle search of one shape for one point, over several lists of triangles (each triangle once).
         float _nBest;
+        int _nTri;
         Vector3 _nAt, _nSum, _nP;
 
         void NearestBegin(Shape sh)
@@ -1866,6 +1950,7 @@ namespace Surgeo.Demo
             _nBest = float.MaxValue;
             _nAt = Vector3.zero;
             _nSum = Vector3.zero;
+            _nTri = -1;
         }
 
         /// <summary>
@@ -1891,7 +1976,7 @@ namespace Surgeo.Demo
                 if (nrm.sqrMagnitude <= 1e-20f) continue;
                 nrm = Unit(nrm);
                 nrm *= sh.Lining ? FrontOf(sh, t, (a + b + c) / 3f, nrm) : sh.Sign;
-                if (!tie) { _nBest = d2; _nAt = near; _nSum = nrm; _nP = p; }
+                if (!tie) { _nBest = d2; _nAt = near; _nSum = nrm; _nP = p; _nTri = t; }
                 else _nSum += nrm;
             }
         }
@@ -1903,6 +1988,7 @@ namespace Surgeo.Demo
             if (_nBest == float.MaxValue) { _seen[slot] = -1; return; }
             _seen[slot] = _look;
             _best[slot] = _nBest;
+            _tri[slot] = _nTri;
             Vector3 n = _nSum.sqrMagnitude > 1e-12f ? Unit(_nSum) : Vector3.zero;
             // Behind the nearest point by the normals of the triangles that share it summed (one triangle: its own; at
             // an edge or a corner: theirs together). Taken as the deepest of them, a point beyond a thin organ's rim
