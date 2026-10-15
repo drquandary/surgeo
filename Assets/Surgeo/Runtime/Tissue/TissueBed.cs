@@ -28,6 +28,9 @@ namespace Surgeo.Runtime
         public float Reach = 0.004f;
         public float Compliance = 1e-5f;
         public int Bands = 12;
+        [Tooltip("A released band lets go over this many seconds (its compliance up to LetGoCompliance, then off): let go of at once, the gall bladder drawn by the graspers sprang off its bed in a frame at the first bed stroke (recorded run m17v). 0: at once.")]
+        public float LetGoSeconds = 0.8f;
+        public float LetGoCompliance = 1e-1f;
         [Tooltip("Shares of the line at its start and its end that are not held (a free neck, a free fundus).")]
         public float FreeStart, FreeEnd;
         [Header("Lift of the bed (patient space)")]
@@ -61,6 +64,7 @@ namespace Surgeo.Runtime
         readonly List<Item> _items = new List<Item>();
         int[] _owners;
         bool[] _bandOn;
+        float[] _letGoAt; // when each band started to let go (-1: held, or gone)
         SoftBodyState _state;
         OrganSlide _lift;
 
@@ -77,9 +81,17 @@ namespace Surgeo.Runtime
             bool on = Surfaces.Count > 0 && Bound(body);
             var items = body.State.Attachments.Items;
             int count = body.State.Attachments.Count;
+            bool letting = false;
             for (int j = 0; j < count; j++)
             {
-                if (System.Array.IndexOf(_owners, items[j].Owner) < 0) continue;
+                int band = System.Array.IndexOf(_owners, items[j].Owner);
+                if (band < 0) continue;
+                if (_letGoAt[band] >= 0f)
+                {
+                    float g = Mathf.Clamp01((Time.time - _letGoAt[band]) / Mathf.Max(1e-3f, LetGoSeconds));
+                    items[j].Compliance = Mathf.Exp(Mathf.Lerp(Mathf.Log(Compliance), Mathf.Log(Mathf.Max(Compliance, LetGoCompliance)), g));
+                    letting = true;
+                }
                 if (!_restOf.TryGetValue(items[j].Particle, out Vector3 rest)) continue;
                 Vector3 world;
                 if (on && _placeOf.TryGetValue(items[j].Particle, out Vector3 placed)) world = placed;
@@ -89,6 +101,19 @@ namespace Surgeo.Runtime
                     world = Space != null ? Space.TransformPoint(local) : local;
                 }
                 items[j].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(world));
+            }
+            if (letting) Drop(body, false);
+        }
+
+        /// <summary>Takes off the bands that have let go for LetGoSeconds (all letting go ones with now).</summary>
+        void Drop(SoftBodyObject body, bool now)
+        {
+            for (int k = 0; k < _owners.Length; k++)
+            {
+                if (_letGoAt[k] < 0f || (!now && Time.time - _letGoAt[k] < LetGoSeconds)) continue;
+                body.RemoveAttachments(_owners[k]);
+                _letGoAt[k] = -1f;
+                foreach (Item it in _items) if (it.Band == k) HeldCount--;
             }
         }
 
@@ -456,7 +481,9 @@ namespace Surgeo.Runtime
                 _owners = new int[Bands];
                 for (int k = 0; k < Bands; k++) _owners[k] = GrabOwnerIds.Next();
                 _bandOn = new bool[Bands];
+                _letGoAt = new float[Bands];
             }
+            for (int k = 0; k < Bands; k++) _letGoAt[k] = -1f;
             foreach (int o in _owners) body.RemoveAttachments(o);
             _lift = LiftDistance > 0f ? new OrganSlide { Direction = CoreConvert.ToVec3(LiftDirection).Normalized, Distance = LiftDistance, RightFull = LiftRightFull, RightNone = LiftRightNone, LowFull = LiftLowFull, LowNone = LiftLowNone } : null;
             SoftBodyState s = body.State;
@@ -521,8 +548,9 @@ namespace Surgeo.Runtime
             for (int k = 0; k < _owners.Length; k++)
             {
                 if (!_bandOn[k] || (k + 0.5f) / _owners.Length >= Released) continue;
-                body.RemoveAttachments(_owners[k]);
                 _bandOn[k] = false;
+                if (LetGoSeconds > 0f && Application.isPlaying) { _letGoAt[k] = Time.time; continue; }
+                body.RemoveAttachments(_owners[k]);
                 foreach (Item it in _items) if (it.Band == k) HeldCount--;
             }
         }

@@ -29,6 +29,8 @@ namespace Surgeo.Runtime
         public List<int> LinkedIndices = new List<int>();
         [Tooltip("The rest offset turns with the followed body (a frame of three of its particles).")]
         public bool Turn;
+        [Tooltip("Each linked particle keeps the offset it has now from its partner (in the turning frame as it is now), not the rest offset: set up after the bodies moved, the rest offset snapped the linked particles to where they lay at rest round their partner (the cystic duct's stump and the peritoneum over the triangle jumped onto the gall bladder in one frame, recorded run m17v).")]
+        public bool KeepCurrent;
 
         public int PinnedCount { get; private set; }
         /// <summary>The owner id of the pinned particles' attachments.</summary>
@@ -142,7 +144,11 @@ namespace Surgeo.Runtime
                     }
                     if (best < 0 || _letGo.Contains(best)) return;
                     Vector3 partnerRest = followRest[best];
-                    Vector3 off = rest - partnerRest;
+                    // The offset from the partner and the frame round it: at rest, or as they lie now (KeepCurrent).
+                    Vector3 self = KeepCurrent ? Sheet.GetParticleWorldPosition(p) : rest;
+                    Vector3 partner = KeepCurrent ? Follow.GetParticleWorldPosition(best) : partnerRest;
+                    Vector3 off = self - partner;
+                    Vector3 worldOff = off;
                     int fa = -1, fb = -1;
                     if (Turn)
                     {
@@ -150,13 +156,15 @@ namespace Surgeo.Runtime
                         fa = fr.a; fb = fr.b;
                         if (fa >= 0 && fb >= 0)
                         {
-                            Frame(partnerRest, followRest[fa], followRest[fb], out Vector3 e1, out Vector3 e2, out Vector3 n);
+                            Vector3 pa = KeepCurrent ? Follow.GetParticleWorldPosition(fa) : followRest[fa];
+                            Vector3 pb = KeepCurrent ? Follow.GetParticleWorldPosition(fb) : followRest[fb];
+                            Frame(partner, pa, pb, out Vector3 e1, out Vector3 e2, out Vector3 n);
                             off = new Vector3(Vector3.Dot(off, e1), Vector3.Dot(off, e2), Vector3.Dot(off, n));
                         }
                     }
                     var link = new Link { Sheet = p, Follow = best, A = fa, B = fb, Offset = off };
                     _links.Add(link);
-                    Vector3 target = Follow.GetParticleWorldPosition(best) + (rest - partnerRest);
+                    Vector3 target = Follow.GetParticleWorldPosition(best) + worldOff;
                     Sheet.AddAttachment(p, target, Compliance, 1f, _ownerLink, 0f);
                     LinkedCount++;
                 }

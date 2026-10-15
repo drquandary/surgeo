@@ -301,6 +301,8 @@ namespace Surgeo.Demo
             a.Linked = Array.Empty<Vector3>();
             a.LinkedIndices.Clear();
             a.LinkedIndices.AddRange(particles);
+            // As they lie now round the gall bladder: at their rest offsets the stump snapped onto it in a frame (m17v).
+            a.KeepCurrent = true;
             a.Setup();
             return a.LinkedCount;
         }
@@ -585,6 +587,8 @@ namespace Surgeo.Demo
                     calotAnchors.Pinned = System.Array.Empty<Vector3>();
                     calotAnchors.Linked = pts;
                     calotAnchors.Radius = 0.0005f;
+                    // As it lies now round the gall bladder (at its rest offsets it jumped onto it, m17v).
+                    calotAnchors.KeepCurrent = true;
                     calotAnchors.Setup();
                     Debug.Log("[Surgeo] Lap surgeon: the peritoneum over the triangle goes with the gall bladder (" + calotAnchors.LinkedCount + " points follow it).");
                 }
@@ -593,9 +597,9 @@ namespace Surgeo.Demo
 
             // 14. The gall bladder off its bed with the hook, from the neck to the fundus; the pouch drawn up and out.
             Enter(14);
-            // The divided peritoneum over the triangle is dissected away with the specimen: it leaves the picture as the
-            // scope turns to the bed (following the gall bladder off its bed it crumpled into a pale lump).
-            if (Calot != null) Calot.gameObject.SetActive(false);
+            // The divided peritoneum over the triangle is dissected away with the specimen and stays on it, into the bag
+            // and out with it (switched off here, in the middle of the picture, it vanished in one frame: m17v; it had
+            // been switched off because, following the gall bladder at its rest offsets, it crumpled into a pale lump).
             if (Hook != null && PortEpigastric != null && Gallbladder != null)
             {
                 yield return InsertInto(Hook, PortEpigastric, 0.06f, 2.2f);
@@ -704,13 +708,14 @@ namespace Surgeo.Demo
                 // In the bag it is on its way out (the pouch lies against the wall at the epigastric port: packed, the gall
                 // bladder came 3.3 mm behind the lining there, c67).
                 if (bagged > 0 && Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
-                // The peritoneum that came off with it is in the bag too.
-                if (Calot != null) Calot.gameObject.SetActive(false);
                 yield return Wait(0.6f);
                 // Drawn shut a little (to half, the pouch would be smaller than the gall bladder packed in it).
                 if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.85f, s)); }
                 if (Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
                 yield return Withdraw(Bag, 2.6f);
+                // The peritoneum that came off with it went out with it (switched off in the open bag, it vanished in
+                // view).
+                if (Calot != null) Calot.gameObject.SetActive(false);
                 if (Procedure != null) Procedure.SpecimenOut = true;
                 if (GrasperMedial != null) yield return Withdraw(GrasperMedial, 1.4f);
                 if (GrasperLateral != null) yield return Withdraw(GrasperLateral, 1.4f);
@@ -825,7 +830,41 @@ namespace Surgeo.Demo
                 List<int> ductFree = FreePieces(Duct);
                 if (ductFree.Count > 0) n += Pack(Duct.Body, ductFree, centre + BagPouch.up * 0.012f);
             }
+            // The peritoneum that came off with it goes in the bag too (and out with it).
+            if (Calot != null && Calot.Body != null && Calot.Body.State != null && Calot.gameObject.activeInHierarchy)
+            {
+                LetGoOfGallbladder(Calot);
+                var sheet = new List<int>(Calot.Body.State.ParticleCount);
+                for (int i = 0; i < Calot.Body.State.ParticleCount; i++) sheet.Add(i);
+                n += Pack(Calot.Body, sheet, centre + BagPouch.up * 0.018f);
+                Leaving.Add(Calot.Body);
+            }
+            StartCoroutine(Firm(_ownerBag, PackFrom, PackTo, PackSeconds));
             return n;
+        }
+
+        // The bag's hold is taken up over PackSeconds, its compliance from PackFrom down to PackTo (m/N): added at once
+        // at 1e-5, it pulled the gall bladder 40 % smaller into the pouch in a frame.
+        const float PackFrom = 1e-2f, PackTo = 1e-5f, PackSeconds = 1.2f;
+
+        /// <summary>The attachments of an owner on the specimen's bodies, their compliance taken from a to b (log) over the seconds given.</summary>
+        IEnumerator Firm(int owner, float a, float b, float seconds)
+        {
+            var bodies = new List<SoftBodyObject>();
+            foreach (LayeredTissueBody t in new[] { Gallbladder, Artery, Duct, Calot }) if (t != null && t.Body != null && t.Body.State != null) bodies.Add(t.Body);
+            float la = Mathf.Log(a), lb = Mathf.Log(b);
+            for (float t = 0f; ; t += Time.fixedDeltaTime)
+            {
+                float s = Mathf.Clamp01(t / Mathf.Max(0.01f, seconds));
+                float c = Mathf.Exp(Mathf.Lerp(la, lb, s * s * (3f - 2f * s)));
+                foreach (SoftBodyObject body in bodies)
+                {
+                    var items = body.State.Attachments.Items;
+                    for (int i = 0; i < body.State.Attachments.Count; i++) if (items[i].Owner == owner) items[i].Compliance = c;
+                }
+                if (s >= 1f) yield break;
+                yield return _wait;
+            }
         }
 
         int Pack(SoftBodyObject body, IReadOnlyList<int> particles, Vector3 centre)
@@ -838,7 +877,7 @@ namespace Surgeo.Demo
             foreach (int p in particles)
             {
                 Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
-                body.AddAttachment(p, centre + (rest - c) * 0.4f, 1e-5f, 1f, _ownerBag, 0f);
+                body.AddAttachment(p, centre + (rest - c) * 0.4f, PackFrom, 1f, _ownerBag, 0f);
             }
             AddHold(body, _ownerBag, BagPouch);
             return particles.Count;
