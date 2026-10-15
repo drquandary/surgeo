@@ -109,7 +109,7 @@ namespace Surgeo.Demo
                 {
                     Directory.CreateDirectory(OutputFolder);
                     _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_jump_check.csv"), false, new UTF8Encoding(false));
-                    _csv.WriteLine("time,step,kind,body,vertices,most_mm,speed_mms,x,y,z");
+                    _csv.WriteLine("time,step,kind,body,vertices,most_mm,speed_mms,x,y,z,particle,held");
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Jump probe: no csv (" + e.Message + ")."); }
@@ -238,7 +238,7 @@ namespace Surgeo.Demo
                 bool compare = reference != null && fromCount(d) == n;
                 if (snapStepEnd && d.StepEnd.Length < n) d.StepEnd = new Vector3[n + n / 4];
                 if (snapLate && d.LateStart.Length < n) d.LateStart = new Vector3[n + n / 4];
-                int over = 0;
+                int over = 0, mostAt = -1;
                 float most = 0f;
                 for (int i = 0; i < n; i++)
                 {
@@ -247,7 +247,7 @@ namespace Surgeo.Demo
                     {
                         float d2 = (w - reference[i]).sqrMagnitude;
                         if (d2 > need2) over++;
-                        if (d2 > most) most = d2;
+                        if (d2 > most) { most = d2; mostAt = i; }
                     }
                     if (snapStepEnd) d.StepEnd[i] = w;
                     if (snapLate) d.LateStart[i] = w;
@@ -256,9 +256,30 @@ namespace Surgeo.Demo
                 if (snapLate) d.LateStartCount = n;
                 if (stage < 0 || !compare) continue;
                 most = Mathf.Sqrt(most);
-                if (over > 0) _step.Stage[stage]++;
+                if (over > 0) { _step.Stage[stage]++; StageRow(stage, d, over, most, mostAt, toWorld); }
                 if (most > _step.StageMost[stage]) { _step.StageMost[stage] = most; _step.StageWhat[stage] = d.Body.name; }
             }
+        }
+
+        static readonly string[] StageKinds = { "in step", "late", "other" };
+
+        /// <summary>One csv row for a stage's jump: its most moved particle and the stiffest hold on it (owner:compliance:mm
+        /// from its target), so the rule that fights the physics can be named.</summary>
+        void StageRow(int stage, Drawn d, int over, float most, int particle, Matrix4x4 toWorld)
+        {
+            if (_csv == null || particle < 0) return;
+            SoftBodyState st = d.Body.State;
+            string held = "none";
+            float best = float.MaxValue, toMm = 1000f / Mathf.Max(1e-9f, d.Body.WorldToSimScale);
+            var att = st.Attachments.Items;
+            for (int k = 0; k < st.Attachments.Count; k++)
+            {
+                if (att[k].Particle != particle || att[k].Compliance >= best) continue;
+                best = att[k].Compliance;
+                held = att[k].Owner + ":" + att[k].Compliance.ToString("0e0", System.Globalization.CultureInfo.InvariantCulture) + ":" + (att[k].Mode == AttachmentMode.Point ? (Vec3.Distance(att[k].Target, st.Positions[particle]) * toMm).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : att[k].Mode.ToString());
+            }
+            Vector3 at = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[particle]));
+            Row(StageKinds[stage], d.Body.name, over, most, most / Mathf.Max(1e-6f, Time.fixedDeltaTime), at, particle + "," + held);
         }
 
         /// <summary>After the manager's step, the strain limit and the census (order 1005): the moves within the step.</summary>
@@ -276,16 +297,16 @@ namespace Surgeo.Demo
             float dt = Time.fixedDeltaTime;
             float need2 = Mathf.Max(JumpDistance * JumpDistance, JumpSpeed * dt * JumpSpeed * dt);
             Vec3[] pos = d.Body.State.Positions;
-            int over = 0;
+            int over = 0, mostAt = -1;
             float most = 0f;
             for (int i = 0; i < n; i++)
             {
                 float d2 = (toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i])) - d.StepEnd[i]).sqrMagnitude;
                 if (d2 > need2) over++;
-                if (d2 > most) most = d2;
+                if (d2 > most) { most = d2; mostAt = i; }
             }
             most = Mathf.Sqrt(most);
-            if (over > 0) _step.Stage[2]++;
+            if (over > 0) { _step.Stage[2]++; StageRow(2, d, over, most, mostAt, toWorld); }
             if (most > _step.StageMost[2]) { _step.StageMost[2] = most; _step.StageWhat[2] = d.Body.name; }
         }
 
@@ -303,12 +324,12 @@ namespace Surgeo.Demo
             }
         }
 
-        void Row(string kind, string body, int vertices, float most, float speed, Vector3 at)
+        void Row(string kind, string body, int vertices, float most, float speed, Vector3 at, string extra = ",")
         {
             if (_csv == null) return;
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _csv.WriteLine(string.Join(",", Time.time.ToString("0.000", ci), _phase.ToString(ci), kind, "\"" + body + "\"", vertices.ToString(ci),
-                (most * 1000f).ToString("0.0", ci), (speed * 1000f).ToString("0", ci), at.x.ToString("0.0000", ci), at.y.ToString("0.0000", ci), at.z.ToString("0.0000", ci)));
+                (most * 1000f).ToString("0.0", ci), (speed * 1000f).ToString("0", ci), at.x.ToString("0.0000", ci), at.y.ToString("0.0000", ci), at.z.ToString("0.0000", ci), extra));
         }
 
         void Flush()
