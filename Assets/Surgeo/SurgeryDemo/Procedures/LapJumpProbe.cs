@@ -1,20 +1,24 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
 using Surgeo.Runtime;
 using UnityEngine;
 
 namespace Surgeo.Demo
 {
     /// <summary>
-    /// What the picture shows jumping (with the tool probe, player flag -surgeo-lap-tool-check [folder]). At the end of
-    /// every drawn frame of the scripted operation it compares each soft body's drawn vertices (world space) with the
-    /// frame before:
-    ///   * a jump: a drawn vertex that moved more than JumpDistance in one frame, faster than JumpSpeed (tissue that
-    ///     snaps, lurches or flashes; carried or pushed tissue moves a few cm a second, well under it). Frames where the
-    ///     body's mesh changed its vertex count (a cut) are skipped for that body, and so is the first frame it is drawn;
-    ///   * a pop: a soft body that starts or stops being drawn while its bounds are in the camera's view (a sheet
-    ///     switched off in the middle of the picture).
+    /// What the picture shows jumping (with the tool probe, player flag -surgeo-lap-tool-check [folder]):
+    ///   * a jump: at the start of every physics step (before the soft bodies step) each drawn soft body's particles are
+    ///     compared with where they were at the start of the step before (so the step, the late rules and the static
+    ///     boundary of a frame all count): a particle that moved more than JumpDistance in one step, faster than
+    ///     JumpSpeed, counts (tissue that snaps, lurches or flashes; carried or pushed tissue moves a few cm a second,
+    ///     well under it). Per drawn frame did not work in the quick runs: a frame there takes a third of a second and a
+    ///     snap in it looked slow. A step where the body's particle count changed (a cut) is skipped for that body, and
+    ///     so is the first step it is drawn;
+    ///   * a pop: at the end of every drawn frame, a soft body that starts or stops being drawn while its bounds are in
+    ///     the camera's view (a sheet switched off in the middle of the picture).
     /// The stretch census and the surface probe did not see either: a run with the cystic duct's stump snapping onto
     /// the gall bladder, the peritoneum over the triangle switched off in view and the gall bladder lurching at the first
     /// bed stroke passed both (recorded run m17v). Logs at the end of every step and at the end ("Jump probe step",
@@ -25,7 +29,7 @@ namespace Surgeo.Demo
     {
         public LapSurgeonBase Surgeon;
         public string OutputFolder;
-        [Tooltip("A drawn vertex counts as a jump when it moves more than this (m) in one frame...")]
+        [Tooltip("A particle counts as a jump when it moves more than this (m) in one physics step...")]
         public float JumpDistance = 0.002f;
         [Tooltip("...and faster than this (m/s).")]
         public float JumpSpeed = 0.10f;
@@ -44,8 +48,8 @@ namespace Surgeo.Demo
             }
 
             public string Line() =>
-                Frames + " frames: drawn surface jumps " + JumpFrames + " (frames with a vertex more than the limit in one frame; " + JumpVertices + " vertices; most " +
-                (Most * 1000f).ToString("0.0") + " mm in a frame at " + (MostSpeed * 1000f).ToString("0") + " mm/s" + (MostWhat.Length > 0 ? ", " + MostWhat : "") +
+                Frames + " steps: drawn surface jumps " + JumpFrames + " (steps with a particle more than the limit in one step; " + JumpVertices + " particles; most " +
+                (Most * 1000f).ToString("0.0") + " mm in a step at " + (MostSpeed * 1000f).ToString("0") + " mm/s" + (MostWhat.Length > 0 ? ", " + MostWhat : "") +
                 (MostAt >= 0f ? " at " + MostAt.ToString("0.0") + " s" : "") + "); shown or hidden in view " + Pops + (Popped.Length > 0 ? " (" + Popped + ")" : "");
         }
 
@@ -60,7 +64,6 @@ namespace Surgeo.Demo
             public Bounds Box; // where it was last drawn (a hidden renderer's bounds say nothing)
             public int Count;
             public Vector3[] Last = new Vector3[0];
-            public readonly List<Vector3> Local = new List<Vector3>(4096);
         }
 
         readonly List<Drawn> _drawn = new List<Drawn>();
@@ -86,7 +89,7 @@ namespace Surgeo.Demo
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Jump probe: no csv (" + e.Message + ")."); }
-            Debug.Log("[Surgeo] Jump probe on: a drawn vertex jumps when it moves more than " + (JumpDistance * 1000f).ToString("0.0") + " mm in a frame faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s.");
+            Debug.Log("[Surgeo] Jump probe on: a drawn particle jumps when it moves more than " + (JumpDistance * 1000f).ToString("0.0") + " mm in a physics step faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s.");
         }
 
         static float Arg(string flag, float fallback)
@@ -95,42 +98,57 @@ namespace Surgeo.Demo
             return float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : fallback;
         }
 
-        void LateUpdate()
+        bool Running()
         {
-            if (Surgeon == null || _done) return;
+            if (Surgeon == null || _done) return false;
             if (!Surgeon.ScriptedRunActive)
             {
                 if (Surgeon.ScriptedRunFinished) Finish();
-                return;
+                return false;
             }
             if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
             if (Time.unscaledTime >= _nextFind) { Find(); _nextFind = Time.unscaledTime + 1f; }
-            float dt = Time.deltaTime;
+            return true;
+        }
+
+        static bool Shown(Drawn d) => d.Body != null && d.Filter != null && d.Renderer != null && d.Body.isActiveAndEnabled && d.Renderer.enabled && d.Renderer.gameObject.activeInHierarchy && d.Filter.sharedMesh != null;
+
+        void FixedUpdate()
+        {
+            if (!Running()) return;
+            float dt = Time.fixedDeltaTime;
             if (dt <= 0f) return;
             long cost = FrameCost.Begin();
-            Camera cam = ViewCamera();
-            if (cam != null) GeometryUtility.CalculateFrustumPlanes(cam, _planes);
             _step.Frames++;
             bool jumped = false;
             foreach (Drawn d in _drawn)
             {
-                bool shown = d.Body != null && d.Filter != null && d.Renderer != null && d.Body.isActiveAndEnabled && d.Renderer.enabled && d.Renderer.gameObject.activeInHierarchy && d.Filter.sharedMesh != null;
-                if (shown && d.Renderer != null) d.Box = d.Renderer.bounds;
-                if (shown != d.WasShown && d.Known && cam != null && d.Renderer != null && GeometryUtility.TestPlanesAABB(_planes, d.Box))
-                {
-                    string what = (d.Body != null ? d.Body.name : "?") + (shown ? " shown" : " hidden");
-                    _step.Pops++;
-                    _step.Popped += (_step.Popped.Length > 0 ? ", " : "") + what + " at " + Time.time.ToString("0.0") + " s";
-                    Vector3 c = d.Box.center;
-                    Row(shown ? "shown" : "hidden", d.Body != null ? d.Body.name : "?", 0, 0f, 0f, c);
-                }
-                d.WasShown = shown;
-                d.Known = true;
-                if (!shown) { d.Have = false; continue; }
+                if (!Shown(d) || d.Body.State == null) { d.Have = false; continue; }
                 if (Measure(d, dt)) jumped = true;
             }
             if (jumped) _step.JumpFrames++;
             FrameCost.End("Jump probe", cost);
+        }
+
+        void LateUpdate()
+        {
+            if (!Running()) return;
+            Camera cam = ViewCamera();
+            if (cam != null) GeometryUtility.CalculateFrustumPlanes(cam, _planes);
+            foreach (Drawn d in _drawn)
+            {
+                bool shown = Shown(d);
+                if (shown) d.Box = d.Renderer.bounds;
+                if (shown != d.WasShown && d.Known && cam != null && GeometryUtility.TestPlanesAABB(_planes, d.Box))
+                {
+                    string what = (d.Body != null ? d.Body.name : "?") + (shown ? " shown" : " hidden");
+                    _step.Pops++;
+                    _step.Popped += (_step.Popped.Length > 0 ? ", " : "") + what + " at " + Time.time.ToString("0.0") + " s";
+                    Row(shown ? "shown" : "hidden", d.Body != null ? d.Body.name : "?", 0, 0f, 0f, d.Box.center);
+                }
+                d.WasShown = shown;
+                d.Known = true;
+            }
         }
 
         /// <summary>The camera the picture is drawn from: the main camera, else the enabled camera drawn last.</summary>
@@ -145,22 +163,20 @@ namespace Surgeo.Demo
 
         bool Measure(Drawn d, float dt)
         {
-            Mesh m = d.Filter.sharedMesh;
-            if (m == null || !m.isReadable) { d.Have = false; return false; }
-            m.GetVertices(d.Local);
-            int n = d.Local.Count;
-            Matrix4x4 toWorld = d.Filter.transform.localToWorldMatrix;
+            SoftBodyState st = d.Body.State;
+            int n = st.ParticleCount;
+            Matrix4x4 toWorld = d.Body.SimToWorld;
             bool compare = d.Have && n == d.Count;
             if (d.Last.Length < n) { var grown = new Vector3[n + n / 4]; System.Array.Copy(d.Last, grown, Mathf.Min(d.Last.Length, d.Count)); d.Last = grown; }
             float most = 0f;
             int over = 0;
             Vector3 at = Vector3.zero;
-            float limit2 = JumpDistance * JumpDistance;
             float speedLimit = JumpSpeed * dt;
-            float need2 = Mathf.Max(limit2, speedLimit * speedLimit);
+            float need2 = Mathf.Max(JumpDistance * JumpDistance, speedLimit * speedLimit);
+            Vec3[] pos = st.Positions;
             for (int i = 0; i < n; i++)
             {
-                Vector3 w = toWorld.MultiplyPoint3x4(d.Local[i]);
+                Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
                 if (compare)
                 {
                     float d2 = (w - d.Last[i]).sqrMagnitude;
