@@ -161,11 +161,6 @@ namespace Surgeo.Demo
                 lim.MaximumStrain = sl;
                 lim.MinVolumeShare = share;
                 lim.GraspCompliance = HoldCompliance;
-                // After the boundary's last look, the particles it put out by at most 1 cm stay there and their
-                // neighbours follow them where the boundary would leave them (LapStrainLimit.Follow; recorded run m10v,
-                // step 10: 10.94 mm as drawn). -surgeo-lap-gb-follow metres (0: off).
-                lim.FollowMost = 0.01f;
-                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-follow"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fm)) lim.FollowMost = fm;
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone

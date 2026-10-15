@@ -44,14 +44,10 @@ namespace Surgeo.Demo
         public float BedVolumeCompliance = 1e-4f;
         [Tooltip("The volume correction again after the late rules (the static boundary), and the boundary once more for the body: at step 14 the boundary turned over 1,000 elements of the bed it let go (run s3i).")]
         public bool LateVolume = true;
-        [Tooltip("After the boundary's last look: where it put a particle out by at most this (m), the particle stays there and the late pass runs once more round it; each particle that moves goes only where the boundary would leave it (out of the static anatomy and the shafts), else it stays (0: off). A farther move may be out of an organ's far side: that particle may move.")]
-        public float FollowMost = 0f;
 
         float[] _mass = new float[0], _lambda = new float[0], _volMass = new float[0];
         bool[] _grasped = new bool[0];
-        Vec3[] _before = new Vec3[0], _kept = new Vec3[0], _pre = new Vec3[0];
-        int _followFrames, _followHeld, _followMoved, _followBack, _followRejected;
-        float _followMostGain;
+        Vec3[] _before = new Vec3[0];
         int _phase = -1, _steps, _moved, _turned, _left;
         float _mostBefore, _mostAfter, _mostMove;
         bool _logged;
@@ -251,84 +247,11 @@ namespace Surgeo.Demo
             {
                 body.NotifyPositionsMoved();
                 LapStaticBoundary boundary = Surgeon.Boundary;
-                if (boundary != null && boundary.isActiveAndEnabled)
-                {
-                    if (FollowMost > 0f)
-                    {
-                        if (_kept.Length < n) { _kept = new Vec3[s.Positions.Length]; _pre = new Vec3[s.Positions.Length]; }
-                        System.Array.Copy(pos, _kept, n);
-                    }
-                    boundary.KeepAgain(body);
-                    if (FollowMost > 0f) Follow(body, s, boundary, n, m);
-                }
+                if (boundary != null && boundary.isActiveAndEnabled) boundary.KeepAgain(body);
                 var layered = body.GetComponent<LayeredTissueRenderer>();
                 if (layered != null) layered.Refresh();
             }
             FrameCost.End("Strain limit late", cost);
-        }
-
-        /// <summary>
-        /// The boundary has the last word after the late pass, and where it put out a particle the late pass had drawn
-        /// back in, the edges round it were left stretched (recorded run m10v, step 10: an edge 10.94 mm over rest as
-        /// drawn, 6.05 mm after the step). Here the particles it put out by at most FollowMost stay where it put them,
-        /// the late pass runs once more, and each particle that pass moves keeps its new place only where the boundary
-        /// would leave it; else it goes back. No new place in the anatomy, so the boundary need not look again.
-        /// </summary>
-        void Follow(SoftBodyObject body, SoftBodyState s, LapStaticBoundary boundary, int n, int m)
-        {
-            Vec3[] pos = s.Positions;
-            float most = FollowMost * body.WorldToSimScale, most2 = most * most;
-            System.Array.Copy(s.InvMass, _volMass, n);
-            System.Array.Copy(s.InvMass, _mass, n);
-            int held = 0;
-            for (int i = 0; i < n; i++)
-            {
-                if (pos[i] == _kept[i]) continue;
-                float d2 = (pos[i] - _kept[i]).LengthSq;
-                if (d2 <= most2) { _mass[i] = 0f; _volMass[i] = 0f; held++; }
-            }
-            if (held == 0) return;
-            System.Array.Copy(pos, _pre, n);
-            float extBefore = WorstExtension(s);
-            int invBefore = Inverted(s);
-            int turned = _turned, left = _left;
-            Project(s, body.WorldToSimScale, m, true);
-            _lateTurned += _turned - turned; _turned = turned;
-            _lateLeft = Mathf.Max(_lateLeft, _left); _left = left;
-            Matrix4x4 toWorld = body.SimToWorld;
-            float toWorldScale = 1f / Mathf.Max(1e-9f, body.WorldToSimScale);
-            int movedHere = 0, back = 0;
-            for (int i = 0; i < n; i++)
-            {
-                if (pos[i] == _pre[i]) continue;
-                Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
-                float step = (pos[i] - _pre[i]).Length * toWorldScale;
-                if (boundary.Deeper(body, i, w, step)) { pos[i] = _pre[i]; back++; }
-                else movedHere++;
-            }
-            // Kept only when it leaves the body no more stretched and no more turned over than the boundary left it (held
-            // particles up to 1 cm and the late pass again, with the moves into the anatomy taken back, turned over 1,066
-            // elements at step 12, run m12): else all of it is taken back.
-            float extAfter = WorstExtension(s);
-            int invAfter = Inverted(s);
-            if (extAfter > extBefore || invAfter > invBefore) { System.Array.Copy(_pre, pos, n); _followRejected++; }
-            else { _followFrames++; _followHeld += held; _followMoved += movedHere; _followBack += back; if (extBefore - extAfter > _followMostGain) _followMostGain = extBefore - extAfter; }
-        }
-
-        /// <summary>Volume elements turned over now (signed volume of the other sign than at rest, or flat), as the census counts them.</summary>
-        static int Inverted(SoftBodyState s)
-        {
-            int count = 0;
-            var items = s.Volume.Items;
-            Vec3[] p = s.Positions;
-            for (int i = 0; i < s.Volume.Count; i++)
-            {
-                var c = items[i];
-                if (c.RestVolume == 0f) continue;
-                float sixV = Vec3.Dot(p[c.B] - p[c.A], Vec3.Cross(p[c.C] - p[c.A], p[c.D] - p[c.A]));
-                if (sixV == 0f || (sixV > 0f) != (c.RestVolume > 0f)) count++;
-            }
-            return count;
         }
 
         static float WorstExtension(SoftBodyState s)
@@ -351,8 +274,8 @@ namespace Surgeo.Demo
             if (_phase >= 0 && _steps > 0)
                 Debug.Log(new StringBuilder("[Surgeo] Strain limit, step ").Append(_phase).Append(": ").Append(_steps).Append(" steps; particles moved ").Append(_moved)
                     .Append(" (the most ").Append(_mostMove.ToString("0.0")).Append(" mm); longest extension after the solver ").Append(_mostBefore.ToString("0.0"))
-                    .Append(" mm, after the limit ").Append(_mostAfter.ToString("0.0")).Append(" mm").Append(MinVolumeShare >= 0f ? "; volume elements turned back " + _turned + " (still under " + (MinVolumeShare * 100f).ToString("0") + " % after the passes, the most in one step: " + _left + ")" + (LateVolume ? "; after the late rules turned back " + _lateTurned + " (the most left " + _lateLeft + ")" : "") + (FollowMost > 0f ? "; after the boundary's last look, frames with particles it put out by at most " + (FollowMost * 1000f).ToString("0") + " mm " + _followFrames + " kept (held there " + _followHeld + ", their neighbours moved after them " + _followMoved + ", moves taken back as the boundary would not leave them " + _followBack + ", the longest extension the most shortened " + (_followMostGain * 1000f).ToString("0.00") + " mm), all taken back as they left the body more stretched or more turned over " + _followRejected : "") : "").Append('.').ToString());
-            _steps = 0; _moved = 0; _turned = 0; _left = 0; _lateTurned = 0; _lateLeft = 0; _followFrames = 0; _followHeld = 0; _followMoved = 0; _followBack = 0; _followRejected = 0; _followMostGain = 0f; _mostBefore = 0f; _mostAfter = 0f; _mostMove = 0f;
+                    .Append(" mm, after the limit ").Append(_mostAfter.ToString("0.0")).Append(" mm").Append(MinVolumeShare >= 0f ? "; volume elements turned back " + _turned + " (still under " + (MinVolumeShare * 100f).ToString("0") + " % after the passes, the most in one step: " + _left + ")" + (LateVolume ? "; after the late rules turned back " + _lateTurned + " (the most left " + _lateLeft + ")" : "") : "").Append('.').ToString());
+            _steps = 0; _moved = 0; _turned = 0; _left = 0; _lateTurned = 0; _lateLeft = 0; _mostBefore = 0f; _mostAfter = 0f; _mostMove = 0f;
         }
 
         void OnDisable() => Flush();
