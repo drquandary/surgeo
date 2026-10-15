@@ -607,9 +607,11 @@ namespace Surgeo.Demo
                 if (round < _planeN.Length) { _planeN[round] = outward; _planeD[round] = Vector3.Dot(outward, p) + over; planes = round + 1; }
                 if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
-                // Out the way it came in, against its motion relative to the shape (the shape's own motion counted once a
-                // frame): a static organ pushed over it puts it out ahead of the organ, not out of the organ's far side.
-                if (round == 0 && WayIn && WayOut(b, i, worst, p, was, firstLook, step, clear, out Vector3 back, out Vector3 way))
+                // At its first look this frame, out the way it came in, against its motion relative to the shape since the
+                // last frame: a static organ pushed over it puts it out ahead of the organ, not out of the organ's far side.
+                // Not at a later look (the late pass's own pull would be undone: an edge stayed 8.9 mm over rest as drawn
+                // from step 10 to step 12, run m14).
+                if (round == 0 && WayIn && firstLook && WayOut(b, i, worst, p, was, true, step, clear, out Vector3 back, out Vector3 way))
                 {
                     to = back;
                     outward = way;
