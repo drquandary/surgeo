@@ -607,15 +607,23 @@ namespace Surgeo.Demo
                 if (round < _planeN.Length) { _planeN[round] = outward; _planeD[round] = Vector3.Dot(outward, p) + over; planes = round + 1; }
                 if (round == 0) Count(b, i, over, worst, s, p, toWorld);
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
-                // At its first look this frame, out the way it came in, against its motion relative to the shape since the
-                // last frame: a static organ pushed over it puts it out ahead of the organ, not out of the organ's far side.
-                // Not at a later look (the late pass's own pull would be undone: an edge stayed 8.9 mm over rest as drawn
-                // from step 10 to step 12, run m14).
-                if (round == 0 && WayIn && firstLook && WayOut(b, i, worst, p, was, true, step, clear, out Vector3 back, out Vector3 way))
+                // Its nearest side faces away from where it came in (against its motion relative to the shape since its last
+                // look; the shape's motion counted at its first look in a frame): that is the shape's far side, and it goes
+                // out the way it came in instead (out of the nearest side, a gall bladder particle went 28.9 mm out of liver
+                // segment IV, which the clip applier had pushed over it 4 to 8 mm, run m7, step 12; taken at every look,
+                // the way in undid the late pass's own pull, run m14; at the first look only, a later look put a particle
+                // out of segment IV's far side, run m15, step 10).
+                if (round == 0 && WayIn)
                 {
-                    to = back;
-                    outward = way;
-                    WayInMoves++;
+                    Vector3 rel = p - was;
+                    if (firstLook) rel -= MotionAt(worst);
+                    float rl = rel.magnitude;
+                    if (rl >= 0.0005f && Vector3.Dot(outward, rel) > 0.2f * rl && ExitAlong(b, i, worst, p, -rel / rl, rl + Reach, Mathf.Max(0f, step), clear, out Vector3 back))
+                    {
+                        to = back;
+                        outward = -rel / rl;
+                        WayInMoves++;
+                    }
                 }
                 lastShape = worst;
                 lastOut = outward;
@@ -731,28 +739,11 @@ namespace Surgeo.Demo
             foreach (Body b in _bodies) if (b.Soft == soft) { Keep(b, clear); return; }
         }
 
-        [Tooltip("A particle in a static shape goes out the way it came in (against its motion relative to the shape, the shape's motion counted once a frame), and a hold's target toward its particle, where that way leads out within that motion and Reach; else out of the nearest side, as before.")]
+        [Tooltip("Where a static shape's nearest side faces away from where a particle came in (against its motion relative to the shape; the shape's motion counted once a frame), a far side: the particle goes out the way it came in, and a hold's target toward its particle, where that way leads out within that motion and Reach; else out of the nearest side, as before.")]
         public bool WayIn;
         /// <summary>Particles put out the way they came in, and hold targets put out toward their particle (in all).</summary>
         public int WayInMoves { get; private set; }
         public int WayInHolds { get; private set; }
-
-        /// <summary>
-        /// Out of shape sh the way particle i came in: against its motion relative to the shape this frame (its own move
-        /// from where it was, less the shape's motion at the nearest triangle, counted once a frame), when that is at
-        /// least 0.5 mm, up to that far and Reach more. False when there is no such way out.
-        /// </summary>
-        bool WayOut(Body b, int i, Shape sh, Vector3 p, Vector3 was, bool countShape, float step, ScopeClearance clear, out Vector3 to, out Vector3 way)
-        {
-            to = p; way = Vector3.zero;
-            if (sh == null) return false;
-            Vector3 rel = p - was;
-            if (countShape) rel -= MotionAt(sh);
-            float len = rel.magnitude;
-            if (len < 0.0005f) return false;
-            way = -rel / len;
-            return ExitAlong(b, i, sh, p, way, len + Reach, Mathf.Max(0f, step), clear, out to);
-        }
 
         /// <summary>How the shape moved at the nearest triangle the last look found in it (since the last read of the shapes).</summary>
         Vector3 MotionAt(Shape sh)
@@ -805,14 +796,15 @@ namespace Surgeo.Demo
             {
                 if (!Deepest(b, particle, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out _)) break;
                 float over = depth - baseDepth;
-                // Toward its particle (which this rule keeps out, on the side it belongs): the place out of the shape
-                // nearest to the target on that way, and extra farther (put out of the shape's nearest side, a target
-                // went through to its far side, up to 40 mm from its place, run m8, step 12).
+                // Where the shape's nearest side faces away from its particle (which this rule keeps out, on the side it
+                // belongs), that is the far side: toward the particle instead, to the place out of the shape nearest the
+                // target on that way, and extra farther (put out of the nearest side, targets went up to 40 mm from their
+                // places, run m8, step 12).
                 if (round == 0 && WayIn)
                 {
                     Vector3 toP = at - p;
                     float len = toP.magnitude;
-                    if (len > 1e-4f && ExitAlong(b, particle, worst, p, toP / len, len + Reach, step, clear, out Vector3 q))
+                    if (len > 1e-4f && Vector3.Dot(outward, toP) < -0.2f * len && ExitAlong(b, particle, worst, p, toP / len, len + Reach, step, clear, out Vector3 q))
                     {
                         p = q + (toP / len) * extra;
                         lastShape = worst;
