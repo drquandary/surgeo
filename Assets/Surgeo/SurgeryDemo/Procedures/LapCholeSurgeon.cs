@@ -143,6 +143,19 @@ namespace Surgeo.Demo
                 // drawn). -surgeo-lap-bed-far metres (0: off).
                 guard.HoldWhereFar = 0.005f;
                 if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-far"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bf)) guard.HoldWhereFar = bf;
+                // The sheet over Calot's triangle and the two tubes too: their anchors held particles deep in the anatomy the
+                // boundary put out once a frame, and the picture showed them 29 mm off their place and back on it in turns
+                // (jump probe, run j4v, step 10: the sheet's edge after the hook's cut).
+                foreach (var (tissue, name) in new[] { (Calot, "the peritoneum over Calot's triangle"), (Duct, "the cystic duct"), (Artery, "the cystic artery") })
+                {
+                    if (tissue == null) continue;
+                    var g = gameObject.AddComponent<LapHoldGuard>();
+                    g.Surgeon = this;
+                    LayeredTissueBody t = tissue;
+                    g.Body = () => t != null ? t.Body : null;
+                    g.BodyName = name;
+                    g.HoldWhereFar = guard.HoldWhereFar;
+                }
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
             // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is

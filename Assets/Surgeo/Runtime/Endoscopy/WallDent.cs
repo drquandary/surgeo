@@ -26,6 +26,8 @@ namespace Surgeo.Runtime
         }
 
         public List<MeshFilter> Targets = new List<MeshFilter>();
+        [Tooltip("A dent deepens or comes back at most this fast (m/s; 0: at once). At once, the Veress needle's click let the wall's 13 mm tent go in one frame and the jump probe saw the lining jump 12.5 mm (run j4v).")]
+        public float MaxDepthSpeed = 0.06f;
         /// <summary>The other push on the targets (null none).</summary>
         public IMeshPush Extra;
         /// <summary>Goes up when a target's base mesh changes (a blend put another mesh or another shape on it).</summary>
@@ -63,7 +65,12 @@ namespace Surgeo.Runtime
             public bool DentValid;
         }
 
+        // The dents as drawn (_dents) and as set (_want; they ease toward it at MaxDepthSpeed); a cleared dent comes back to
+        // nothing before it goes.
         readonly Dictionary<int, Dent> _dents = new Dictionary<int, Dent>();
+        readonly Dictionary<int, Dent> _want = new Dictionary<int, Dent>();
+        readonly HashSet<int> _clearing = new HashSet<int>();
+        readonly List<int> _ids = new List<int>();
         readonly List<Work> _work = new List<Work>();
         readonly HashSet<MeshFilter> _dirtyOne = new HashSet<MeshFilter>();
         bool _dirty;
@@ -71,13 +78,49 @@ namespace Surgeo.Runtime
         /// <summary>Sets (or moves) dent id: world centre on the wall, the axis it pushes along (world), radius, depth, reach (m).</summary>
         public void Set(int id, Vector3 centre, Vector3 axis, float radius, float depth, float reach = 0.035f)
         {
-            _dents[id] = new Dent { Centre = centre, Axis = axis.normalized, Radius = Mathf.Max(1e-4f, radius), Depth = depth, Reach = reach };
-            DentsChanged();
+            var dent = new Dent { Centre = centre, Axis = axis.normalized, Radius = Mathf.Max(1e-4f, radius), Depth = depth, Reach = reach };
+            _clearing.Remove(id);
+            if (MaxDepthSpeed <= 0f || !Application.isPlaying) { _want.Remove(id); _dents[id] = dent; DentsChanged(); return; }
+            _want[id] = dent;
+            if (!_dents.ContainsKey(id)) { dent.Depth = 0f; _dents[id] = dent; DentsChanged(); }
         }
 
-        public void Clear(int id) { if (_dents.Remove(id)) DentsChanged(); }
+        public void Clear(int id)
+        {
+            if (MaxDepthSpeed > 0f && Application.isPlaying && _dents.TryGetValue(id, out Dent shown))
+            {
+                Dent to = _want.TryGetValue(id, out Dent w) ? w : shown;
+                to.Depth = 0f;
+                _want[id] = to;
+                _clearing.Add(id);
+                return;
+            }
+            _want.Remove(id);
+            _clearing.Remove(id);
+            if (_dents.Remove(id)) DentsChanged();
+        }
 
-        public void ClearAll() { if (_dents.Count > 0) { _dents.Clear(); DentsChanged(); } }
+        public void ClearAll() { _want.Clear(); _clearing.Clear(); if (_dents.Count > 0) { _dents.Clear(); DentsChanged(); } }
+
+        /// <summary>The drawn dents toward the ones set: the depth at most MaxDepthSpeed, the rest at once.</summary>
+        void Ease(float dt)
+        {
+            if (_want.Count == 0) return;
+            _ids.Clear();
+            _ids.AddRange(_want.Keys);
+            bool changed = false;
+            foreach (int id in _ids)
+            {
+                Dent to = _want[id];
+                Dent was = _dents.TryGetValue(id, out Dent d) ? d : to;
+                Dent now = to;
+                now.Depth = Mathf.MoveTowards(was.Depth, to.Depth, MaxDepthSpeed * dt);
+                if (now.Depth == to.Depth) _want.Remove(id);
+                if (_clearing.Contains(id) && now.Depth == 0f) { _clearing.Remove(id); _want.Remove(id); _dents.Remove(id); changed = true; continue; }
+                if (!was.Equals(now)) { _dents[id] = now; changed = true; }
+            }
+            if (changed) DentsChanged();
+        }
 
         void DentsChanged()
         {
@@ -90,6 +133,7 @@ namespace Surgeo.Runtime
         void LateUpdate()
         {
             long cost = FrameCost.Begin();
+            Ease(Time.deltaTime);
             Step();
             FrameCost.End("WallDent", cost);
         }

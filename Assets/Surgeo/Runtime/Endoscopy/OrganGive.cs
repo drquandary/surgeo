@@ -49,6 +49,8 @@ namespace Surgeo.Runtime
         public float Grow = 0f, Relax = 4f;
         [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it; 0: no limit (the laparoscopy's static boundary puts back what a push carries a surface over; capped at 0.12, the organs were left up to 10 mm in the shafts, c51, c59).")]
         public float MaxPushRate = 0f, MaxPushStep = 0.006f;
+        [Tooltip("Any push (an organ's or the lining's) grows, turns and comes back at most this fast (m/s; 0: no limit). Without it the pushes went at once: the stomach was drawn 30.7 mm from the frame before as the laparoscope went past it and liver segment IV 16 mm as the epigastric cannula went in (jump probe, run j4v).")]
+        public float MaxGiveSpeed = 0.08f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
         [Tooltip("The lining gives way to a shaft too.")]
@@ -508,6 +510,12 @@ namespace Surgeo.Runtime
                 {
                     Vector3 d = want - c.Push;
                     float cap = Mathf.Min(MaxPushRate * dt, MaxPushStep);
+                    if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; }
+                }
+                if (MaxGiveSpeed > 0f)
+                {
+                    Vector3 d = want - c.Push;
+                    float cap = MaxGiveSpeed * dt;
                     if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; }
                 }
                 c.Push = want;
