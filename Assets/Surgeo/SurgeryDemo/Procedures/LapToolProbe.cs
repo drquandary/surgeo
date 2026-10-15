@@ -91,6 +91,9 @@ namespace Surgeo.Demo
             var surface = surgeon.gameObject.AddComponent<LapSurfaceProbe>();
             surface.Surgeon = surgeon;
             surface.OutputFolder = probe.OutputFolder;
+            var jump = surgeon.gameObject.AddComponent<LapJumpProbe>();
+            jump.Surgeon = surgeon;
+            jump.OutputFolder = probe.OutputFolder;
         }
 
         void Start()
