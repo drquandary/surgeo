@@ -28,6 +28,8 @@ namespace Surgeo.Runtime
         public List<MeshFilter> Targets = new List<MeshFilter>();
         [Tooltip("A dent deepens or comes back at most this fast (m/s; 0: at once). At once, the Veress needle's click let the wall's 13 mm tent go in one frame and the jump probe saw the lining jump 12.5 mm (run j4v).")]
         public float MaxDepthSpeed = 0.06f;
+        [Tooltip("A dent widens or narrows at most this fast (m/s; with MaxDepthSpeed above 0). The click narrowed the needle's tent from 22 to 6 mm at once and the wall between jumped 11.6 mm (run j6v).")]
+        public float MaxRadiusSpeed = 0.1f;
         /// <summary>The other push on the targets (null none).</summary>
         public IMeshPush Extra;
         /// <summary>Goes up when a target's base mesh changes (a blend put another mesh or another shape on it).</summary>
@@ -102,7 +104,7 @@ namespace Surgeo.Runtime
 
         public void ClearAll() { _want.Clear(); _clearing.Clear(); if (_dents.Count > 0) { _dents.Clear(); DentsChanged(); } }
 
-        /// <summary>The drawn dents toward the ones set: the depth at most MaxDepthSpeed, the rest at once.</summary>
+        /// <summary>The drawn dents toward the ones set: the depth at most MaxDepthSpeed, the radius at most MaxRadiusSpeed, the rest at once.</summary>
         void Ease(float dt)
         {
             if (_want.Count == 0) return;
@@ -115,7 +117,8 @@ namespace Surgeo.Runtime
                 Dent was = _dents.TryGetValue(id, out Dent d) ? d : to;
                 Dent now = to;
                 now.Depth = Mathf.MoveTowards(was.Depth, to.Depth, MaxDepthSpeed * dt);
-                if (now.Depth == to.Depth) _want.Remove(id);
+                if (MaxRadiusSpeed > 0f) now.Radius = Mathf.MoveTowards(was.Radius, to.Radius, MaxRadiusSpeed * dt);
+                if (now.Depth == to.Depth && now.Radius == to.Radius) _want.Remove(id);
                 if (_clearing.Contains(id) && now.Depth == 0f) { _clearing.Remove(id); _want.Remove(id); _dents.Remove(id); changed = true; continue; }
                 if (!was.Equals(now)) { _dents[id] = now; changed = true; }
             }

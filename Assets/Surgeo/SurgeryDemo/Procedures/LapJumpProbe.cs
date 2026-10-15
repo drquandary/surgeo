@@ -11,8 +11,9 @@ namespace Surgeo.Demo
     /// <summary>
     /// What the picture shows jumping (with the tool probe, player flag -surgeo-lap-tool-check [folder]):
     ///   * a drawn jump: at the end of every drawn frame (after the late rules) each drawn soft body's particles are
-    ///     compared with where they were drawn in the frame before: a particle that moved more than JumpDistance and
-    ///     faster than JumpSpeed over the frame's time counts. This is what the picture shows (a recorded run draws a frame
+    ///     compared with where they were drawn in the frame before: a particle whose motion changed suddenly (its velocity
+    ///     differs from the frame before's by more than JumpSpeed, and by more than JumpDistance over the frame: a snap, a
+    ///     flicker, a lurch) or that is drawn faster than FastSpeed counts. This is what the picture shows (a recorded run draws a frame
     ///     every 1/30 s; a quick run's frame is a third of a second, so there only a big snap counts). The per step
     ///     jumps below count fights the picture never shows (the static boundary puts a particle out once a frame, the
     ///     step pulls it back, the boundary puts it out again before it is drawn: run j3, particle 4611 of the gall
@@ -46,6 +47,8 @@ namespace Surgeo.Demo
         public float JumpDistance = 0.002f;
         [Tooltip("...and faster than this (m/s).")]
         public float JumpSpeed = 0.10f;
+        [Tooltip("Drawn: anything drawn faster than this (m/s) counts too, however smooth.")]
+        public float FastSpeed = 0.25f;
 
         sealed class Tally
         {
@@ -78,7 +81,7 @@ namespace Surgeo.Demo
             }
 
             public string Line() =>
-                DrawnFrames + " drawn frames: drawn jumps " + DrawnJumps + " (frames with a particle drawn more than the limit from the frame before; " + DrawnVertices + " particles; most " +
+                DrawnFrames + " drawn frames: drawn jumps " + DrawnJumps + " (frames with a point whose drawn motion changed suddenly, or drawn too fast; " + DrawnVertices + " particles; most " +
                 (DrawnMost * 1000f).ToString("0.0") + " mm at " + (DrawnMostSpeed * 1000f).ToString("0") + " mm/s" + (DrawnMostWhat.Length > 0 ? ", " + DrawnMostWhat : "") +
                 (DrawnMostAt >= 0f ? " at " + DrawnMostAt.ToString("0.0") + " s" : "") + "); " +
                 Frames + " steps: step jumps (not checked) " + JumpFrames + " (steps with a particle more than the limit in one step; " + JumpVertices + " particles; most " +
@@ -102,7 +105,7 @@ namespace Surgeo.Demo
             public Vector3[] StepEnd = new Vector3[0], LateStart = new Vector3[0];
             public int StepEndCount = -1, LateStartCount = -1;
             // Where it was drawn at the end of the frame before (after the late rules).
-            public Vector3[] Seen = new Vector3[0];
+            public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0];
             public int DrawnCount = -1;
             public float DrawnAt;
         }
@@ -113,7 +116,7 @@ namespace Surgeo.Demo
         sealed class Pushed
         {
             public MeshFilter Filter;
-            public Vector3[] Last = new Vector3[0];
+            public Vector3[] Last = new Vector3[0], Vel = new Vector3[0];
             public int Count = -1;
             public float At;
         }
@@ -135,6 +138,7 @@ namespace Surgeo.Demo
             gameObject.AddComponent<LapJumpProbeLateEnd>().Probe = this;
             JumpDistance = Arg("-surgeo-lap-jump-mm", JumpDistance * 1000f) / 1000f;
             JumpSpeed = Arg("-surgeo-lap-jump-mms", JumpSpeed * 1000f) / 1000f;
+            FastSpeed = Arg("-surgeo-lap-fast-mms", FastSpeed * 1000f) / 1000f;
             try
             {
                 if (!string.IsNullOrEmpty(OutputFolder))
@@ -145,7 +149,7 @@ namespace Surgeo.Demo
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Jump probe: no csv (" + e.Message + ")."); }
-            Debug.Log("[Surgeo] Jump probe on: a drawn particle jumps when it is drawn more than " + (JumpDistance * 1000f).ToString("0.0") + " mm from where it was drawn in the frame before, faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s (the same limit per physics step is logged, not checked).");
+            Debug.Log("[Surgeo] Jump probe on: a drawn point jumps when its motion from the frame before changes by more than " + (JumpSpeed * 1000f).ToString("0") + " mm/s and " + (JumpDistance * 1000f).ToString("0.0") + " mm, or it is drawn faster than " + (FastSpeed * 1000f).ToString("0") + " mm/s (moves of more than " + (JumpDistance * 1000f).ToString("0.0") + " mm in a physics step faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s are logged, not checked).");
         }
 
         static float Arg(string flag, float fallback)
@@ -327,6 +331,25 @@ namespace Surgeo.Demo
         /// <summary>Last thing in LateUpdate: the moves of the late rules.</summary>
         internal void LateFinish() { if (Running()) { Stage(1, d => d.LateStart, d => d.LateStartCount, false, false); _lateSinceStep = true; DrawnFrame(); } }
 
+        /// <summary>
+        /// One drawn point against the frame before: a jump when its motion changed suddenly (its velocity over this frame
+        /// differs from its velocity over the frame before by more than JumpSpeed, and that difference carries it more than
+        /// JumpDistance: a snap from rest, a flicker back and forth, a lurch), or when it is drawn faster than FastSpeed. A
+        /// point moving on at a steady pace is not a jump (an organ pushed aside at 120 mm/s was, run j6v). The jump is
+        /// measured as that sudden part (m); vel takes this frame's velocity.
+        /// </summary>
+        bool Judge(Vector3 w, ref Vector3 last, ref Vector3 vel, float span, out float jerk, out float speed)
+        {
+            Vector3 move = w - last;
+            Vector3 v = move / span;
+            float sudden = ((v - vel) * span).magnitude;
+            float dist = move.magnitude;
+            vel = v;
+            speed = dist / span;
+            jerk = Mathf.Max(sudden, speed > FastSpeed ? dist : 0f);
+            return (sudden > JumpDistance && sudden > JumpSpeed * span) || (dist > JumpDistance && speed > FastSpeed);
+        }
+
         /// <summary>What the picture shows: each drawn body against where it was drawn at the end of the frame before.</summary>
         void DrawnFrame()
         {
@@ -341,32 +364,30 @@ namespace Surgeo.Demo
                 Vec3[] pos = st.Positions;
                 float span = now - d.DrawnAt;
                 bool compare = d.DrawnCount == n && span > 0f;
-                float need = Mathf.Max(JumpDistance, JumpSpeed * span), need2 = need * need;
-                if (d.Seen.Length < n) d.Seen = new Vector3[n + n / 4];
+                if (d.Seen.Length < n) { d.Seen = new Vector3[n + n / 4]; d.SeenVel = new Vector3[d.Seen.Length]; }
                 int over = 0, mostAt = -1;
-                float most = 0f;
+                float most = 0f, mostSpeed = 0f;
                 Vector3 at = Vector3.zero;
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
-                    if (compare)
+                    if (compare && Judge(w, ref d.Seen[i], ref d.SeenVel[i], span, out float jerk, out float speed))
                     {
-                        float d2 = (w - d.Seen[i]).sqrMagnitude;
-                        if (d2 > need2) over++;
-                        if (d2 > most) { most = d2; mostAt = i; at = w; }
+                        over++;
+                        if (jerk > most) { most = jerk; mostSpeed = speed; mostAt = i; at = w; }
                     }
+                    else if (!compare) d.SeenVel[i] = Vector3.zero;
                     d.Seen[i] = w;
                 }
                 d.DrawnCount = n;
                 d.DrawnAt = now;
                 if (!compare) continue;
                 measured = true;
-                most = Mathf.Sqrt(most);
-                if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = most / span; _step.DrawnMostWhat = d.Body.name; _step.DrawnMostAt = now; }
+                if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = mostSpeed; _step.DrawnMostWhat = d.Body.name; _step.DrawnMostAt = now; }
                 if (over == 0) continue;
                 jumped = true;
                 _step.DrawnVertices += over;
-                Row("drawn", d.Body.name, over, most, most / span, at, mostAt + "," + Held(st, mostAt, d.Body));
+                Row("drawn", d.Body.name, over, most, mostSpeed, at, mostAt + "," + Held(st, mostAt, d.Body));
             }
             foreach (Pushed q in _pushed)
             {
@@ -381,33 +402,31 @@ namespace Surgeo.Demo
                 Matrix4x4 toWorld = f.transform.localToWorldMatrix;
                 float span = now - q.At;
                 bool compare = q.Count == n && span > 0f;
-                float need = Mathf.Max(JumpDistance, JumpSpeed * span), need2 = need * need;
-                if (q.Last.Length < n) q.Last = new Vector3[n];
+                if (q.Last.Length < n) { q.Last = new Vector3[n]; q.Vel = new Vector3[n]; }
                 int over = 0, mostAt = -1;
-                float most = 0f;
+                float most = 0f, mostSpeed = 0f;
                 Vector3 at = Vector3.zero;
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = toWorld.MultiplyPoint3x4(_verts[i]);
-                    if (compare)
+                    if (compare && Judge(w, ref q.Last[i], ref q.Vel[i], span, out float jerk, out float speed))
                     {
-                        float d2 = (w - q.Last[i]).sqrMagnitude;
-                        if (d2 > need2) over++;
-                        if (d2 > most) { most = d2; mostAt = i; at = w; }
+                        over++;
+                        if (jerk > most) { most = jerk; mostSpeed = speed; mostAt = i; at = w; }
                     }
+                    else if (!compare) q.Vel[i] = Vector3.zero;
                     q.Last[i] = w;
                 }
                 q.Count = n;
                 q.At = now;
                 if (!compare) continue;
                 measured = true;
-                most = Mathf.Sqrt(most);
                 string name = f.name + " (pushed aside)";
-                if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = most / span; _step.DrawnMostWhat = name; _step.DrawnMostAt = now; }
+                if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = mostSpeed; _step.DrawnMostWhat = name; _step.DrawnMostAt = now; }
                 if (over == 0) continue;
                 jumped = true;
                 _step.DrawnVertices += over;
-                Row("drawn", name, over, most, most / span, at, mostAt + ",vertex");
+                Row("drawn", name, over, most, mostSpeed, at, mostAt + ",vertex");
             }
             if (measured) _step.DrawnFrames++;
             if (jumped) _step.DrawnJumps++;
