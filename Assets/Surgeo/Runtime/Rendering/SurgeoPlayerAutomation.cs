@@ -270,7 +270,10 @@ namespace Surgeo.Runtime
             // Recording renders and saves every frame again (seconds per frame with ray tracing): the run may take much longer.
             // The laparoscopic appendectomy plays about 4 minutes; 40 leave room for slow frames and the probes (a run cut
             // short leaves its last steps unchecked: at 20 the cholecystectomy with the probes stopped at step 12, c59).
-            float limit = string.IsNullOrEmpty(recordFolder) ? 2400f : 3600f;
+            // Recorded, the cholecystectomy with the gall bladder's late rules took more than an hour (stopped at step 13
+            // after 3,637 s, run m16v): 4 hours. -surgeo-demo-limit seconds sets it.
+            float limit = string.IsNullOrEmpty(recordFolder) ? 2400f : 14400f;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-demo-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float setLimit) && setLimit > 0f) limit = setLimit;
             while (!run.ScriptedRunFinished && Time.realtimeSinceStartup - start < limit)
             {
                 frames++;
