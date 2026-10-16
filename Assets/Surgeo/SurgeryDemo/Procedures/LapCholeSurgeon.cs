@@ -175,15 +175,6 @@ namespace Surgeo.Demo
                 }
                 Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
             }
-            // One boss per held particle: the static boundary leaves a particle a grasp or a pin holds (1e-6 m/N or stiffer)
-            // to its hold, whose target the hold guard keeps out of the anatomy (run j9, step 10). -surgeo-lap-boundary-moves-holds
-            // gives the old way back.
-            if (Boundary != null)
-            {
-                Boundary.HoldsDecide = !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds");
-                Debug.Log("[Surgeo] Lap surgeon: the static boundary " + (Boundary.HoldsDecide ? "leaves particles a grasp or a pin holds to their holds (-surgeo-lap-boundary-moves-holds: it moves them too)." : "moves held particles too (-surgeo-lap-boundary-moves-holds)."));
-            }
-            else Debug.Log("[Surgeo] Lap surgeon: no static boundary yet where holds are given the say.");
             // No particle of the gall bladder, the sheet over Calot's triangle or the two tubes leaves a step faster than
             // 0.3 m/s (LapSpeedLimit; run j8v, step 10). -surgeo-lap-max-tissue-speed m/s (0: the default 10 m/s clamp).
             {
@@ -254,6 +245,9 @@ namespace Surgeo.Demo
         // The peritoneum over Calot's triangle squeezed between the lining and liver segment IV was the clipping sample that
         // kept coming back (3.0 to 4.2 mm behind the lining, runs p1v, s3a, s3c, m4): the boundary searches round it.
         protected override bool BoundarySearch => true;
+        // One boss per held particle: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame by the
+        // boundary and drawn back in the step set its free neighbours flying at up to 1.9 m/s (run j9, step 10).
+        protected override bool BoundaryHoldsDecide => true;
 
         // A static organ the clip applier pushed over the gall bladder put particles and hold targets out of its nearest
         // side, which can be its far side (the boundary moved a particle 28.9 mm out of liver segment IV, pushed 4 to 8 mm,

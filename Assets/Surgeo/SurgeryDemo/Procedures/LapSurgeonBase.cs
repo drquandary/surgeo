@@ -237,6 +237,7 @@ namespace Surgeo.Demo
                 // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
                 if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
                 if (SurgeoCommandLine.Has("-surgeo-lap-way-in") || (BoundaryWayIn && !SurgeoCommandLine.Has("-surgeo-lap-no-way-in"))) { Boundary.WayIn = true; Debug.Log("[Surgeo] Lap surgeon: where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle (-surgeo-lap-no-way-in turns it off)."); }
+                if (BoundaryHoldsDecide && !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds")) { Boundary.HoldsDecide = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary leaves particles a grasp or a pin holds to their holds; the hold guard keeps the holds' targets out of the anatomy (-surgeo-lap-boundary-moves-holds: it moves them too)."); }
                 // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
                 // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
                 if (Give != null) Give.TissuePenalty = 0.005f;
@@ -559,6 +560,8 @@ namespace Surgeo.Demo
 
         /// <summary>Whether, where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle, by default (a case may turn it on).</summary>
         protected virtual bool BoundaryWayIn => false;
+        /// <summary>The static boundary leaves particles a grasp or a pin holds to their holds (LapStaticBoundary.HoldsDecide).</summary>
+        protected virtual bool BoundaryHoldsDecide => false;
 
         /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
         protected virtual bool LiningContactFor(SoftBodyObject body) => true;
