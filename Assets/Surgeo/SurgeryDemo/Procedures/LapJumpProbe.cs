@@ -150,7 +150,7 @@ namespace Surgeo.Demo
                 {
                     Directory.CreateDirectory(OutputFolder);
                     _csv = new StreamWriter(Path.Combine(OutputFolder, "lap_jump_check.csv"), false, new UTF8Encoding(false));
-                    _csv.WriteLine("time,step,kind,body,vertices,most_mm,speed_mms,x,y,z,particle,held");
+                    _csv.WriteLine("time,step,kind,body,vertices,most_mm,speed_mms,x,y,z,particle,held,tool");
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Jump probe: no csv (" + e.Message + ")."); }
@@ -495,7 +495,27 @@ namespace Surgeo.Demo
             if (_csv == null) return;
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _csv.WriteLine(string.Join(",", Time.time.ToString("0.000", ci), _phase.ToString(ci), kind, "\"" + body + "\"", vertices.ToString(ci),
-                (most * 1000f).ToString("0.0", ci), (speed * 1000f).ToString("0", ci), at.x.ToString("0.0000", ci), at.y.ToString("0.0000", ci), at.z.ToString("0.0000", ci), extra));
+                (most * 1000f).ToString("0.0", ci), (speed * 1000f).ToString("0", ci), at.x.ToString("0.0000", ci), at.y.ToString("0.0000", ci), at.z.ToString("0.0000", ci), extra, NearestTool(at)));
+        }
+
+        LapInstrument[] _tools;
+        float _toolsAt = -1f;
+
+        /// <summary>The instrument whose shaft (tip to port) passes nearest the point, and how near (mm), quoted: a jump next to a tool is the tool's.</summary>
+        string NearestTool(Vector3 at)
+        {
+            if (_tools == null || Time.time - _toolsAt > 5f) { _tools = FindObjectsByType<LapInstrument>(FindObjectsSortMode.None); _toolsAt = Time.time; }
+            string best = "none";
+            float bestD = float.MaxValue;
+            foreach (LapInstrument t in _tools)
+            {
+                if (t == null || t.Tip == null || !t.isActiveAndEnabled) continue;
+                Vector3 a = t.Tip.position, b = t.Port != null ? t.Port.transform.position : a, ab = b - a;
+                float u = ab.sqrMagnitude > 1e-12f ? Mathf.Clamp01(Vector3.Dot(at - a, ab) / ab.sqrMagnitude) : 0f;
+                float d = Vector3.Distance(at, a + ab * u);
+                if (d < bestD) { bestD = d; best = t.name; }
+            }
+            return bestD < float.MaxValue ? "\"" + best + ":" + (bestD * 1000f).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "\"" : "none";
         }
 
         void Flush()
@@ -529,7 +549,7 @@ namespace Surgeo.Demo
     }
 
     /// <summary>The jump probe's look after the soft bodies' step, the strain limit, the census and the static boundary after the step.</summary>
-    [DefaultExecutionOrder(1005)]
+    [DefaultExecutionOrder(1006)]
     public sealed class LapJumpProbeAfterStep : MonoBehaviour
     {
         public LapJumpProbe Probe;

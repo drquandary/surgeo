@@ -108,6 +108,13 @@ namespace Surgeo.Demo
             _ownerBag = GrabOwnerIds.Next();
             if (GallbladderSupport != null) { GallbladderSupport.FollowShape = true; _supportCompliance = GallbladderSupport.Compliance; } // see ResetCase
             GraspSupportRelease = 0.012f;
+            // The support round a grasp lets go over 1.5 s, not at once (at once about 600 particles round the pouch's grasp
+            // sprang 16 mm in one physics step to the bed the liver's lift had drawn away, run j14v, step 9).
+            if (GallbladderSupport != null && !SurgeoCommandLine.Has("-surgeo-lap-support-lets-go-at-once"))
+            {
+                GallbladderSupport.ReleaseSeconds = 1.5f;
+                Debug.Log("[Surgeo] Lap surgeon: the gall bladder's rest support lets go round a grasp over 1.5 s (-surgeo-lap-support-lets-go-at-once to drop it at once).");
+            }
             // Experiment (plan step 2): the support follows 8 mm patches instead of the whole body, and lets go of nothing at a grasp.
             if (SurgeoCommandLine.Has("-surgeo-lap-gb-local-support") && GallbladderSupport != null)
             {
@@ -193,6 +200,17 @@ namespace Surgeo.Demo
                     if (tissue == null) continue;
                     LayeredTissueBody t = tissue;
                     sp.Bodies.Add(() => t != null ? t.Body : null);
+                }
+                // No particle a grasp does not hold moves more than 1 mm in a physics step (LapSpeedLimit.MaxStepMove; run
+                // j16v, step 4: eight support particles went 3.5 mm out and back in two steps). -surgeo-lap-step-cap-mm (0: off).
+                sp.MaxStepMove = 0.001f;
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-step-cap-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cap)) sp.MaxStepMove = cap / 1000f;
+                if (sp.MaxStepMove > 0f)
+                {
+                    sp.Surgeon = this;
+                    gameObject.AddComponent<LapStepCapBefore>().Limit = sp;
+                    gameObject.AddComponent<LapStepCapAfter>().Limit = sp;
+                    Debug.Log("[Surgeo] Lap surgeon: no particle a grasp does not hold moves more than " + (sp.MaxStepMove * 1000f).ToString("0.0") + " mm in a physics step (-surgeo-lap-step-cap-mm).");
                 }
                 Debug.Log("[Surgeo] Lap surgeon: tissue speed limit " + (sp.MaxSpeed > 0f ? (sp.MaxSpeed * 1000f).ToString("0") + " mm/s" : "off (the default clamp)") + " for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery.");
             }

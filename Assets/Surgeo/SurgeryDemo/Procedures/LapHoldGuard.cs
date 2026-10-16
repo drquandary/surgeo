@@ -267,7 +267,7 @@ namespace Surgeo.Demo
     }
 
     /// <summary>The hold guards' targets given back after the step and the probes (order 1006).</summary>
-    [DefaultExecutionOrder(1006)]
+    [DefaultExecutionOrder(1007)]
     public sealed class LapHoldGuardRestore : MonoBehaviour
     {
         void FixedUpdate()

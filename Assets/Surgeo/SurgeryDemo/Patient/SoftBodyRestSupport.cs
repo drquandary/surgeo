@@ -38,6 +38,10 @@ namespace Surgeo.Demo
         public bool FollowLocal;
         [Tooltip("Patch cell size (m) for FollowLocal: a patch is the held particles in a cell and the cells round it.")]
         public float LocalPatch = 0.008f;
+        [Tooltip("Seconds over which a released particle's support softens to ReleaseCompliance instead of letting go at once (0: at once). Let go at once while the liver's lift had drawn the bed 13 mm from where the support held the gall bladder, about 600 particles round the pouch's grasp sprang 16 mm in one physics step (run j14v, step 9).")]
+        public float ReleaseSeconds = 0f;
+        [Tooltip("Compliance (m/N) a released particle's support softens to over ReleaseSeconds; it is then as good as gone (taken off at the next pin).")]
+        public float ReleaseCompliance = 100f;
 
         public int SupportedCount { get; private set; }
         /// <summary>The owner id of this support's attachments.</summary>
@@ -50,6 +54,7 @@ namespace Surgeo.Demo
         private int _known;
         private readonly HashSet<int> _softened = new HashSet<int>();
         private readonly HashSet<int> _released = new HashSet<int>();
+        private readonly Dictionary<int, float> _fading = new Dictionary<int, float>(); // released particle, when it began to let go
         private readonly List<int> _near = new List<int>();
 
         private void Awake()
@@ -78,6 +83,24 @@ namespace Surgeo.Demo
         {
             if (FollowShape) Follow();
             else _turn = Quat.Identity;
+            if (_fading.Count > 0) Fade();
+        }
+
+        /// <summary>Softens the supports of the particles letting go, from Compliance to ReleaseCompliance on a log scale over ReleaseSeconds.</summary>
+        private void Fade()
+        {
+            if (_body == null || _body.State == null) return;
+            var items = _body.State.Attachments.Items;
+            bool any = false;
+            float lo = Mathf.Log(Mathf.Max(1e-9f, Compliance)), hi = Mathf.Log(Mathf.Max(Compliance, ReleaseCompliance, 1e-9f));
+            for (int i = 0; i < _body.State.Attachments.Count; i++)
+            {
+                if (items[i].Owner != _owner || !_fading.TryGetValue(items[i].Particle, out float from)) continue;
+                float g = Mathf.Clamp01((Time.time - from) / Mathf.Max(1e-3f, ReleaseSeconds));
+                items[i].Compliance = Mathf.Exp(Mathf.Lerp(lo, hi, g));
+                if (g < 1f) any = true;
+            }
+            if (!any) _fading.Clear();
         }
 
         private Quat _turn = Quat.Identity;
@@ -157,6 +180,11 @@ namespace Surgeo.Demo
         public void Release(IEnumerable<int> particles)
         {
             if (particles == null) return;
+            if (ReleaseSeconds > 0f && SupportedCount > 0)
+            {
+                foreach (int p in particles) if (_released.Add(p) && _supported.Contains(p) && !_fading.ContainsKey(p)) _fading[p] = Time.time;
+                return;
+            }
             foreach (int p in particles) _released.Add(p);
             if (SupportedCount > 0 || _known > 0) Pin();
         }
@@ -166,6 +194,7 @@ namespace Surgeo.Demo
         /// <summary>One soft attachment per particle (boundary particles skipped when a rim anchor holds them).</summary>
         public void Pin()
         {
+            _fading.Clear();
             Unpin();
             if (_body == null || !_body.IsReady || _body.IsRigid || _body.State == null) return;
             bool skipBoundary = GetComponent<SoftBodyRimAnchor>() != null;
