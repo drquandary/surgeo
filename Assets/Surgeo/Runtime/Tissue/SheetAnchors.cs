@@ -201,7 +201,13 @@ namespace Surgeo.Runtime
                     var link = new Link { Sheet = p, Follow = best, A = fa, B = fb, Offset = off };
                     _links.Add(link);
                     Vector3 target = Follow.GetParticleWorldPosition(best) + worldOff;
-                    if (MaxTargetSpeed > 0f && _shown.TryGetValue(p, out Vector3 was)) target = was;
+                    // Where it was last held, or (new: a particle a cut made) where it is: a cut's new particles linked
+                    // at their rest offset jumped 8 to 11 mm onto it in one step (jump probe, run j13, step 10).
+                    if (MaxTargetSpeed > 0f)
+                    {
+                        if (!_shown.TryGetValue(p, out target)) target = Sheet.GetParticleWorldPosition(p);
+                        _shown[p] = target;
+                    }
                     Sheet.AddAttachment(p, target, Compliance, 1f, _ownerLink, 0f);
                     LinkedCount++;
                 }
