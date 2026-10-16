@@ -47,6 +47,8 @@ namespace Surgeo.Demo
         [Tooltip("At most this many soft holds' answers a step are looked at again because the anatomy near them moved (0: all).")]
         public int SoftBudget = 150;
         int _softKept;
+        long _placeTicks;
+        int _places, _placesSoft, _whyNew, _whyOld, _whyTarget, _whyParticle;
 
         int _phase = -1;
         int _moved, _yielded, _frames, _copied;
@@ -141,9 +143,12 @@ namespace Surgeo.Demo
                     // of the guard's 4 s a frame in step 12, run j19v).
                     bool soft = items[k].Compliance > SoftCompliance;
                     float sSim = soft ? softSameSim : sameSim, nSim = soft ? softSameSim : nearSim;
-                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < (soft ? SoftCacheSteps : CacheSteps) && _cacheKey[k] == key
-                                && (items[k].Target - _cacheIn[k]).LengthSq <= sSim * sSim
-                                && (pos[q] - _cacheAt[k]).LengthSq <= nSim * nSim;
+                    bool known = k < _cacheIn.Length && _cacheStep[k] > 0 && _cacheKey[k] == key;
+                    bool young = known && _step - _cacheStep[k] < (soft ? SoftCacheSteps : CacheSteps);
+                    bool near = young && (items[k].Target - _cacheIn[k]).LengthSq <= sSim * sSim;
+                    bool same = near && (pos[q] - _cacheAt[k]).LengthSq <= nSim * nSim;
+                    // Why an answer is worked out again (for the cost line at the end of the step).
+                    if (!known) _whyNew++; else if (!young) _whyOld++; else if (!near) _whyTarget++; else if (!same) _whyParticle++;
                     Vector3 w = Vector3.zero;
                     bool wKnown = false;
                     if (same && boundary.MovedSerial != _cacheSerial[k])
@@ -169,7 +174,11 @@ namespace Surgeo.Demo
                         if (!wKnown) w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
                         Vector3 was = w;
                         Vec3 inSim = items[k].Target;
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         bool put = boundary.HoldPlace(body, q, ref w, Extra);
+                        _placeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                        _places++;
+                        if (soft) _placesSoft++;
                         // A bed's place deep in the anatomy (an organ pushed over it): put out, it lay up to 40 mm from its
                         // place and drew its particle that far from its neighbours (run m8, step 12); the bed holds the
                         // particle where it is (kept out by the boundary) until its place is clear again.
@@ -279,6 +288,7 @@ namespace Surgeo.Demo
             {
                 var sb = new StringBuilder("[Surgeo] Hold guard, step ").Append(_phase).Append(": ");
                 sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(", soft holds' kept past the budget ").Append(_softKept).Append(')');
+                sb.Append("; places worked out ").Append(_places).Append(" (soft ").Append(_placesSoft).Append(") in ").Append((_placeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0")).Append(" ms, as new ").Append(_whyNew).Append(", old ").Append(_whyOld).Append(", target moved ").Append(_whyTarget).Append(", particle moved ").Append(_whyParticle);
                 if (_moved > 0)
                 {
                     sb.Append(" (the most ").Append((_most * 1000f).ToString("0.0")).Append(" mm, ").Append(_mostWhat).Append("; by owner");
@@ -290,7 +300,7 @@ namespace Surgeo.Demo
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _far = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _far = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 

@@ -75,6 +75,10 @@ namespace Surgeo.Demo
             public Vector3[] World = Array.Empty<Vector3>();
             public Vector3[] Old = Array.Empty<Vector3>();
             public int Count;
+            // The mesh, its write count and its transform when last read (unchanged: not read again), and reads since.
+            public Mesh ReadMesh;
+            public int ReadVersion = -1, ReadsSkipped;
+            public Matrix4x4 ReadMatrix;
             public float Moved;
             public Bounds MovedBox;
             public bool[] MovedV = Array.Empty<bool>();
@@ -290,6 +294,23 @@ namespace Surgeo.Demo
                 if (!s.Use) continue;
                 s.InRegion = true;
                 _near.Add(s);
+                // Not read again while the mesh, its write count and its transform are as they were (reading every shape
+                // near the bodies every pass, about 1000 in steps 10 to 12, was much of the boundary's seconds a frame,
+                // run j22v); read again every SkipReads passes all the same.
+                Matrix4x4 lw = f.transform.localToWorldMatrix;
+                int ver = MeshBlend.VersionOf(m);
+                if (SkipReads > 0 && s.Count >= 0 && m == s.ReadMesh && ver == s.ReadVersion && lw == s.ReadMatrix && s.ReadsSkipped < SkipReads && !s.FirstRead && !s.CellsDirty && s.HasRegion
+                    && s.RegionBox.Contains(_region.min) && s.RegionBox.Contains(_region.max))
+                {
+                    s.ReadsSkipped++;
+                    s.Moved = 0f;
+                    Skipped++;
+                    continue;
+                }
+                s.ReadsSkipped = 0;
+                s.ReadMesh = m;
+                s.ReadVersion = ver;
+                s.ReadMatrix = lw;
                 bool topology = m != s.Mesh || m.vertexCount != s.Count;
                 if (topology)
                 {
@@ -787,6 +808,10 @@ namespace Surgeo.Demo
 
         [Tooltip("A particle held at HoldsDecideCompliance or stiffer (a grasp, a pin) is left to its hold here (the hold guard keeps the hold's target out of the anatomy).")]
         public bool HoldsDecide;
+
+        [Tooltip("A shape whose mesh, write count and transform are unchanged is not read again, at most this many passes in a row (0: read every pass).")]
+        public int SkipReads = 25;
+        [System.NonSerialized] public int Skipped;
         [Tooltip("A particle is moved at most this far (m) in one look (0: as far as it takes).")]
         public float MaxMove;
         /// <summary>Looks that moved a particle less than asked (MaxMove), and the most asked (m).</summary>

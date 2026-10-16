@@ -1164,6 +1164,7 @@ namespace Surgeo.Runtime
             }
             Ease(p);
             p.Work.SetVertices(p.Current);
+            MeshBlend.Wrote(p.Work);
             Writes++;
             Bounds bb = basis.Mesh.bounds;
             bb.Expand(2f * grow + 0.002f);

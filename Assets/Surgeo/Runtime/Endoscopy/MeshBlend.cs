@@ -152,6 +152,9 @@ namespace Surgeo.Runtime
         /// <summary>How many times a blend wrote this working mesh's vertices (0 for any other mesh): a reader that keeps its own copy of a mesh's shape (OrganGive) knows when to take it again.</summary>
         public static int VersionOf(Mesh m) => m != null && s_Versions.TryGetValue(m, out int v) ? v : 0;
 
+        /// <summary>Another writer of a working mesh (OrganGive, WallDent) wrote its vertices: its count goes up, so readers that skip a mesh whose count has not changed (the static boundary) read it again.</summary>
+        public static void Wrote(Mesh m) { if (m != null) s_Versions[m] = VersionOf(m) + 1; }
+
         void OnDestroy()
         {
             if (_work == null) return;

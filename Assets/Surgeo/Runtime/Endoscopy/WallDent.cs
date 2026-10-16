@@ -249,6 +249,7 @@ namespace Surgeo.Runtime
             w.Base = m;
             Version++;
             w.Copy.SetVertices(w.V);
+            MeshBlend.Wrote(w.Copy);
             if (w.BaseN != null) w.Copy.SetNormals(w.N);
             w.Copy.bounds = m.bounds;
             return true;
@@ -326,6 +327,7 @@ namespace Surgeo.Runtime
             }
             w.Copy.SetVertices(w.V);
             w.Copy.SetNormals(w.N);
+            MeshBlend.Wrote(w.Copy);
             f.sharedMesh = w.Copy;
         }
 
