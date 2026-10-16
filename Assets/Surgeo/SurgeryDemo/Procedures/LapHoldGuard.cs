@@ -139,7 +139,7 @@ namespace Surgeo.Demo
                         w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
                         wKnown = true;
                         Vector3 at = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
-                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f)) { same = false; _stale++; }
+                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f, SameTarget)) { same = false; _stale++; }
                     }
                     if (same)
                     {

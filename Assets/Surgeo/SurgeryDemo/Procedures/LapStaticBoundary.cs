@@ -374,10 +374,13 @@ namespace Surgeo.Demo
                     boxes = _movedBoxes[MovedSerial % MovedKeep];
                     if (boxes == null) _movedBoxes[MovedSerial % MovedKeep] = boxes = new List<Bounds>(8);
                     boxes.Clear();
+                    if (_movedBy[MovedSerial % MovedKeep] == null) _movedBy[MovedSerial % MovedKeep] = new List<float>(8);
+                    _movedBy[MovedSerial % MovedKeep].Clear();
                 }
                 Bounds box = s.MovedBox;
                 box.Expand(2f * s.Moved);
                 boxes.Add(box);
+                _movedBy[MovedSerial % MovedKeep].Add(s.Moved);
             }
         }
 
@@ -385,6 +388,7 @@ namespace Surgeo.Demo
 
         const int MovedKeep = 64;
         readonly List<Bounds>[] _movedBoxes = new List<Bounds>[MovedKeep];
+        readonly List<float>[] _movedBy = new List<float>[MovedKeep];
 
         /// <summary>Counts the reads of the static shapes in which one near the bodies had moved.</summary>
         public int MovedSerial { get; private set; }
@@ -393,19 +397,24 @@ namespace Surgeo.Demo
         /// True when the static anatomy moved within margin (m) of p (world) in a read after the one counted serial (the
         /// last MovedKeep such reads are kept; older ones count as moved): an answer worked out at serial may be stale.
         /// </summary>
-        public bool MovedSince(int serial, Vector3 p, float margin)
+        public bool MovedSince(int serial, Vector3 p, float margin, float tolerance = 0f)
         {
             if (serial >= MovedSerial) return false;
             if (MovedSerial - serial >= MovedKeep) return true;
+            float by = 0f;
             for (int k = serial + 1; k <= MovedSerial; k++)
             {
                 List<Bounds> boxes = _movedBoxes[k % MovedKeep];
+                List<float> amounts = _movedBy[k % MovedKeep];
                 if (boxes == null) return true;
-                foreach (Bounds box in boxes)
+                for (int j = 0; j < boxes.Count; j++)
                 {
-                    Bounds e = box;
+                    Bounds e = boxes[j];
                     e.Expand(2f * margin);
-                    if (e.Contains(p)) return true;
+                    if (!e.Contains(p)) continue;
+                    // Moves under tolerance in all (an organ eased a fraction of a millimetre a frame) leave the answer.
+                    by += amounts != null && j < amounts.Count ? amounts[j] : float.MaxValue;
+                    if (by > tolerance) return true;
                 }
             }
             return false;
