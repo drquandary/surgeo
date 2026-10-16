@@ -30,6 +30,10 @@ namespace Surgeo.Runtime
         public float MaxDepthSpeed = 0.06f;
         [Tooltip("A dent widens or narrows at most this fast (m/s; with MaxDepthSpeed above 0). The click narrowed the needle's tent from 22 to 6 mm at once and the wall between jumped 11.6 mm (run j6v).")]
         public float MaxRadiusSpeed = 0.1f;
+        [Tooltip("No vertex is drawn moving faster than this (m/s) off where it was drawn the frame before, all dents and the extra push together (0: at once). The lining's push from OrganGive came and went at once: it was drawn 3.6 mm off its place in one frame and stopped there (jump probe, run j18v, step 10, the hook near the lining).")]
+        public float MaxVertexSpeed = 0.08f;
+        [Tooltip("Nor does its speed change faster than this (m/s per s): it slows down to stop at its place.")]
+        public float MaxVertexAccel = 1.5f;
         /// <summary>The other push on the targets (null none).</summary>
         public IMeshPush Extra;
         /// <summary>Goes up when a target's base mesh changes (a blend put another mesh or another shape on it).</summary>
@@ -65,6 +69,57 @@ namespace Surgeo.Runtime
             public readonly List<int> DentIndex = new List<int>();
             public readonly List<Vector3> DentMove = new List<Vector3>();
             public bool DentValid;
+            // Each vertex's move off its base as drawn, and its speed, while it eases toward its place.
+            public Vector3[] ShownOff, ShownVel;
+            public readonly List<int> Moving = new List<int>();
+            public readonly HashSet<int> MovingSet = new HashSet<int>();
+            public bool Easing;
+        }
+
+        readonly HashSet<MeshFilter> _easing = new HashSet<MeshFilter>();
+        readonly List<int> _ease = new List<int>();
+
+        /// <summary>The vertices touched now or still on their way: drawn from where they were toward their place at no more than MaxVertexSpeed, their speed changing at no more than MaxVertexAccel.</summary>
+        void EaseVertices(Work w, MeshFilter f)
+        {
+            w.Easing = false;
+            int n = w.V.Length;
+            if (w.ShownOff == null || w.ShownOff.Length != n) { w.ShownOff = new Vector3[n]; w.ShownVel = new Vector3[n]; w.Moving.Clear(); w.MovingSet.Clear(); }
+            float scale = Mathf.Max(1e-6f, Mathf.Abs(f.transform.lossyScale.x));
+            float dt = Mathf.Max(1e-4f, Time.deltaTime), vmax = MaxVertexSpeed / scale, amax = MaxVertexAccel > 0f ? MaxVertexAccel / scale : float.MaxValue;
+            _ease.Clear();
+            _ease.AddRange(w.Touched);
+            foreach (int i in w.Moving) if (!w.TouchedSet.Contains(i)) _ease.Add(i);
+            w.Moving.Clear();
+            w.MovingSet.Clear();
+            foreach (int i in _ease)
+            {
+                Vector3 want = w.V[i] - w.BaseV[i];
+                Vector3 d = want - w.ShownOff[i];
+                float dist = d.magnitude;
+                Vector3 v0 = w.ShownVel[i];
+                if (dist < 1e-9f && v0 == Vector3.zero)
+                {
+                    // At its place: kept on the list while off its base, so it eases back when the push goes.
+                    if (w.ShownOff[i].sqrMagnitude > 0f && w.MovingSet.Add(i)) w.Moving.Add(i);
+                    continue;
+                }
+                float speed = Mathf.Min(vmax, Mathf.Min(Mathf.Sqrt(2f * amax * dist), dist / dt));
+                Vector3 vWant = dist > 1e-9f ? d * (speed / dist) : Vector3.zero;
+                Vector3 dv = vWant - v0;
+                float dvl = dv.magnitude, dvMax = amax * dt;
+                Vector3 v = dvl > dvMax ? v0 + dv * (dvMax / dvl) : vWant;
+                Vector3 move = v * dt;
+                if (Vector3.Dot(move, d) > 0f && move.sqrMagnitude > dist * dist) move = d;
+                Vector3 off = w.ShownOff[i] + move;
+                w.ShownOff[i] = off;
+                w.ShownVel[i] = v;
+                w.V[i] = w.BaseV[i] + off;
+                if (w.TouchedSet.Add(i)) w.Touched.Add(i);
+                if ((d - move).sqrMagnitude > 1e-14f || v.sqrMagnitude > 1e-12f) w.Easing = true;
+                if ((off.sqrMagnitude > 0f || v.sqrMagnitude > 0f) && w.MovingSet.Add(i)) w.Moving.Add(i);
+            }
+            if (w.Easing) _easing.Add(f); else _easing.Remove(f);
         }
 
         // The dents as drawn (_dents) and as set (_want; they ease toward it at MaxDepthSpeed); a cleared dent comes back to
@@ -154,6 +209,8 @@ namespace Surgeo.Runtime
                 if (!Rebase(w, f.sharedMesh)) Forget(w);
                 _dirty = true;
             }
+            // The meshes still easing toward their places are written again too.
+            foreach (MeshFilter f in _easing) _dirtyOne.Add(f);
             if (_dirty)
             {
                 _dirty = false;
@@ -162,9 +219,13 @@ namespace Surgeo.Runtime
                 return;
             }
             if (_dirtyOne.Count == 0) return;
-            foreach (MeshFilter f in _dirtyOne) if (f != null && Targets.Contains(f)) Apply(f);
+            _applying.Clear();
+            _applying.AddRange(_dirtyOne);
             _dirtyOne.Clear();
+            foreach (MeshFilter f in _applying) if (f != null && Targets.Contains(f)) Apply(f);
         }
+
+        readonly List<MeshFilter> _applying = new List<MeshFilter>();
 
         Work Find(MeshFilter f)
         {
@@ -230,9 +291,10 @@ namespace Surgeo.Runtime
         {
             Work w = Find(f);
             bool extra = Extra != null && Extra.Pushes(f);
-            if (_dents.Count == 0 && !extra)
+            if (_dents.Count == 0 && !extra && (w == null || MaxVertexSpeed <= 0f || w.Moving.Count == 0))
             {
                 if (w != null) { f.sharedMesh = w.Base; Forget(w); }
+                _easing.Remove(f);
                 return;
             }
             if (w == null) w = Prepare(f);
@@ -249,6 +311,7 @@ namespace Surgeo.Runtime
                 w.V[i] += w.DentMove[k];
             }
             if (extra) Extra.AddPush(f, w.BaseV, w.V, w.Touched, w.TouchedSet);
+            if (MaxVertexSpeed > 0f && Application.isPlaying) EaseVertices(w, f);
             // Normals of the moved vertices from all their triangles.
             foreach (int i in w.Touched)
             {

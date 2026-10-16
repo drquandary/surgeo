@@ -38,6 +38,8 @@ namespace Surgeo.Demo
         public bool OneTarget;
         [Tooltip("A stiff hold that is not a grasp (a bed) whose target would have to go out farther than this (m) holds its particle where it is instead (0: never).")]
         public float HoldWhereFar = 0f;
+        [Tooltip("A target within this (m) of the one last looked at, its particle within 1 mm of where it was, takes the last answer moved with it (within CacheSteps steps, the anatomy near it not moved).")]
+        public float SameTarget = 0.0002f;
 
         int _phase = -1;
         int _moved, _yielded, _frames, _copied;
@@ -49,6 +51,7 @@ namespace Surgeo.Demo
         Dictionary<long, Vec3> _offsetPrev = new Dictionary<long, Vec3>(), _offsetNow = new Dictionary<long, Vec3>();
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
         bool _logged;
+        string _costName;
 
         // Per attachment: the target last looked at, the answer, when (fixed steps), where its particle was and the static
         // anatomy's moved count then; kept CacheSteps steps, and only while neither the particle nor the anatomy near the
@@ -97,6 +100,7 @@ namespace Surgeo.Demo
             var swap = _offsetPrev; _offsetPrev = _offsetNow; _offsetNow = swap; _offsetNow.Clear();
             float yieldSim = Yield * body.WorldToSimScale;
             float nearSim = 0.001f * body.WorldToSimScale;
+            float sameSim = SameTarget * body.WorldToSimScale;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
@@ -122,7 +126,11 @@ namespace Surgeo.Demo
                 {
                     // The same target as a few steps ago, its particle where it was and the anatomy near it not moved since (a
                     // bed's place on an organ that has not moved): the same answer.
-                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key && _cacheIn[k] == items[k].Target
+                    // The same within SameTarget (the rest support's places follow the body's fit and move a little every
+                    // step: asked again each step, the guard cost 3 to 5 s a frame in step 10, run j18v): the answer moved
+                    // with the target.
+                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key
+                                && (items[k].Target - _cacheIn[k]).LengthSq <= sameSim * sameSim
                                 && (pos[q] - _cacheAt[k]).LengthSq <= nearSim * nearSim;
                     Vector3 w = Vector3.zero;
                     bool wKnown = false;
@@ -135,7 +143,7 @@ namespace Surgeo.Demo
                     }
                     if (same)
                     {
-                        if (_cacheMoved[k]) { items[k].Target = _cacheOut[k]; moved++; }
+                        if (_cacheMoved[k]) { items[k].Target = _cacheOut[k] + (items[k].Target - _cacheIn[k]); moved++; }
                     }
                     else
                     {
@@ -225,7 +233,7 @@ namespace Surgeo.Demo
                 }
             _moved += moved;
             _frames++;
-            FrameCost.End("Hold guard", cost);
+            FrameCost.End(_costName ??= "Hold guard (" + BodyName + ")", cost);
         }
 
         [Tooltip("The targets of holds that are not grasps (a bed, the rest support, a sheet's anchors) are given back after the step: their owners and the blends that move them never see the guard's answer as a place they set (taken as one, BlendFollow shifted a gall bladder support target by the table tilt's shift once more each time the guard put it out, and its particle popped 3 to 4 mm: jump probe, run j15v, steps 4 and 5).")]
