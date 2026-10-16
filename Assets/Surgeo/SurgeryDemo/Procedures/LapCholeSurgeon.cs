@@ -248,6 +248,8 @@ namespace Surgeo.Demo
         // One boss per held particle: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame by the
         // boundary and drawn back in the step set its free neighbours flying at up to 1.9 m/s (run j9, step 10).
         protected override bool BoundaryHoldsDecide => true;
+        // A free particle of the cut sheet put out 23 mm every other step flickered between two places (run j12, step 10).
+        protected override float BoundaryMaxMove => 0.001f;
 
         // A static organ the clip applier pushed over the gall bladder put particles and hold targets out of its nearest
         // side, which can be its far side (the boundary moved a particle 28.9 mm out of liver segment IV, pushed 4 to 8 mm,

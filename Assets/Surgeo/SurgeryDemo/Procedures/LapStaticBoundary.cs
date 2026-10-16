@@ -580,6 +580,7 @@ namespace Surgeo.Demo
             Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
             Vec3[] pos = s.Positions;
             Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+            Vector3 start = p;
             // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
             // surface it was farther from than that).
             // -1: looked at for the first time (no history: any depth the organ can hold is taken).
@@ -679,6 +680,24 @@ namespace Surgeo.Demo
                     moved = true;
                 }
             }
+            // At most MaxMove from where it was in one look: a free particle of the cut peritoneum over Calot's triangle the
+            // physics drew 23 mm into a pushed organ was put out the way it came in, 23 mm, every other step, and drawn
+            // flickering between the two places (jump probe, run j12, step 10). Moved a little each look, it comes out
+            // as fast as the physics lets it and is drawn where the two agree.
+            if (moved && MaxMove > 0f)
+            {
+                Vector3 d = p - start;
+                float l = d.magnitude;
+                if (l > MaxMove)
+                {
+                    p = start + d * (MaxMove / l);
+                    pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p));
+                    b.Last[i] = p;
+                    free = 0f;
+                    Capped++;
+                    if (l > CappedMost) CappedMost = l;
+                }
+            }
             bool tissue = clear.Where(p) == 2;
             b.Tissue[i] = tissue;
             // In tissue (as built, or put back to the surface): looked at again every frame, as the surface probe reads
@@ -747,6 +766,11 @@ namespace Surgeo.Demo
 
         [Tooltip("A particle held at HoldsDecideCompliance or stiffer (a grasp, a pin) is left to its hold here (the hold guard keeps the hold's target out of the anatomy).")]
         public bool HoldsDecide;
+        [Tooltip("A particle is moved at most this far (m) in one look (0: as far as it takes).")]
+        public float MaxMove;
+        /// <summary>Looks that moved a particle less than asked (MaxMove), and the most asked (m).</summary>
+        public int Capped { get; private set; }
+        public float CappedMost { get; private set; }
         public float HoldsDecideCompliance = 1e-6f;
         /// <summary>Looks at held particles left to their holds (in all).</summary>
         public int HoldsLeft { get; private set; }

@@ -238,6 +238,9 @@ namespace Surgeo.Demo
                 if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
                 if (SurgeoCommandLine.Has("-surgeo-lap-way-in") || (BoundaryWayIn && !SurgeoCommandLine.Has("-surgeo-lap-no-way-in"))) { Boundary.WayIn = true; Debug.Log("[Surgeo] Lap surgeon: where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle (-surgeo-lap-no-way-in turns it off)."); }
                 if (BoundaryHoldsDecide && !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds")) { Boundary.HoldsDecide = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary leaves particles a grasp or a pin holds to their holds; the hold guard keeps the holds' targets out of the anatomy (-surgeo-lap-boundary-moves-holds: it moves them too)."); }
+                Boundary.MaxMove = BoundaryMaxMove;
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-boundary-max-move"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bmm)) Boundary.MaxMove = bmm;
+                if (Boundary.MaxMove > 0f) Debug.Log("[Surgeo] Lap surgeon: the static boundary moves a particle at most " + (Boundary.MaxMove * 1000f).ToString("0.0") + " mm in one look (-surgeo-lap-boundary-max-move m, 0: as far as it takes).");
                 // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
                 // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
                 if (Give != null) Give.TissuePenalty = 0.005f;
@@ -562,6 +565,8 @@ namespace Surgeo.Demo
         protected virtual bool BoundaryWayIn => false;
         /// <summary>The static boundary leaves particles a grasp or a pin holds to their holds (LapStaticBoundary.HoldsDecide).</summary>
         protected virtual bool BoundaryHoldsDecide => false;
+        /// <summary>The static boundary moves a particle at most this far (m) in one look (0: as far as it takes; LapStaticBoundary.MaxMove).</summary>
+        protected virtual float BoundaryMaxMove => 0f;
 
         /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
         protected virtual bool LiningContactFor(SoftBodyObject body) => true;
