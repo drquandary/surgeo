@@ -40,6 +40,10 @@ namespace Surgeo.Demo
         public float HoldWhereFar = 0f;
         [Tooltip("A target within this (m) of the one last looked at, its particle within 1 mm of where it was, takes the last answer moved with it (within CacheSteps steps, the anatomy near it not moved).")]
         public float SameTarget = 0.0002f;
+        [Tooltip("Holds softer than this (m/N; the rest support) keep an answer within SoftSame (m) and for SoftCacheSteps steps.")]
+        public float SoftCompliance = 1e-3f;
+        public float SoftSame = 0.001f;
+        public int SoftCacheSteps = 30;
 
         int _phase = -1;
         int _moved, _yielded, _frames, _copied;
@@ -100,7 +104,7 @@ namespace Surgeo.Demo
             var swap = _offsetPrev; _offsetPrev = _offsetNow; _offsetNow = swap; _offsetNow.Clear();
             float yieldSim = Yield * body.WorldToSimScale;
             float nearSim = 0.001f * body.WorldToSimScale;
-            float sameSim = SameTarget * body.WorldToSimScale;
+            float sameSim = SameTarget * body.WorldToSimScale, softSameSim = SoftSame * body.WorldToSimScale;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
@@ -129,9 +133,13 @@ namespace Surgeo.Demo
                     // The same within SameTarget (the rest support's places follow the body's fit and move a little every
                     // step: asked again each step, the guard cost 3 to 5 s a frame in step 10, run j18v): the answer moved
                     // with the target.
-                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < CacheSteps && _cacheKey[k] == key
-                                && (items[k].Target - _cacheIn[k]).LengthSq <= sameSim * sameSim
-                                && (pos[q] - _cacheAt[k]).LengthSq <= nearSim * nearSim;
+                    // A soft hold (the rest support) keeps its answer longer and within more (its 5000 places were most
+                    // of the guard's 4 s a frame in step 12, run j19v).
+                    bool soft = items[k].Compliance > SoftCompliance;
+                    float sSim = soft ? softSameSim : sameSim, nSim = soft ? softSameSim : nearSim;
+                    bool same = k < _cacheIn.Length && _cacheStep[k] > 0 && _step - _cacheStep[k] < (soft ? SoftCacheSteps : CacheSteps) && _cacheKey[k] == key
+                                && (items[k].Target - _cacheIn[k]).LengthSq <= sSim * sSim
+                                && (pos[q] - _cacheAt[k]).LengthSq <= nSim * nSim;
                     Vector3 w = Vector3.zero;
                     bool wKnown = false;
                     if (same && boundary.MovedSerial != _cacheSerial[k])
@@ -139,7 +147,7 @@ namespace Surgeo.Demo
                         w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
                         wKnown = true;
                         Vector3 at = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
-                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f, SameTarget)) { same = false; _stale++; }
+                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f, soft ? SoftSame : SameTarget)) { same = false; _stale++; }
                     }
                     if (same)
                     {
