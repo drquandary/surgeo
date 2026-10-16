@@ -153,6 +153,13 @@ namespace Surgeo.Runtime
         public static int VersionOf(Mesh m) => m != null && s_Versions.TryGetValue(m, out int v) ? v : 0;
 
         /// <summary>Another writer of a working mesh (OrganGive, WallDent) wrote its vertices: its count goes up, so readers that skip a mesh whose count has not changed (the static boundary) read it again.</summary>
+        /// <summary>The most a local length is stretched in the world by t (its longest axis).</summary>
+        public static float Stretch(Transform t)
+        {
+            Matrix4x4 m = t.localToWorldMatrix;
+            return Mathf.Max(((Vector3)m.GetColumn(0)).magnitude, Mathf.Max(((Vector3)m.GetColumn(1)).magnitude, ((Vector3)m.GetColumn(2)).magnitude));
+        }
+
         public static void Wrote(Mesh m) { if (m != null) s_Versions[m] = VersionOf(m) + 1; }
 
         void OnDestroy()

@@ -46,7 +46,9 @@ namespace Surgeo.Demo
         public int SoftCacheSteps = 30;
         [Tooltip("At most this many soft holds' answers a step are looked at again because the anatomy near them moved (0: all).")]
         public int SoftBudget = 150;
-        int _softKept;
+        [Tooltip("At most this many of the other holds' answers a step are looked at again because the anatomy near them moved (0: all); the rest keep theirs until they age (CacheSteps).")]
+        public int StiffBudget = 300;
+        int _softKept, _stiffKept;
         long _placeTicks;
         int _places, _placesSoft, _whyNew, _whyOld, _whyTarget, _whyParticle;
 
@@ -110,7 +112,7 @@ namespace Surgeo.Demo
             float yieldSim = Yield * body.WorldToSimScale;
             float nearSim = 0.001f * body.WorldToSimScale;
             float sameSim = SameTarget * body.WorldToSimScale, softSameSim = SoftSame * body.WorldToSimScale;
-            int softBudget = SoftBudget > 0 ? SoftBudget : int.MaxValue;
+            int softBudget = SoftBudget > 0 ? SoftBudget : int.MaxValue, stiffBudget = StiffBudget > 0 ? StiffBudget : int.MaxValue;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
@@ -161,8 +163,12 @@ namespace Surgeo.Demo
                             // A soft hold's answer is looked at again within a budget a step (the anatomy round the
                             // gall bladder moved every step while the liver was lifted: about 500 of the support's answers
                             // a step were looked at again, run j21v, step 8); the others keep theirs a while longer.
+                            // The other holds (the beds) likewise: the pushed portal veins moved near the gall bladder's
+                            // beds every step and about 740 of their answers a step were looked at again, 356 s of the
+                            // guard in step 10, run j23v.
                             if (soft && softBudget <= 0) _softKept++;
-                            else { same = false; _stale++; if (soft) softBudget--; }
+                            else if (!soft && stiffBudget <= 0) _stiffKept++;
+                            else { same = false; _stale++; if (soft) softBudget--; else stiffBudget--; }
                         }
                     }
                     if (same)
@@ -287,7 +293,7 @@ namespace Surgeo.Demo
             if (_phase >= 0 && (_moved > 0 || _yielded > 0 || _copied > 0))
             {
                 var sb = new StringBuilder("[Surgeo] Hold guard, step ").Append(_phase).Append(": ");
-                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(", soft holds' kept past the budget ").Append(_softKept).Append(')');
+                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(", soft holds' kept past the budget ").Append(_softKept).Append(", others kept past theirs ").Append(_stiffKept).Append(')');
                 sb.Append("; places worked out ").Append(_places).Append(" (soft ").Append(_placesSoft).Append(") in ").Append((_placeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0")).Append(" ms, as new ").Append(_whyNew).Append(", old ").Append(_whyOld).Append(", target moved ").Append(_whyTarget).Append(", particle moved ").Append(_whyParticle);
                 if (_moved > 0)
                 {
@@ -300,7 +306,7 @@ namespace Surgeo.Demo
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _far = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 

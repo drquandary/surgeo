@@ -222,6 +222,7 @@ namespace Surgeo.Runtime
 
         /// <summary>Writes that eased a mesh back before giving it back (it was still drawn pushed).</summary>
         public static int EasedBack;
+        readonly HashSet<MeshFilter> _stretchTold = new HashSet<MeshFilter>();
         float _dt = 0.02f;
 
         void LateUpdate()
@@ -1138,6 +1139,8 @@ namespace Surgeo.Runtime
             else work.SetVertices(basis.Local);
             var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone(), Shown = (Vector3[])basis.Local.Clone(), ShownVel = new Vector3[basis.Local.Length] };
             f.sharedMesh = work;
+            float sx = Mathf.Abs(f.transform.lossyScale.x), st = MeshBlend.Stretch(f.transform);
+            if (st > 1.05f * sx && _stretchTold.Add(f)) Debug.Log("[Surgeo] Organ give: " + f.name + " is stretched " + (st / Mathf.Max(1e-9f, sx)).ToString("0.00") + " times its x scale along its longest axis (lossy scale " + f.transform.lossyScale.ToString("0.0000") + "); its easing limits use the longest axis.");
             p.Renderer = f.GetComponent<MeshRenderer>();
             if (p.Renderer != null)
             {
@@ -1189,7 +1192,10 @@ namespace Surgeo.Runtime
         {
             p.Easing = false;
             if (MaxGiveSpeed <= 0f || p.Shown == null || p.Shown.Length != p.Current.Length) return;
-            float scale = Mathf.Max(1e-6f, Mathf.Abs(p.Filter.transform.lossyScale.x));
+            // The most a local length is stretched in the world (the largest axis of the transform, not its x scale alone:
+            // limits set by the x scale alone are looser along a longer axis; suspected for the portal vein vertices
+            // drawn with 3.4 mm jumps, twice what the limits allow, runs j22v and j23v, steps 10 and 12).
+            float scale = Mathf.Max(1e-6f, MeshBlend.Stretch(p.Filter.transform));
             float dt = _dt, vmax = MaxGiveSpeed / scale, amax = MaxGiveAccel > 0f ? MaxGiveAccel / scale : float.MaxValue;
             if (p.ShownVel == null || p.ShownVel.Length != p.Shown.Length) p.ShownVel = new Vector3[p.Shown.Length];
             Vector3[] local = p.Basis.Local;

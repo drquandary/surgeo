@@ -85,7 +85,10 @@ namespace Surgeo.Runtime
             w.Easing = false;
             int n = w.V.Length;
             if (w.ShownOff == null || w.ShownOff.Length != n) { w.ShownOff = new Vector3[n]; w.ShownVel = new Vector3[n]; w.Moving.Clear(); w.MovingSet.Clear(); }
-            float scale = Mathf.Max(1e-6f, Mathf.Abs(f.transform.lossyScale.x));
+            // The most a local length is stretched in the world (the largest axis of the transform, not its x scale alone:
+            // limits set by the x scale alone are looser along a longer axis; suspected for the portal vein vertices
+            // drawn with 3.4 mm jumps, twice what the limits allow, runs j22v and j23v, steps 10 and 12).
+            float scale = Mathf.Max(1e-6f, MeshBlend.Stretch(f.transform));
             float dt = Mathf.Max(1e-4f, Time.deltaTime), vmax = MaxVertexSpeed / scale, amax = MaxVertexAccel > 0f ? MaxVertexAccel / scale : float.MaxValue;
             _ease.Clear();
             _ease.AddRange(w.Touched);

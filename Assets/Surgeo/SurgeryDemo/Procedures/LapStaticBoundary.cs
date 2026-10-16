@@ -196,7 +196,9 @@ namespace Surgeo.Demo
             if (Time.time >= _nextFind) { FindBodies(); _nextFind = Time.time + 2f; }
             if (!Region()) { _lastWhy = "no live body"; FrameCost.End("Static boundary", cost); return; }
             _lastWhy = "ran";
+            long r0 = FrameCost.Begin();
             ReadShapes();
+            FrameCost.End("Static boundary: shape reads", r0);
             _moving.Clear();
             foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
             if (GuardTools) StopTools(clear);
@@ -213,7 +215,7 @@ namespace Surgeo.Demo
         void Flush()
         {
             if (_phase >= 0 && (StepMoves > 0 || _phase > 0))
-                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + ".");
+                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + "; shape reads skipped (unchanged) " + Skipped + ".");
             if (_stepByBody.Count > 0)
             {
                 var sb = new StringBuilder();
@@ -574,6 +576,8 @@ namespace Surgeo.Demo
             for (int turn = 0; turn < 3; turn++)
             {
                 int movedTurn = 0;
+                // Each part timed on its own (for the cost line of a long frame).
+                long c0 = FrameCost.Begin();
                 for (int i = 0; i < n; i++)
                 {
                     if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
@@ -582,10 +586,17 @@ namespace Surgeo.Demo
                     if (KeepParticle(b, i, clear, false)) movedTurn++;
                 }
                 if (movedTurn > 0) soft.NotifyPositionsMoved();
+                FrameCost.End("Static boundary: particles", c0);
                 // What the shafts and the drawn triangles move after the static look: looked at again next turn.
+                c0 = FrameCost.Begin();
                 int after = KeepOffShafts(b, clear);
+                FrameCost.End("Static boundary: shafts", c0);
+                c0 = FrameCost.Begin();
                 if (generic) movedTurn += KeepDrawn(b, clear);
+                FrameCost.End("Static boundary: drawn triangles", c0);
+                c0 = FrameCost.Begin();
                 after += KeepSurfaceOffShafts(b, clear, generic);
+                FrameCost.End("Static boundary: surface off shafts", c0);
                 movedTurn += after;
                 if (movedTurn > 0) soft.NotifyPositionsMoved();
                 movedHere += movedTurn;

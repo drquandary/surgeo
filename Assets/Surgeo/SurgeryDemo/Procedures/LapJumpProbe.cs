@@ -121,6 +121,7 @@ namespace Surgeo.Demo
         {
             public MeshFilter Filter;
             public Vector3[] Last = new Vector3[0], Vel = new Vector3[0];
+            public Mesh LastMesh;
             public int Count = -1;
             public float At;
         }
@@ -427,6 +428,8 @@ namespace Surgeo.Demo
                     else if (!compare) q.Vel[i] = Vector3.zero;
                     q.Last[i] = w;
                 }
+                string from = q.LastMesh != null && q.LastMesh != mesh ? q.LastMesh.name : null;
+                q.LastMesh = mesh;
                 q.Count = n;
                 q.At = now;
                 if (!compare) continue;
@@ -436,7 +439,8 @@ namespace Surgeo.Demo
                 if (over == 0) continue;
                 jumped = true;
                 _step.DrawnVertices += over;
-                Row("drawn", name, over, most, mostSpeed, at, mostAt + ",vertex");
+                // The mesh drawn names who wrote it (the push's copy, a blend's, the organ as built).
+                Row("drawn", name, over, most, mostSpeed, at, mostAt + ",\"vertex of " + mesh.name.Replace("\"", "'") + (from != null ? ", drawn before as " + from.Replace("\"", "'") : "") + "\"");
             }
             if (measured) _step.DrawnFrames++;
             if (jumped) _step.DrawnJumps++;
