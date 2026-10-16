@@ -33,8 +33,8 @@ namespace Surgeo.Editor.BodyParts3D
         {
             public override string Key => "cholecystectomy";
             public override string Title => "Laparoscopic cholecystectomy";
-            public override string ScenePath => LapCholeScenePath;
-            public override string AssetFolder => LapCholeAssetFolder;
+            public override string ScenePath => PatientSource.ScenePath(LapCholeScenePath);
+            public override string AssetFolder => PatientSource.AssetFolder(LapCholeAssetFolder);
             public override string LoggerName => "fullbody_lap_cholecystectomy";
             public override string Instructions =>
                 "Laparoscopic cholecystectomy on the full body patient (all BodyParts3D parts on the table). P plays the operation, Backspace resets.\n" +
