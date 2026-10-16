@@ -108,6 +108,9 @@ namespace Surgeo.Demo
             public SolidTissueRenderer Solid;
             public float[] Free = Array.Empty<float>();
             public Vector3[] Last = Array.Empty<Vector3>();
+            // Where each particle was when this body's look began (MaxMove counts from there over all its turns), and which look.
+            public Vector3[] From = Array.Empty<Vector3>();
+            public int[] FromLook = Array.Empty<int>();
             // The read of the static shapes whose motion was last counted for the particle (once a frame: the way in).
             public int[] ShapeRead = Array.Empty<int>();
             // The clearance field put the particle (the drawn vertex) in tissue at its last look: one kept there unmoved is
@@ -531,6 +534,8 @@ namespace Surgeo.Demo
             // it back in the next step: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame, drawn
             // back in the step, set its free neighbours flying at up to 1.9 m/s (jump probe, run j9, step 10).
             bool decide = HoldsDecide && Mark(s, n);
+            _keepLook++;
+            if (b.From.Length < n) { Array.Resize(ref b.From, n + n / 4); Array.Resize(ref b.FromLook, b.From.Length); }
             int movedHere = 0;
             bool generic = b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null;
             // The static anatomy, the shafts and the drawn triangles in turn, again while a turn moved something (each can
@@ -580,7 +585,14 @@ namespace Surgeo.Demo
             Matrix4x4 toWorld = soft.SimToWorld, toSim = soft.WorldToSim;
             Vec3[] pos = s.Positions;
             Vector3 p = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+            // MaxMove counts over the whole look at the body (its three turns moved a gall bladder particle 3.9 mm out in
+            // one step, and its support drew it back: run j14v, step 5).
             Vector3 start = p;
+            if (i < b.From.Length)
+            {
+                if (b.FromLook[i] == _keepLook) start = b.From[i];
+                else { b.From[i] = p; b.FromLook[i] = _keepLook; }
+            }
             // Kept off by what it moved and the shapes moved since it was last looked at (it cannot have crossed a
             // surface it was farther from than that).
             // -1: looked at for the first time (no history: any depth the organ can hold is taken).
@@ -775,6 +787,7 @@ namespace Surgeo.Demo
         /// <summary>Looks at held particles left to their holds (in all).</summary>
         public int HoldsLeft { get; private set; }
         bool[] _held = new bool[0];
+        int _keepLook;
 
         /// <summary>Marks the particles held at HoldsDecideCompliance or stiffer; true when any is.</summary>
         bool Mark(SoftBodyState s, int n)

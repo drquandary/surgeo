@@ -698,12 +698,11 @@ namespace Surgeo.Runtime
                     _bases[f] = nb;
                     p.Basis = nb;
                     System.Array.Copy(nb.Local, p.Current, Mathf.Min(nb.Local.Length, p.Current.Length));
-                    System.Array.Copy(nb.Local, p.Shown, Mathf.Min(nb.Local.Length, p.Shown.Length));
-                    System.Array.Clear(p.ShownVel, 0, p.ShownVel.Length);
-                    p.Off.Clear();
-                    p.Easing = false;
-                    p.Touched.Clear();
-                    p.TouchedSet.Clear();
+                    // What is shown stays and eases to the new shape and its pushes (set to the new shape without its
+                    // pushes, the bowel the tilt slid under a shaft was drawn 11.7 mm back in one frame and pushed out
+                    // again: jump probe, run j14v, step 7). The vertices off their place stay listed (Off) so the next
+                    // write eases them.
+                    p.Easing = true;
                     p.SeamDirty = true;
                     foreach (Contact c in p.Contacts.Values) { c.LastA = new Vector3(float.MaxValue, 0f, 0f); c.LastB = c.LastA; }
                     f.sharedMesh = p.Work;

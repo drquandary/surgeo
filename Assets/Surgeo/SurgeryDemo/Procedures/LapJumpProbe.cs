@@ -55,9 +55,9 @@ namespace Surgeo.Demo
             public int Frames, JumpFrames, JumpVertices, Pops, DrawnFrames, DrawnJumps, DrawnVertices;
             public float DrawnMost, DrawnMostSpeed, DrawnMostAt = -1f;
             public string DrawnMostWhat = "";
-            public readonly int[] Stage = new int[3];
-            public readonly float[] StageMost = new float[3];
-            public readonly string[] StageWhat = { "", "", "" };
+            public readonly int[] Stage = new int[4];
+            public readonly float[] StageMost = new float[4];
+            public readonly string[] StageWhat = { "", "", "", "" };
             public float Most, MostSpeed, MostAt = -1f;
             public string MostWhat = "", Popped = "";
 
@@ -68,14 +68,14 @@ namespace Surgeo.Demo
                 if (t.DrawnMost > DrawnMost) { DrawnMost = t.DrawnMost; DrawnMostSpeed = t.DrawnMostSpeed; DrawnMostWhat = t.DrawnMostWhat; DrawnMostAt = t.DrawnMostAt; }
                 if (t.Most > Most) { Most = t.Most; MostSpeed = t.MostSpeed; MostWhat = t.MostWhat; MostAt = t.MostAt; }
                 if (t.Popped.Length > 0) Popped += (Popped.Length > 0 ? "; " : "") + t.Popped;
-                for (int k = 0; k < 3; k++) { Stage[k] += t.Stage[k]; if (t.StageMost[k] > StageMost[k]) { StageMost[k] = t.StageMost[k]; StageWhat[k] = t.StageWhat[k]; } }
+                for (int k = 0; k < 4; k++) { Stage[k] += t.Stage[k]; if (t.StageMost[k] > StageMost[k]) { StageMost[k] = t.StageMost[k]; StageWhat[k] = t.StageWhat[k]; } }
             }
 
-            static readonly string[] StageName = { "in the step", "late", "other" };
+            static readonly string[] StageName = { "in the step", "late", "other", "after the step" };
             public string Stages()
             {
                 var b = new StringBuilder();
-                for (int k = 0; k < 3; k++)
+                for (int k = 0; k < 4; k++)
                     b.Append((k > 0 ? ", " : "") + StageName[k] + " " + Stage[k] + " (most " + (StageMost[k] * 1000f).ToString("0.0") + " mm" + (StageWhat[k].Length > 0 ? ", " + StageWhat[k] : "") + ")");
                 return b.ToString();
             }
@@ -104,6 +104,10 @@ namespace Surgeo.Demo
             // Snapshots for where the moves come from: after the step (StepEnd) and at the start of the late rules.
             public Vector3[] StepEnd = new Vector3[0], LateStart = new Vector3[0];
             public int StepEndCount = -1, LateStartCount = -1;
+            // After the soft bodies' step and the strain limit (order 1002): the step's own moves end here, and what the
+            // census and the static boundary after the step (1004) move is told apart ("after the step").
+            public Vector3[] Mid = new Vector3[0];
+            public int MidCount = -1;
             // Where it was drawn at the end of the frame before (after the late rules).
             public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0];
             public int DrawnCount = -1;
@@ -133,6 +137,7 @@ namespace Surgeo.Demo
 
         void Start()
         {
+            gameObject.AddComponent<LapJumpProbeMidStep>().Probe = this;
             gameObject.AddComponent<LapJumpProbeAfterStep>().Probe = this;
             gameObject.AddComponent<LapJumpProbeLateBegin>().Probe = this;
             gameObject.AddComponent<LapJumpProbeLateEnd>().Probe = this;
@@ -259,13 +264,13 @@ namespace Surgeo.Demo
 
         /// <summary>Snapshot of each measured body's particles (world) into the array the selector picks; with a reference
         /// array and stage, counts the particles that moved more than the limit since it.</summary>
-        void Stage(int stage, System.Func<Drawn, Vector3[]> from, System.Func<Drawn, int> fromCount, bool snapStepEnd, bool snapLate)
+        void Stage(int stage, System.Func<Drawn, Vector3[]> from, System.Func<Drawn, int> fromCount, bool snapStepEnd, bool snapLate, bool snapMid = false)
         {
             float dt = Time.fixedDeltaTime;
             float need2 = Mathf.Max(JumpDistance * JumpDistance, JumpSpeed * dt * JumpSpeed * dt);
             foreach (Drawn d in _drawn)
             {
-                if (!Shown(d) || d.Body.State == null || !d.Have) { if (snapStepEnd) d.StepEndCount = -1; if (snapLate) d.LateStartCount = -1; continue; }
+                if (!Shown(d) || d.Body.State == null || !d.Have) { if (snapStepEnd) d.StepEndCount = -1; if (snapLate) d.LateStartCount = -1; if (snapMid) d.MidCount = -1; continue; }
                 SoftBodyState st = d.Body.State;
                 int n = st.ParticleCount;
                 Matrix4x4 toWorld = d.Body.SimToWorld;
@@ -274,6 +279,7 @@ namespace Surgeo.Demo
                 bool compare = reference != null && fromCount(d) == n;
                 if (snapStepEnd && d.StepEnd.Length < n) d.StepEnd = new Vector3[n + n / 4];
                 if (snapLate && d.LateStart.Length < n) d.LateStart = new Vector3[n + n / 4];
+                if (snapMid && d.Mid.Length < n) d.Mid = new Vector3[n + n / 4];
                 int over = 0, mostAt = -1;
                 float most = 0f;
                 for (int i = 0; i < n; i++)
@@ -287,9 +293,11 @@ namespace Surgeo.Demo
                     }
                     if (snapStepEnd) d.StepEnd[i] = w;
                     if (snapLate) d.LateStart[i] = w;
+                    if (snapMid) d.Mid[i] = w;
                 }
                 if (snapStepEnd) d.StepEndCount = n;
                 if (snapLate) d.LateStartCount = n;
+                if (snapMid) d.MidCount = n;
                 if (stage < 0 || !compare) continue;
                 most = Mathf.Sqrt(most);
                 if (over > 0) { _step.Stage[stage]++; StageRow(stage, d, over, most, mostAt, toWorld); }
@@ -297,7 +305,7 @@ namespace Surgeo.Demo
             }
         }
 
-        static readonly string[] StageKinds = { "in step", "late", "other" };
+        static readonly string[] StageKinds = { "in step", "late", "other", "after step" };
 
         /// <summary>One csv row for a stage's jump: its most moved particle and the stiffest hold on it (owner:compliance:mm
         /// from its target), so the rule that fights the physics can be named.</summary>
@@ -324,8 +332,10 @@ namespace Surgeo.Demo
             return held;
         }
 
-        /// <summary>After the manager's step, the strain limit and the census (order 1005): the moves within the step.</summary>
-        internal void AfterStep() { if (Running()) { Stage(0, d => d.Last, d => d.Count, true, false); _lateSinceStep = false; } }
+        /// <summary>After the soft bodies' step and the strain limit (order 1002): the moves within the step itself (from the look before it, order 410).</summary>
+        internal void MidStep() { if (Running()) Stage(0, d => d.Last, d => d.Count, false, false, true); }
+        /// <summary>After the census and the static boundary after the step (order 1005): their moves, and the snapshot the late rules are measured from.</summary>
+        internal void AfterStep() { if (Running()) { Stage(3, d => d.Mid, d => d.MidCount, true, false); _lateSinceStep = false; } }
         /// <summary>First thing in LateUpdate: the snapshot the late rules are measured from (and the moves since the last step's end, "other").</summary>
         internal void LateBegin() { if (Running()) Stage(2, d => d.StepEnd, d => d.StepEndCount, false, true); }
         /// <summary>Last thing in LateUpdate: the moves of the late rules.</summary>
@@ -510,7 +520,15 @@ namespace Surgeo.Demo
         void OnApplicationQuit() => Finish();
     }
 
-    /// <summary>The jump probe's look after the soft bodies' step, the strain limit and the census.</summary>
+    /// <summary>The jump probe's look after the soft bodies' step and the strain limit.</summary>
+    [DefaultExecutionOrder(1002)]
+    public sealed class LapJumpProbeMidStep : MonoBehaviour
+    {
+        public LapJumpProbe Probe;
+        void FixedUpdate() { if (Probe != null) Probe.MidStep(); }
+    }
+
+    /// <summary>The jump probe's look after the soft bodies' step, the strain limit, the census and the static boundary after the step.</summary>
     [DefaultExecutionOrder(1005)]
     public sealed class LapJumpProbeAfterStep : MonoBehaviour
     {

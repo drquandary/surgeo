@@ -221,7 +221,16 @@ namespace Surgeo.Demo
         int _lateTurned, _lateLeft;
 
         /// <summary>After the late rules, on what is drawn: the strain limit and the volume correction again (every particle may move), then the static boundary once more for the body, so it has the last word on clipping.</summary>
-        void LateUpdate()
+        void LateUpdate() => Settle("Strain limit late");
+
+        /// <summary>
+        /// The strain limit and the volume correction on what is drawn, then the static boundary once more for the body: in
+        /// LateUpdate after the late rules, and (LapBoundaryStep) after the static boundary that follows each step, so the
+        /// step leaves the body as the late pass would and the late pass has little left to move (left to the late pass
+        /// alone, about 300 gall bladder particles were moved 3 mm each frame and drawn back by the next step: jump probe,
+        /// run j14v, step 10).
+        /// </summary>
+        public void Settle(string costLabel)
         {
             if (!LateVolume || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
             SoftBodyObject body = Body();
@@ -265,7 +274,7 @@ namespace Surgeo.Demo
                 var layered = body.GetComponent<LayeredTissueRenderer>();
                 if (layered != null) layered.Refresh();
             }
-            FrameCost.End("Strain limit late", cost);
+            FrameCost.End(costLabel, cost);
         }
 
         static float WorstExtension(SoftBodyState s)

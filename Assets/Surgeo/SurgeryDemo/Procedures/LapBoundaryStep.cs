@@ -18,6 +18,8 @@ namespace Surgeo.Demo
     {
         public LapSurgeonBase Surgeon;
         public readonly List<System.Func<SoftBodyObject>> Bodies = new List<System.Func<SoftBodyObject>>();
+        /// <summary>Strain limits settled after the boundary (LapStrainLimit.Settle), as the late pass does.</summary>
+        public readonly List<LapStrainLimit> Then = new List<LapStrainLimit>();
 
         void FixedUpdate()
         {
@@ -32,6 +34,7 @@ namespace Surgeo.Demo
                 boundary.KeepAgain(b);
             }
             FrameCost.End("Static boundary in the step", cost);
+            foreach (LapStrainLimit lim in Then) if (lim != null && lim.isActiveAndEnabled) lim.Settle("Strain limit after the step");
         }
     }
 }

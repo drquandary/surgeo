@@ -206,6 +206,13 @@ namespace Surgeo.Demo
                 lim.GraspCompliance = HoldCompliance;
                 // -surgeo-lap-late-moves-holds: the late pass moves the held particles too, as before run j9v.
                 lim.LateHoldsStay = !SurgeoCommandLine.Has("-surgeo-lap-late-moves-holds");
+                // The late pass after the boundary that follows each step too (run j14v, step 10); -surgeo-lap-no-settle-step: late only.
+                var after = GetComponent<LapBoundaryStep>();
+                if (after != null && !SurgeoCommandLine.Has("-surgeo-lap-no-settle-step"))
+                {
+                    after.Then.Add(lim);
+                    Debug.Log("[Surgeo] Lap surgeon: the gall bladder's late strain limit runs after the boundary that follows each step too (-surgeo-lap-no-settle-step: late only).");
+                }
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone
