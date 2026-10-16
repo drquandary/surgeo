@@ -220,6 +220,8 @@ namespace Surgeo.Runtime
             if (Clearance != null) Clearance.MeshOf = BuiltMesh;
         }
 
+        /// <summary>Writes that eased a mesh back before giving it back (it was still drawn pushed).</summary>
+        public static int EasedBack;
         float _dt = 0.02f;
 
         void LateUpdate()
@@ -341,8 +343,13 @@ namespace Surgeo.Runtime
                 bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
                 bool own = false;
                 foreach (Contact c in p.Contacts.Values) if (c.Pressing || c.Push.sqrMagnitude > 0f) { own = true; break; }
-                if (!own && !lined && p.Seams.Count == 0 && !p.Easing) { _drop.Add(kv.Key); continue; }
-                bool write = p.Changed || p.SeamDirty || p.Easing || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
+                // Given back only once every vertex is drawn at its place again (Off empty): given back while still drawn
+                // pushed, the mesh went back to its basis in one frame (the left portal vein 3.4 mm, jump probe, run j22v,
+                // step 12); it is written again instead, and eases back first.
+                bool back = !own && !lined && p.Seams.Count == 0 && !p.Easing;
+                if (back && p.Off.Count == 0) { _drop.Add(kv.Key); continue; }
+                if (back) EasedBack++;
+                bool write = back || p.Changed || p.SeamDirty || p.Easing || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
                 p.SeamDirty = false;
                 if (!write) continue;
                 p.ShownLining = _liningVersion2;
