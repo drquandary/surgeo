@@ -113,7 +113,14 @@ namespace Surgeo.Runtime
                 float dvl = dv.magnitude, dvMax = amax * dt;
                 Vector3 v = dvl > dvMax ? v0 + dv * (dvMax / dvl) : vWant;
                 Vector3 move = v * dt;
-                if (Vector3.Dot(move, d) > 0f && move.sqrMagnitude > dist * dist) move = d;
+                // Stopped at its place only when the speed that takes keeps within the change allowed, and the speed kept
+                // is the one drawn (set to its place while the speed kept was the one asked for, a vertex went on next
+                // frame at a speed it had not been drawn at: the left portal vein 3.3 mm, jump probe, run j24v, step 10).
+                if (Vector3.Dot(move, d) > 0f && move.sqrMagnitude > dist * dist)
+                {
+                    Vector3 vd = d / dt;
+                    if ((vd - v0).sqrMagnitude <= dvMax * dvMax) { move = d; v = vd; }
+                }
                 Vector3 off = w.ShownOff[i] + move;
                 w.ShownOff[i] = off;
                 w.ShownVel[i] = v;
