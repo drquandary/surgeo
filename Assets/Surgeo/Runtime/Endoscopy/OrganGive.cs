@@ -1187,8 +1187,12 @@ namespace Surgeo.Runtime
             Vector3[] local = p.Basis.Local;
             foreach (int i in p.Off) if (p.TouchedSet.Add(i)) p.Touched.Add(i);
             p.Off.Clear();
-            foreach (int i in p.Touched)
+            // Every vertex, not only the pushed ones: a blend's new shape under a push moved the others at once (the bowel
+            // 6.4 mm in a frame at the end of the table tilt, run j15v, step 7).
+            int count = p.Current.Length;
+            for (int i = 0; i < count; i++)
             {
+                if (p.Current[i] == p.Shown[i] && p.ShownVel[i] == Vector3.zero) continue;
                 Vector3 d = p.Current[i] - p.Shown[i];
                 float dist = d.magnitude;
                 Vector3 v0 = p.ShownVel[i];

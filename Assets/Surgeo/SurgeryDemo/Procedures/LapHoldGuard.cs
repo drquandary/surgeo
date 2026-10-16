@@ -101,6 +101,14 @@ namespace Surgeo.Demo
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
             int moved = 0;
+            // What the non grasp holds asked for, given back after the step (Restore).
+            _restore.Clear();
+            _restoreBody = Restoring ? body : null;
+            if (Restoring)
+            {
+                if (_asked.Length < s.Attachments.Count) _asked = new Vec3[s.Attachments.Capacity];
+                for (int k = 0; k < s.Attachments.Count; k++) _asked[k] = items[k].Target;
+            }
             for (int k = 0; k < s.Attachments.Count; k++)
             {
                 if (items[k].Compliance > StiffCompliance || items[k].Mode != AttachmentMode.Point) continue;
@@ -205,9 +213,33 @@ namespace Surgeo.Demo
                     _copied++;
                 }
             }
+            if (Restoring)
+                for (int k = 0; k < s.Attachments.Count; k++)
+                {
+                    if (items[k].Target == _asked[k] || _grasps.Contains(items[k].Owner)) continue;
+                    _restore.Add((k, items[k].Owner, items[k].Particle, _asked[k], items[k].Target));
+                }
             _moved += moved;
             _frames++;
             FrameCost.End("Hold guard", cost);
+        }
+
+        [Tooltip("The targets of holds that are not grasps (a bed, the rest support, a sheet's anchors) are given back after the step: their owners and the blends that move them never see the guard's answer as a place they set (taken as one, BlendFollow shifted a gall bladder support target by the table tilt's shift once more each time the guard put it out, and its particle popped 3 to 4 mm: jump probe, run j15v, steps 4 and 5).")]
+        public bool Restoring;
+        readonly List<(int k, int owner, int particle, Vec3 asked, Vec3 written)> _restore = new List<(int, int, int, Vec3, Vec3)>();
+        Vec3[] _asked = new Vec3[0];
+        SoftBodyObject _restoreBody;
+
+        /// <summary>After the step (LapHoldGuardRestore): the non grasp holds' targets the guard changed are given back.</summary>
+        internal void Restore()
+        {
+            SoftBodyObject body = _restoreBody;
+            if (body == null || body.State == null || _restore.Count == 0) { _restore.Clear(); return; }
+            SoftBodyState s = body.State;
+            var items = s.Attachments.Items;
+            foreach (var (k, owner, particle, asked, written) in _restore)
+                if (k < s.Attachments.Count && items[k].Owner == owner && items[k].Particle == particle && items[k].Target == written) items[k].Target = asked;
+            _restore.Clear();
         }
 
         void Flush()
@@ -232,5 +264,15 @@ namespace Surgeo.Demo
         }
 
         void OnDisable() => Flush();
+    }
+
+    /// <summary>The hold guards' targets given back after the step and the probes (order 1006).</summary>
+    [DefaultExecutionOrder(1006)]
+    public sealed class LapHoldGuardRestore : MonoBehaviour
+    {
+        void FixedUpdate()
+        {
+            foreach (LapHoldGuard g in GetComponents<LapHoldGuard>()) if (g.Restoring) g.Restore();
+        }
     }
 }

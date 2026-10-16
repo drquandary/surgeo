@@ -160,6 +160,14 @@ namespace Surgeo.Demo
                     g.HoldWhereFar = guard.HoldWhereFar;
                     g.StiffCompliance = guard.StiffCompliance;
                 }
+                // The guard's answers for holds that are not grasps last the step only (LapHoldGuard.Restoring; run j15v):
+                // -surgeo-lap-guard-keeps leaves them on the holds, as before.
+                if (!SurgeoCommandLine.Has("-surgeo-lap-guard-keeps"))
+                {
+                    foreach (LapHoldGuard g in GetComponents<LapHoldGuard>()) g.Restoring = true;
+                    gameObject.AddComponent<LapHoldGuardRestore>();
+                    Debug.Log("[Surgeo] Lap surgeon: the hold guards give the targets of holds that are not grasps back after each step (-surgeo-lap-guard-keeps: they keep them).");
+                }
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
             // The static boundary after every step for the gall bladder, the sheet over Calot's triangle and the two tubes (LapBoundaryStep; the gall bladder: run j8v, a bed particle flickered 1.7 mm every third frame of step 4).
