@@ -51,6 +51,8 @@ namespace Surgeo.Runtime
         public float MaxPushRate = 0f, MaxPushStep = 0.006f;
         [Tooltip("Any push (an organ's or the lining's) grows, turns and comes back at most this fast (m/s; 0: no limit). Without it the pushes went at once: the stomach was drawn 30.7 mm from the frame before as the laparoscope went past it and liver segment IV 16 mm as the epigastric cannula went in (jump probe, run j4v).")]
         public float MaxGiveSpeed = 0.08f;
+        [Tooltip("And a drawn point's speed changes at most this fast (m/s per second; 0: at once): limited in speed alone, a push that turned about sent points from 80 mm/s one way to 80 mm/s the other in one frame (run j8v, step 4).")]
+        public float MaxGiveAccel = 1.5f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
         public float WallDepth = 0.03f;
         [Tooltip("The lining gives way to a shaft too.")]
@@ -148,7 +150,7 @@ namespace Surgeo.Runtime
             public bool Changed, SeamDirty;
             // As last written (local), the vertices off their basis there, and whether a vertex is still on its way
             // (MaxGiveSpeed): the mesh is written again until none is.
-            public Vector3[] Shown;
+            public Vector3[] Shown, ShownVel;
             public readonly List<int> Off = new List<int>();
             public bool Easing;
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
@@ -697,6 +699,7 @@ namespace Surgeo.Runtime
                     p.Basis = nb;
                     System.Array.Copy(nb.Local, p.Current, Mathf.Min(nb.Local.Length, p.Current.Length));
                     System.Array.Copy(nb.Local, p.Shown, Mathf.Min(nb.Local.Length, p.Shown.Length));
+                    System.Array.Clear(p.ShownVel, 0, p.ShownVel.Length);
                     p.Off.Clear();
                     p.Easing = false;
                     p.Touched.Clear();
@@ -1127,7 +1130,7 @@ namespace Surgeo.Runtime
                 _works[f] = work;
             }
             else work.SetVertices(basis.Local);
-            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone(), Shown = (Vector3[])basis.Local.Clone() };
+            var p = new Pushed { Filter = f, Basis = basis, Work = work, Current = (Vector3[])basis.Local.Clone(), Shown = (Vector3[])basis.Local.Clone(), ShownVel = new Vector3[basis.Local.Length] };
             f.sharedMesh = work;
             p.Renderer = f.GetComponent<MeshRenderer>();
             if (p.Renderer != null)
@@ -1169,8 +1172,9 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>
-        /// No vertex of a pushed mesh is drawn more than MaxGiveSpeed times the frame's time from where it was last drawn: it
-        /// goes on toward its place over the next frames (a push's magnitude limited alone still moved vertices 10.7 mm in a
+        /// No vertex of a pushed mesh is drawn more than MaxGiveSpeed times the frame's time from where it was last drawn, and
+        /// its speed changes at most MaxGiveAccel times the frame's time (it slows down to stop at its place): it goes on
+        /// toward its place over the next frames (a push's magnitude limited alone still moved vertices 10.7 mm in a
         /// frame where the pressed stretch slid along the colon, run j7v, step 5). Vertices on their way back to their
         /// basis are kept in Touched, so the next write starts them from there.
         /// </summary>
@@ -1178,18 +1182,31 @@ namespace Surgeo.Runtime
         {
             p.Easing = false;
             if (MaxGiveSpeed <= 0f || p.Shown == null || p.Shown.Length != p.Current.Length) return;
-            float scale = Mathf.Abs(p.Filter.transform.lossyScale.x);
-            float cap = MaxGiveSpeed * _dt / Mathf.Max(1e-6f, scale), cap2 = cap * cap;
+            float scale = Mathf.Max(1e-6f, Mathf.Abs(p.Filter.transform.lossyScale.x));
+            float dt = _dt, vmax = MaxGiveSpeed / scale, amax = MaxGiveAccel > 0f ? MaxGiveAccel / scale : float.MaxValue;
+            if (p.ShownVel == null || p.ShownVel.Length != p.Shown.Length) p.ShownVel = new Vector3[p.Shown.Length];
             Vector3[] local = p.Basis.Local;
             foreach (int i in p.Off) if (p.TouchedSet.Add(i)) p.Touched.Add(i);
             p.Off.Clear();
             foreach (int i in p.Touched)
             {
                 Vector3 d = p.Current[i] - p.Shown[i];
-                float l2 = d.sqrMagnitude;
-                if (l2 > cap2) { p.Current[i] = p.Shown[i] + d * (cap / Mathf.Sqrt(l2)); p.Easing = true; }
+                float dist = d.magnitude;
+                Vector3 v0 = p.ShownVel[i];
+                // The speed it may have here: at most vmax, no more than it can stop from within the distance left, and no
+                // more than reaches its place this frame.
+                float want = Mathf.Min(vmax, Mathf.Min(Mathf.Sqrt(2f * amax * dist), dist / dt));
+                Vector3 vWant = dist > 1e-9f ? d * (want / dist) : Vector3.zero;
+                Vector3 dv = vWant - v0;
+                float dvl = dv.magnitude, dvMax = amax * dt;
+                Vector3 v = dvl > dvMax ? v0 + dv * (dvMax / dvl) : vWant;
+                Vector3 move = v * dt;
+                if (Vector3.Dot(move, d) > 0f && move.sqrMagnitude > dist * dist) move = d;
+                if ((d - move).sqrMagnitude > 1e-14f || v.sqrMagnitude > 1e-12f) p.Easing = true;
+                p.Current[i] = p.Shown[i] + move;
+                p.ShownVel[i] = v;
                 p.Shown[i] = p.Current[i];
-                if (p.Current[i] != local[i]) p.Off.Add(i);
+                if (p.Current[i] != local[i] || v != Vector3.zero) p.Off.Add(i);
             }
         }
 

@@ -162,18 +162,31 @@ namespace Surgeo.Demo
                 }
             }
             else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
-            // The static boundary after every step for the sheet over Calot's triangle and the two tubes (LapBoundaryStep).
+            // The static boundary after every step for the gall bladder, the sheet over Calot's triangle and the two tubes (LapBoundaryStep; the gall bladder: run j8v, a bed particle flickered 1.7 mm every third frame of step 4).
             if (!SurgeoCommandLine.Has("-surgeo-lap-boundary-frame-only"))
             {
                 var bs = gameObject.AddComponent<LapBoundaryStep>();
                 bs.Surgeon = this;
-                foreach (LayeredTissueBody tissue in new[] { Calot, Duct, Artery })
+                foreach (LayeredTissueBody tissue in new[] { Gallbladder, Calot, Duct, Artery })
                 {
                     if (tissue == null) continue;
                     LayeredTissueBody t = tissue;
                     bs.Bodies.Add(() => t != null ? t.Body : null);
                 }
-                Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
+                Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
+            }
+            // No particle of the gall bladder, the sheet over Calot's triangle or the two tubes leaves a step faster than
+            // 0.3 m/s (LapSpeedLimit; run j8v, step 10). -surgeo-lap-max-tissue-speed m/s (0: the default 10 m/s clamp).
+            {
+                var sp = gameObject.AddComponent<LapSpeedLimit>();
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-max-tissue-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float msp)) sp.MaxSpeed = msp;
+                foreach (LayeredTissueBody tissue in new[] { Gallbladder, Calot, Duct, Artery })
+                {
+                    if (tissue == null) continue;
+                    LayeredTissueBody t = tissue;
+                    sp.Bodies.Add(() => t != null ? t.Body : null);
+                }
+                Debug.Log("[Surgeo] Lap surgeon: tissue speed limit " + (sp.MaxSpeed > 0f ? (sp.MaxSpeed * 1000f).ToString("0") + " mm/s" : "off (the default clamp)") + " for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery.");
             }
             // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is
             // left turned inside out or under 10 % of its rest volume (LapStrainLimit; runs s3f to s3j). The values:
@@ -191,6 +204,8 @@ namespace Surgeo.Demo
                 lim.MaximumStrain = sl;
                 lim.MinVolumeShare = share;
                 lim.GraspCompliance = HoldCompliance;
+                // -surgeo-lap-late-moves-holds: the late pass moves the held particles too, as before run j9v.
+                lim.LateHoldsStay = !SurgeoCommandLine.Has("-surgeo-lap-late-moves-holds");
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone

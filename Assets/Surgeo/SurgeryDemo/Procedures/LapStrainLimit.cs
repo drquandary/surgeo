@@ -44,6 +44,8 @@ namespace Surgeo.Demo
         public float BedVolumeCompliance = 1e-4f;
         [Tooltip("The volume correction again after the late rules (the static boundary), and the boundary once more for the body: at step 14 the boundary turned over 1,000 elements of the bed it let go (run s3i).")]
         public bool LateVolume = true;
+        [Tooltip("In the late pass, particles held at BedVolumeCompliance or stiffer (the grasps and the bed) stay, as in the step: moved, their holds drew them back each step and they shimmered as drawn (run j8v).")]
+        public bool LateHoldsStay = true;
 
         float[] _mass = new float[0], _lambda = new float[0], _volMass = new float[0];
         bool[] _grasped = new bool[0];
@@ -228,10 +230,22 @@ namespace Surgeo.Demo
             int n = s.ParticleCount;
             if (_volMass.Length < n || _before.Length < n) return;
             long cost = FrameCost.Begin();
-            // What is drawn: every particle moves here, grasped and bed ones too (their holds draw them back in the next
-            // step; kept, a grasped particle the boundary had put 18 mm off its neighbours stayed so, run m4, step 12).
+            // What is drawn: with LateHoldsStay off every particle moves here, grasped and bed ones too, and their holds
+            // draw them back in the next step (a grasped particle the boundary had put 18 mm off its neighbours stayed so
+            // when kept, run m4, step 12); that pull back each step and push out each frame drew held gall bladder
+            // particles shimmering 3 to 4 mm (run j8v, steps 8 and 9), so the held ones stay as in the step.
             System.Array.Copy(s.InvMass, _volMass, n);
             System.Array.Copy(s.InvMass, _mass, n);
+            if (LateHoldsStay)
+            {
+                var att = s.Attachments.Items;
+                for (int k = 0; k < s.Attachments.Count; k++)
+                {
+                    if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n || att[k].Compliance > BedVolumeCompliance) continue;
+                    _mass[att[k].Particle] = 0f;
+                    _volMass[att[k].Particle] = 0f;
+                }
+            }
             Vec3[] pos = s.Positions;
             System.Array.Copy(pos, _before, n);
             int turned = _turned, left = _left;
