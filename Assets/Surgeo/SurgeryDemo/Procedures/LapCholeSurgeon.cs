@@ -175,6 +175,15 @@ namespace Surgeo.Demo
                 }
                 Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
             }
+            // One boss per held particle: the static boundary leaves a particle a grasp or a pin holds (1e-6 m/N or stiffer)
+            // to its hold, whose target the hold guard keeps out of the anatomy (run j9, step 10). -surgeo-lap-boundary-moves-holds
+            // gives the old way back.
+            if (Boundary != null)
+            {
+                Boundary.HoldsDecide = !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds");
+                Debug.Log("[Surgeo] Lap surgeon: the static boundary " + (Boundary.HoldsDecide ? "leaves particles a grasp or a pin holds to their holds (-surgeo-lap-boundary-moves-holds: it moves them too)." : "moves held particles too (-surgeo-lap-boundary-moves-holds)."));
+            }
+            else Debug.Log("[Surgeo] Lap surgeon: no static boundary yet where holds are given the say.");
             // No particle of the gall bladder, the sheet over Calot's triangle or the two tubes leaves a step faster than
             // 0.3 m/s (LapSpeedLimit; run j8v, step 10). -surgeo-lap-max-tissue-speed m/s (0: the default 10 m/s clamp).
             {
@@ -227,6 +236,17 @@ namespace Surgeo.Demo
                 SheetAnchors t = tube != null ? tube.GetComponent<SheetAnchors>() : null;
                 if (t != null) _tubeAnchors[t] = ((Vector3[])t.Linked.Clone(), t.Radius);
             }
+            // The anchors of the sheet and the two tubes move their targets at most 0.1 m/s: a cut finds them again from
+            // where they were, not their rest places, and a link follows its partner no faster (run j9, step 10).
+            // -surgeo-lap-anchor-speed m/s (0: at once).
+            float anchorSpeed = 0.1f;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-anchor-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float asp)) anchorSpeed = asp;
+            foreach (LayeredTissueBody tissue in new[] { Calot, Duct, Artery })
+            {
+                SheetAnchors t = tissue != null ? tissue.GetComponent<SheetAnchors>() : null;
+                if (t != null) t.MaxTargetSpeed = anchorSpeed;
+            }
+            Debug.Log("[Surgeo] Lap surgeon: the anchors of the peritoneum over Calot's triangle and the cystic duct and artery move " + (anchorSpeed > 0f ? "at most " + (anchorSpeed * 1000f).ToString("0") + " mm/s" : "at once") + " (-surgeo-lap-anchor-speed).");
         }
 
         bool _gbNoLining;

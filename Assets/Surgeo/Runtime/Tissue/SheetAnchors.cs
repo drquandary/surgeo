@@ -31,6 +31,8 @@ namespace Surgeo.Runtime
         public bool Turn;
         [Tooltip("Each linked particle keeps the offset it has now from its partner (in the turning frame as it is now), not the rest offset: set up after the bodies moved, the rest offset snapped the linked particles to where they lay at rest round their partner (the cystic duct's stump and the peritoneum over the triangle jumped onto the gall bladder in one frame, recorded run m17v).")]
         public bool KeepCurrent;
+        [Tooltip("An anchor's target moves at most this fast (m/s, world; 0: at once): found again after a cut, a pin starts where its particle is and goes back to its rest place, and a link where its target was, so a cut does not snap the anchors; a link follows its partner no faster than this (a turning frame swung links 10 mm in one step while the hook divided the peritoneum over Calot's triangle, jump probe, run j9, step 10).")]
+        public float MaxTargetSpeed;
 
         public int PinnedCount { get; private set; }
         /// <summary>The owner id of the pinned particles' attachments.</summary>
@@ -40,6 +42,9 @@ namespace Surgeo.Runtime
         struct Link { public int Sheet, Follow, A, B; public Vector3 Offset; }
 
         readonly List<Link> _links = new List<Link>();
+        readonly List<(int particle, Vector3 goal)> _pins = new List<(int, Vector3)>();
+        // The target each anchored particle was last given (world), kept across a cut.
+        readonly Dictionary<int, Vector3> _shown = new Dictionary<int, Vector3>();
         readonly HashSet<int> _letGo = new HashSet<int>();
         readonly List<int> _scratch = new List<int>(64);
         int _ownerPin, _ownerLink;
@@ -58,11 +63,27 @@ namespace Surgeo.Runtime
         {
             if (Sheet == null || Sheet.State == null) return;
             if (!ReferenceEquals(_state, Sheet.State) || Sheet.State.TopologyVersion != _topology) Setup();
-            if (Follow == null || Follow.State == null || _links.Count == 0) return;
-            // The linked particles' targets: where their partner is now, at the rest offset.
             SoftBodyState s = Sheet.State;
             Matrix4x4 toSim = Sheet.WorldToSim;
             var items = s.Attachments.Items;
+            float most = MaxTargetSpeed * Time.fixedDeltaTime;
+            if (MaxTargetSpeed > 0f && _pins.Count > 0)
+            {
+                // The pins back to their rest places, no faster than MaxTargetSpeed.
+                int pk = 0;
+                for (int i = 0; i < s.Attachments.Count && pk < _pins.Count; i++)
+                {
+                    if (items[i].Owner != _ownerPin) continue;
+                    var (particle, goal) = _pins[pk++];
+                    Vector3 at = _shown.TryGetValue(particle, out Vector3 w) ? w : goal;
+                    if (at == goal) continue;
+                    at = Vector3.MoveTowards(at, goal, most);
+                    _shown[particle] = at;
+                    items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(at));
+                }
+            }
+            if (Follow == null || Follow.State == null || _links.Count == 0) return;
+            // The linked particles' targets: where their partner is now, at the rest offset.
             int k = 0;
             for (int i = 0; i < s.Attachments.Count && k <= _links.Count; i++)
             {
@@ -77,6 +98,11 @@ namespace Surgeo.Runtime
                 {
                     Frame(o, Follow.GetParticleWorldPosition(l.A), Follow.GetParticleWorldPosition(l.B), out Vector3 e1, out Vector3 e2, out Vector3 n);
                     target = o + e1 * l.Offset.x + e2 * l.Offset.y + n * l.Offset.z;
+                }
+                if (MaxTargetSpeed > 0f)
+                {
+                    if (_shown.TryGetValue(l.Sheet, out Vector3 was)) target = Vector3.MoveTowards(was, target, most);
+                    _shown[l.Sheet] = target;
                 }
                 items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(target));
             }
@@ -110,6 +136,7 @@ namespace Surgeo.Runtime
             Sheet.RemoveAttachments(_ownerPin);
             Sheet.RemoveAttachments(_ownerLink);
             _links.Clear();
+            _pins.Clear();
             Matrix4x4 sheetToWorld = Sheet.SimToWorld;
             var taken = new HashSet<int>();
             PinnedCount = 0;
@@ -119,7 +146,16 @@ namespace Surgeo.Runtime
                 foreach (int p in RestNear(Sheet, w, Radius))
                 {
                     if (!taken.Add(p)) continue;
-                    Sheet.AddAttachment(p, sheetToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[p])), Compliance, 1f, _ownerPin, 0f);
+                    Vector3 goal = sheetToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(s.RestPositions[p]));
+                    Vector3 start = goal;
+                    if (MaxTargetSpeed > 0f)
+                    {
+                        // Where it was last held, or (new) where it is.
+                        if (!_shown.TryGetValue(p, out start)) start = Sheet.GetParticleWorldPosition(p);
+                        _shown[p] = start;
+                        _pins.Add((p, goal));
+                    }
+                    Sheet.AddAttachment(p, start, Compliance, 1f, _ownerPin, 0f);
                     PinnedCount++;
                 }
             }
@@ -165,6 +201,7 @@ namespace Surgeo.Runtime
                     var link = new Link { Sheet = p, Follow = best, A = fa, B = fb, Offset = off };
                     _links.Add(link);
                     Vector3 target = Follow.GetParticleWorldPosition(best) + worldOff;
+                    if (MaxTargetSpeed > 0f && _shown.TryGetValue(p, out Vector3 was)) target = was;
                     Sheet.AddAttachment(p, target, Compliance, 1f, _ownerLink, 0f);
                     LinkedCount++;
                 }

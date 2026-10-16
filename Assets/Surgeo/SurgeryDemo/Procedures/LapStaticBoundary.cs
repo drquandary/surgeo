@@ -526,6 +526,11 @@ namespace Surgeo.Demo
             Vec3[] pos = s.Positions;
             float[] inv = s.InvMass;
             bool leaving = Surgeon.LeavingParticles(soft, ref _leaving);
+            // One boss per held particle: a particle a hold keeps at HoldsDecideCompliance or stiffer (a grasp, a sheet's
+            // pin) is left to its hold, whose target the hold guard keeps out of the anatomy. Put out here, the hold drew
+            // it back in the next step: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame, drawn
+            // back in the step, set its free neighbours flying at up to 1.9 m/s (jump probe, run j9, step 10).
+            bool decide = HoldsDecide && Mark(s, n);
             int movedHere = 0;
             bool generic = b.Layered == null && b.Solid == null && soft.Renderer != null && soft.RenderState != null && soft.RenderState.Binding != null;
             // The static anatomy, the shafts and the drawn triangles in turn, again while a turn moved something (each can
@@ -538,6 +543,7 @@ namespace Surgeo.Demo
                 {
                     if (inv != null && i < inv.Length && inv[i] <= 0f) continue;
                     if (leaving && i < _leaving.Length && _leaving[i]) continue;
+                    if (decide && _held[i]) { HoldsLeft++; continue; }
                     if (KeepParticle(b, i, clear, false)) movedTurn++;
                 }
                 if (movedTurn > 0) soft.NotifyPositionsMoved();
@@ -737,6 +743,30 @@ namespace Surgeo.Demo
             ScopeClearance clear = Surgeon.Director.Clearance;
             if (clear == null || !clear.GasKnown) return;
             foreach (Body b in _bodies) if (b.Soft == soft) { Keep(b, clear); return; }
+        }
+
+        [Tooltip("A particle held at HoldsDecideCompliance or stiffer (a grasp, a pin) is left to its hold here (the hold guard keeps the hold's target out of the anatomy).")]
+        public bool HoldsDecide;
+        public float HoldsDecideCompliance = 1e-6f;
+        /// <summary>Looks at held particles left to their holds (in all).</summary>
+        public int HoldsLeft { get; private set; }
+        bool[] _held = new bool[0];
+
+        /// <summary>Marks the particles held at HoldsDecideCompliance or stiffer; true when any is.</summary>
+        bool Mark(SoftBodyState s, int n)
+        {
+            if (_held.Length < n) _held = new bool[n + n / 4];
+            System.Array.Clear(_held, 0, n);
+            bool any = false;
+            var att = s.Attachments.Items;
+            for (int k = 0; k < s.Attachments.Count; k++)
+            {
+                int q = att[k].Particle;
+                if (att[k].Mode != AttachmentMode.Point || q < 0 || q >= n || att[k].Compliance > HoldsDecideCompliance) continue;
+                _held[q] = true;
+                any = true;
+            }
+            return any;
         }
 
         [Tooltip("Where a static shape's nearest side faces away from where a particle came in (against its motion relative to the shape; the shape's motion counted once a frame), a far side: the particle goes out the way it came in, and a hold's target toward its particle, where that way leads out within that motion and Reach; else out of the nearest side, as before.")]
