@@ -44,6 +44,9 @@ namespace Surgeo.Demo
         public float SoftCompliance = 1e-3f;
         public float SoftSame = 0.001f;
         public int SoftCacheSteps = 30;
+        [Tooltip("At most this many soft holds' answers a step are looked at again because the anatomy near them moved (0: all).")]
+        public int SoftBudget = 150;
+        int _softKept;
 
         int _phase = -1;
         int _moved, _yielded, _frames, _copied;
@@ -105,6 +108,7 @@ namespace Surgeo.Demo
             float yieldSim = Yield * body.WorldToSimScale;
             float nearSim = 0.001f * body.WorldToSimScale;
             float sameSim = SameTarget * body.WorldToSimScale, softSameSim = SoftSame * body.WorldToSimScale;
+            int softBudget = SoftBudget > 0 ? SoftBudget : int.MaxValue;
             var items = s.Attachments.Items;
             float[] inv = s.InvMass;
             Vec3[] pos = s.Positions;
@@ -147,7 +151,14 @@ namespace Surgeo.Demo
                         w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
                         wKnown = true;
                         Vector3 at = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
-                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f, soft ? SoftSame : SameTarget)) { same = false; _stale++; }
+                        if (boundary.MovedSince(_cacheSerial[k], w, (w - at).magnitude + 0.005f, soft ? SoftSame : SameTarget))
+                        {
+                            // A soft hold's answer is looked at again within a budget a step (the anatomy round the
+                            // gall bladder moved every step while the liver was lifted: about 500 of the support's answers
+                            // a step were looked at again, run j21v, step 8); the others keep theirs a while longer.
+                            if (soft && softBudget <= 0) _softKept++;
+                            else { same = false; _stale++; if (soft) softBudget--; }
+                        }
                     }
                     if (same)
                     {
@@ -267,7 +278,7 @@ namespace Surgeo.Demo
             if (_phase >= 0 && (_moved > 0 || _yielded > 0 || _copied > 0))
             {
                 var sb = new StringBuilder("[Surgeo] Hold guard, step ").Append(_phase).Append(": ");
-                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(')');
+                sb.Append("hold targets put out of the static anatomy ").Append(_moved).Append(" times in ").Append(_frames).Append(" fixed steps (answers looked at again as the anatomy near them moved ").Append(_stale).Append(", soft holds' kept past the budget ").Append(_softKept).Append(')');
                 if (_moved > 0)
                 {
                     sb.Append(" (the most ").Append((_most * 1000f).ToString("0.0")).Append(" mm, ").Append(_mostWhat).Append("; by owner");
@@ -279,7 +290,7 @@ namespace Surgeo.Demo
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _far = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _far = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
