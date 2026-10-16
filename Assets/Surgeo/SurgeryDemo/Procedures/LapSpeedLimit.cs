@@ -21,18 +21,28 @@ namespace Surgeo.Demo
 
         [Tooltip("No particle that a grasp does not hold moves more than this (m) in one physics step, all rules of the step together (soft body step, strain limit, static boundary after the step); 0: off. Its speed leaving the step is held to the same. 1 mm a step (50 mm/s): a point drawn from rest can never change its motion by more than 2 mm between two frames at 30 fps.")]
         public float MaxStepMove = 0f;
-        [Tooltip("The surgeon whose grasps' particles are left free (they go with the jaws).")]
+        [Tooltip("Nor does its move in a step differ from its move in the step before by more than this (m); 0: off. A point going out and back (a hold's target flipping) changed its drawn motion by twice the move cap (run j17v, step 4: 3.4 mm under a 1 mm cap); held to 0.5 mm, its drawn motion changes by at most about 1.4 mm between two frames at 30 fps.")]
+        public float MaxStepChange = 0f;
+        [Tooltip("Nor do the passes before drawing (the static boundary's and the strain limit's late passes) move it more than this (m) from where the step left it; 0: off. Run j17v, step 6: under the step caps the static boundary's late pass still put a gall bladder particle out 4.6 mm before it was drawn, and the step after drew it back in.")]
+        public float MaxLateMove = 0f;
+        [Tooltip("The surgeon whose grasps' particles are left free (they go with the jaws) when FreeGrasps is set.")]
         public LapSurgeonBase Surgeon;
+        [Tooltip("The particles a grasp holds are not capped. Off by default since run j17v (step 8: with the liver's lift the fundus grasp's particles, left free, were drawn 11 mm off their motion; the jaws move at 10 to 30 mm/s, under the cap).")]
+        public bool FreeGrasps;
 
         // Per step: the particles caught, the largest asked move (m) and where; per surgeon step, logged at its end.
         int _phase = -1, _caught, _steps, _stepsCaught;
         float _most;
         string _mostWhat = "";
         readonly List<SoftBodyObject> _bodies = new List<SoftBodyObject>();
-        readonly List<Vec3[]> _before = new List<Vec3[]>();
+        readonly List<Vec3[]> _before = new List<Vec3[]>(), _beforeLast = new List<Vec3[]>();
+        readonly List<int> _countLast = new List<int>();
+        int _changed;
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
         readonly HashSet<int> _grasps = new HashSet<int>();
         bool[] _free = new bool[0];
+        readonly List<int> _counts = new List<int>();
+        readonly List<SoftBodyObject> _ids = new List<SoftBodyObject>();
 
         void FixedUpdate()
         {
@@ -58,9 +68,14 @@ namespace Surgeo.Demo
                 SoftBodyObject b = get();
                 if (b == null || b.State == null || b.ExternallyStepped) continue;
                 int n = b.State.ParticleCount;
-                if (_before.Count <= i) _before.Add(new Vec3[n]);
+                if (_before.Count <= i) { _before.Add(new Vec3[n]); _beforeLast.Add(new Vec3[n]); _countLast.Add(-1); }
+                // Where it was before the step before (its move then: the step, its rules and the late passes since).
+                var swap = _beforeLast[i]; _beforeLast[i] = _before[i]; _before[i] = swap;
+                _countLast[i] = _counts.Count > i && ReferenceEquals(_ids.Count > i ? _ids[i] : null, b) ? _counts[i] : -1;
                 if (_before[i].Length < n) _before[i] = new Vec3[n + n / 4];
                 System.Array.Copy(b.State.Positions, _before[i], n);
+                while (_counts.Count <= i) { _counts.Add(-1); _ids.Add(null); }
+                _counts[i] = n; _ids[i] = b;
                 _bodies.Add(b);
                 i++;
             }
@@ -80,7 +95,7 @@ namespace Surgeo.Demo
                 int n = Mathf.Min(s.ParticleCount, _before[i].Length);
                 if (_free.Length < s.ParticleCount) _free = new bool[s.ParticleCount + s.ParticleCount / 4];
                 for (int p = 0; p < n; p++) _free[p] = true;
-                if (Surgeon != null)
+                if (Surgeon != null && FreeGrasps)
                 {
                     Surgeon.HoldsOn(b, _holds);
                     _grasps.Clear();
@@ -93,35 +108,114 @@ namespace Surgeo.Demo
                     }
                 }
                 float limit = MaxStepMove * b.WorldToSimScale, limit2 = limit * limit;
-                float vmax = limit / Mathf.Max(1e-6f, Time.fixedDeltaTime);
-                Vec3[] pos = s.Positions, vel = s.Velocities, was = _before[i];
+                Vec3[] pos = s.Positions, vel = s.Velocities, was = _before[i], last = _beforeLast[i];
                 float[] inv = s.InvMass;
+                bool lastKnown = _countLast[i] == s.ParticleCount && last.Length >= n;
+                float change = MaxStepChange * b.WorldToSimScale, change2 = change * change;
+                float dt = Mathf.Max(1e-6f, Time.fixedDeltaTime);
                 for (int p = 0; p < n; p++)
                 {
                     if (!_free[p] || (inv != null && p < inv.Length && inv[p] <= 0f)) continue;
                     Vec3 d = pos[p] - was[p];
-                    float d2 = d.LengthSq;
-                    if (d2 <= limit2) continue;
-                    float len = Mathf.Sqrt(d2);
-                    pos[p] = was[p] + d * (limit / len);
-                    if (vel != null && p < vel.Length)
+                    Vec3 asked = d;
+                    bool cut = false;
+                    if (change > 0f && lastKnown)
                     {
-                        float v = vel[p].Length;
-                        if (v > vmax) vel[p] = vel[p] * (vmax / v);
+                        Vec3 had = was[p] - last[p];
+                        Vec3 dd = d - had;
+                        float c2 = dd.LengthSq;
+                        if (c2 > change2) { d = had + dd * (change / Mathf.Sqrt(c2)); cut = true; _changed++; }
                     }
+                    float d2 = d.LengthSq;
+                    if (d2 > limit2) { d = d * (limit / Mathf.Sqrt(d2)); cut = true; }
+                    if (!cut) continue;
+                    pos[p] = was[p] + d;
+                    if (vel != null && p < vel.Length) vel[p] = d * (1f / dt);
                     _caught++;
-                    float mm = len / Mathf.Max(1e-9f, b.WorldToSimScale);
+                    float mm = asked.Length / Mathf.Max(1e-9f, b.WorldToSimScale);
                     if (mm > _most) { _most = mm; _mostWhat = b.name + " particle " + p + " at " + Time.time.ToString("0.00") + " s"; }
                 }
             }
             if (_caught > caughtBefore) _stepsCaught++;
+            if (MaxLateMove > 0f) Keep();
+        }
+
+        // Where the last step (or the last late pass) left each particle, for the late cap.
+        readonly List<Vec3[]> _left = new List<Vec3[]>();
+        readonly List<int> _leftCount = new List<int>();
+        int _late, _lateFrames;
+        float _lateMost;
+
+        void Keep()
+        {
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                SoftBodyObject b = _bodies[i];
+                if (b == null || b.State == null) continue;
+                int n = b.State.ParticleCount;
+                while (_left.Count <= i) { _left.Add(new Vec3[0]); _leftCount.Add(-1); }
+                if (_left[i].Length < n) _left[i] = new Vec3[n + n / 4];
+                System.Array.Copy(b.State.Positions, _left[i], n);
+                _leftCount[i] = n;
+            }
+        }
+
+        /// <summary>Before drawing (LateUpdate, after the late passes): a late move longer than MaxLateMove is cut back to it.</summary>
+        internal void Late()
+        {
+            if (MaxLateMove <= 0f || MaxStepMove <= 0f) return;
+            bool any = false;
+            for (int i = 0; i < _bodies.Count && i < _left.Count; i++)
+            {
+                SoftBodyObject b = _bodies[i];
+                if (b == null || b.State == null || _leftCount[i] != b.State.ParticleCount) continue;
+                SoftBodyState s = b.State;
+                int n = s.ParticleCount;
+                if (_free.Length < n) _free = new bool[n + n / 4];
+                for (int p = 0; p < n; p++) _free[p] = true;
+                if (Surgeon != null && FreeGrasps)
+                {
+                    Surgeon.HoldsOn(b, _holds);
+                    _grasps.Clear();
+                    foreach (var (owner, _) in _holds) _grasps.Add(owner);
+                    var items = s.Attachments.Items;
+                    if (_grasps.Count > 0)
+                        for (int k = 0; k < s.Attachments.Count; k++)
+                            if (_grasps.Contains(items[k].Owner) && items[k].Particle >= 0 && items[k].Particle < n) _free[items[k].Particle] = false;
+                }
+                float limit = MaxLateMove * b.WorldToSimScale, limit2 = limit * limit;
+                Vec3[] pos = s.Positions, left = _left[i];
+                float[] inv = s.InvMass;
+                for (int p = 0; p < n; p++)
+                {
+                    if (!_free[p] || (inv != null && p < inv.Length && inv[p] <= 0f)) { left[p] = pos[p]; continue; }
+                    Vec3 d = pos[p] - left[p];
+                    float d2 = d.LengthSq;
+                    if (d2 > limit2)
+                    {
+                        float len = Mathf.Sqrt(d2);
+                        pos[p] = left[p] + d * (limit / len);
+                        _late++;
+                        any = true;
+                        float mm = len / Mathf.Max(1e-9f, b.WorldToSimScale);
+                        if (mm > _lateMost) _lateMost = mm;
+                    }
+                    left[p] = pos[p];
+                }
+                // Drawn as it is now: the soft bodies' step uploads its mesh before the rules after it (the strain limit, the
+                // static boundary, the step cap) and the late passes upload only when they move something, so what was drawn
+                // and what the jump probe looks at could differ.
+                if (b.Renderer != null) b.Renderer.Apply(s);
+            }
+            if (any) _lateFrames++;
         }
 
         void Flush()
         {
             if (_phase >= 0 && _steps > 0)
-                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * 1000f).ToString("0.0") + " mm)" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + ".");
-            _caught = 0; _steps = 0; _stepsCaught = 0; _most = 0f; _mostWhat = "";
+                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * 1000f).ToString("0.0") + " mm or to " + (MaxStepChange * 1000f).ToString("0.0") + " mm from the step before's, " + _changed + " of them by the change)" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + (MaxLateMove > 0f ? "; before drawing " + _lateFrames + " frames cut " + _late + " late moves to " + (MaxLateMove * 1000f).ToString("0.0") + " mm (the largest asked " + (_lateMost * 1000f).ToString("0.0") + " mm)" : "") + ".");
+            _late = 0; _lateFrames = 0; _lateMost = 0f;
+            _caught = 0; _changed = 0; _steps = 0; _stepsCaught = 0; _most = 0f; _mostWhat = "";
         }
 
         void OnDestroy() => Flush();
@@ -134,6 +228,14 @@ namespace Surgeo.Demo
     {
         public LapSpeedLimit Limit;
         void FixedUpdate() { if (Limit != null) Limit.Before(); }
+    }
+
+    /// <summary>The late cap: after the late passes (the strain limit's at 1001), before the jump probe's drawn look (1010).</summary>
+    [DefaultExecutionOrder(1005)]
+    public sealed class LapStepCapLate : MonoBehaviour
+    {
+        public LapSpeedLimit Limit;
+        void LateUpdate() { if (Limit != null) Limit.Late(); }
     }
 
     /// <summary>The step move cap after the step, the strain limit and the static boundary after the step.</summary>

@@ -146,9 +146,13 @@ namespace Surgeo.Demo
                         // A bed's place deep in the anatomy (an organ pushed over it): put out, it lay up to 40 mm from its
                         // place and drew its particle that far from its neighbours (run m8, step 12); the bed holds the
                         // particle where it is (kept out by the boundary) until its place is clear again.
+                        // From HoldWhereFar to twice it the answer goes over from the place put out to where the particle is
+                        // (a step between the two at HoldWhereFar flipped support targets 3 to 4 mm from one physics step to
+                        // the next, and their particles with them, runs j16v and j17v, steps 4 and 5).
                         if (put && HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
                         {
-                            items[k].Target = pos[q];
+                            float over = Mathf.Clamp01(((w - was).magnitude - HoldWhereFar) / HoldWhereFar);
+                            items[k].Target = over >= 1f ? pos[q] : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), pos[q], over);
                             _far++;
                             float fd = (w - was).magnitude;
                             if (fd > _mostFar) _mostFar = fd;
