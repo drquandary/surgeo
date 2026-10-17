@@ -178,35 +178,40 @@ namespace Surgeo.Demo
 
         void LateUpdate()
         {
-            _lastFrame = Time.frameCount;
-            if (Surgeon == null || Surgeon.Director == null) { _lastWhy = "no surgeon or director"; return; }
-            ScopeClearance clear = Surgeon.Director.Clearance;
-            if (clear == null || clear.Static.Count == 0) { _lastWhy = "no clearance field or no static shapes"; return; }
-            if (Surgeon.PhaseIndex != _phase) Flush();
-            if (Surgeon.ScriptedRunFinished && !_finished)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _finished = true;
-                Flush();
-                Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ", to one side too " + ToolSideYields + (WayIn ? "; put out the way they came in " + WayInMoves + ", hold targets put out toward their particle " + WayInHolds : "") + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
+                _lastFrame = Time.frameCount;
+                if (Surgeon == null || Surgeon.Director == null) { _lastWhy = "no surgeon or director"; return; }
+                ScopeClearance clear = Surgeon.Director.Clearance;
+                if (clear == null || clear.Static.Count == 0) { _lastWhy = "no clearance field or no static shapes"; return; }
+                if (Surgeon.PhaseIndex != _phase) Flush();
+                if (Surgeon.ScriptedRunFinished && !_finished)
+                {
+                    _finished = true;
+                    Flush();
+                    Debug.Log("[Surgeo] Static boundary total: particle moves " + TotalMoves + " (most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "); deep readings not taken " + Doubted + "; particles put out of a shaft " + ShaftMoves + "; drawn corners put off a shaft " + SurfaceMoves + "; still deeper after all the rounds " + LeftDeep + " (most " + (LeftMost * 1000f).ToString("0.0") + " mm); " + (Search ? "squeezed and searched round " + Searched + " (a less deep place found " + SearchFound + ", the most left after a search " + (SearchLeftMost * 1000f).ToString("0.0") + " mm); " : "") + "drawn vertices bound to fixed particles only " + Unmovable + "; instrument moves held back at the soft tissue " + ToolStops + ", drawn back out of it " + ToolYields + ", to one side too " + ToolSideYields + (WayIn ? "; put out the way they came in " + WayInMoves + ", hold targets put out toward their particle " + WayInHolds : "") + " (moves looked at " + ToolChecks + ", the deepest " + (ToolDeepest * 1000f).ToString("0.0") + " mm" + (ToolDeepestWhat.Length > 0 ? ", " + ToolDeepestWhat : "") + ").");
+                }
+                if (!Surgeon.ScriptedRunFinished) _finished = false;
+                if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
+                long cost = FrameCost.Begin();
+                if (_shapes.Count == 0) MapShapes(clear);
+                if (Time.time >= _nextFind) { FindBodies(); _nextFind = Time.time + 2f; }
+                if (!Region()) { _lastWhy = "no live body"; FrameCost.End("Static boundary", cost); return; }
+                _lastWhy = "ran";
+                long r0 = FrameCost.Begin();
+                ReadShapes();
+                FrameCost.End("Static boundary: shape reads", r0);
+                _moving.Clear();
+                foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
+                if (GuardTools) StopTools(clear);
+                Shafts();
+                // A body a checked coupled step owns is not moved here (one writer per body).
+                foreach (Body b in _bodies) if (b.Soft == null || !b.Soft.ExternallyStepped) Keep(b, clear);
+                if (GuardTools) YieldTools();
+                FrameCost.End("Static boundary", cost);
             }
-            if (!Surgeon.ScriptedRunFinished) _finished = false;
-            if (!clear.GasKnown) { _lastWhy = "the gas is not known"; return; }
-            long cost = FrameCost.Begin();
-            if (_shapes.Count == 0) MapShapes(clear);
-            if (Time.time >= _nextFind) { FindBodies(); _nextFind = Time.time + 2f; }
-            if (!Region()) { _lastWhy = "no live body"; FrameCost.End("Static boundary", cost); return; }
-            _lastWhy = "ran";
-            long r0 = FrameCost.Begin();
-            ReadShapes();
-            FrameCost.End("Static boundary: shape reads", r0);
-            _moving.Clear();
-            foreach (Shape sh in _near) if (sh.Moved > 0f) _moving.Add(sh);
-            if (GuardTools) StopTools(clear);
-            Shafts();
-            // A body a checked coupled step owns is not moved here (one writer per body).
-            foreach (Body b in _bodies) if (b.Soft == null || !b.Soft.ExternallyStepped) Keep(b, clear);
-            if (GuardTools) YieldTools();
-            FrameCost.End("Static boundary", cost);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapStaticBoundary LateUpdate", fcStart); }
         }
 
         void OnDisable() => Flush();

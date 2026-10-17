@@ -154,7 +154,12 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (Surgeon != null && !_done && Surgeon.ScriptedRunActive) _tick++;
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (Surgeon != null && !_done && Surgeon.ScriptedRunActive) _tick++;
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurfaceProbe FixedUpdate", fcStart); }
         }
 
         /// <summary>
@@ -165,20 +170,25 @@ namespace Surgeo.Demo
         /// </summary>
         void LateUpdate()
         {
-            if (Surgeon == null || _done) return;
-            if (!Surgeon.ScriptedRunActive)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (Surgeon.ScriptedRunFinished) Finish();
-                return;
+                if (Surgeon == null || _done) return;
+                if (!Surgeon.ScriptedRunActive)
+                {
+                    if (Surgeon.ScriptedRunFinished) Finish();
+                    return;
+                }
+                if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
+                if (_tick - _sampledAt < Mathf.Max(1, SampleEvery)) return;
+                _sampledAt = _tick;
+                if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
+                ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+                long cost = FrameCost.Begin();
+                Sample(clear);
+                FrameCost.End("Surface probe", cost);
             }
-            if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
-            if (_tick - _sampledAt < Mathf.Max(1, SampleEvery)) return;
-            _sampledAt = _tick;
-            if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
-            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
-            long cost = FrameCost.Begin();
-            Sample(clear);
-            FrameCost.End("Surface probe", cost);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurfaceProbe LateUpdate", fcStart); }
         }
 
         void Find()

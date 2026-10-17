@@ -267,147 +267,152 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
-            long cost = FrameCost.Begin();
-            float dt = Mathf.Max(1e-4f, Time.deltaTime);
-            _dt = dt;
-            foreach (Pushed p in _pushed.Values) foreach (Contact c in p.Contacts.Values) c.Seen = false;
-            foreach (Contact c in _liningContacts.Values) c.Seen = false;
-            bool lining = GiveLining && Lining != null && Lining.gameObject.activeInHierarchy;
-            foreach (LapInstrument tool in Tools)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (tool == null || tool.Port == null || tool.Tip == null || !tool.gameObject.activeInHierarchy) continue;
-                if (!Shaft(tool, out Vector3 a, out Vector3 b)) continue;
-                float r = tool.ShaftRadius + Gap;
-                Bounds box = new Bounds(a, Vector3.zero);
-                box.Encapsulate(b);
-                box.Expand(2f * (r + 0.002f));
-                foreach (MeshFilter f in Organs)
+                long cost = FrameCost.Begin();
+                float dt = Mathf.Max(1e-4f, Time.deltaTime);
+                _dt = dt;
+                foreach (Pushed p in _pushed.Values) foreach (Contact c in p.Contacts.Values) c.Seen = false;
+                foreach (Contact c in _liningContacts.Values) c.Seen = false;
+                bool lining = GiveLining && Lining != null && Lining.gameObject.activeInHierarchy;
+                foreach (LapInstrument tool in Tools)
                 {
-                    if (f == null || !f.gameObject.activeInHierarchy) continue;
-                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
-                    Basis basis = BasisOf(f);
-                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
-                    Press(f, basis, tool, a, b, r, false);
+                    if (tool == null || tool.Port == null || tool.Tip == null || !tool.gameObject.activeInHierarchy) continue;
+                    if (!Shaft(tool, out Vector3 a, out Vector3 b)) continue;
+                    float r = tool.ShaftRadius + Gap;
+                    Bounds box = new Bounds(a, Vector3.zero);
+                    box.Encapsulate(b);
+                    box.Expand(2f * (r + 0.002f));
+                    foreach (MeshFilter f in Organs)
+                    {
+                        if (f == null || !f.gameObject.activeInHierarchy) continue;
+                        if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
+                        Basis basis = BasisOf(f);
+                        if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                        Press(f, basis, tool, a, b, r, false);
+                    }
+                    if (lining)
+                    {
+                        Basis lb = LiningBasis();
+                        if (lb != null && lb.Bounds.Intersects(box)) Press(Lining, lb, tool, a, b, r, true);
+                    }
                 }
-                if (lining)
+    
+                foreach (Trocar port in Ports)
                 {
-                    Basis lb = LiningBasis();
-                    if (lb != null && lb.Bounds.Intersects(box)) Press(Lining, lb, tool, a, b, r, true);
+                    // Going in as well as in: the organs give way as the cannula comes (pressed only once fully in, the push's
+                    // need would come at once; suspected for the organ left 13 mm in the epigastric cannula, run j25v, step 5).
+                    if (port == null || !port.gameObject.activeInHierarchy) continue;
+                    Vector3 pivot = port.transform.position, axis = port.transform.forward;
+                    float inside = Vector3.Dot(port.TipPosition - pivot, axis);
+                    if (!WallEnd(pivot, axis, inside, out float start) || inside - start < 0.003f) continue;
+                    if (!_portKeys.TryGetValue(port, out LapInstrument key) || key == null)
+                    {
+                        var go = new GameObject("Cannula of " + port.name + " (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
+                        key = go.AddComponent<LapInstrument>();
+                        key.Tool = LapTool.Scope;
+                        _portKeys[port] = key;
+                    }
+                    Vector3 a = pivot + axis * start, b = pivot + axis * inside;
+                    float r = 0.5f * port.Diameter + 0.0016f + Gap;
+                    Bounds box = new Bounds(a, Vector3.zero);
+                    box.Encapsulate(b);
+                    box.Expand(2f * (r + 0.002f));
+                    foreach (MeshFilter f in Organs)
+                    {
+                        if (f == null || !f.gameObject.activeInHierarchy) continue;
+                        if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
+                        Basis basis = BasisOf(f);
+                        if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                        Press(f, basis, key, a, b, r, false);
+                    }
                 }
-            }
-
-            foreach (Trocar port in Ports)
-            {
-                // Going in as well as in: the organs give way as the cannula comes (pressed only once fully in, the push's
-                // need would come at once; suspected for the organ left 13 mm in the epigastric cannula, run j25v, step 5).
-                if (port == null || !port.gameObject.activeInHierarchy) continue;
-                Vector3 pivot = port.transform.position, axis = port.transform.forward;
-                float inside = Vector3.Dot(port.TipPosition - pivot, axis);
-                if (!WallEnd(pivot, axis, inside, out float start) || inside - start < 0.003f) continue;
-                if (!_portKeys.TryGetValue(port, out LapInstrument key) || key == null)
+    
+                if (_sightOn && (_sightB - _sightA).sqrMagnitude > 1e-4f)
                 {
-                    var go = new GameObject("Cannula of " + port.name + " (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
-                    key = go.AddComponent<LapInstrument>();
-                    key.Tool = LapTool.Scope;
-                    _portKeys[port] = key;
+                    if (_sightKey == null)
+                    {
+                        var go = new GameObject("Line of sight (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
+                        _sightKey = go.AddComponent<LapInstrument>();
+                        _sightKey.Tool = LapTool.Scope;
+                    }
+                    Bounds box = new Bounds(_sightA, Vector3.zero);
+                    box.Encapsulate(_sightB);
+                    box.Expand(2f * (_sightR + 0.002f));
+                    foreach (MeshFilter f in Organs)
+                    {
+                        if (f == null || !f.gameObject.activeInHierarchy) continue;
+                        if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
+                        Basis basis = BasisOf(f);
+                        if (basis == null || !basis.Bounds.Intersects(box)) continue;
+                        Press(f, basis, _sightKey, _sightA, _sightB, _sightR, false, false);
+                    }
                 }
-                Vector3 a = pivot + axis * start, b = pivot + axis * inside;
-                float r = 0.5f * port.Diameter + 0.0016f + Gap;
-                Bounds box = new Bounds(a, Vector3.zero);
-                box.Encapsulate(b);
-                box.Expand(2f * (r + 0.002f));
-                foreach (MeshFilter f in Organs)
+    
+                FrameCost.End("OrganGive press", cost);
+                long cost2 = FrameCost.Begin();
+                // The lining's contacts follow their targets; when one moved more than WriteStep since the lining was last
+                // written (or one came or went), the lining and the meshes its push reaches are written again.
+                LargestLiningPush = LargestLiningLeft = 0f;
+                Follow(_liningContacts, dt, true, out bool liningAny, "the lining");
+                bool liningChanged = _liningContacts.Count != _liningShownCount;
+                if (!liningChanged) foreach (Contact c in _liningContacts.Values) if (c.MovedSinceShown() > WriteStep) { liningChanged = true; break; }
+                if (liningChanged)
                 {
-                    if (f == null || !f.gameObject.activeInHierarchy) continue;
-                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
-                    Basis basis = BasisOf(f);
-                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
-                    Press(f, basis, key, a, b, r, false);
+                    foreach (Contact c in _liningContacts.Values) c.Shown();
+                    _liningShownCount = _liningContacts.Count;
+                    _liningVersion2++;
+                    long cr = FrameCost.Begin();
+                    Reached(liningAny);
+                    FrameCost.End("OrganGive reach", cr);
                 }
-            }
-
-            if (_sightOn && (_sightB - _sightA).sqrMagnitude > 1e-4f)
-            {
-                if (_sightKey == null)
+    
+                // Every pushed mesh: its own contacts follow; a mesh is written when a push on it (its own, the lining's, a
+                // seam's) moved more than WriteStep.
+                LargestPush = LargestLeft = 0f;
+                SightPushing = false;
+                _drop.Clear();
+                bool anyChanged = false;
+                foreach (var kv in _pushed)
                 {
-                    var go = new GameObject("Line of sight (OrganGive)") { hideFlags = HideFlags.HideAndDontSave };
-                    _sightKey = go.AddComponent<LapInstrument>();
-                    _sightKey.Tool = LapTool.Scope;
+                    Pushed p = kv.Value;
+                    Follow(p.Contacts, dt, false, out bool any, p.Filter != null ? p.Filter.name : "?");
+                    p.Changed = p.Contacts.Count != p.ShownCount;
+                    if (!p.Changed) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { p.Changed = true; break; }
+                    if (p.Changed) { anyChanged = true; foreach (Contact c in p.Contacts.Values) c.Shown(); p.ShownCount = p.Contacts.Count; }
                 }
-                Bounds box = new Bounds(_sightA, Vector3.zero);
-                box.Encapsulate(_sightB);
-                box.Expand(2f * (_sightR + 0.002f));
-                foreach (MeshFilter f in Organs)
+                if (anyChanged && Seams) { long cs = FrameCost.Begin(); SeamsNow(); FrameCost.End("OrganGive seams", cs); }
+                foreach (var kv in _pushed)
                 {
-                    if (f == null || !f.gameObject.activeInHierarchy) continue;
-                    if (!_pushed.ContainsKey(f) && !Near(f, box)) continue;
-                    Basis basis = BasisOf(f);
-                    if (basis == null || !basis.Bounds.Intersects(box)) continue;
-                    Press(f, basis, _sightKey, _sightA, _sightB, _sightR, false, false);
+                    Pushed p = kv.Value;
+                    bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
+                    bool own = false;
+                    foreach (Contact c in p.Contacts.Values) if (c.Pressing || c.Push.sqrMagnitude > 0f) { own = true; break; }
+                    // Given back only once every vertex is drawn at its place again (Off empty): given back while still drawn
+                    // pushed, the mesh went back to its basis in one frame (the left portal vein 3.4 mm, jump probe, run j22v,
+                    // step 12); it is written again instead, and eases back first.
+                    bool back = !own && !lined && p.Seams.Count == 0 && !p.Easing;
+                    if (back && p.Off.Count == 0) { _drop.Add(kv.Key); continue; }
+                    if (back) EasedBack++;
+                    bool write = back || p.Changed || p.SeamDirty || p.Easing || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
+                    p.SeamDirty = false;
+                    if (!write) continue;
+                    p.ShownLining = _liningVersion2;
+                    p.Lined = lined;
+                    Apply(p);
                 }
+                foreach (MeshFilter f in _drop) Release(f, true);
+                if (liningChanged)
+                {
+                    _liningOn = liningAny;
+                    if (_liningOwner != null) _liningOwner.MarkDirty(Lining);
+                    Writes++;
+                }
+                FrameCost.End("OrganGive write", cost2);
+                Warm();
             }
-
-            FrameCost.End("OrganGive press", cost);
-            long cost2 = FrameCost.Begin();
-            // The lining's contacts follow their targets; when one moved more than WriteStep since the lining was last
-            // written (or one came or went), the lining and the meshes its push reaches are written again.
-            LargestLiningPush = LargestLiningLeft = 0f;
-            Follow(_liningContacts, dt, true, out bool liningAny, "the lining");
-            bool liningChanged = _liningContacts.Count != _liningShownCount;
-            if (!liningChanged) foreach (Contact c in _liningContacts.Values) if (c.MovedSinceShown() > WriteStep) { liningChanged = true; break; }
-            if (liningChanged)
-            {
-                foreach (Contact c in _liningContacts.Values) c.Shown();
-                _liningShownCount = _liningContacts.Count;
-                _liningVersion2++;
-                long cr = FrameCost.Begin();
-                Reached(liningAny);
-                FrameCost.End("OrganGive reach", cr);
-            }
-
-            // Every pushed mesh: its own contacts follow; a mesh is written when a push on it (its own, the lining's, a
-            // seam's) moved more than WriteStep.
-            LargestPush = LargestLeft = 0f;
-            SightPushing = false;
-            _drop.Clear();
-            bool anyChanged = false;
-            foreach (var kv in _pushed)
-            {
-                Pushed p = kv.Value;
-                Follow(p.Contacts, dt, false, out bool any, p.Filter != null ? p.Filter.name : "?");
-                p.Changed = p.Contacts.Count != p.ShownCount;
-                if (!p.Changed) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { p.Changed = true; break; }
-                if (p.Changed) { anyChanged = true; foreach (Contact c in p.Contacts.Values) c.Shown(); p.ShownCount = p.Contacts.Count; }
-            }
-            if (anyChanged && Seams) { long cs = FrameCost.Begin(); SeamsNow(); FrameCost.End("OrganGive seams", cs); }
-            foreach (var kv in _pushed)
-            {
-                Pushed p = kv.Value;
-                bool lined = p.IsLining ? liningAny : _lined.Contains(p.Filter) && liningAny;
-                bool own = false;
-                foreach (Contact c in p.Contacts.Values) if (c.Pressing || c.Push.sqrMagnitude > 0f) { own = true; break; }
-                // Given back only once every vertex is drawn at its place again (Off empty): given back while still drawn
-                // pushed, the mesh went back to its basis in one frame (the left portal vein 3.4 mm, jump probe, run j22v,
-                // step 12); it is written again instead, and eases back first.
-                bool back = !own && !lined && p.Seams.Count == 0 && !p.Easing;
-                if (back && p.Off.Count == 0) { _drop.Add(kv.Key); continue; }
-                if (back) EasedBack++;
-                bool write = back || p.Changed || p.SeamDirty || p.Easing || lined != p.Lined || (lined && p.ShownLining != _liningVersion2);
-                p.SeamDirty = false;
-                if (!write) continue;
-                p.ShownLining = _liningVersion2;
-                p.Lined = lined;
-                Apply(p);
-            }
-            foreach (MeshFilter f in _drop) Release(f, true);
-            if (liningChanged)
-            {
-                _liningOn = liningAny;
-                if (_liningOwner != null) _liningOwner.MarkDirty(Lining);
-                Writes++;
-            }
-            FrameCost.End("OrganGive write", cost2);
-            Warm();
+            finally { Surgeo.Runtime.FrameCost.End("Script OrganGive LateUpdate", fcStart); }
         }
 
         /// <summary>

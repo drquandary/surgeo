@@ -58,71 +58,76 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (Surgeon == null || Body == null) return;
-            if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; }
-            SoftBodyObject body = Body();
-            if (body == null || body.State == null || body.ExternallyStepped || body.IsRigid) return;
-            if (!_logged) { _logged = true; Debug.Log("[Surgeo] Strain limit: on for " + BodyName + ": after each step " + (MaximumStrain >= 0f ? "no stretch edge past " + ((1f + MaximumStrain) * 100f).ToString("0") + " % of its rest length where its ends can move (" + Passes + " passes)" : "no strain limit") + (MinVolumeShare >= 0f ? "; no volume element under " + (MinVolumeShare * 100f).ToString("0") + " % of its rest volume on its own side (" + VolumePasses + " passes)" : "") + "; grasped particles (" + GraspCompliance.ToString("0e0") + " m/N) stay."); }
-            long cost = FrameCost.Begin();
-            SoftBodyState s = body.State;
-            int n = s.ParticleCount, m = s.Distance.Count;
-            if (_mass.Length < n) { _mass = new float[s.Positions.Length]; _before = new Vec3[s.Positions.Length]; _volMass = new float[s.Positions.Length]; _grasped = new bool[s.Positions.Length]; }
-            if (_lambda.Length < m) _lambda = new float[s.Distance.Capacity];
-            System.Array.Copy(s.InvMass, _mass, n);
-            System.Array.Copy(s.InvMass, _volMass, n);
-            System.Array.Clear(_grasped, 0, n);
-            var att = s.Attachments.Items;
-            for (int k = 0; k < s.Attachments.Count; k++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n) continue;
-                int q = att[k].Particle;
-                if (att[k].Compliance <= GraspCompliance)
-                {
-                    _mass[q] = 0f;
-                    if (!_grasped[q]) { _grasped[q] = true; _volMass[q] *= GraspVolumeShare; }
-                }
-                else if (att[k].Compliance <= BedVolumeCompliance) _volMass[q] = 0f;
-            }
-            Vec3[] pos = s.Positions;
-            System.Array.Copy(pos, _before, n);
-            System.Array.Clear(_lambda, 0, m);
-            float toMm = 1000f / Mathf.Max(1e-9f, body.WorldToSimScale);
-            float worst = WorstExtension(s);
-            if (worst * toMm > _mostBefore) _mostBefore = worst * toMm;
-            // The strain limit and the volume correction in turns (a volume correction alone after the limit left an edge
-            // 35 mm over rest, run s3h; the limit alone after the correction undid it, run m2); the grasped corners' share of a
-            // correction takes their grasp's targets with them.
-            Project(s, body.WorldToSimScale, m, false);
-            if (MinVolumeShare >= 0f)
-            {
+                if (Surgeon == null || Body == null) return;
+                if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; }
+                SoftBodyObject body = Body();
+                if (body == null || body.State == null || body.ExternallyStepped || body.IsRigid) return;
+                if (!_logged) { _logged = true; Debug.Log("[Surgeo] Strain limit: on for " + BodyName + ": after each step " + (MaximumStrain >= 0f ? "no stretch edge past " + ((1f + MaximumStrain) * 100f).ToString("0") + " % of its rest length where its ends can move (" + Passes + " passes)" : "no strain limit") + (MinVolumeShare >= 0f ? "; no volume element under " + (MinVolumeShare * 100f).ToString("0") + " % of its rest volume on its own side (" + VolumePasses + " passes)" : "") + "; grasped particles (" + GraspCompliance.ToString("0e0") + " m/N) stay."); }
+                long cost = FrameCost.Begin();
+                SoftBodyState s = body.State;
+                int n = s.ParticleCount, m = s.Distance.Count;
+                if (_mass.Length < n) { _mass = new float[s.Positions.Length]; _before = new Vec3[s.Positions.Length]; _volMass = new float[s.Positions.Length]; _grasped = new bool[s.Positions.Length]; }
+                if (_lambda.Length < m) _lambda = new float[s.Distance.Capacity];
+                System.Array.Copy(s.InvMass, _mass, n);
+                System.Array.Copy(s.InvMass, _volMass, n);
+                System.Array.Clear(_grasped, 0, n);
+                var att = s.Attachments.Items;
                 for (int k = 0; k < s.Attachments.Count; k++)
                 {
-                    if (att[k].Mode != AttachmentMode.Point || att[k].Compliance > GraspCompliance) continue;
+                    if (att[k].Mode != AttachmentMode.Point || att[k].Particle < 0 || att[k].Particle >= n) continue;
                     int q = att[k].Particle;
-                    if (q < 0 || q >= n) continue;
-                    Vec3 d = pos[q] - _before[q];
-                    if (d.LengthSq > 0f) att[k].Target += d;
+                    if (att[k].Compliance <= GraspCompliance)
+                    {
+                        _mass[q] = 0f;
+                        if (!_grasped[q]) { _grasped[q] = true; _volMass[q] *= GraspVolumeShare; }
+                    }
+                    else if (att[k].Compliance <= BedVolumeCompliance) _volMass[q] = 0f;
                 }
+                Vec3[] pos = s.Positions;
+                System.Array.Copy(pos, _before, n);
+                System.Array.Clear(_lambda, 0, m);
+                float toMm = 1000f / Mathf.Max(1e-9f, body.WorldToSimScale);
+                float worst = WorstExtension(s);
+                if (worst * toMm > _mostBefore) _mostBefore = worst * toMm;
+                // The strain limit and the volume correction in turns (a volume correction alone after the limit left an edge
+                // 35 mm over rest, run s3h; the limit alone after the correction undid it, run m2); the grasped corners' share of a
+                // correction takes their grasp's targets with them.
+                Project(s, body.WorldToSimScale, m, false);
+                if (MinVolumeShare >= 0f)
+                {
+                    for (int k = 0; k < s.Attachments.Count; k++)
+                    {
+                        if (att[k].Mode != AttachmentMode.Point || att[k].Compliance > GraspCompliance) continue;
+                        int q = att[k].Particle;
+                        if (q < 0 || q >= n) continue;
+                        Vec3 d = pos[q] - _before[q];
+                        if (d.LengthSq > 0f) att[k].Target += d;
+                    }
+                }
+                float dt = Time.fixedDeltaTime;
+                Vec3[] vel = s.Velocities;
+                int moved = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    Vec3 d = pos[i] - _before[i];
+                    float l2 = d.LengthSq;
+                    if (l2 <= 0f) continue;
+                    moved++;
+                    if (vel != null && i < vel.Length && dt > 0f) vel[i] += d / dt;
+                    float mm = Mathf.Sqrt(l2) * toMm;
+                    if (mm > _mostMove) _mostMove = mm;
+                }
+                if (moved > 0) body.NotifyPositionsMoved();
+                float after = WorstExtension(s);
+                if (after * toMm > _mostAfter) _mostAfter = after * toMm;
+                _moved += moved;
+                _steps++;
+                FrameCost.End("Strain limit", cost);
             }
-            float dt = Time.fixedDeltaTime;
-            Vec3[] vel = s.Velocities;
-            int moved = 0;
-            for (int i = 0; i < n; i++)
-            {
-                Vec3 d = pos[i] - _before[i];
-                float l2 = d.LengthSq;
-                if (l2 <= 0f) continue;
-                moved++;
-                if (vel != null && i < vel.Length && dt > 0f) vel[i] += d / dt;
-                float mm = Mathf.Sqrt(l2) * toMm;
-                if (mm > _mostMove) _mostMove = mm;
-            }
-            if (moved > 0) body.NotifyPositionsMoved();
-            float after = WorstExtension(s);
-            if (after * toMm > _mostAfter) _mostAfter = after * toMm;
-            _moved += moved;
-            _steps++;
-            FrameCost.End("Strain limit", cost);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapStrainLimit FixedUpdate", fcStart); }
         }
 
         /// <summary>
@@ -246,7 +251,12 @@ namespace Surgeo.Demo
         int _lateTurned, _lateLeft;
 
         /// <summary>After the late rules, on what is drawn: the strain limit and the volume correction again (every particle may move), then the static boundary once more for the body, so it has the last word on clipping.</summary>
-        void LateUpdate() => Settle("Strain limit late");
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { Settle("Strain limit late"); }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapStrainLimit LateUpdate", fcStart); }
+        }
 
         /// <summary>
         /// The strain limit and the volume correction on what is drawn, then the static boundary once more for the body: in

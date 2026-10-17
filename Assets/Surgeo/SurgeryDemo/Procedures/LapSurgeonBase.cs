@@ -262,23 +262,28 @@ namespace Surgeo.Demo
 
         protected virtual void LateUpdate()
         {
-            FitCannulaDepths(Time.deltaTime);
-            RefreshStaticContacts();
-            if (FieldOn) CountField();
-            // The port marks ride on the wall as it rises and falls.
-            float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
-            for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Vector3 p = W(Vector3.Lerp(IncisionRest[i], IncisionDomed[i], w));
-                if (i < Incisions.Length && Incisions[i] != null) Incisions[i].transform.position = p;
-                if (i < Closures.Length && Closures[i] != null) Closures[i].transform.position = p;
+                FitCannulaDepths(Time.deltaTime);
+                RefreshStaticContacts();
+                if (FieldOn) CountField();
+                // The port marks ride on the wall as it rises and falls.
+                float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
+                for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
+                {
+                    Vector3 p = W(Vector3.Lerp(IncisionRest[i], IncisionDomed[i], w));
+                    if (i < Incisions.Length && Incisions[i] != null) Incisions[i].transform.position = p;
+                    if (i < Closures.Length && Closures[i] != null) Closures[i].transform.position = p;
+                }
+                if (!_scopeOn || Director == null || CameraPort == null) return;
+                float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
+                _aim = Vector3.Lerp(_aim, _aimGoal, k);
+                _dist = Mathf.Lerp(_dist, _distGoal, k);
+                Director.AimScope(CameraPort.transform.position, _aim, _dist);
+                if (Director.Scope != null) CameraPort.AlignWith(Director.Scope.forward);
             }
-            if (!_scopeOn || Director == null || CameraPort == null) return;
-            float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
-            _aim = Vector3.Lerp(_aim, _aimGoal, k);
-            _dist = Mathf.Lerp(_dist, _distGoal, k);
-            Director.AimScope(CameraPort.transform.position, _aim, _dist);
-            if (Director.Scope != null) CameraPort.AlignWith(Director.Scope.forward);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase LateUpdate", fcStart); }
         }
 
         // ------------------------------------------------------------------ control
@@ -484,7 +489,10 @@ namespace Surgeo.Demo
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
                 _field.Build(_fieldCorners, _fieldFronts, box);
-                _liningField ??= new StaticDistanceField();
+                // The lining's band reaches LiningBackReach behind it (the contact's reach), and past it is gas: at 8 mm,
+                // with the sign carried along the grid lines past it, the cystic artery 9.5 mm behind the lining lay in no
+                // part of the field deeper than 3 mm (p17; suspected: the carried sign came from the lining's gas side).
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
                 _liningField.Build(_liningCorners, _liningFronts, box);
                 _fieldBox = box;
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
@@ -620,11 +628,13 @@ namespace Surgeo.Demo
                 foreach (SoftBodyObject s in _fieldBodies)
                 {
                     if (s == null || s.State == null) continue;
-                    var o = s.StaticField != null ? s.StaticField.Look(s.State) : (0, 0f, 0);
-                    var l = s.StaticLiningField != null ? s.StaticLiningField.Look(s.State) : (0, 0f, 0);
-                    if (o.Item1 > 0 || l.Item1 > 0)
+                    float oRaw = 0f, oBase = 0f, lRaw = 0f, lBase = 0f;
+                    var o = s.StaticField != null ? s.StaticField.Look(s.State, out oRaw, out oBase) : (0, 0f, 0);
+                    var l = s.StaticLiningField != null ? s.StaticLiningField.Look(s.State, out lRaw, out lBase) : (0, 0f, 0);
+                    if (o.Item1 > 0 || l.Item1 > 0 || _fieldFrames % 300 == 1)
                         Debug.Log("[Surgeo] Static field look, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + s.name + ": past 3 mm deeper than as built in the organs " + o.Item1 +
-                                  " (most " + (o.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + o.Item3 + "), behind the lining " + l.Item1 + " (most " + (l.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + l.Item3 + ").");
+                                  " (most " + (o.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + o.Item3 + "), behind the lining " + l.Item1 + " (most " + (l.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + l.Item3 + "); deepest whatever as built: organs " +
+                                  (oRaw * 1000f).ToString("0.0") + " mm (as built " + (oBase * 1000f).ToString("0.0") + "), lining " + (lRaw * 1000f).ToString("0.0") + " mm (as built " + (lBase * 1000f).ToString("0.0") + ").");
                 }
             foreach (SoftBodyObject s in _fieldBodies)
             {
@@ -2147,7 +2157,12 @@ namespace Surgeo.Demo
             }
         }
 
-        protected virtual void FixedUpdate() => FollowHolds();
+        protected virtual void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { FollowHolds(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase FixedUpdate", fcStart); }
+        }
 
         // ------------------------------------------------------------------ camera
 

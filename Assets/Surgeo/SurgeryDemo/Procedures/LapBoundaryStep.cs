@@ -23,18 +23,23 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (Surgeon == null) return;
-            LapStaticBoundary boundary = Surgeon.Boundary;
-            if (boundary == null || !boundary.isActiveAndEnabled) return;
-            long cost = FrameCost.Begin();
-            foreach (var get in Bodies)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                SoftBodyObject b = get();
-                if (b == null || b.State == null || !b.isActiveAndEnabled || b.ExternallyStepped || b.IsRigid) continue;
-                boundary.KeepAgain(b);
+                if (Surgeon == null) return;
+                LapStaticBoundary boundary = Surgeon.Boundary;
+                if (boundary == null || !boundary.isActiveAndEnabled) return;
+                long cost = FrameCost.Begin();
+                foreach (var get in Bodies)
+                {
+                    SoftBodyObject b = get();
+                    if (b == null || b.State == null || !b.isActiveAndEnabled || b.ExternallyStepped || b.IsRigid) continue;
+                    boundary.KeepAgain(b);
+                }
+                FrameCost.End("Static boundary in the step", cost);
+                foreach (LapStrainLimit lim in Then) if (lim != null && lim.isActiveAndEnabled) lim.Settle("Strain limit after the step");
             }
-            FrameCost.End("Static boundary in the step", cost);
-            foreach (LapStrainLimit lim in Then) if (lim != null && lim.isActiveAndEnabled) lim.Settle("Strain limit after the step");
+            finally { Surgeo.Runtime.FrameCost.End("Script LapBoundaryStep FixedUpdate", fcStart); }
         }
     }
 }

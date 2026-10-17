@@ -201,10 +201,15 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
-            long cost = FrameCost.Begin();
-            Ease(Time.deltaTime);
-            Step();
-            FrameCost.End("WallDent", cost);
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                long cost = FrameCost.Begin();
+                Ease(Time.deltaTime);
+                Step();
+                FrameCost.End("WallDent", cost);
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script WallDent LateUpdate", fcStart); }
         }
 
         void Step()

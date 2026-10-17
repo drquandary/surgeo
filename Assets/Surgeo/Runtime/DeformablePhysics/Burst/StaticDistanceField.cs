@@ -24,6 +24,11 @@ namespace Surgeo.Runtime
     {
         public float Cell = 0.002f;
         public float Band = 0.008f;
+        /// <summary>
+        /// Beyond the band, a cube takes the sign carried along the grid lines and a chamfer distance (true), or counts as
+        /// gas, Band out (false: the lining's field, where the band reaches as far behind it as a particle is put out).
+        /// </summary>
+        public bool CarryInside = true;
         public float3 Origin;
         public int3 Dims;
         /// <summary>The field the solver reads; a build in the background fills another and they are swapped when it is done.</summary>
@@ -105,7 +110,8 @@ namespace Surgeo.Runtime
             JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
             h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band }.Schedule(tris, 8, h);
             h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell }.Schedule(count, 4096, h);
-            h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
+            if (CarryInside) h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
+            else h = new GasBeyondJob { Dist = _next, Band = Band }.Schedule(count, 4096, h);
             _job = h;
             Busy = true;
             JobHandle.ScheduleBatchedJobs();
@@ -178,6 +184,14 @@ namespace Surgeo.Runtime
             if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
             float denom = 1f / (va + vb + vc);
             return a + ab * (vb * denom) + ac * (vc * denom);
+        }
+
+        [BurstCompile]
+        struct GasBeyondJob : IJobParallelFor
+        {
+            public NativeArray<float> Dist;
+            public float Band;
+            public void Execute(int i) { if (math.isnan(Dist[i])) Dist[i] = Band; }
         }
 
         [BurstCompile]
@@ -359,6 +373,8 @@ namespace Surgeo.Runtime
         public NativeArray<int> Stats;
 
         public bool Active => Enabled && Field != null && Field.Ready && Base.IsCreated && _count > 0;
+        /// <summary>The particles with an as built depth.</summary>
+        public int Count => _count;
 
         /// <summary>Takes the as built depths of the particles that have none yet (all, the first time; those added since, after).</summary>
         public void Refresh(SoftBodyState s, Matrix4x4 simToWorld, Matrix4x4 worldToSim)
@@ -411,8 +427,12 @@ namespace Surgeo.Runtime
         /// A look from the main thread (no solver job running): the particles deeper in the field than their as built
         /// depth and 3 mm, the most, and of them those with no mass the field leaves (pinned or kinematic).
         /// </summary>
-        public (int deep, float most, int pinned) Look(SoftBodyState s)
+        public (int deep, float most, int pinned) Look(SoftBodyState s) => Look(s, out _, out _);
+
+        /// <summary>As Look, and the deepest particle in the field whatever its as built depth (m) and that depth.</summary>
+        public (int deep, float most, int pinned) Look(SoftBodyState s, out float rawMost, out float rawBase)
         {
+            rawMost = 0f; rawBase = 0f;
             if (!Active || s == null) return (0, 0f, 0);
             int n = Math.Min(s.ParticleCount, _count), deep = 0, pinned = 0;
             float most = 0f;
@@ -421,6 +441,7 @@ namespace Surgeo.Runtime
                 Vec3 p = s.Positions[i];
                 float3 w = math.transform((float4x4)SimToWorld, new float3(p.x, p.y, p.z));
                 if (!StaticDistanceField.Sample(Field.Dist, Field.Origin, Field.Dims, Field.Cell, w, out float d)) continue;
+                if (-d > rawMost) { rawMost = -d; rawBase = Base[i]; }
                 float excess = -d - Base[i];
                 if (excess <= 0.003f) continue;
                 deep++;
@@ -453,6 +474,105 @@ namespace Surgeo.Runtime
                 Vec3 r = Rest[i];
                 float3 w = math.transform(SimToWorld, new float3(r.x, r.y, r.z));
                 Base[From + i] = StaticDistanceField.Sample(Dist, Origin, Dims, Cell, w, out float d) ? math.max(0f, -d) : 0f;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Many world places (the hold guard's targets, and their particles' places) put out of static fields at once in Burst,
+    /// as <see cref="StaticFieldBinding.Place"/> does one: Begin, Set each, Place for each field, then read them back.
+    /// </summary>
+    public sealed class StaticFieldPlaces : IDisposable
+    {
+        NativeArray<int> _particle;
+        NativeArray<float3> _target, _was, _here;
+        NativeArray<byte> _targetMoved, _hereMoved;
+        int _n;
+
+        static void Grow<T>(ref NativeArray<T> a, int count) where T : struct
+        {
+            if (a.IsCreated && a.Length >= count) return;
+            if (a.IsCreated) a.Dispose();
+            a = new NativeArray<T>(Math.Max(64, count + count / 2), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+        }
+
+        public void Begin(int n)
+        {
+            _n = n;
+            Grow(ref _particle, n); Grow(ref _target, n); Grow(ref _was, n); Grow(ref _here, n); Grow(ref _targetMoved, n); Grow(ref _hereMoved, n);
+        }
+
+        public void Set(int i, int particle, Vector3 target, Vector3 here)
+        {
+            _particle[i] = particle; _target[i] = target; _was[i] = target; _here[i] = here; _targetMoved[i] = 0; _hereMoved[i] = 0;
+        }
+
+        /// <summary>Puts the targets (extra farther) and, when here, the particles' places (no extra) out of the binding's field.</summary>
+        public void Place(StaticFieldBinding b, float extra, bool here)
+        {
+            if (b == null || !b.Active || _n == 0) return;
+            var job = new PlaceJob { Particle = _particle, Points = _target, Moved = _targetMoved, Base = b.Base, Count = b.Count, Dist = b.Field.Dist, Origin = b.Field.Origin, Dims = b.Field.Dims, Cell = b.Field.Cell, Tolerance = b.Tolerance, Extra = extra };
+            JobHandle h = job.Schedule(_n, 64);
+            if (here)
+            {
+                job.Points = _here; job.Moved = _hereMoved; job.Extra = 0f;
+                h = job.Schedule(_n, 64, h);
+            }
+            h.Complete();
+        }
+
+        public bool TargetMoved(int i, out Vector3 target, out Vector3 was)
+        {
+            target = _target[i]; was = _was[i];
+            return _targetMoved[i] != 0;
+        }
+
+        public bool HereMoved(int i, out Vector3 here)
+        {
+            here = _here[i];
+            return _hereMoved[i] != 0;
+        }
+
+        public void Dispose()
+        {
+            if (_particle.IsCreated) _particle.Dispose();
+            if (_target.IsCreated) _target.Dispose();
+            if (_was.IsCreated) _was.Dispose();
+            if (_here.IsCreated) _here.Dispose();
+            if (_targetMoved.IsCreated) _targetMoved.Dispose();
+            if (_hereMoved.IsCreated) _hereMoved.Dispose();
+        }
+
+        [BurstCompile]
+        struct PlaceJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<int> Particle;
+            public NativeArray<float3> Points;
+            public NativeArray<byte> Moved;
+            [ReadOnly] public NativeArray<float> Base;
+            [ReadOnly] public NativeArray<float> Dist;
+            public int Count;
+            public float3 Origin;
+            public int3 Dims;
+            public float Cell, Tolerance, Extra;
+
+            public void Execute(int i)
+            {
+                int q = Particle[i];
+                if (q < 0 || q >= Count) return;
+                float limit = -(Base[q] + Tolerance);
+                float3 w = Points[i];
+                bool moved = false;
+                for (int round = 0; round < 6; round++)
+                {
+                    if (!StaticDistanceField.SampleGradient(Dist, Origin, Dims, Cell, w, out float d, out float3 g)) break;
+                    if (d >= limit) break;
+                    float gl = math.length(g);
+                    if (gl < 1e-4f) break;
+                    w += g / gl * (limit - d + Extra);
+                    moved = true;
+                }
+                if (moved) { Points[i] = w; Moved[i] = 1; }
             }
         }
     }
