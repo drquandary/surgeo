@@ -273,7 +273,9 @@ namespace Surgeo.Demo
             // The anchors of the sheet and the two tubes move their targets at most 0.1 m/s: a cut finds them again from
             // where they were, not their rest places, and a link follows its partner no faster (run j9, step 10).
             // -surgeo-lap-anchor-speed m/s (0: at once).
-            float anchorSpeed = 0.1f;
+            // 40 mm/s, under the step cap's 1 mm a step (50 mm/s): at 100 mm/s the artery's anchors could outrun its capped
+            // particles (suspected for the cystic artery 3.1 to 4.6 mm behind the lining, run j32v, step 8).
+            float anchorSpeed = 0.04f;
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-anchor-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float asp)) anchorSpeed = asp;
             foreach (LayeredTissueBody tissue in new[] { Calot, Duct, Artery })
             {

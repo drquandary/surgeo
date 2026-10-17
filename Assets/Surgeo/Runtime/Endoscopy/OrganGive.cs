@@ -59,6 +59,8 @@ namespace Surgeo.Runtime
         public float LiningOutTurn = 10f;
         [Tooltip("A way the lining's push would carry it over a soft body scores TissuePenalty more, as one into the cavity does.")]
         public bool LiningSoft = true;
+        [Tooltip("A lining push held to MaxGiveSpeed grows to its need first and turns with the rest of the frame's move.")]
+        public bool GrowFirst = true;
         int _liningSoftHits;
         [Tooltip("And a drawn point's speed changes at most this fast (m/s per second; 0: at once): limited in speed alone, a push that turned about sent points from 80 mm/s one way to 80 mm/s the other in one frame (run j8v, step 4).")]
         public float MaxGiveAccel = 1.5f;
@@ -564,7 +566,27 @@ namespace Surgeo.Runtime
                 {
                     Vector3 d = want - c.Push;
                     float cap = MaxGiveSpeed * dt;
-                    if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; capped = true; }
+                    if (d.sqrMagnitude > cap * cap)
+                    {
+                        capped = true;
+                        float had = c.Push.magnitude;
+                        if (lining && GrowFirst && c.Pressing && had > 1e-5f && m > had)
+                        {
+                            // The lining's push grows first and turns with what is left of the frame's move: turned and grown
+                            // at once along the straight way between, a 16 mm push that turned 46 degrees to a way with 4.7 mm
+                            // more need fell 4.8 mm short of the L hook's shaft (run j32v, step 10). Pushed the way it was
+                            // going, the lining clears the shaft there while it turns.
+                            float grown = Mathf.Min(m, had + cap);
+                            float left = cap - (grown - had);
+                            Vector3 from = c.Push / had;
+                            float ang = Vector3.Angle(from, dir) * Mathf.Deg2Rad;
+                            float turn = left > 0f ? 2f * Mathf.Asin(Mathf.Clamp01(left / (2f * grown))) : 0f;
+                            Vector3 way = ang > 1e-4f ? Vector3.RotateTowards(from, dir, Mathf.Min(ang, turn), 0f) : dir;
+                            want = way * grown;
+                            m = grown;
+                        }
+                        else { want = c.Push + d.normalized * cap; m = want.magnitude; }
+                    }
                 }
                 // A push more than 3 mm short of its need (tissue left in the shaft): why, logged (segment IV 5 mm in the
                 // epigastric cannula with the pushes at 80 and at 200 mm/s, runs j26v and j27v, step 5).
