@@ -504,6 +504,7 @@ namespace Surgeo.Runtime
 
         /// <summary>The contacts follow their targets (fast in, slow out); the ones let go are removed. A sum that changes when any push changes.</summary>
         /// <summary>Pushes whose need grew more than 3 mm in a frame (a shaft that met a surface already deep in it): counted, the first ones logged.</summary>
+        int _shortLogged;
         public static int SuddenNeeds;
         public static float SuddenNeedMost;
 
@@ -548,11 +549,19 @@ namespace Surgeo.Runtime
                     float cap = Mathf.Min(MaxPushRate * dt, MaxPushStep);
                     if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; }
                 }
+                bool capped = false;
                 if (MaxGiveSpeed > 0f)
                 {
                     Vector3 d = want - c.Push;
                     float cap = MaxGiveSpeed * dt;
-                    if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; }
+                    if (d.sqrMagnitude > cap * cap) { want = c.Push + d.normalized * cap; m = want.magnitude; capped = true; }
+                }
+                // A push more than 3 mm short of its need (tissue left in the shaft): why, logged (segment IV 5 mm in the
+                // epigastric cannula with the pushes at 80 and at 200 mm/s, runs j26v and j27v, step 5).
+                if (c.Pressing && c.Need - m > 0.003f && _shortLogged < 60 && !(_sightKey != null && ck.Key == _sightKey))
+                {
+                    _shortLogged++;
+                    Debug.Log("[Surgeo] Organ give: push short, " + what + " off " + (ck.Key != null ? ck.Key.name : "?") + " at " + Time.time.ToString("0.00") + " s: need " + (c.Need * 1000f).ToString("0.0") + " mm, target " + (c.Target * 1000f).ToString("0.0") + " mm, push " + (m * 1000f).ToString("0.0") + " mm" + (capped ? " (held to the speed limit)" : "") + ", turned " + (now > 1e-6f && c.TargetDir.sqrMagnitude > 0f ? Vector3.Angle(c.Push, c.TargetDir).ToString("0") : "?") + " degrees from the push before, " + (c.Pressing ? "pressing" : "not pressing") + ".");
                 }
                 c.Push = want;
                 if (lining)

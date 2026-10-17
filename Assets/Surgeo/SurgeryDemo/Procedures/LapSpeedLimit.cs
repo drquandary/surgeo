@@ -92,6 +92,8 @@ namespace Surgeo.Demo
         {
             if (MaxStepMove <= 0f || _bodies.Count == 0) return;
             _steps++;
+            // One stamp a physics step for every body (a stamp a body made the step before's never the one less).
+            _stamp++;
             int caughtBefore = _caught;
             for (int i = 0; i < _bodies.Count; i++)
             {
@@ -123,7 +125,6 @@ namespace Surgeo.Demo
                 }
                 Vec3[] tNow = _tNow[i], tLast = _tLast[i], refLast = _refLast[i];
                 int[] tAt = _tAt[i], tLastAt = _tLastAt[i];
-                _stamp++;
                 if (FollowStiff > 0f)
                 {
                     if (Surgeon != null && !FreeGrasps) { Surgeon.HoldsOn(b, _holds); _grasps.Clear(); foreach (var (owner, _) in _holds) _grasps.Add(owner); }
@@ -146,7 +147,7 @@ namespace Surgeo.Demo
                 {
                     if (!_free[p] || (inv != null && p < inv.Length && inv[p] <= 0f)) continue;
                     // Against its stiff hold's target's move in the step, when it has one (else nothing).
-                    bool follows = tAt[p] == _stamp && tLastAt[p] == _stamp - 1;
+                    bool follows = tAt[p] == _stamp && tLastAt[p] > 0 && tLastAt[p] == _stamp - 1;
                     Vec3 r = follows ? tNow[p] - tLast[p] : new Vec3(0f, 0f, 0f);
                     Vec3 rHad = refLast[p];
                     refLast[p] = r;
