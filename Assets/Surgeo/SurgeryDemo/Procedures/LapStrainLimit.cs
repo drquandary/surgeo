@@ -34,6 +34,8 @@ namespace Surgeo.Demo
         [Range(1, 32)] public int VolumePasses = 16;
         [Tooltip("The strain limit and the volume correction take turns this many times (each with its share of the passes), the volume correction last: one after the other, the second undid the first (run m2: the strain limit after the late volume correction left 554 to 652 elements inverted as drawn).")]
         [Range(1, 8)] public int Rounds = 4;
+        [Tooltip("The passes as Burst jobs (off: the managed loops, the same passes in the same order).")]
+        public bool UseBurst = true;
         [Tooltip("Strain limit passes of the late pass (on what is drawn): a tool that pushes the lining 18 mm moves many particles at once (run m6, step 12: 10.9 mm left after 16).")]
         [Range(1, 64)] public int LatePasses = 48;
         [Tooltip("A corner moves at most this far (m) in one pass of the volume correction (a nearly flat element has a small gradient and asked for 33 mm, run s3h).")]
@@ -171,12 +173,35 @@ namespace Surgeo.Demo
         {
             int rounds = Mathf.Clamp(Rounds, 1, 8);
             int sp = Mathf.Max(1, Mathf.Clamp(late ? LatePasses : Passes, 1, 64) / rounds), vp = Mathf.Max(1, Mathf.Clamp(VolumePasses, 1, 32) / rounds);
+            if (!UseBurst)
+            {
+                for (int r = 0; r < rounds; r++)
+                {
+                    if (MaximumStrain >= 0f) { System.Array.Clear(_lambda, 0, m); MaximumDistances(s.Positions, _mass, s.Distance.Items, m, _lambda, MaximumStrain, sp); }
+                    if (MinVolumeShare >= 0f) Uninvert(s, scale, vp, r == 0, r == rounds - 1);
+                }
+                return;
+            }
+            // The same passes as Burst jobs (StrainLimitJobs): the managed loops cost about 50 ms a frame (run p1).
+            _jobs ??= new StrainLimitJobs();
+            _jobs.Load(s.Positions, s.ParticleCount, _mass, _volMass, MaximumStrain >= 0f ? s.Distance.Items : null, m, MinVolumeShare >= 0f ? s.Volume.Items : null, s.Volume.Count);
+            float maxMove = VolumeMaxMove * scale;
             for (int r = 0; r < rounds; r++)
             {
-                if (MaximumStrain >= 0f) { System.Array.Clear(_lambda, 0, m); MaximumDistances(s.Positions, _mass, s.Distance.Items, m, _lambda, MaximumStrain, sp); }
-                if (MinVolumeShare >= 0f) Uninvert(s, scale, vp, r == 0, r == rounds - 1);
+                if (MaximumStrain >= 0f) _jobs.MaximumDistances(MaximumStrain, sp);
+                if (MinVolumeShare >= 0f)
+                {
+                    var (first, left) = _jobs.Uninvert(MinVolumeShare, maxMove, vp);
+                    if (r == 0) _turned += first;
+                    if (r == rounds - 1) _left = Mathf.Max(_left, left);
+                }
             }
+            _jobs.Store(s.Positions);
         }
+
+        StrainLimitJobs _jobs;
+
+        void OnDestroy() { _jobs?.Dispose(); _jobs = null; }
 
         void Uninvert(SoftBodyState s, float scale, int passes, bool count, bool last)
         {

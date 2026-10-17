@@ -108,7 +108,7 @@ namespace Surgeo.Runtime
         public bool ProvidesShapes => isActiveAndEnabled && ((Others != null && Others.Length > 0) || (StaticSurfaces != null && StaticSurfaces.Length > 0));
 
         /// <summary>Static triangles found at the first step (world space).</summary>
-        public int StaticTriangleCount => _staticA != null ? _staticA.Length : 0;
+        public int StaticTriangleCount => _staticA != null ? _staticCount : 0;
 
         [Tooltip("Log the static triangles every time they are made again.")]
         public bool LogStatic = true;
@@ -124,7 +124,7 @@ namespace Surgeo.Runtime
         {
             StaticSurfaces = surfaces ?? Array.Empty<StaticSurface>();
             StaticRegion = region;
-            _staticA = null;
+            _staticDirty = true;
         }
 
         [Tooltip("Only the static triangles in this region (world) are kept (size zero: all).")]
@@ -140,6 +140,19 @@ namespace Surgeo.Runtime
         private const float StaticCell = 0.01f;
         private Vector3[] _staticA, _staticB, _staticC, _staticN;
         private float[] _staticR;
+        // The static triangles in use (the arrays are kept and grown) and whether they are to be made again.
+        private int _staticCount;
+        private bool _staticDirty = true;
+        // The grid is made with this much room round each triangle and kept while the same triangles moved less than
+        // that since it was made (a pushed organ moves its triangles a little every frame; the grid then holds every
+        // triangle in every cell it reaches, and the pick below tests the triangles where they are now).
+        private const float GridSlack = 0.003f;
+        private long[] _staticKey = new long[0], _gridKey = new long[0];
+        private Vector3[] _gridA = new Vector3[0], _gridB = new Vector3[0], _gridC = new Vector3[0];
+        private int _gridCount = -1;
+        private readonly int[] _builds = new int[4];
+        private int _freshReads;
+        private readonly int[] _freshWhy = new int[5];
         private bool _cappedLogged;
         private int[] _staticStamp;
         private int _stamp;
@@ -190,7 +203,10 @@ namespace Surgeo.Runtime
             float cell = Mathf.Max(0.001f, Reach + Mathf.Min(travel, 0.05f));
             float inv = 1f / cell;
             bool statics = StaticSurfaces != null && StaticSurfaces.Length > 0;
-            if (statics && _staticA == null) BuildStatic();
+            long cost = FrameCost.Begin();
+            if (statics && (_staticA == null || _staticDirty)) BuildStatic();
+            FrameCost.End("Surface contact: static build", cost);
+            cost = FrameCost.Begin();
             _cells.Clear();
             _staticCells.Clear();
             {
@@ -208,7 +224,9 @@ namespace Surgeo.Runtime
                     if (statics) _staticCells.Add(Key(Mathf.FloorToInt(w.x * invStatic), Mathf.FloorToInt(w.y * invStatic), Mathf.FloorToInt(w.z * invStatic)));
                 }
             }
-            if (statics && _staticA.Length > 0)
+            FrameCost.End("Surface contact: particle cells", cost);
+            cost = FrameCost.Begin();
+            if (statics && _staticCount > 0)
             {
                 _stamp++;
                 foreach (long key in _staticCells)
@@ -231,6 +249,8 @@ namespace Surgeo.Runtime
                     }
                 }
             }
+            FrameCost.End("Surface contact: static pick", cost);
+            cost = FrameCost.Begin();
             int staticCount = _candidates.Count;
             foreach (SoftBodyObject other in Others ?? Array.Empty<SoftBodyObject>())
             {
@@ -287,6 +307,7 @@ namespace Surgeo.Runtime
                 sources.Add(null);
             }
             LastTriangleCount = count;
+            FrameCost.End("Surface contact: other bodies and shapes", cost);
         }
 
         /// <summary>
@@ -308,39 +329,47 @@ namespace Surgeo.Runtime
         }
 
         private readonly Dictionary<Mesh, StaticCache> _staticCache = new Dictionary<Mesh, StaticCache>();
-        private readonly List<Vector3> _staticLocal = new List<Vector3>(8192);
         private Vector3[] _staticWorld = new Vector3[0];
 
         /// <summary>The static meshes changed shape (a push): the triangles are read again at the next step.</summary>
-        public void MarkStaticDirty() => _staticA = null;
+        public void MarkStaticDirty() => _staticDirty = true;
 
         /// <summary>World triangles of the static surfaces in the region and their grid (made again after SetStatic or MarkStaticDirty).</summary>
         private void BuildStatic()
         {
-            var a = new List<Vector3>(); var b = new List<Vector3>(); var c = new List<Vector3>(); var nrm = new List<Vector3>(); var reach = new List<float>();
+            _staticDirty = false;
+            _staticCount = 0;
+            if (_staticA == null) { _staticA = new Vector3[256]; _staticB = new Vector3[256]; _staticC = new Vector3[256]; _staticN = new Vector3[256]; _staticR = new float[256]; _staticKey = new long[256]; }
+            int surfaceIndex = -1;
             bool region = StaticRegion.size.sqrMagnitude > 0f;
             Vector3 rlo = StaticRegion.min, rhi = StaticRegion.max;
             foreach (StaticSurface f in StaticSurfaces)
             {
+                surfaceIndex++;
                 Mesh m = f.Mesh;
                 if (m == null || f.Transform == null) continue;
                 if (!m.isReadable) { Debug.LogWarning("Surgeo: " + name + ": static surface '" + m.name + "' is not readable; left out."); continue; }
                 Matrix4x4 toWorld = f.Transform.localToWorldMatrix;
                 int indexCount = 0;
                 for (int sm = 0; sm < m.subMeshCount; sm++) indexCount += (int)m.GetIndexCount(sm);
-                m.GetVertices(_staticLocal);
-                int nv = _staticLocal.Count;
+                long readCost = FrameCost.Begin();
+                List<Vector3> local = VerticesThisFrame(m);
+                FrameCost.End("Surface contact: static vertex reads", readCost);
+                int nv = local.Count;
                 if (_staticWorld.Length < nv) _staticWorld = new Vector3[nv + nv / 4];
                 _staticCache.TryGetValue(m, out StaticCache cache);
                 bool fresh = cache == null || cache.IndexCount != indexCount || cache.Transform != f.Transform || cache.Matrix != toWorld ||
                              (region && (!cache.Region.Contains(rlo) || !cache.Region.Contains(rhi)));
                 if (fresh)
                 {
+                    _freshReads++;
+                    _freshWhy[cache == null ? 0 : cache.IndexCount != indexCount ? 1 : cache.Transform != f.Transform ? 2 : cache.Matrix != toWorld ? 3 : 4]++;
+                    long freshCost = FrameCost.Begin();
                     cache = new StaticCache { IndexCount = indexCount, Transform = f.Transform, Matrix = toWorld };
                     cache.Region = StaticRegion;
                     cache.Region.Expand(2f * 0.03f);
                     Vector3 clo = cache.Region.min, chi = cache.Region.max;
-                    for (int i = 0; i < nv; i++) _staticWorld[i] = toWorld.MultiplyPoint3x4(_staticLocal[i]);
+                    for (int i = 0; i < nv; i++) _staticWorld[i] = toWorld.MultiplyPoint3x4(local[i]);
                     int[] t = m.triangles;
                     var tris = new List<int>(); var side = new List<float>(); var rch = new List<float>(); var used = new HashSet<int>();
                     // The mesh coarsened for the contact: its vertices clustered in StaticCluster cells (each cluster one
@@ -403,41 +432,72 @@ namespace Surgeo.Runtime
                     cache.Verts = new int[used.Count];
                     used.CopyTo(cache.Verts);
                     _staticCache[m] = cache;
+                    FrameCost.End("Surface contact: static surfaces read afresh", freshCost);
                 }
                 else
                 {
-                    foreach (int i in cache.Verts) if (i < nv) _staticWorld[i] = toWorld.MultiplyPoint3x4(_staticLocal[i]);
+                    foreach (int i in cache.Verts) if (i < nv) _staticWorld[i] = toWorld.MultiplyPoint3x4(local[i]);
                 }
                 for (int k = 0, j = 0; k + 2 < cache.Tris.Length; k += 3, j++)
                 {
                     int ia = cache.Tris[k], ib = cache.Tris[k + 1], ic = cache.Tris[k + 2];
                     if (ia >= nv || ib >= nv || ic >= nv) continue;
                     Vector3 pa = _staticWorld[ia], pb = _staticWorld[ib], pc = _staticWorld[ic];
-                    if (region)
-                    {
-                        Vector3 lo = Vector3.Min(pa, Vector3.Min(pb, pc)), hi = Vector3.Max(pa, Vector3.Max(pb, pc));
-                        if (hi.x < rlo.x || lo.x > rhi.x || hi.y < rlo.y || lo.y > rhi.y || hi.z < rlo.z || lo.z > rhi.z) continue;
-                    }
-                    a.Add(pa); b.Add(pb); c.Add(pc);
+                    // Every triangle the cache kept (those in the region and 3 cm round it when it was read): the same
+                    // triangles from build to build while the organs are pushed, so the grid can be kept (left to the
+                    // region alone, triangles crossing its edge changed the set in 182 of 500 builds, run p9).
                     Vector3 fn = Vector3.zero;
                     if (cache.Side[j] != 0f)
                     {
                         fn = Vector3.Cross(pb - pa, pc - pa);
                         fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * cache.Side[j] : Vector3.zero;
                     }
-                    nrm.Add(fn);
-                    reach.Add(fn.sqrMagnitude > 0f ? cache.Reach[j] : 0f);
+                    int at = _staticCount++;
+                    if (at >= _staticA.Length)
+                    {
+                        int grown = _staticA.Length * 2;
+                        Array.Resize(ref _staticA, grown); Array.Resize(ref _staticB, grown); Array.Resize(ref _staticC, grown);
+                        Array.Resize(ref _staticN, grown); Array.Resize(ref _staticR, grown); Array.Resize(ref _staticKey, grown);
+                    }
+                    _staticA[at] = pa; _staticB[at] = pb; _staticC[at] = pc; _staticN[at] = fn;
+                    _staticR[at] = fn.sqrMagnitude > 0f ? cache.Reach[j] : 0f;
+                    // Which triangle of which surface (and the surface's cache), to know the grid's triangles are the same.
+                    _staticKey[at] = ((long)surfaceIndex << 40) ^ ((long)cache.GetHashCode() << 24) ^ j;
                 }
             }
-            _staticA = a.ToArray(); _staticB = b.ToArray(); _staticC = c.ToArray(); _staticN = nrm.ToArray(); _staticR = reach.ToArray();
-            if (_staticStamp == null || _staticStamp.Length < _staticA.Length) _staticStamp = new int[_staticA.Length + _staticA.Length / 4];
+            if (_staticStamp == null || _staticStamp.Length < _staticCount) _staticStamp = new int[_staticCount + _staticCount / 4];
+            long gridCost = FrameCost.Begin();
+            bool keep = _gridCount == _staticCount;
+            int why = keep ? 0 : 1;
+            const float slack2 = GridSlack * GridSlack;
+            for (int t = 0; keep && t < _staticCount; t++)
+            {
+                if (_gridKey[t] != _staticKey[t]) { keep = false; why = 2; break; }
+                keep = (_staticA[t] - _gridA[t]).sqrMagnitude <= slack2 && (_staticB[t] - _gridB[t]).sqrMagnitude <= slack2 && (_staticC[t] - _gridC[t]).sqrMagnitude <= slack2;
+                if (!keep) why = 3;
+            }
+            _builds[why]++;
+            if (_builds[0] + _builds[1] + _builds[2] + _builds[3] == 500)
+            {
+                Debug.Log("Surgeo: " + name + ": static contact, 500 builds of " + _staticCount + " triangles: grid kept " + _builds[0] + ", made again for another count " + _builds[1] + ", other triangles " + _builds[2] + ", moved over " + (GridSlack * 1000f).ToString("0") + " mm " + _builds[3] + "; surfaces read afresh " + _freshReads + " (new " + _freshWhy[0] + ", other triangles " + _freshWhy[1] + ", other transform " + _freshWhy[2] + ", moved transform " + _freshWhy[3] + ", out of the region " + _freshWhy[4] + "; " + StaticSurfaces.Length + " surfaces).");
+                _builds[0] = _builds[1] = _builds[2] = _builds[3] = 0; _freshReads = 0; Array.Clear(_freshWhy, 0, 5);
+            }
+            if (keep) { FrameCost.End("Surface contact: static grid", gridCost); return; }
+            if (_gridKey.Length < _staticCount)
+            {
+                int size = _staticCount + _staticCount / 4;
+                _gridKey = new long[size]; _gridA = new Vector3[size]; _gridB = new Vector3[size]; _gridC = new Vector3[size];
+            }
+            Array.Copy(_staticKey, _gridKey, _staticCount);
+            Array.Copy(_staticA, _gridA, _staticCount); Array.Copy(_staticB, _gridB, _staticCount); Array.Copy(_staticC, _gridC, _staticCount);
+            _gridCount = _staticCount;
             // The cells' lists are kept and emptied (the triangles are read again often while the shafts push the organs).
             foreach (List<int> list in _staticGrid.Values) list.Clear();
-            float grow = Mathf.Max(0.001f, Reach);
+            float grow = Mathf.Max(0.001f, Reach) + GridSlack;
             const float inv = 1f / StaticCell;
-            for (int t = 0; t < _staticA.Length; t++)
+            for (int t = 0; t < _staticCount; t++)
             {
-                float g = Mathf.Max(grow, _staticR[t]);
+                float g = Mathf.Max(grow, _staticR[t] + GridSlack);
                 Vector3 min = Vector3.Min(_staticA[t], Vector3.Min(_staticB[t], _staticC[t])) - Vector3.one * g;
                 Vector3 max = Vector3.Max(_staticA[t], Vector3.Max(_staticB[t], _staticC[t])) + Vector3.one * g;
                 int x0 = Mathf.FloorToInt(min.x * inv), x1 = Mathf.FloorToInt(max.x * inv);
@@ -452,7 +512,22 @@ namespace Surgeo.Runtime
                             list.Add(t);
                         }
             }
-            if (LogStatic) Debug.Log("Surgeo: " + name + ": " + _staticA.Length + " static triangles from " + StaticSurfaces.Length + " parts to collide with.");
+            FrameCost.End("Surface contact: static grid", gridCost);
+            if (LogStatic) Debug.Log("Surgeo: " + name + ": " + _staticCount + " static triangles from " + StaticSurfaces.Length + " parts to collide with.");
+        }
+
+        // A static mesh's vertices read once a frame for every body that collides with it (the meshes change only when
+        // drawn shapes are written, in LateUpdate, so every physics step of a frame reads the same vertices).
+        private static readonly Dictionary<Mesh, (int frame, List<Vector3> verts)> s_vertices = new Dictionary<Mesh, (int, List<Vector3>)>();
+
+        private static List<Vector3> VerticesThisFrame(Mesh m)
+        {
+            int frame = Time.frameCount;
+            if (s_vertices.TryGetValue(m, out var had) && had.frame == frame) return had.verts;
+            List<Vector3> verts = had.verts ?? new List<Vector3>(8192);
+            m.GetVertices(verts);
+            s_vertices[m] = (frame, verts);
+            return verts;
         }
 
         private static long Key(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);

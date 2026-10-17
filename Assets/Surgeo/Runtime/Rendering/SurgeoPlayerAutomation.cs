@@ -287,6 +287,15 @@ namespace Surgeo.Runtime
                     if (offLogged.Add(mb.GetType().Name + " " + mb.name)) Debug.Log("Surgeo: switched off " + mb.GetType().Name + " on " + mb.name + " (-surgeo-perf-off).");
                 }
             }
+            // The soft body step's phases (CutProfiling) as frame costs (-surgeo-perf-phases 1): where the solver's main
+            // thread time goes. "Solver phase PhysicsStep" encloses the other solver phases.
+            if (!string.IsNullOrEmpty(SurgeoCommandLine.RawValue("-surgeo-perf-phases")))
+            {
+                var phaseNames = new string[(int)Surgeo.Core.CutPhase.Count];
+                for (int k = 0; k < phaseNames.Length; k++) phaseNames[k] = "Solver phase " + (Surgeo.Core.CutPhase)k;
+                Surgeo.Core.CutProfiling.OnSample = (phase, ms) => FrameCost.Add(phaseNames[(int)phase], ms);
+                Surgeo.Core.CutProfiling.Enabled = true;
+            }
             // Per step: the frame times and where the time went (FrameCost), logged as each step ends.
             string stepNow = null;
             var stepDeltas = new List<float>(4096);
@@ -299,7 +308,7 @@ namespace Surgeo.Runtime
                 var list = new List<KeyValuePair<string, double>>(stepCosts);
                 list.Sort((x, y) => y.Value.CompareTo(x.Value));
                 var sb = new System.Text.StringBuilder();
-                for (int k = 0; k < list.Count && k < 12; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
+                for (int k = 0; k < list.Count && k < 24; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
                 Debug.Log("Surgeo: frame cost, step " + step + ": " + FrameStats(stepDeltas) + "; a frame on average: " + sb + ".");
                 stepDeltas.Clear();
                 stepCosts.Clear();

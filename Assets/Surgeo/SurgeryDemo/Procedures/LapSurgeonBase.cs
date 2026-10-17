@@ -462,8 +462,13 @@ namespace Surgeo.Demo
                 Bounds body = kv.Key.WorldBounds;
                 if (!blends && _contactRegion.TryGetValue(kv.Key, out Bounds had) && (body.center - had.center).sqrMagnitude < 0.03f * 0.03f &&
                     had.Contains(body.min) && had.Contains(body.max)) continue;
-                Bounds region = body;
-                region.Expand(2f * 0.05f);
+                // A body still in its region keeps it when only the blends moved the meshes: the static contact then keeps
+                // the same triangles and its grid (made again for every new region, 27,522 triangles for the gall bladder,
+                // run p7).
+                Bounds region;
+                if (_contactRegion.TryGetValue(kv.Key, out Bounds kept) && (body.center - kept.center).sqrMagnitude < 0.03f * 0.03f &&
+                    kept.Contains(body.min) && kept.Contains(body.max)) region = kept;
+                else { region = body; region.Expand(2f * 0.05f); }
                 _contactRegion[kv.Key] = region;
                 if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : ExemptInsideAsBuilt(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null, ExemptSkin) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
