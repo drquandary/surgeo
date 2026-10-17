@@ -286,7 +286,7 @@ namespace Surgeo.Runtime
                     if (Mathf.Abs(s) > reach || Mathf.Abs(s) >= best) continue;
                     best = Mathf.Abs(s);
                     hit = q + g * s;
-                    normal = Vector3.Cross(b - a, d - a).normalized;
+                    normal = Vector3.Cross(b - a, d - a); normal /= Mathf.Max(1e-30f, normal.magnitude);
                     if (Vector3.Dot(normal, g) > 0f) normal = -normal; // facing up, against gravity
                     id = c.Id;
                 }

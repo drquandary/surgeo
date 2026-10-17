@@ -256,7 +256,7 @@ namespace Surgeo.Runtime
         static void Frame(Vector3 o, Vector3 a, Vector3 b, out Vector3 e1, out Vector3 e2, out Vector3 n)
         {
             e1 = (a - o).normalized;
-            n = Vector3.Cross(e1, b - o).normalized;
+            n = Vector3.Cross(e1, b - o); n /= Mathf.Max(1e-30f, n.magnitude);
             e2 = Vector3.Cross(n, e1);
         }
 

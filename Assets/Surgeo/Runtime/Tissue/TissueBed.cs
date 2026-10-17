@@ -173,6 +173,8 @@ namespace Surgeo.Runtime
             return true;
         }
 
+        static Vector3 Unit(Vector3 v) { float m = v.magnitude; return m > 1e-20f ? v / m : Vector3.zero; }
+
         readonly Dictionary<int, Vector3> _placeOf = new Dictionary<int, Vector3>();
         // The surfaces' triangles near the bed (each in the cells its bounds, grown by 2 mm, touch) and their front (the
         // side the body lay on as built).
@@ -190,7 +192,9 @@ namespace Surgeo.Runtime
             {
                 Vector3 p = PlaceOf(kv.Value);
                 Vector3[] bv = _surfs[kv.Value.Surface].World;
-                Vector3 nb = Vector3.Cross(bv[kv.Value.B] - bv[kv.Value.A], bv[kv.Value.C] - bv[kv.Value.A]).normalized * kv.Value.Sign;
+                // Divided by its length, not normalized (zero under 1e-5: a triangle under 5 square mm had no normal, and every
+                // neighbour then failed the facing test below).
+                Vector3 nb = Unit(Vector3.Cross(bv[kv.Value.B] - bv[kv.Value.A], bv[kv.Value.C] - bv[kv.Value.A])) * kv.Value.Sign;
                 // The triangles near the place as built (where they were put in cells): they stay its neighbours as the
                 // surfaces move (looked up where the place is now, a lifted liver's had left their cells).
                 Vector3 at = kv.Value.At;
@@ -380,7 +384,7 @@ namespace Surgeo.Runtime
                     Vector3 p0 = PlaceOf(bd);
                     if (!InsideOrgan(p0)) continue;
                     Vector3[] w = _surfs[bd.Surface].World;
-                    Vector3 n = Vector3.Cross(w[bd.B] - w[bd.A], w[bd.C] - w[bd.A]).normalized * bd.Sign;
+                    Vector3 n = Unit(Vector3.Cross(w[bd.B] - w[bd.A], w[bd.C] - w[bd.A])) * bd.Sign;
                     float o = 0f;
                     for (o = 0.0015f; o <= 0.025f; o += 0.0015f) if (!InsideOrgan(p0 + n * o)) break;
                     if (o > 0.025f) continue;
@@ -447,7 +451,7 @@ namespace Surgeo.Runtime
             bool inside = false;
             if (n.sqrMagnitude > 1e-24f)
             {
-                n = n.normalized;
+                n /= n.magnitude;
                 if (Vector3.Dot(n, centre - a) < 0f) n = -n;
                 inside = Internal((a + b + c) / 3f, n, _surfs[si].Filter);
             }
