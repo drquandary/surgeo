@@ -32,6 +32,8 @@ namespace Surgeo.Demo
         [Tooltip("A particle held this stiffly (m/N; a point hold that is not a grasp) is capped against its hold's target: its move less the target's move in the step (0: capped as the others). Capped as the others, the cystic artery fell up to 10 mm behind its links' targets and lay up to 8.6 mm behind the lining (runs j25v and j26v, steps 8 and 10).")]
         // Off: with it on, the cystic artery was drawn with 3.3 to 5.6 mm jumps (run j28v, step 5; not seen with it off).
         public float FollowStiff = 0f;
+        [Tooltip("The static boundary's moves in the step (LapBoundaryStep) are left out of what is cut.")]
+        public bool KeepBoundary = true;
         int _followed;
         int _stamp;
         readonly List<Vec3[]> _tNow = new List<Vec3[]>(), _tLast = new List<Vec3[]>(), _refLast = new List<Vec3[]>();
@@ -144,12 +146,18 @@ namespace Surgeo.Demo
                 bool lastKnown = _countLast[i] == s.ParticleCount && last.Length >= n;
                 float change = MaxStepChange * b.WorldToSimScale, change2 = change * change;
                 float dt = Mathf.Max(1e-6f, Time.fixedDeltaTime);
+                // The static boundary's own moves in the step (at most its MaxMove a look) are not cut. Suspected: cut with
+                // the rest, they were undone, and the cystic artery lay 3.2 to 4.1 mm behind the lining though the boundary
+                // looked at it every step (run j30v, step 8).
+                Vec3[] kept = KeepBoundary ? LapBoundaryStep.MovedNow(b) : null;
+                if (kept != null && kept.Length < n) kept = null;
                 for (int p = 0; p < n; p++)
                 {
                     if (!_free[p] || (inv != null && p < inv.Length && inv[p] <= 0f)) continue;
                     // Against its stiff hold's target's move in the step, when it has one (else nothing).
                     bool follows = tAt[p] == _stamp && tLastAt[p] > 0 && tLastAt[p] == _stamp - 1;
                     Vec3 r = follows ? tNow[p] - tLast[p] : new Vec3(0f, 0f, 0f);
+                    if (kept != null) r = r + kept[p];
                     Vec3 rHad = refLast[p];
                     refLast[p] = r;
                     if (tAt[p] == _stamp) { tLast[p] = tNow[p]; tLastAt[p] = _stamp; }

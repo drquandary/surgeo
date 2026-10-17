@@ -58,6 +58,7 @@ namespace Surgeo.Demo
         float _most, _mostYield;
         string _mostWhat = "";
         readonly Dictionary<int, int> _byOwner = new Dictionary<int, int>();
+        int _hereOut;
         readonly HashSet<int> _grasps = new HashSet<int>();
         Dictionary<long, Vec3> _offsetPrev = new Dictionary<long, Vec3>(), _offsetNow = new Dictionary<long, Vec3>();
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
@@ -194,7 +195,13 @@ namespace Surgeo.Demo
                         if (put && HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
                         {
                             float over = Mathf.Clamp01(((w - was).magnitude - HoldWhereFar) / HoldWhereFar);
-                            items[k].Target = over >= 1f ? pos[q] : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), pos[q], over);
+                            // Where the particle is, put out of the anatomy itself: held where it was, a particle of the
+                            // cystic artery 7.9 mm behind the lining was held there (the bed's place 5 mm deep or more,
+                            // 2099 times, run j30v, step 9), and the boundary's put-outs drawn back.
+                            Vec3 here = pos[q];
+                            Vector3 hw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(here));
+                            if (boundary.HoldPlace(body, q, ref hw, Extra)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; }
+                            items[k].Target = over >= 1f ? here : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), here, over);
                             _far++;
                             float fd = (w - was).magnitude;
                             if (fd > _mostFar) _mostFar = fd;
@@ -301,12 +308,12 @@ namespace Surgeo.Demo
                     foreach (var kv in _byOwner) sb.Append(" o").Append(kv.Key).Append(' ').Append(kv.Value);
                     sb.Append(')');
                 }
-                if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm)");
+                if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm; where the particle is put out first ").Append(_hereOut).Append(")");
                 if (OneTarget) sb.Append("; softer holds given their particle's stiffest hold's target ").Append(_copied).Append(" times");
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _hereOut = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
