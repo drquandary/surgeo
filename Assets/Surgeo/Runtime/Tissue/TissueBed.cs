@@ -158,8 +158,16 @@ namespace Surgeo.Runtime
                 s.Mesh = m;
                 m.GetVertices(s.Local);
                 Matrix4x4 tw = s.Filter.transform.localToWorldMatrix;
-                foreach (int i in s.Used) s.World[i] = tw.MultiplyPoint3x4(s.Local[i]);
-                changed = true;
+                // Placed again only when a vertex the bed uses moved (a push anywhere bumps OrganGive.Writes: placed again
+                // on every write, the beds took 13 ms a frame, p18, step 12).
+                float moved2 = 0f;
+                foreach (int i in s.Used)
+                {
+                    Vector3 w = tw.MultiplyPoint3x4(s.Local[i]);
+                    moved2 = Mathf.Max(moved2, (w - s.World[i]).sqrMagnitude);
+                    s.World[i] = w;
+                }
+                if (moved2 > 1e-10f) changed = true;
             }
             if (changed) Place();
             return true;

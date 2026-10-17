@@ -601,6 +601,15 @@ namespace Surgeo.Demo
             return true;
         }
 
+        /// <summary>The static fields' values (m; negative inside an organ or behind the lining) at a world point; NaN where none.</summary>
+        public (float organs, float lining) FieldAt(Vector3 w)
+        {
+            float o = float.NaN, l = float.NaN;
+            if (_field != null && _field.SampleAt(w, out float d)) o = d;
+            if (_liningField != null && _liningField.SampleAt(w, out float e)) l = e;
+            return (o, l);
+        }
+
         protected virtual void OnDestroy()
         {
             _field?.Dispose();

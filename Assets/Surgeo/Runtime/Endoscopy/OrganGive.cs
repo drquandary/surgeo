@@ -188,6 +188,10 @@ namespace Surgeo.Runtime
             public Vector3[] Shown, ShownVel;
             public readonly List<int> Off = new List<int>();
             public bool Easing;
+            // The basis the last ease looked at every vertex of (after a new basis every vertex is looked at once; then only
+            // the touched and the off ones can be off their place).
+            public Basis EasedAll;
+            public readonly List<int> EaseList = new List<int>();
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
             public bool Lined, IsLining, IsWall;
         }
@@ -1408,8 +1412,19 @@ namespace Surgeo.Runtime
             // Every vertex, not only the pushed ones: a blend's new shape under a push moved the others at once (the bowel
             // 6.4 mm in a frame at the end of the table tilt, run j15v, step 7).
             int count = p.Current.Length;
-            for (int i = 0; i < count; i++)
+            // Every vertex after a new basis; else only the touched ones (the pushed, and those off their place before):
+            // the others are at their place and still (every vertex of the lining every write was most of the ease's 7 to 9
+            // ms a frame, p18, steps 10 and 12).
+            bool all = p.EasedAll != p.Basis;
+            p.EasedAll = p.Basis;
+            List<int> list = p.EaseList;
+            list.Clear();
+            if (!all) list.AddRange(p.Touched);
+            int total = all ? count : list.Count;
+            for (int j = 0; j < total; j++)
             {
+                int i = all ? j : list[j];
+                if (i >= count) continue;
                 if (p.Current[i] == p.Shown[i] && p.ShownVel[i] == Vector3.zero) continue;
                 Vector3 d = p.Current[i] - p.Shown[i];
                 float dist = d.magnitude;

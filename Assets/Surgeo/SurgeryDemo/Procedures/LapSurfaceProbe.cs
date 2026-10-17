@@ -462,7 +462,15 @@ namespace Surgeo.Demo
             Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
             Vector3 pc = patient != null ? patient.InverseTransformPoint(at) : at;
             Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining at " + pc.ToString("F4") + " (catalog; " + (depth * 1000f).ToString("0.0") + " mm before its baseline): its nearest lining triangle " + (t / 3) +
-                      " has its front " + (front > 0 ? "along" : front < 0 ? "against" : "not set for") + " its winding, the gas now " + (gas > 0 ? "along" : gas < 0 ? "against" : "on neither side of") + " it; it lies " + (moved >= 0f ? (moved * 1000f).ToString("0.0") + " mm" : "an unknown way") + " from where it lies without the dents and pushes.");
+                      " has its front " + (front > 0 ? "along" : front < 0 ? "against" : "not set for") + " its winding, the gas now " + (gas > 0 ? "along" : gas < 0 ? "against" : "on neither side of") + " it; it lies " + (moved >= 0f ? (moved * 1000f).ToString("0.0") + " mm" : "an unknown way") + " from where it lies without the dents and pushes" + FieldsAt(at) + ".");
+        }
+
+        /// <summary>What the static fields (-surgeo-lap-field) read at a point, for the looks.</summary>
+        string FieldsAt(Vector3 at)
+        {
+            if (Surgeon == null || !Surgeon.FieldOn) return "";
+            var (o, l) = Surgeon.FieldAt(at);
+            return "; the static fields there: lining " + (float.IsNaN(l) ? "none" : (l * 1000f).ToString("0.0") + " mm") + ", organs " + (float.IsNaN(o) ? "none" : (o * 1000f).ToString("0.0") + " mm");
         }
 
         float Behind(StaticDrawn sd, Vector3 p)

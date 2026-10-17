@@ -134,6 +134,13 @@ namespace Surgeo.Runtime
             return true;
         }
 
+        /// <summary>The field's value at a world point (from the main thread); false outside it or not built.</summary>
+        public bool SampleAt(Vector3 w, out float d)
+        {
+            d = 0f;
+            return Ready && Sample(Dist, Origin, Dims, Cell, w, out d);
+        }
+
         /// <summary>Trilinear value at a world point; false outside the grid.</summary>
         public static bool Sample(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float3 w, out float d)
         {
