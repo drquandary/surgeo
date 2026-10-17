@@ -53,6 +53,8 @@ namespace Surgeo.Runtime
         // 0.2 m/s, under the jump probe's 250 mm/s (the speed change limit below keeps the motion smooth): at 0.08 the
         // pushes fell behind the cannulas going in, the organ left up to 5 mm in the epigastric cannula (run j26v, step 5).
         public float MaxGiveSpeed = 0.2f;
+        [Tooltip("What a push turning about costs its way's score (m of push; half that at 90 degrees).")]
+        public float TurnCost = 0.02f;
         [Tooltip("And a drawn point's speed changes at most this fast (m/s per second; 0: at once): limited in speed alone, a push that turned about sent points from 80 mm/s one way to 80 mm/s the other in one frame (run j8v, step 4).")]
         public float MaxGiveAccel = 1.5f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
@@ -944,11 +946,13 @@ namespace Surgeo.Runtime
             for (int k = 0; k < Ways; k++)
             {
                 float score = _need[k] + 0.002f * (1f - Vector3.Dot(_dirs[k], back)) * 0.5f;
-                if (c != null && c.TargetDir.sqrMagnitude > 0f) score += 0.003f * (1f - Vector3.Dot(_dirs[k], c.TargetDir)) * 0.5f;
+                // Keeping its way scores up to TurnCost (a turn about): turned 90 degrees, a 16 mm push of segment IV fell
+                // 5 mm short of the epigastric cannula while it turned (run j28v, step 5; 3 mm a half turn before).
+                if (c != null && c.TargetDir.sqrMagnitude > 0f) score += TurnCost * (1f - Vector3.Dot(_dirs[k], c.TargetDir)) * 0.5f;
                 _score[k] = score;
                 _looked[k] = false;
             }
-            float aheadScore = needAhead > 0f ? needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? 0.003f * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f) : float.MaxValue;
+            float aheadScore = needAhead > 0f ? needAhead + 0.002f + (c != null && c.TargetDir.sqrMagnitude > 0f ? TurnCost * (1f - Vector3.Dot(axis, c.TargetDir)) * 0.5f : 0f) : float.MaxValue;
             bool aheadLooked = needAhead <= 0f;
             // A way that would carry the surface into tissue is taken only when every way would (it scores 1 m more): the
             // lining gives way into the wall, never out into the cavity (pushed the least way, it came out in front of a

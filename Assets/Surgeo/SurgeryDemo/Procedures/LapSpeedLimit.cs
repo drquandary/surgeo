@@ -30,7 +30,8 @@ namespace Surgeo.Demo
         [Tooltip("The particles a grasp holds are not capped. Off by default since run j17v (step 8: with the liver's lift the fundus grasp's particles, left free, were drawn 11 mm off their motion; the jaws move at 10 to 30 mm/s, under the cap).")]
         public bool FreeGrasps;
         [Tooltip("A particle held this stiffly (m/N; a point hold that is not a grasp) is capped against its hold's target: its move less the target's move in the step (0: capped as the others). Capped as the others, the cystic artery fell up to 10 mm behind its links' targets and lay up to 8.6 mm behind the lining (runs j25v and j26v, steps 8 and 10).")]
-        public float FollowStiff = 1e-6f;
+        // Off: with it on, the cystic artery was drawn with 3.3 to 5.6 mm jumps (run j28v, step 5; not seen with it off).
+        public float FollowStiff = 0f;
         int _followed;
         int _stamp;
         readonly List<Vec3[]> _tNow = new List<Vec3[]>(), _tLast = new List<Vec3[]>(), _refLast = new List<Vec3[]>();
