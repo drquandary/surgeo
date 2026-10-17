@@ -138,48 +138,53 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            // Squeeze source.
-            if (_squeezeOverride >= 0f) Squeeze = _squeezeOverride;
-            else if (IsHeld)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                float[] curl = Holder.Tracked.FingerCurl;
-                float fromCurl = curl != null ? (curl[(int)FingerId.Thumb] + curl[(int)FingerId.Index]) * 0.5f : 0f;
-                Squeeze = Mathf.Clamp01(Mathf.Max(fromCurl, Holder.Tracked.PinchStrengthIndex));
-            }
-            else Squeeze = 0f;
-
-            float angle = OpenAngle * (1f - Squeeze);
-            DriveHinge(_hingeA, JawADirection * angle);
-            DriveHinge(_hingeB, JawBDirection * angle);
-
-            if (IsGripping)
-            {
-                bool drop = Squeeze < ReleaseSqueeze;
-                if (_soft != null)
+                // Squeeze source.
+                if (_squeezeOverride >= 0f) Squeeze = _squeezeOverride;
+                else if (IsHeld)
                 {
-                    if (GrippedSoft == null || !_soft.IsAttached) drop = true;
+                    float[] curl = Holder.Tracked.FingerCurl;
+                    float fromCurl = curl != null ? (curl[(int)FingerId.Thumb] + curl[(int)FingerId.Index]) * 0.5f : 0f;
+                    Squeeze = Mathf.Clamp01(Mathf.Max(fromCurl, Holder.Tracked.PinchStrengthIndex));
+                }
+                else Squeeze = 0f;
+    
+                float angle = OpenAngle * (1f - Squeeze);
+                DriveHinge(_hingeA, JawADirection * angle);
+                DriveHinge(_hingeB, JawBDirection * angle);
+    
+                if (IsGripping)
+                {
+                    bool drop = Squeeze < ReleaseSqueeze;
+                    if (_soft != null)
+                    {
+                        if (GrippedSoft == null || !_soft.IsAttached) drop = true;
+                        else
+                        {
+                            _soft.Update();
+                            EstimatedForce = _soft.EstimatedForce;
+                            if (BreakForce > 0f && EstimatedForce > BreakForce) drop = true;
+                        }
+                    }
                     else
                     {
-                        _soft.Update();
-                        EstimatedForce = _soft.EstimatedForce;
-                        if (BreakForce > 0f && EstimatedForce > BreakForce) drop = true;
+                        if (GrippedRigid == null || _fixed == null || _jointBroke) drop = true;
+                        else
+                        {
+                            EstimatedForce = _fixed.currentForce.magnitude;
+                            if (BreakForce > 0f && EstimatedForce > BreakForce) drop = true;
+                        }
                     }
+                    if (drop) ReleaseGrip();
+                    return;
                 }
-                else
-                {
-                    if (GrippedRigid == null || _fixed == null || _jointBroke) drop = true;
-                    else
-                    {
-                        EstimatedForce = _fixed.currentForce.magnitude;
-                        if (BreakForce > 0f && EstimatedForce > BreakForce) drop = true;
-                    }
-                }
-                if (drop) ReleaseGrip();
-                return;
+    
+                if (Squeeze < GripSqueeze || JawA == null) return;
+                TryGrip();
             }
-
-            if (Squeeze < GripSqueeze || JawA == null) return;
-            TryGrip();
+            finally { Surgeo.Runtime.FrameCost.End("Script ForcepsTool FixedUpdate", fcStart); }
         }
 
         void DriveHinge(HingeJoint hinge, float target)

@@ -37,20 +37,25 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            if (Face == null || TissueBleeding.All.Count == 0) return;
-            int g = Mathf.Max(2, Grid);
-            float most = SoakRate * Time.deltaTime / (g * g);
-            for (int i = 0; i < g; i++)
-                for (int j = 0; j < g; j++)
-                {
-                    Vector3 local = new Vector3(HalfSize.x * (2f * i / (g - 1) - 1f), HalfSize.y * (2f * j / (g - 1) - 1f), 0f);
-                    Vector3 p = Face.TransformPoint(local);
-                    float took = 0f;
-                    foreach (TissueBleeding b in TissueBleeding.All) took += b.TakeNear(p, Reach, most);
-                    if (took <= 0f) continue;
-                    Soaked += took;
-                    if (Stains != null) Stains.LandAt(p, Face.forward, GetInstanceID(), BloodStainField.Kind.Cloth, took);
-                }
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (Face == null || TissueBleeding.All.Count == 0) return;
+                int g = Mathf.Max(2, Grid);
+                float most = SoakRate * Time.deltaTime / (g * g);
+                for (int i = 0; i < g; i++)
+                    for (int j = 0; j < g; j++)
+                    {
+                        Vector3 local = new Vector3(HalfSize.x * (2f * i / (g - 1) - 1f), HalfSize.y * (2f * j / (g - 1) - 1f), 0f);
+                        Vector3 p = Face.TransformPoint(local);
+                        float took = 0f;
+                        foreach (TissueBleeding b in TissueBleeding.All) took += b.TakeNear(p, Reach, most);
+                        if (took <= 0f) continue;
+                        Soaked += took;
+                        if (Stains != null) Stains.LandAt(p, Face.forward, GetInstanceID(), BloodStainField.Kind.Cloth, took);
+                    }
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script Swab LateUpdate", fcStart); }
         }
 
         public string Summary() => "'" + name + "' soaked up " + Soaked.ToString("0.00") + " units";

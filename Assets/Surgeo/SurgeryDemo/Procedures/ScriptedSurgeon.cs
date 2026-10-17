@@ -583,9 +583,14 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (Wall != null) foreach (var kv in _edgeOffsets) Wall.SetRetraction(kv.Key, kv.Value);
-            // The blades move the wound edges: every physics step, before the soft bodies step (SoftBodyManager runs late).
-            if (_bladesDrive) DriveBlades();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (Wall != null) foreach (var kv in _edgeOffsets) Wall.SetRetraction(kv.Key, kv.Value);
+                // The blades move the wound edges: every physics step, before the soft bodies step (SoftBodyManager runs late).
+                if (_bladesDrive) DriveBlades();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ScriptedSurgeon FixedUpdate", fcStart); }
         }
         private readonly List<LayeredTissueBody.WoundRetraction> _edgesDeep = new List<LayeredTissueBody.WoundRetraction>();
 

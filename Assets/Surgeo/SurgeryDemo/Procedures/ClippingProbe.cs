@@ -88,8 +88,13 @@ namespace Surgeo.Demo
 
         private void LateUpdate()
         {
-            if (_sweep == null || _sweepWritten || Surgeon == null || !Surgeon.ScriptedRunActive) return;
-            RecordSweep();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (_sweep == null || _sweepWritten || Surgeon == null || !Surgeon.ScriptedRunActive) return;
+                RecordSweep();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ClippingProbe LateUpdate", fcStart); }
         }
 
         private bool _sweepWritten;
@@ -408,11 +413,16 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (_reported || Surgeon == null || !Surgeon.ScriptedRunActive && !Surgeon.ScriptedRunFinished) return;
-            if (Time.time < _nextCheck) return;
-            _nextCheck = Time.time + Interval;
-            Check();
-            if (Surgeon.ScriptedRunFinished && !_reported) Report();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (_reported || Surgeon == null || !Surgeon.ScriptedRunActive && !Surgeon.ScriptedRunFinished) return;
+                if (Time.time < _nextCheck) return;
+                _nextCheck = Time.time + Interval;
+                Check();
+                if (Surgeon.ScriptedRunFinished && !_reported) Report();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ClippingProbe FixedUpdate", fcStart); }
         }
 
         private bool _reported;

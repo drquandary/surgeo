@@ -43,7 +43,12 @@ namespace Surgeo.Runtime
             _haveRest = true;
         }
 
-        void LateUpdate() => ApplyJaws();
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { ApplyJaws(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapInstrument LateUpdate", fcStart); }
+        }
 
         public void ApplyJaws()
         {

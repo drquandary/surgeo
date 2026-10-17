@@ -107,25 +107,30 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
-            if (_hand == null) return;
-            bool wantGhost = ShowTrackedGhost && _hand.IsTracking && _hand.Tracked.Joints != null;
-            if (wantGhost)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (_ghost == null) BuildGhost();
-                Pose[] joints = _hand.Tracked.Joints;
-                for (int i = 0; i < _ghost.Length; i++)
+                if (_hand == null) return;
+                bool wantGhost = ShowTrackedGhost && _hand.IsTracking && _hand.Tracked.Joints != null;
+                if (wantGhost)
                 {
-                    if (_ghost[i] == null) continue;
-                    _ghost[i].SetPositionAndRotation(joints[i].position, joints[i].rotation);
-                    if (!_ghostVisible) _ghost[i].gameObject.SetActive(true);
+                    if (_ghost == null) BuildGhost();
+                    Pose[] joints = _hand.Tracked.Joints;
+                    for (int i = 0; i < _ghost.Length; i++)
+                    {
+                        if (_ghost[i] == null) continue;
+                        _ghost[i].SetPositionAndRotation(joints[i].position, joints[i].rotation);
+                        if (!_ghostVisible) _ghost[i].gameObject.SetActive(true);
+                    }
+                    _ghostVisible = true;
                 }
-                _ghostVisible = true;
+                else if (_ghostVisible && _ghost != null)
+                {
+                    for (int i = 0; i < _ghost.Length; i++) if (_ghost[i] != null) _ghost[i].gameObject.SetActive(false);
+                    _ghostVisible = false;
+                }
             }
-            else if (_ghostVisible && _ghost != null)
-            {
-                for (int i = 0; i < _ghost.Length; i++) if (_ghost[i] != null) _ghost[i].gameObject.SetActive(false);
-                _ghostVisible = false;
-            }
+            finally { Surgeo.Runtime.FrameCost.End("Script HandVisual LateUpdate", fcStart); }
         }
 
         void BuildGhost()

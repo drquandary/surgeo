@@ -383,6 +383,53 @@ namespace Surgeo.Runtime
             _count = n;
         }
 
+        /// <summary>
+        /// Puts a world place (a hold's target on particle i) out of the field to no deeper than the particle's as built
+        /// depth less extra, along the gradient (up to 6 rounds); true when it moved it. From the main thread, no solver
+        /// job running.
+        /// </summary>
+        public bool Place(int i, ref Vector3 world, float extra)
+        {
+            if (!Active || i < 0 || i >= _count) return false;
+            float limit = -(Base[i] + Tolerance);
+            float3 w = world;
+            bool moved = false;
+            for (int round = 0; round < 6; round++)
+            {
+                if (!StaticDistanceField.SampleGradient(Field.Dist, Field.Origin, Field.Dims, Field.Cell, w, out float d, out float3 g)) break;
+                if (d >= limit) break;
+                float gl = math.length(g);
+                if (gl < 1e-4f) break;
+                w += g / gl * (limit - d + extra);
+                moved = true;
+            }
+            if (moved) world = w;
+            return moved;
+        }
+
+        /// <summary>
+        /// A look from the main thread (no solver job running): the particles deeper in the field than their as built
+        /// depth and 3 mm, the most, and of them those with no mass the field leaves (pinned or kinematic).
+        /// </summary>
+        public (int deep, float most, int pinned) Look(SoftBodyState s)
+        {
+            if (!Active || s == null) return (0, 0f, 0);
+            int n = Math.Min(s.ParticleCount, _count), deep = 0, pinned = 0;
+            float most = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                Vec3 p = s.Positions[i];
+                float3 w = math.transform((float4x4)SimToWorld, new float3(p.x, p.y, p.z));
+                if (!StaticDistanceField.Sample(Field.Dist, Field.Origin, Field.Dims, Field.Cell, w, out float d)) continue;
+                float excess = -d - Base[i];
+                if (excess <= 0.003f) continue;
+                deep++;
+                most = math.max(most, excess);
+                if (s.InvMass[i] <= 0f) pinned++;
+            }
+            return (deep, most, pinned);
+        }
+
         public void Dispose()
         {
             if (Base.IsCreated) Base.Dispose();

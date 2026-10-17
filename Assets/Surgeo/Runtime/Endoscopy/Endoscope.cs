@@ -114,7 +114,12 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
-            if (InScope) Place();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (InScope) Place();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script Endoscope LateUpdate", fcStart); }
         }
 
         void Place()

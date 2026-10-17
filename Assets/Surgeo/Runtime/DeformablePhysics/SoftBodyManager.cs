@@ -103,44 +103,49 @@ namespace Surgeo.Runtime
 
         private void FixedUpdate()
         {
-            if (Paused || _bodies.Count == 0) { ActiveBodyCount = 0; return; }
-            using var profile = CutProfiling.Measure(CutPhase.PhysicsStep);
-            CutProfiling.Count(CutCounter.FixedSteps);
-            float dt = Time.fixedDeltaTime;
-            using var step = s_Step.Auto();
-            _stopwatch.Restart();
-            int active = 0;
-            s_Begin.Begin();
-            var beginProfile = CutProfiling.Measure(CutPhase.PhysicsBegin);
-            // Pass 1: gather and begin (Burst bodies schedule, managed bodies step now).
-            for (int i = 0; i < _bodies.Count; i++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                SoftBodyObject body = _bodies[i];
-                if (body == null) continue;
-                body.BeginStep(dt, _colliderScratch);
-                if (body.SteppedThisFrame) active++;
+                if (Paused || _bodies.Count == 0) { ActiveBodyCount = 0; return; }
+                using var profile = CutProfiling.Measure(CutPhase.PhysicsStep);
+                CutProfiling.Count(CutCounter.FixedSteps);
+                float dt = Time.fixedDeltaTime;
+                using var step = s_Step.Auto();
+                _stopwatch.Restart();
+                int active = 0;
+                s_Begin.Begin();
+                var beginProfile = CutProfiling.Measure(CutPhase.PhysicsBegin);
+                // Pass 1: gather and begin (Burst bodies schedule, managed bodies step now).
+                for (int i = 0; i < _bodies.Count; i++)
+                {
+                    SoftBodyObject body = _bodies[i];
+                    if (body == null) continue;
+                    body.BeginStep(dt, _colliderScratch);
+                    if (body.SteppedThisFrame) active++;
+                }
+                JobHandle.ScheduleBatchedJobs();
+                s_Begin.End();
+                beginProfile.Dispose();
+                s_Finish.Begin();
+                var finishProfile = CutProfiling.Measure(CutPhase.PhysicsFinish);
+                // Pass 2: complete, reactions, tears, render upload.
+                for (int i = 0; i < _bodies.Count; i++)
+                {
+                    SoftBodyObject body = _bodies[i];
+                    if (body == null || !body.SteppedThisFrame) continue;
+                    body.FinishStep(dt);
+                }
+                s_Finish.End();
+                finishProfile.Dispose();
+                // Destroyed bodies leave nulls behind only when Unregister was skipped (editor edge cases); drop them here.
+                for (int i = _bodies.Count - 1; i >= 0; i--) if (_bodies[i] == null) _bodies.RemoveAt(i);
+                _stopwatch.Stop();
+                LastStepMilliseconds = (float)_stopwatch.Elapsed.TotalMilliseconds;
+                FrameCost.Add("Soft body physics (all bodies)", LastStepMilliseconds);
+                ActiveBodyCount = active;
+                if(active>0) LastSimulationFrame=Time.frameCount;
             }
-            JobHandle.ScheduleBatchedJobs();
-            s_Begin.End();
-            beginProfile.Dispose();
-            s_Finish.Begin();
-            var finishProfile = CutProfiling.Measure(CutPhase.PhysicsFinish);
-            // Pass 2: complete, reactions, tears, render upload.
-            for (int i = 0; i < _bodies.Count; i++)
-            {
-                SoftBodyObject body = _bodies[i];
-                if (body == null || !body.SteppedThisFrame) continue;
-                body.FinishStep(dt);
-            }
-            s_Finish.End();
-            finishProfile.Dispose();
-            // Destroyed bodies leave nulls behind only when Unregister was skipped (editor edge cases); drop them here.
-            for (int i = _bodies.Count - 1; i >= 0; i--) if (_bodies[i] == null) _bodies.RemoveAt(i);
-            _stopwatch.Stop();
-            LastStepMilliseconds = (float)_stopwatch.Elapsed.TotalMilliseconds;
-            FrameCost.Add("Soft body physics (all bodies)", LastStepMilliseconds);
-            ActiveBodyCount = active;
-            if(active>0) LastSimulationFrame=Time.frameCount;
+            finally { Surgeo.Runtime.FrameCost.End("Script SoftBodyManager FixedUpdate", fcStart); }
         }
 
         /// <summary>Steps every body once outside FixedUpdate (tests and tools). dt must be positive.</summary>

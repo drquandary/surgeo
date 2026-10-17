@@ -111,15 +111,20 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (!_incision || _opened || Patient == null || Patient.Skin == null || Patient.Skin.State == null) return;
-            if (++_stepCounter < Mathf.Max(1, WoundCheckInterval)) return;
-            _stepCounter = 0;
-            WoundSeparation = MeasureWoundSeparation(Patient.Skin);
-            if (WoundSeparation >= WoundOpenDistance)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _opened = true;
-                Advance();
+                if (!_incision || _opened || Patient == null || Patient.Skin == null || Patient.Skin.State == null) return;
+                if (++_stepCounter < Mathf.Max(1, WoundCheckInterval)) return;
+                _stepCounter = 0;
+                WoundSeparation = MeasureWoundSeparation(Patient.Skin);
+                if (WoundSeparation >= WoundOpenDistance)
+                {
+                    _opened = true;
+                    Advance();
+                }
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script SurgeryProcedure FixedUpdate", fcStart); }
         }
 
         /// <summary>Mean world distance between the paired boundary particles of the incision (0 when there is none).</summary>

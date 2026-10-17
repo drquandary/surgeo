@@ -33,20 +33,30 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
-            if (gb == null || gb.State == null) return;
-            if (Surgeon.PhaseIndex == _phase && Time.time < _next) return;
-            _phase = Surgeon.PhaseIndex; _next = Time.time + 1f;
-            Debug.Log("[Surgeo] Gall bladder census only, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
+                if (gb == null || gb.State == null) return;
+                if (Surgeon.PhaseIndex == _phase && Time.time < _next) return;
+                _phase = Surgeon.PhaseIndex; _next = Time.time + 1f;
+                Debug.Log("[Surgeo] Gall bladder census only, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script GallbladderCensus FixedUpdate", fcStart); }
         }
 
         void LateUpdate()
         {
-            SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
-            if (gb == null || gb.State == null) return;
-            if (Surgeon.PhaseIndex == _drawnPhase && Time.time < _nextDrawn) return;
-            _drawnPhase = Surgeon.PhaseIndex; _nextDrawn = Time.time + 1f;
-            Debug.Log("[Surgeo] Gall bladder census drawn, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
+                if (gb == null || gb.State == null) return;
+                if (Surgeon.PhaseIndex == _drawnPhase && Time.time < _nextDrawn) return;
+                _drawnPhase = Surgeon.PhaseIndex; _nextDrawn = Time.time + 1f;
+                Debug.Log("[Surgeo] Gall bladder census drawn, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script GallbladderCensus LateUpdate", fcStart); }
         }
 
         public static string Census(SoftBodyState s, float limit)

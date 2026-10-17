@@ -53,13 +53,18 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (MaxSpeed > 0f)
-                foreach (var get in Bodies)
-                {
-                    SoftBodyObject b = get();
-                    if (b == null) continue;
-                    b.MaxVelocity = MaxSpeed * b.WorldToSimScale;
-                }
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (MaxSpeed > 0f)
+                    foreach (var get in Bodies)
+                    {
+                        SoftBodyObject b = get();
+                        if (b == null) continue;
+                        b.MaxVelocity = MaxSpeed * b.WorldToSimScale;
+                    }
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSpeedLimit FixedUpdate", fcStart); }
         }
 
         /// <summary>Before the soft bodies' step (order 995): where every particle is.</summary>
@@ -266,7 +271,14 @@ namespace Surgeo.Demo
     public sealed class LapStepCapBefore : MonoBehaviour
     {
         public LapSpeedLimit Limit;
-        void FixedUpdate() { if (Limit != null) Limit.Before(); }
+        void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Limit != null) Limit.Before();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSpeedLimit FixedUpdate", fcStart); }
+        }
     }
 
     /// <summary>The late cap: after the late passes (the strain limit's at 1001), before the jump probe's drawn look (1010).</summary>
@@ -274,7 +286,14 @@ namespace Surgeo.Demo
     public sealed class LapStepCapLate : MonoBehaviour
     {
         public LapSpeedLimit Limit;
-        void LateUpdate() { if (Limit != null) Limit.Late(); }
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Limit != null) Limit.Late();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSpeedLimit LateUpdate", fcStart); }
+        }
     }
 
     /// <summary>The step move cap after the step, the strain limit and the static boundary after the step.</summary>
@@ -282,6 +301,13 @@ namespace Surgeo.Demo
     public sealed class LapStepCapAfter : MonoBehaviour
     {
         public LapSpeedLimit Limit;
-        void FixedUpdate() { if (Limit != null) Limit.After(); }
+        void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Limit != null) Limit.After();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSpeedLimit FixedUpdate", fcStart); }
+        }
     }
 }

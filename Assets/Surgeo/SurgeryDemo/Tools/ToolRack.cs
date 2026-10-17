@@ -72,20 +72,25 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            float dt = Time.fixedDeltaTime;
-            for (int i = 0; i < Slots.Count; i++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Slot slot = Slots[i];
-                if (slot == null || slot.Tool == null) continue;
-                if (!slot.Captured) Capture(slot);
-                if (slot.Tool.IsHeld) { slot.AwaySeconds = 0f; continue; }
-                Transform root = ToolRoot(slot.Tool);
-                bool dropped = root.position.y < DropHeight;
-                bool away = Vector3.Distance(root.position, slot.RestPosition) > AwayDistance;
-                if (!dropped && !away) { slot.AwaySeconds = 0f; continue; }
-                slot.AwaySeconds += dt;
-                if (dropped || slot.AwaySeconds >= ReturnAfterSeconds) ReturnToSlot(slot);
+                float dt = Time.fixedDeltaTime;
+                for (int i = 0; i < Slots.Count; i++)
+                {
+                    Slot slot = Slots[i];
+                    if (slot == null || slot.Tool == null) continue;
+                    if (!slot.Captured) Capture(slot);
+                    if (slot.Tool.IsHeld) { slot.AwaySeconds = 0f; continue; }
+                    Transform root = ToolRoot(slot.Tool);
+                    bool dropped = root.position.y < DropHeight;
+                    bool away = Vector3.Distance(root.position, slot.RestPosition) > AwayDistance;
+                    if (!dropped && !away) { slot.AwaySeconds = 0f; continue; }
+                    slot.AwaySeconds += dt;
+                    if (dropped || slot.AwaySeconds >= ReturnAfterSeconds) ReturnToSlot(slot);
+                }
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script ToolRack FixedUpdate", fcStart); }
         }
 
         /// <summary>Teleports the tool (every rigidbody under it, keeping their relative layout) to its rest pose and stops it.</summary>

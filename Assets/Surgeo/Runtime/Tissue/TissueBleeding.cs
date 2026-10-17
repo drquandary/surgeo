@@ -192,43 +192,48 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            if (Tissue == null) Tissue = GetComponent<LayeredTissueBody>();
-            if (Tissue == null || Tissue.Model == null || Tissue.Body == null || Tissue.Body.State == null) return;
-            if (_renderer == null) _renderer = Tissue.TissueRenderer != null ? Tissue.TissueRenderer : GetComponent<LayeredTissueRenderer>();
-            if (_renderer == null) return;
-            _clock.Restart();
-            SoftBodyState state = Tissue.Body.State;
-            if (_model != Tissue.Model)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                // Built (again): start dry.
-                _model = Tissue.Model;
-                Film.Clear();
-                _pendingDrips.Clear();
-                _topologyVersion = int.MinValue;
+                if (Tissue == null) Tissue = GetComponent<LayeredTissueBody>();
+                if (Tissue == null || Tissue.Model == null || Tissue.Body == null || Tissue.Body.State == null) return;
+                if (_renderer == null) _renderer = Tissue.TissueRenderer != null ? Tissue.TissueRenderer : GetComponent<LayeredTissueRenderer>();
+                if (_renderer == null) return;
+                _clock.Restart();
+                SoftBodyState state = Tissue.Body.State;
+                if (_model != Tissue.Model)
+                {
+                    // Built (again): start dry.
+                    _model = Tissue.Model;
+                    Film.Clear();
+                    _pendingDrips.Clear();
+                    _topologyVersion = int.MinValue;
+                }
+                ApplySettings();
+                // A stroke cuts many times a second: the film's surface follows the drawn one at most every
+                // TopologyInterval (between them new particles are dry and unconnected).
+                if (_renderer.TopologyVersion != _topologyVersion && (_topologyVersion == int.MinValue || Time.time - _topologyTime >= TopologyInterval))
+                {
+                    _topologyTime = Time.time;
+                    RebuildSurface(state);
+                    if (Bleed) AddSources(state);
+                    _topologyVersion = _renderer.TopologyVersion;
+                }
+                else if (Film.Count != state.ParticleCount) Film.Resize(state.ParticleCount);
+    
+                Vector3 g = Tissue.Body.WorldToSim.MultiplyVector(Physics.gravity);
+                Vec3 up = g.sqrMagnitude > 1e-12f ? CoreConvert.ToVec3(-g.normalized) : new Vec3(0f, 1f, 0f);
+                if (!Bleed) Film.ClearSources();
+                Film.RecordDrips = CollectDrips;
+                Film.Step(Time.deltaTime, state.Positions, up);
+                if (CollectDrips)
+                    foreach (var (particle, amount) in Film.Drips)
+                        _pendingDrips[particle] = (_pendingDrips.TryGetValue(particle, out float had) ? had : 0f) + amount;
+                FindWet(state.Positions);
+                _renderer.ApplyBlood(Film.Amount, Film.Count);
+                LastStepMilliseconds = _clock.Elapsed.TotalMilliseconds;
             }
-            ApplySettings();
-            // A stroke cuts many times a second: the film's surface follows the drawn one at most every
-            // TopologyInterval (between them new particles are dry and unconnected).
-            if (_renderer.TopologyVersion != _topologyVersion && (_topologyVersion == int.MinValue || Time.time - _topologyTime >= TopologyInterval))
-            {
-                _topologyTime = Time.time;
-                RebuildSurface(state);
-                if (Bleed) AddSources(state);
-                _topologyVersion = _renderer.TopologyVersion;
-            }
-            else if (Film.Count != state.ParticleCount) Film.Resize(state.ParticleCount);
-
-            Vector3 g = Tissue.Body.WorldToSim.MultiplyVector(Physics.gravity);
-            Vec3 up = g.sqrMagnitude > 1e-12f ? CoreConvert.ToVec3(-g.normalized) : new Vec3(0f, 1f, 0f);
-            if (!Bleed) Film.ClearSources();
-            Film.RecordDrips = CollectDrips;
-            Film.Step(Time.deltaTime, state.Positions, up);
-            if (CollectDrips)
-                foreach (var (particle, amount) in Film.Drips)
-                    _pendingDrips[particle] = (_pendingDrips.TryGetValue(particle, out float had) ? had : 0f) + amount;
-            FindWet(state.Positions);
-            _renderer.ApplyBlood(Film.Amount, Film.Count);
-            LastStepMilliseconds = _clock.Elapsed.TotalMilliseconds;
+            finally { Surgeo.Runtime.FrameCost.End("Script TissueBleeding LateUpdate", fcStart); }
         }
 
         private readonly Dictionary<int, float> _pendingDrips = new Dictionary<int, float>();

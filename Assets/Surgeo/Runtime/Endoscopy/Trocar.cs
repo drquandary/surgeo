@@ -59,7 +59,12 @@ namespace Surgeo.Runtime
 
         void Awake() { if (Obturator != null) { _obturatorRest = Obturator.localPosition; _rest = true; } }
 
-        void LateUpdate() => Apply();
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { Apply(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script Trocar LateUpdate", fcStart); }
+        }
 
         /// <summary>The cannula beyond the pivot when fully in (m).</summary>
         public float Inside => InsideLength + Deeper;

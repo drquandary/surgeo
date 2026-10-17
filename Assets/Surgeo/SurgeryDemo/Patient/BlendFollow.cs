@@ -46,44 +46,49 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (!Ready || Body == null || Body.State == null || Owners.Count == 0 || Blends.Length == 0) return;
-            if (_field == null) Build();
-            SoftBodyState s = Body.State;
-            int n = Mathf.Min(s.ParticleCount, _particles);
-            if (_shift.Length < s.ParticleCount) _shift = new Vector3[s.ParticleCount + s.ParticleCount / 4];
-            float largest = 0f;
-            for (int p = 0; p < s.ParticleCount; p++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Vector3 d = Vector3.zero;
-                if (p < n)
-                    for (int b = 0; b < _blends; b++)
-                    {
-                        MeshBlend blend = Blends[b];
-                        if (blend != null && blend.Weight != 0f) d += _field[p * _blends + b] * blend.Weight;
-                    }
-                _shift[p] = d;
+                if (!Ready || Body == null || Body.State == null || Owners.Count == 0 || Blends.Length == 0) return;
+                if (_field == null) Build();
+                SoftBodyState s = Body.State;
+                int n = Mathf.Min(s.ParticleCount, _particles);
+                if (_shift.Length < s.ParticleCount) _shift = new Vector3[s.ParticleCount + s.ParticleCount / 4];
+                float largest = 0f;
+                for (int p = 0; p < s.ParticleCount; p++)
+                {
+                    Vector3 d = Vector3.zero;
+                    if (p < n)
+                        for (int b = 0; b < _blends; b++)
+                        {
+                            MeshBlend blend = Blends[b];
+                            if (blend != null && blend.Weight != 0f) d += _field[p * _blends + b] * blend.Weight;
+                        }
+                    _shift[p] = d;
+                }
+                Matrix4x4 toSim = Body.WorldToSim;
+                // A rest support that follows the body's own shape (an organ carried off its bed) sets its places from where
+                // the body is: shifted again every step they would run away.
+                if (_rest == null) _rest = Body.GetComponent<SoftBodyRestSupport>();
+                int skip = _rest != null && _rest.FollowShape ? _rest.Owner : int.MinValue;
+                var items = s.Attachments.Items;
+                for (int i = 0; i < s.Attachments.Count; i++)
+                {
+                    if (!Owners.Contains(items[i].Owner) || items[i].Owner == skip) continue;
+                    int p = items[i].Particle;
+                    if (p < 0 || p >= s.ParticleCount) continue;
+                    long key = ((long)items[i].Owner << 32) | (uint)p;
+                    Vec3 now = items[i].Target;
+                    if (!_places.TryGetValue(key, out var place) || (now - place.written).LengthSq > 1e-14f) place.at = now;
+                    Vec3 shift = CoreConvert.ToVec3(toSim.MultiplyVector(_shift[p]));
+                    place.written = place.at + shift;
+                    items[i].Target = place.written;
+                    _places[key] = place;
+                    largest = Mathf.Max(largest, _shift[p].magnitude);
+                }
+                LargestShift = largest;
             }
-            Matrix4x4 toSim = Body.WorldToSim;
-            // A rest support that follows the body's own shape (an organ carried off its bed) sets its places from where
-            // the body is: shifted again every step they would run away.
-            if (_rest == null) _rest = Body.GetComponent<SoftBodyRestSupport>();
-            int skip = _rest != null && _rest.FollowShape ? _rest.Owner : int.MinValue;
-            var items = s.Attachments.Items;
-            for (int i = 0; i < s.Attachments.Count; i++)
-            {
-                if (!Owners.Contains(items[i].Owner) || items[i].Owner == skip) continue;
-                int p = items[i].Particle;
-                if (p < 0 || p >= s.ParticleCount) continue;
-                long key = ((long)items[i].Owner << 32) | (uint)p;
-                Vec3 now = items[i].Target;
-                if (!_places.TryGetValue(key, out var place) || (now - place.written).LengthSq > 1e-14f) place.at = now;
-                Vec3 shift = CoreConvert.ToVec3(toSim.MultiplyVector(_shift[p]));
-                place.written = place.at + shift;
-                items[i].Target = place.written;
-                _places[key] = place;
-                largest = Mathf.Max(largest, _shift[p].magnitude);
-            }
-            LargestShift = largest;
+            finally { Surgeo.Runtime.FrameCost.End("Script BlendFollow FixedUpdate", fcStart); }
         }
 
         /// <summary>For every particle and blend, the nearness weighted mean of the blend's vertex moves within Reach of the particle's rest place (world).</summary>

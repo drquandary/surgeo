@@ -97,6 +97,14 @@ namespace Surgeo.Demo
         int _step, _stale, _far;
         float _mostFar;
 
+        /// <summary>A target on particle q put out of the body's organ field, then its lining field; true when moved.</summary>
+        static bool FieldPlace(SoftBodyObject body, int q, ref Vector3 w, float extra)
+        {
+            bool a = body.StaticField != null && body.StaticField.Place(q, ref w, extra);
+            bool b = body.StaticLiningField != null && body.StaticLiningField.Place(q, ref w, extra);
+            return a || b;
+        }
+
         void GrowCache(int capacity)
         {
             int c = Mathf.Max(capacity, _cacheIn.Length * 2);
@@ -114,11 +122,15 @@ namespace Surgeo.Demo
             SoftBodyObject body = Body();
             if (body == null || body.State == null || body.ExternallyStepped) return;
             bool guard = boundary != null && boundary.isActiveAndEnabled;
-            if (!guard && Yield <= 0f && !OneTarget) return;
+            // With the boundary off and the body bound to the static fields (-surgeo-lap-field): the targets are put out of
+            // the fields instead (off with the boundary, the guard put none out and stiff holds kept the cystic artery 9.5
+            // mm behind the lining, p16).
+            bool fieldGuard = !guard && ((body.StaticField != null && body.StaticField.Active) || (body.StaticLiningField != null && body.StaticLiningField.Active));
+            if (!guard && !fieldGuard && Yield <= 0f && !OneTarget) return;
             if (!_logged)
             {
                 _logged = true;
-                Debug.Log("[Surgeo] Hold guard: on for " + BodyName + ": no hold at " + StiffCompliance.ToString("0e0") + " m/N or stiffer keeps a particle where the static boundary puts it out (" + (Extra * 1000f).ToString("0.0") + " mm more)" + (Yield > 0f ? "; a stiff hold that is not a grasp gives way past " + (Yield * 1000f).ToString("0.0") + " mm" : "") + (OneTarget ? "; a softer hold on a particle a stiffer one holds takes the stiffer one's target" : "") + (guard ? "" : "; the boundary is off, the targets are not put out") + ".");
+                Debug.Log("[Surgeo] Hold guard: on for " + BodyName + ": no hold at " + StiffCompliance.ToString("0e0") + " m/N or stiffer keeps a particle where the static boundary puts it out (" + (Extra * 1000f).ToString("0.0") + " mm more)" + (Yield > 0f ? "; a stiff hold that is not a grasp gives way past " + (Yield * 1000f).ToString("0.0") + " mm" : "") + (OneTarget ? "; a softer hold on a particle a stiffer one holds takes the stiffer one's target" : "") + (guard ? "" : fieldGuard ? "; the boundary is off, the targets are put out of the static fields" : "; the boundary is off, the targets are not put out") + ".");
             }
             long cost = FrameCost.Begin();
             SoftBodyState s = body.State;
@@ -245,6 +257,37 @@ namespace Surgeo.Demo
                             float d = (w - was).magnitude;
                             if (d > _most) { _most = d; _mostWhat = "o" + o + " particle " + q; }
                         }
+                    }
+                }
+                else if (fieldGuard)
+                {
+                    Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                    Vector3 was = w;
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    bool put = FieldPlace(body, q, ref w, Extra);
+                    _placeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    _places++;
+                    if (put && HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
+                    {
+                        // As with the boundary: far from its place, the hold goes over to where its particle is, put out.
+                        float over = Mathf.Clamp01(((w - was).magnitude - HoldWhereFar) / HoldWhereFar);
+                        Vector3 hw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
+                        Vec3 here = pos[q];
+                        _how[k] = 3;
+                        if (FieldPlace(body, q, ref hw, 0f)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; _how[k] = 2; }
+                        items[k].Target = over >= 1f ? here : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), here, over);
+                        _far++;
+                        float fd = (w - was).magnitude;
+                        if (fd > _mostFar) _mostFar = fd;
+                    }
+                    else if (put) { items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)); _how[k] = 1; }
+                    if (put)
+                    {
+                        moved++;
+                        int o = items[k].Owner;
+                        _byOwner[o] = (_byOwner.TryGetValue(o, out int c) ? c : 0) + 1;
+                        float d = (w - was).magnitude;
+                        if (d > _most) { _most = d; _mostWhat = "o" + o + " particle " + q; }
                     }
                 }
                 // A hold whose way from its particle to its target crosses the wall (tissue the clearance field puts in no

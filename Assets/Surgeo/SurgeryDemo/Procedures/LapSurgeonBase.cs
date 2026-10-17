@@ -614,6 +614,18 @@ namespace Surgeo.Demo
                 _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0;
             }
             _fieldFrames++;
+            // Every 30 frames: how deep the bound particles lie in each field past their as built depth (what the field
+            // sees, against what the surface probe sees).
+            if (_fieldFrames % 30 == 1)
+                foreach (SoftBodyObject s in _fieldBodies)
+                {
+                    if (s == null || s.State == null) continue;
+                    var o = s.StaticField != null ? s.StaticField.Look(s.State) : (0, 0f, 0);
+                    var l = s.StaticLiningField != null ? s.StaticLiningField.Look(s.State) : (0, 0f, 0);
+                    if (o.Item1 > 0 || l.Item1 > 0)
+                        Debug.Log("[Surgeo] Static field look, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + s.name + ": past 3 mm deeper than as built in the organs " + o.Item1 +
+                                  " (most " + (o.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + o.Item3 + "), behind the lining " + l.Item1 + " (most " + (l.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + l.Item3 + ").");
+                }
             foreach (SoftBodyObject s in _fieldBodies)
             {
                 if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldMoves += s.StaticField.Stats[0];

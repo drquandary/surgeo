@@ -86,20 +86,25 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            Field.FilmArea = FilmArea;
-            Field.ClothArea = ClothArea;
-            Field.MinRadius = MinRadius;
-            Field.MaxRadius = MaxRadius;
-            Field.MaxStains = MaxStains;
-            if (!_clothBuilt) BuildCloth();
-            _drops.Clear();
-            foreach (TissueBleeding b in TissueBleeding.All)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                b.CollectDrips = true;
-                b.TakeDrops(Mathf.Max(1e-4f, DropAmount), _drops);
+                Field.FilmArea = FilmArea;
+                Field.ClothArea = ClothArea;
+                Field.MinRadius = MinRadius;
+                Field.MaxRadius = MaxRadius;
+                Field.MaxStains = MaxStains;
+                if (!_clothBuilt) BuildCloth();
+                _drops.Clear();
+                foreach (TissueBleeding b in TissueBleeding.All)
+                {
+                    b.CollectDrips = true;
+                    b.TakeDrops(Mathf.Max(1e-4f, DropAmount), _drops);
+                }
+                foreach (TissueBleeding.Drop d in _drops) Land(d);
+                Field.Step(Time.deltaTime);
             }
-            foreach (TissueBleeding.Drop d in _drops) Land(d);
-            Field.Step(Time.deltaTime);
+            finally { Surgeo.Runtime.FrameCost.End("Script BloodStains LateUpdate", fcStart); }
         }
 
         /// <summary>Where one drop goes (see the class).</summary>

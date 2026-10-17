@@ -104,36 +104,41 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (!IsBound || _body == null || _body.State == null || Source == null) return;
-            Source.BakeMesh(_baked, true);
-            _baked.GetVertices(_bakedVertices);
-            Matrix4x4 toWorld = SourceToWorld();
-            Matrix4x4 worldToSim = _body.WorldToSim;
-            SoftBodyState state = _body.State;
-            int capacity = state.ParticleCapacity;
-            if (_targetByParticle.Length < capacity)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _targetByParticle = new Vec3[capacity];
-                _hasTarget = new bool[capacity];
+                if (!IsBound || _body == null || _body.State == null || Source == null) return;
+                Source.BakeMesh(_baked, true);
+                _baked.GetVertices(_bakedVertices);
+                Matrix4x4 toWorld = SourceToWorld();
+                Matrix4x4 worldToSim = _body.WorldToSim;
+                SoftBodyState state = _body.State;
+                int capacity = state.ParticleCapacity;
+                if (_targetByParticle.Length < capacity)
+                {
+                    _targetByParticle = new Vec3[capacity];
+                    _hasTarget = new bool[capacity];
+                }
+                System.Array.Clear(_hasTarget, 0, _hasTarget.Length);
+                for (int i = 0; i < _pairs.Count; i++)
+                {
+                    Pair pair = _pairs[i];
+                    if (pair.Vertex >= _bakedVertices.Count || pair.Particle >= state.ParticleCount) continue;
+                    Vector3 world = toWorld.MultiplyPoint3x4(_bakedVertices[pair.Vertex]);
+                    _targetByParticle[pair.Particle] = CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(world));
+                    _hasTarget[pair.Particle] = true;
+                }
+                // Attachments are uploaded to the solver every step anyway, so writing the targets in place costs nothing extra.
+                var att = state.Attachments;
+                for (int i = 0; i < att.Count; i++)
+                {
+                    ref AttachmentConstraintData a = ref att.Items[i];
+                    if (a.Owner != _owner || a.Particle < 0 || a.Particle >= _hasTarget.Length || !_hasTarget[a.Particle]) continue;
+                    a.Target = _targetByParticle[a.Particle];
+                }
+                _body.Solver?.Wake();
             }
-            System.Array.Clear(_hasTarget, 0, _hasTarget.Length);
-            for (int i = 0; i < _pairs.Count; i++)
-            {
-                Pair pair = _pairs[i];
-                if (pair.Vertex >= _bakedVertices.Count || pair.Particle >= state.ParticleCount) continue;
-                Vector3 world = toWorld.MultiplyPoint3x4(_bakedVertices[pair.Vertex]);
-                _targetByParticle[pair.Particle] = CoreConvert.ToVec3(worldToSim.MultiplyPoint3x4(world));
-                _hasTarget[pair.Particle] = true;
-            }
-            // Attachments are uploaded to the solver every step anyway, so writing the targets in place costs nothing extra.
-            var att = state.Attachments;
-            for (int i = 0; i < att.Count; i++)
-            {
-                ref AttachmentConstraintData a = ref att.Items[i];
-                if (a.Owner != _owner || a.Particle < 0 || a.Particle >= _hasTarget.Length || !_hasTarget[a.Particle]) continue;
-                a.Target = _targetByParticle[a.Particle];
-            }
-            _body.Solver?.Wake();
+            finally { Surgeo.Runtime.FrameCost.End("Script SkinnedSoftBodyDriver FixedUpdate", fcStart); }
         }
 
         private void OnDestroy()

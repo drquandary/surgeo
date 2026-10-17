@@ -72,37 +72,42 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            SoftBodyObject body = B;
-            if (body == null || body.State == null) return;
-            if (!ReferenceEquals(_state, body.State)) Setup(body);
-            if (_items.Count == 0) return;
-            float w = Follow != null ? Follow.Weight : 0f;
-            Matrix4x4 toSim = body.WorldToSim;
-            bool on = Surfaces.Count > 0 && Bound(body);
-            var items = body.State.Attachments.Items;
-            int count = body.State.Attachments.Count;
-            bool letting = false;
-            for (int j = 0; j < count; j++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                int band = System.Array.IndexOf(_owners, items[j].Owner);
-                if (band < 0) continue;
-                if (_letGoAt[band] >= 0f)
+                SoftBodyObject body = B;
+                if (body == null || body.State == null) return;
+                if (!ReferenceEquals(_state, body.State)) Setup(body);
+                if (_items.Count == 0) return;
+                float w = Follow != null ? Follow.Weight : 0f;
+                Matrix4x4 toSim = body.WorldToSim;
+                bool on = Surfaces.Count > 0 && Bound(body);
+                var items = body.State.Attachments.Items;
+                int count = body.State.Attachments.Count;
+                bool letting = false;
+                for (int j = 0; j < count; j++)
                 {
-                    float g = Mathf.Clamp01((Time.time - _letGoAt[band]) / Mathf.Max(1e-3f, LetGoSeconds));
-                    items[j].Compliance = Mathf.Exp(Mathf.Lerp(Mathf.Log(Compliance), Mathf.Log(Mathf.Max(Compliance, LetGoCompliance)), g));
-                    letting = true;
+                    int band = System.Array.IndexOf(_owners, items[j].Owner);
+                    if (band < 0) continue;
+                    if (_letGoAt[band] >= 0f)
+                    {
+                        float g = Mathf.Clamp01((Time.time - _letGoAt[band]) / Mathf.Max(1e-3f, LetGoSeconds));
+                        items[j].Compliance = Mathf.Exp(Mathf.Lerp(Mathf.Log(Compliance), Mathf.Log(Mathf.Max(Compliance, LetGoCompliance)), g));
+                        letting = true;
+                    }
+                    if (!_restOf.TryGetValue(items[j].Particle, out Vector3 rest)) continue;
+                    Vector3 world;
+                    if (on && _placeOf.TryGetValue(items[j].Particle, out Vector3 placed)) world = placed;
+                    else
+                    {
+                        Vector3 local = rest + (_lift != null && w > 0f ? CoreConvert.ToVector3(_lift.Shift(CoreConvert.ToVec3(rest))) * w : Vector3.zero);
+                        world = Space != null ? Space.TransformPoint(local) : local;
+                    }
+                    items[j].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(world));
                 }
-                if (!_restOf.TryGetValue(items[j].Particle, out Vector3 rest)) continue;
-                Vector3 world;
-                if (on && _placeOf.TryGetValue(items[j].Particle, out Vector3 placed)) world = placed;
-                else
-                {
-                    Vector3 local = rest + (_lift != null && w > 0f ? CoreConvert.ToVector3(_lift.Shift(CoreConvert.ToVec3(rest))) * w : Vector3.zero);
-                    world = Space != null ? Space.TransformPoint(local) : local;
-                }
-                items[j].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(world));
+                if (letting) Drop(body, false);
             }
-            if (letting) Drop(body, false);
+            finally { Surgeo.Runtime.FrameCost.End("Script TissueBed FixedUpdate", fcStart); }
         }
 
         /// <summary>Takes off the bands that have let go for LetGoSeconds (all letting go ones with now).</summary>
