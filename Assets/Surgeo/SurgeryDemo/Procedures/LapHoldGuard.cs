@@ -197,10 +197,12 @@ namespace Surgeo.Demo
                             float over = Mathf.Clamp01(((w - was).magnitude - HoldWhereFar) / HoldWhereFar);
                             // Where the particle is, put out of the anatomy itself: held where it was, a particle of the
                             // cystic artery 7.9 mm behind the lining was held there (the bed's place 5 mm deep or more,
-                            // 2099 times, run j30v, step 9), and the boundary's put-outs drawn back.
+                            // 2099 times, run j30v, step 9), and the boundary's put-outs drawn back. No Extra: put out
+                            // Extra farther, the particle came out past the surface and went back in, step after step (2.3
+                            // mm moves of the gall bladder each step, 361 of them, run j31v, step 4; suspected).
                             Vec3 here = pos[q];
                             Vector3 hw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(here));
-                            if (boundary.HoldPlace(body, q, ref hw, Extra)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; }
+                            if (boundary.HoldPlace(body, q, ref hw, 0f)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; }
                             items[k].Target = over >= 1f ? here : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), here, over);
                             _far++;
                             float fd = (w - was).magnitude;
