@@ -659,13 +659,14 @@ namespace Surgeo.Demo
             Vector3 bestP = p;
             float bestOver = float.MaxValue;
             int planes = 0;
+            bool behindLining = false;
             for (int round = 0; round < Rounds; round++)
             {
                 if (!Deepest(b, i, p, step, clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)) { free = Mathf.Min(free, nearest); cleared = true; break; }
                 float over = depth - baseDepth;
                 if (over < bestOver) { bestOver = over; bestP = p; }
                 if (round < _planeN.Length) { _planeN[round] = outward; _planeD[round] = Vector3.Dot(outward, p) + over; planes = round + 1; }
-                if (round == 0) Count(b, i, over, worst, s, p, toWorld);
+                if (round == 0) { Count(b, i, over, worst, s, p, toWorld); behindLining = worst.Lining; }
                 Vector3 to = p + Crease(worst, outward, lastShape, lastOut) * (over + Margin);
                 // Its nearest side faces away from where it came in (against its motion relative to the shape since its last
                 // look; the shape's motion counted at its first look in a frame): that is the shape's far side, and it goes
@@ -745,7 +746,10 @@ namespace Surgeo.Demo
                 // drawn): at 1 mm a look the cystic artery lay 3.1 to 4.2 mm behind the lining, each look asking it 3 to
                 // 4 mm out (runs j34v and j35v, step 8; suspected to be this limit holding it there).
                 float most = MaxMove;
-                if (MaxMoveWall > most && l > most && clear.Where(start) == 2 && clear.OrganAt(start).Length == 0) most = MaxMoveWall;
+                // Behind the lining by its shape too: the field is rebuilt every 0.7 s or so and does not yet know a lining a
+                // shaft has just pushed over the particle (the peritoneum over Calot's triangle 6.1 to 7.1 mm behind the
+                // lining the clip applier pushed, its look 1 mm, run j36v, step 12; suspected).
+                if (MaxMoveWall > most && l > most && (behindLining || (clear.Where(start) == 2 && clear.OrganAt(start).Length == 0))) most = MaxMoveWall;
                 if (l > most)
                 {
                     p = start + d * (most / l);

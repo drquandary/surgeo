@@ -115,6 +115,27 @@ namespace Surgeo.Runtime
             public Vector3[] NormalsWorld;
             // A finer hash of the vertices (SeamCell metres) for the distance of another mesh's vertices to this one.
             public Dictionary<long, List<int>> Fine;
+            // Points inside its triangles (at most SampleSpacing apart, world, as built) in the same cells: where the
+            // surface is, between vertices far apart (LiningSamples).
+            public Vector3[] Samples;
+            public int[] SStart, SIndex;
+
+            /// <summary>The triangle points of the cells that overlap the box.</summary>
+            public void GatherSamples(Bounds box, List<int> into)
+            {
+                into.Clear();
+                if (Samples == null) return;
+                Vector3 lo = box.min - Origin, hi = box.max - Origin;
+                int x0 = Mathf.Max(0, Mathf.FloorToInt(lo.x / CellSize)), y0 = Mathf.Max(0, Mathf.FloorToInt(lo.y / CellSize)), z0 = Mathf.Max(0, Mathf.FloorToInt(lo.z / CellSize));
+                int x1 = Mathf.Min(Nx - 1, Mathf.FloorToInt(hi.x / CellSize)), y1 = Mathf.Min(Ny - 1, Mathf.FloorToInt(hi.y / CellSize)), z1 = Mathf.Min(Nz - 1, Mathf.FloorToInt(hi.z / CellSize));
+                for (int x = x0; x <= x1; x++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int z = z0; z <= z1; z++)
+                        {
+                            int c = (x * Ny + y) * Nz + z;
+                            for (int k = SStart[c]; k < SStart[c + 1]; k++) into.Add(SIndex[k]);
+                        }
+            }
 
             /// <summary>The vertices of the cells that overlap the box.</summary>
             public void Gather(Bounds box, List<int> into)
@@ -183,6 +204,11 @@ namespace Surgeo.Runtime
         readonly List<MeshFilter> _drop = new List<MeshFilter>();
         readonly List<Vector3> _tmp = new List<Vector3>(16384);
         readonly List<int> _near = new List<int>(16384);
+        readonly List<int> _nearS = new List<int>(16384);
+        [Tooltip("The lining's need counts points inside its triangles (at most SampleSpacing apart) as well as its vertices: with its vertices only, a shaft crossing a large triangle met it only when the clearance field put the shaft under the lining, and its need went from 0 to 5.1 or 5.5 mm in a frame (the clip applier, runs j37v and j38v, step 12; suspected).")]
+        public bool LiningSamples = true;
+        public float SampleSpacing = 0.002f;
+        int _samplesLogged;
         readonly List<LapInstrument> _gone = new List<LapInstrument>();
         readonly Vector3[] _dirs = new Vector3[Ways];
         readonly float[] _need = new float[Ways];
@@ -858,6 +884,49 @@ namespace Surgeo.Runtime
             return b;
         }
 
+        /// <summary>The points inside the basis's triangles, made once (see Basis.Samples).</summary>
+        void EnsureSamples(Basis b)
+        {
+            if (b.Samples != null || b.Mesh == null) return;
+            long cost = FrameCost.Begin();
+            int[] tris = b.Mesh.triangles;
+            var pts = new List<Vector3>(tris.Length);
+            float sp = Mathf.Max(0.0005f, SampleSpacing);
+            for (int t = 0; t + 2 < tris.Length && pts.Count < 4000000; t += 3)
+            {
+                int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+                if (i0 >= b.World.Length || i1 >= b.World.Length || i2 >= b.World.Length) continue;
+                Vector3 p0 = b.World[i0], p1 = b.World[i1], p2 = b.World[i2];
+                float e = Mathf.Max((p1 - p0).magnitude, Mathf.Max((p2 - p1).magnitude, (p0 - p2).magnitude));
+                int n = Mathf.Min(64, Mathf.CeilToInt(e / sp));
+                if (n < 2) continue;
+                for (int u = 0; u <= n; u++)
+                    for (int v = 0; u + v <= n; v++)
+                    {
+                        int w = n - u - v;
+                        if ((u == n) || (v == n) || (w == n)) continue;
+                        pts.Add((p0 * u + p1 * v + p2 * w) / n);
+                    }
+            }
+            int m = pts.Count, cells = b.Nx * b.Ny * b.Nz;
+            b.SStart = new int[cells + 1];
+            var cellOf = new int[m];
+            for (int i = 0; i < m; i++)
+            {
+                Vector3 q = pts[i] - b.Origin;
+                int c = (Mathf.Clamp((int)(q.x / CellSize), 0, b.Nx - 1) * b.Ny + Mathf.Clamp((int)(q.y / CellSize), 0, b.Ny - 1)) * b.Nz + Mathf.Clamp((int)(q.z / CellSize), 0, b.Nz - 1);
+                cellOf[i] = c;
+                b.SStart[c + 1]++;
+            }
+            for (int c = 0; c < cells; c++) b.SStart[c + 1] += b.SStart[c];
+            b.SIndex = new int[m];
+            var fill = (int[])b.SStart.Clone();
+            for (int i = 0; i < m; i++) b.SIndex[fill[cellOf[i]]++] = i;
+            b.Samples = pts.ToArray();
+            FrameCost.End("OrganGive samples", cost);
+            if (++_samplesLogged <= 5) Debug.Log("[Surgeo] Organ give: " + b.Mesh.name + ": " + m + " points inside its triangles (at most " + (sp * 1000f).ToString("0.0") + " mm apart) for its need.");
+        }
+
         /// <summary>Which of the mesh's vertices lie behind the lining (once the cavity is known); false when it is not.</summary>
         bool Behind(Basis b)
         {
@@ -912,6 +981,9 @@ namespace Surgeo.Runtime
             box.Expand(2f * (r + 0.002f));
             basis.Gather(box, _near);
             Vector3[] world = basis.World;
+            bool samples = lining && LiningSamples;
+            if (samples) { EnsureSamples(basis); basis.GatherSamples(box, _nearS); }
+            Vector3[] sampled = samples ? basis.Samples : null;
             float tMin = float.MaxValue, tMax = float.MinValue;
             foreach (int i in _near)
             {
@@ -920,6 +992,14 @@ namespace Surgeo.Runtime
                 if (t < t0) continue;
                 if ((v - (a + ab * t)).sqrMagnitude < r * r) { tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t); }
             }
+            if (sampled != null)
+                foreach (int i in _nearS)
+                {
+                    Vector3 v = sampled[i];
+                    float t = Mathf.Clamp01(Vector3.Dot(v - a, ab) / l2);
+                    if (t < t0) continue;
+                    if ((v - (a + ab * t)).sqrMagnitude < r * r) { tMin = Mathf.Min(tMin, t); tMax = Mathf.Max(tMax, t); }
+                }
             // Inside: the shaft points the clearance field puts in the organ (a closed one), or under the lining.
             if (Clearance != null && Clearance.GasKnown)
             {
@@ -941,14 +1021,16 @@ namespace Surgeo.Runtime
             box.Encapsulate(a + ab * Mathf.Clamp01(hi));
             box.Expand(2f * lim);
             basis.Gather(box, _near);
+            if (sampled != null) basis.GatherSamples(box, _nearS);
             Vector3 back = Back - axis * Vector3.Dot(Back, axis);
             if (back.sqrMagnitude < 1e-6f) back = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.9f ? Vector3.up : Vector3.right);
             back.Normalize();
             Vector3 side = Vector3.Cross(axis, back);
             for (int k = 0; k < Ways; k++) { float ang = k * Mathf.PI * 2f / Ways; _dirs[k] = back * Mathf.Cos(ang) + side * Mathf.Sin(ang); _need[k] = 0f; }
-            foreach (int i in _near)
+            int nv = _near.Count, ns = sampled != null ? _nearS.Count : 0;
+            for (int j = 0; j < nv + ns; j++)
             {
-                Vector3 v = world[i];
+                Vector3 v = j < nv ? world[_near[j]] : sampled[_nearS[j - nv]];
                 float t = Vector3.Dot(v - a, ab) / l2;
                 if (t < lo || t > hi) continue;
                 Vector3 radial = v - (a + ab * Mathf.Clamp01(t));
