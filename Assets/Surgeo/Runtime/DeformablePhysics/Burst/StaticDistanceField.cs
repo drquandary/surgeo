@@ -65,6 +65,8 @@ namespace Surgeo.Runtime
             if (_front.IsCreated) _front.Dispose();
             if (_vertexNormal.IsCreated) _vertexNormal.Dispose();
             if (_ids.IsCreated) _ids.Dispose();
+            if (_mask.IsCreated) _mask.Dispose();
+            if (_blocks.IsCreated) _blocks.Dispose();
         }
 
         static void Ensure<T>(ref NativeArray<T> a, int count) where T : struct
@@ -107,89 +109,134 @@ namespace Surgeo.Runtime
             _nextOrigin = (float3)box.min;
             _nextDims = (int3)math.ceil((float3)box.size / Cell) + 1;
             int count = _nextDims.x * _nextDims.y * _nextDims.z;
-            int tris = Math.Min(fronts.Count, corners.Count / 3);
-            _nextTris = tris;
-            Grow(ref _tri, Math.Max(3, tris * 3));
-            Grow(ref _front, Math.Max(1, tris));
-            for (int t = 0; t < tris; t++)
-            {
-                _tri[3 * t] = corners[3 * t]; _tri[3 * t + 1] = corners[3 * t + 1]; _tri[3 * t + 2] = corners[3 * t + 2];
-                _front[t] = fronts[t];
-            }
-            bool normals = ids != null && ids.Count >= 3 * tris && vertices > 0;
-            _nextVertices = normals ? vertices : 0;
-            if (normals)
-            {
-                Grow(ref _ids, Math.Max(3, tris * 3));
-                Grow(ref _vertexNormal, vertices);
-                for (int k = 0; k < 3 * tris; k++) _ids[k] = ids[k];
-            }
-            else
-            {
-                Grow(ref _ids, 3);
-                Grow(ref _vertexNormal, 1);
-            }
+            bool normals = LoadTriangles(corners, fronts, ids, vertices, out int tris);
             Ensure(ref _best, count);
             Ensure(ref _next, count);
             JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
-            h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band, RLo = 0, RHi = _nextDims - 1 }.Schedule(tris, 8, h);
+            if (!_blocks.IsCreated) Grow(ref _blocks, 1);
+            if (!_mask.IsCreated) Ensure(ref _mask, 1);
+            var all = new Cells { Dims = _nextDims, Blocks = _blocks, UseBlocks = false };
+            h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band, RLo = 0, RHi = _nextDims - 1, Mask = _mask, UseMask = false }.Schedule(tris, 8, h);
             if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
-            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, RLo = 0, RDims = _nextDims }.Schedule(count, 4096, h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = all }.Schedule(count, 4096, h);
             if (CarryInside) h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
-            else h = new GasBeyondJob { Dist = _next, Band = Band, Dims = _nextDims, RLo = 0, RDims = _nextDims }.Schedule(count, 4096, h);
+            else h = new GasBeyondJob { Dist = _next, Band = Band, At = all }.Schedule(count, 4096, h);
             _job = h;
             Busy = true;
             JobHandle.ScheduleBatchedJobs();
         }
 
         /// <summary>
-        /// Builds again only the cubes within Band of region (world), on the same grid, from the triangles as they are now
-        /// (the rest is copied from the field read now): for a mesh whose changes all lie in region (the lining's dents).
-        /// A whole build when the grid is not made yet, or for a field that carries its sign inside (the organs').
+        /// Builds again only the blocks of Block cubes within Band of the boxes (world: the moved triangles' old and new
+        /// places), on the same grid, from the triangles as they are now; the rest is copied from the field read now. For
+        /// a mesh whose changes are small and few (the lining's dents). A whole build when the grid is not made yet, or for
+        /// a field that carries its sign inside (the organs').
         /// </summary>
-        /// <remarks>The whole lining field, built again as its dents changed, took about 185 ms of the job threads a time and the frames 25 ms more (p26, steps 10 and 12).</remarks>
-        public void ScheduleRegion(List<Vector3> corners, List<Vector3> fronts, Bounds region, List<int> ids = null, int vertices = 0)
+        /// <remarks>
+        /// The whole lining field built again as its dents changed took about 185 ms of the job threads a time and the
+        /// frames 25 ms more (p26, steps 10 and 12); one box round every moved triangle was still 340,299 of 727,090 cubes
+        /// (p27, step 10).
+        /// </remarks>
+        public void ScheduleBlocks(List<Vector3> corners, List<Vector3> fronts, List<Bounds> moved, List<int> ids = null, int vertices = 0)
         {
             if (Busy) Finish(true);
             if (!Ready || CarryInside || Dist.Length != Dims.x * Dims.y * Dims.z) { Schedule(corners, fronts, Box, ids, vertices); return; }
             _started = System.Diagnostics.Stopwatch.GetTimestamp();
             _nextBox = Box; _nextOrigin = Origin; _nextDims = Dims;
             int count = Dims.x * Dims.y * Dims.z;
-            int3 lo = math.max((int3)math.floor(((float3)region.min - Band - Cell - Origin) / Cell), 0);
-            int3 hi = math.min((int3)math.ceil(((float3)region.max + Band + Cell - Origin) / Cell), Dims - 1);
-            if (math.any(hi < lo)) return;
-            int3 rd = hi - lo + 1;
-            int rcount = rd.x * rd.y * rd.z;
-            int tris = Math.Min(fronts.Count, corners.Count / 3);
+            int3 bd = (Dims + Block - 1) / Block;
+            int bcount = bd.x * bd.y * bd.z;
+            Ensure(ref _mask, bcount);
+            unsafe { UnsafeUtility.MemClear(_mask.GetUnsafePtr(), bcount); }
+            _blockList.Clear();
+            float reach = Band + Cell;
+            foreach (Bounds b in moved)
+            {
+                int3 lo = math.max((int3)math.floor(((float3)b.min - reach - Origin) / Cell) / Block, 0);
+                int3 hi = math.min((int3)math.floor(((float3)b.max + reach - Origin) / Cell) / Block, bd - 1);
+                for (int z = lo.z; z <= hi.z; z++)
+                    for (int y = lo.y; y <= hi.y; y++)
+                        for (int x = lo.x; x <= hi.x; x++)
+                        {
+                            int i = x + y * bd.x + z * bd.x * bd.y;
+                            if (_mask[i] != 0) continue;
+                            _mask[i] = 1;
+                            _blockList.Add(new int3(x, y, z) * Block);
+                        }
+            }
+            if (_blockList.Count == 0) return;
+            Grow(ref _blocks, _blockList.Count);
+            for (int k = 0; k < _blockList.Count; k++) _blocks[k] = _blockList[k];
+            int rcount = _blockList.Count * Block * Block * Block;
+            bool normals = LoadTriangles(corners, fronts, ids, vertices, out int tris);
+            Ensure(ref _best, count);
+            Ensure(ref _next, count);
+            var cells = new Cells { Dims = Dims, Blocks = _blocks, UseBlocks = true };
+            JobHandle h = new CopyJob { From = Dist, To = _next }.Schedule(count, 16384);
+            h = JobHandle.CombineDependencies(h, new FillRegionJob { Values = _best, Value = long.MaxValue, At = cells }.Schedule(rcount, 4096));
+            h = new SplatJob { Tri = _tri, Best = _best, Origin = Origin, Dims = Dims, Cell = Cell, Band = Band, RLo = 0, RHi = Dims - 1, Mask = _mask, BDims = bd, UseMask = true }.Schedule(tris, 64, h);
+            if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = Origin, Dims = Dims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = cells }.Schedule(rcount, 4096, h);
+            h = new GasBeyondJob { Dist = _next, Band = Band, At = cells }.Schedule(rcount, 4096, h);
+            _job = h;
+            Busy = true;
+            RegionCubes = rcount;
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        public const int Block = 8;
+        NativeArray<byte> _mask;
+        NativeArray<int3> _blocks;
+        readonly List<int3> _blockList = new List<int3>();
+        Vector3[] _cornerBuf = new Vector3[0], _frontBuf = new Vector3[0];
+        int[] _idBuf = new int[0];
+
+        /// <summary>The triangles (and their corners' vertex ids) copied in; true when vertex normals are to be made.</summary>
+        bool LoadTriangles(List<Vector3> corners, List<Vector3> fronts, List<int> ids, int vertices, out int tris)
+        {
+            tris = Math.Min(fronts.Count, corners.Count / 3);
             _nextTris = tris;
             Grow(ref _tri, Math.Max(3, tris * 3));
             Grow(ref _front, Math.Max(1, tris));
-            for (int t = 0; t < tris; t++)
-            {
-                _tri[3 * t] = corners[3 * t]; _tri[3 * t + 1] = corners[3 * t + 1]; _tri[3 * t + 2] = corners[3 * t + 2];
-                _front[t] = fronts[t];
-            }
+            // Copied as blocks (one by one through the arrays' indexers the lining's copy was most of 15.8 ms a build on the
+            // main thread, p27, step 10).
+            if (_cornerBuf.Length < 3 * tris) _cornerBuf = new Vector3[3 * tris + 3 * tris / 4];
+            if (_frontBuf.Length < tris) _frontBuf = new Vector3[tris + tris / 4];
+            corners.CopyTo(0, _cornerBuf, 0, 3 * tris);
+            fronts.CopyTo(0, _frontBuf, 0, tris);
+            NativeArray<Vector3>.Copy(_cornerBuf, 0, _tri.Reinterpret<Vector3>(), 0, 3 * tris);
+            NativeArray<Vector3>.Copy(_frontBuf, 0, _front.Reinterpret<Vector3>(), 0, tris);
             bool normals = ids != null && ids.Count >= 3 * tris && vertices > 0;
             _nextVertices = normals ? vertices : 0;
             if (normals)
             {
                 Grow(ref _ids, Math.Max(3, tris * 3));
                 Grow(ref _vertexNormal, vertices);
-                for (int k = 0; k < 3 * tris; k++) _ids[k] = ids[k];
+                if (_idBuf.Length < 3 * tris) _idBuf = new int[3 * tris + 3 * tris / 4];
+                ids.CopyTo(0, _idBuf, 0, 3 * tris);
+                NativeArray<int>.Copy(_idBuf, 0, _ids, 0, 3 * tris);
             }
             else { Grow(ref _ids, 3); Grow(ref _vertexNormal, 1); }
-            Ensure(ref _best, count);
-            Ensure(ref _next, count);
-            JobHandle h = new CopyJob { From = Dist, To = _next }.Schedule(count, 16384);
-            h = JobHandle.CombineDependencies(h, new FillRegionJob { Values = _best, Value = long.MaxValue, Dims = Dims, RLo = lo, RDims = rd }.Schedule(rcount, 4096));
-            h = new SplatJob { Tri = _tri, Best = _best, Origin = Origin, Dims = Dims, Cell = Cell, Band = Band, RLo = lo, RHi = hi }.Schedule(tris, 64, h);
-            if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
-            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = Origin, Dims = Dims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, RLo = lo, RDims = rd }.Schedule(rcount, 4096, h);
-            h = new GasBeyondJob { Dist = _next, Band = Band, Dims = Dims, RLo = lo, RDims = rd }.Schedule(rcount, 4096, h);
-            _job = h;
-            Busy = true;
-            RegionCubes = rcount;
-            JobHandle.ScheduleBatchedJobs();
+            return normals;
+        }
+
+        /// <summary>The cubes a job looks at: every one of the grid, or Block cubes a side from each of Blocks.</summary>
+        public struct Cells
+        {
+            public int3 Dims;
+            [ReadOnly] public NativeArray<int3> Blocks;
+            public bool UseBlocks;
+
+            /// <summary>The grid index of the job's k-th cube, or -1 past the grid's edge.</summary>
+            public int Index(int k)
+            {
+                if (!UseBlocks) return k;
+                int3 c = Blocks[k / (Block * Block * Block)];
+                int l = k % (Block * Block * Block);
+                c += new int3(l % Block, (l / Block) % Block, l / (Block * Block));
+                if (math.any(c >= Dims)) return -1;
+                return c.x + c.y * Dims.x + c.z * Dims.x * Dims.y;
+            }
         }
 
         /// <summary>The cubes the last region build looked at.</summary>
@@ -276,11 +323,11 @@ namespace Surgeo.Runtime
         {
             [NativeDisableParallelForRestriction] public NativeArray<float> Dist;
             public float Band;
-            public int3 Dims, RLo, RDims;
+            public Cells At;
             public void Execute(int k)
             {
-                int i = RLo.x + k % RDims.x + (RLo.y + (k / RDims.x) % RDims.y) * Dims.x + (RLo.z + k / (RDims.x * RDims.y)) * Dims.x * Dims.y;
-                if (math.isnan(Dist[i])) Dist[i] = Band;
+                int i = At.Index(k);
+                if (i >= 0 && math.isnan(Dist[i])) Dist[i] = Band;
             }
         }
 
@@ -289,11 +336,11 @@ namespace Surgeo.Runtime
         {
             [NativeDisableParallelForRestriction] public NativeArray<long> Values;
             public long Value;
-            public int3 Dims, RLo, RDims;
+            public Cells At;
             public void Execute(int k)
             {
-                int i = RLo.x + k % RDims.x + (RLo.y + (k / RDims.x) % RDims.y) * Dims.x + (RLo.z + k / (RDims.x * RDims.y)) * Dims.x * Dims.y;
-                Values[i] = Value;
+                int i = At.Index(k);
+                if (i >= 0) Values[i] = Value;
             }
         }
 
@@ -322,8 +369,10 @@ namespace Surgeo.Runtime
             public float3 Origin;
             public int3 Dims;
             public float Cell, Band;
-            // Only the cubes from RLo to RHi (the whole grid, or a region built again).
-            public int3 RLo, RHi;
+            // Only the cubes from RLo to RHi, and with UseMask only those in blocks marked in Mask (BDims blocks of Block).
+            public int3 RLo, RHi, BDims;
+            [ReadOnly] public NativeArray<byte> Mask;
+            public bool UseMask;
 
             public void Execute(int t)
             {
@@ -332,12 +381,23 @@ namespace Surgeo.Runtime
                 int3 i0 = math.max((int3)math.floor((lo - Origin) / Cell), RLo);
                 int3 i1 = math.min((int3)math.ceil((hi - Origin) / Cell), RHi);
                 if (math.any(i1 < i0)) return;
+                if (UseMask)
+                {
+                    int3 b0 = i0 / Block, b1 = i1 / Block;
+                    bool any = false;
+                    for (int z = b0.z; z <= b1.z && !any; z++)
+                        for (int y = b0.y; y <= b1.y && !any; y++)
+                            for (int x = b0.x; x <= b1.x && !any; x++)
+                                if (Mask[x + y * BDims.x + z * BDims.x * BDims.y] != 0) any = true;
+                    if (!any) return;
+                }
                 long* best = (long*)Best.GetUnsafePtr();
                 float band2 = Band * Band;
                 for (int z = i0.z; z <= i1.z; z++)
                     for (int y = i0.y; y <= i1.y; y++)
                         for (int x = i0.x; x <= i1.x; x++)
                         {
+                            if (UseMask && Mask[x / Block + (y / Block) * BDims.x + (z / Block) * BDims.x * BDims.y] == 0) continue;
                             float3 p = Origin + new float3(x, y, z) * Cell;
                             float3 q = ClosestOnTriangle(p, a, b, c);
                             float d2 = math.lengthsq(p - q);
@@ -401,13 +461,14 @@ namespace Surgeo.Runtime
             public int3 Dims;
             public float Cell;
             public bool Normals;
-            // The cubes looked at: RDims of them from RLo (the whole grid, or a region built again).
-            public int3 RLo, RDims;
+            // The cubes looked at (the whole grid, or blocks built again).
+            public Cells At;
 
             public void Execute(int k)
             {
-                int x = RLo.x + k % RDims.x, y = RLo.y + (k / RDims.x) % RDims.y, z = RLo.z + k / (RDims.x * RDims.y);
-                int i = x + y * Dims.x + z * Dims.x * Dims.y;
+                int i = At.Index(k);
+                if (i < 0) return;
+                int x = i % Dims.x, y = (i / Dims.x) % Dims.y, z = i / (Dims.x * Dims.y);
                 long packed = Best[i];
                 if (packed == long.MaxValue) { Dist[i] = float.NaN; return; }
                 int t = (int)(packed & 0xFFFFFFFF);

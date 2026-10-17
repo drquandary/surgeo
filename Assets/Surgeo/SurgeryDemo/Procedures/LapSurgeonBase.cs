@@ -534,14 +534,13 @@ namespace Surgeo.Demo
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (FieldTrianglesNow(true))
                     {
-                        // Only the cubes near the triangles that moved (their old and new places).
-                        if (MovedLining(out Bounds region))
+                        // Only the blocks near the triangles that moved (their old and new places).
+                        if (MovedLining())
                         {
-                            _liningField.ScheduleRegion(_liningCorners, _liningFronts, region, _liningIds, _liningVertices);
+                            _liningField.ScheduleBlocks(_liningCorners, _liningFronts, _liningMoved, _liningIds, _liningVertices);
                             _liningBuilds++;
                             _liningCubes += _liningField.RegionCubes;
                         }
-                        KeepLining();
                         _liningSeen = lv; _liningFrame = Time.frameCount;
                     }
                     _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -723,22 +722,31 @@ namespace Surgeo.Demo
 
         void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); }
 
-        /// <summary>The box round the lining triangles that moved since the field was last built from them (old and new places); the whole field's box when their count changed.</summary>
-        bool MovedLining(out Bounds region)
+        readonly List<Bounds> _liningMoved = new List<Bounds>();
+
+        [Tooltip("A lining triangle counts as moved for the lining field when a corner moved more than this (m) since the field was last built round it (every eased vertex counted, the box round them was half the grid, p27).")]
+        public float LiningMoveStep = 0.0002f;
+
+        /// <summary>
+        /// The lining triangles that moved more than LiningMoveStep since the field was last built round them: their old and
+        /// new places into _liningMoved, and their kept places made the new ones. True when any (all, when the count changed).
+        /// </summary>
+        bool MovedLining()
         {
-            region = _fieldBox;
-            if (_liningPrev.Count != _liningCorners.Count) return true;
-            bool any = false;
+            _liningMoved.Clear();
+            if (_liningPrev.Count != _liningCorners.Count) { _liningMoved.Add(_fieldBox); KeepLining(); return true; }
+            float step2 = LiningMoveStep * LiningMoveStep;
             for (int k = 0; k < _liningCorners.Count; k += 3)
             {
                 Vector3 a = _liningCorners[k], b = _liningCorners[k + 1], c = _liningCorners[k + 2];
                 Vector3 pa = _liningPrev[k], pb = _liningPrev[k + 1], pc = _liningPrev[k + 2];
-                if ((a - pa).sqrMagnitude <= 1e-12f && (b - pb).sqrMagnitude <= 1e-12f && (c - pc).sqrMagnitude <= 1e-12f) continue;
-                if (!any) { region = new Bounds(a, Vector3.zero); any = true; }
-                region.Encapsulate(a); region.Encapsulate(b); region.Encapsulate(c);
-                region.Encapsulate(pa); region.Encapsulate(pb); region.Encapsulate(pc);
+                if ((a - pa).sqrMagnitude <= step2 && (b - pb).sqrMagnitude <= step2 && (c - pc).sqrMagnitude <= step2) continue;
+                var box = new Bounds(a, Vector3.zero);
+                box.Encapsulate(b); box.Encapsulate(c); box.Encapsulate(pa); box.Encapsulate(pb); box.Encapsulate(pc);
+                _liningMoved.Add(box);
+                _liningPrev[k] = a; _liningPrev[k + 1] = b; _liningPrev[k + 2] = c;
             }
-            return any;
+            return _liningMoved.Count > 0;
         }
 
         /// <summary>The drawn lining's mesh and its write count, as one number (changes when a dent or a push writes it).</summary>
