@@ -536,10 +536,10 @@ namespace Surgeo.Demo
                 // (checked against the liver still down, the held fundus stopped 29 mm short of its goal, c41).
                 if (LiverLift != null)
                 {
-                    // Over 5 s (2 s before): the cystic artery lay 3.1 to 4.6 mm behind the lining only while the liver
-                    // lifted (71.6 to 73.6 s, run j33v, step 8). Suspected: the lift outpaced what the step cap (1 mm a
-                    // step) lets the tissue follow.
-                    yield return LiverLift.AnimateTo(1f, 5.0f / Mathf.Max(0.05f, Speed));
+                    // Over 9 s (2 s before): the cystic artery lay behind the lining only while the liver lifted, 4
+                    // samples up to 4.6 mm over 2 s (run j33v, step 8), 2 up to 3.5 mm over 5 s (run j34v). Suspected:
+                    // the lift outpaced what the step cap (1 mm a step) lets the tissue follow.
+                    yield return LiverLift.AnimateTo(1f, 9.0f / Mathf.Max(0.05f, Speed));
                     if (Director != null && Director.Clearance != null) Director.Clearance.Invalidate();
                     yield return Wait(1.2f);
                 }
