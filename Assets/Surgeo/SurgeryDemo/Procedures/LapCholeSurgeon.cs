@@ -627,21 +627,14 @@ namespace Surgeo.Demo
                 yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
                 // The gall bladder's clip at 72 % of the artery (at 78 % the 10 mm applier's shaft went 4.7 mm into the
                 // gall bladder's neck, c35); divided at 59 %, between it and the next.
-                // Each clip where the applier's shaft reaches it clear of the static anatomy, nearest its planned place: at
-                // 32 % and 46 % the shaft passed the lining 12 to 24 mm behind its tip, the lining was pushed 12 to 16 mm
-                // off it, onto the peritoneum over Calot's triangle, 3.3 to 7.1 mm behind it (runs j35v and j36v, step 12).
-                float a1 = ClearShare(Artery, ArteryLine, 0.32f, 0.22f, 0.44f, 0.004f);
-                float a2 = ClearShare(Artery, ArteryLine, 0.46f, Mathf.Max(a1 + 0.08f, 0.40f), 0.54f, 0.004f);
-                float a3 = ClearShare(Artery, ArteryLine, 0.72f, 0.66f, 0.76f, 0.004f);
-                foreach (float t in new[] { a1, a2, a3 })
+                foreach (float t in new[] { 0.32f, 0.46f, 0.72f })
                 {
                     yield return PlaceClip(Artery, ArteryLine, t, 0.0011f, 0.004f);
                     if (Procedure != null) Procedure.ArteryClips++;
                     if (_clips.Count == 1) Moment("12a_first_clip");
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
-                // Between the patient's clips and the gall bladder's (59 % with the clips as planned).
-                yield return Divide(Artery, ArteryLine, 0.5f * (a2 + a3), 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
+                yield return Divide(Artery, ArteryLine, 0.59f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
                 _arteryFree.Clear();
                 _arteryFree.AddRange(FreePieces(Artery));
                 int followA = GoWithGallbladder(Artery, _arteryFree);
@@ -655,19 +648,13 @@ namespace Surgeo.Demo
             {
                 yield return InsertInto(ClipApplier, PortEpigastric, 0.05f, 2.2f);
                 // The duct's line runs into the neck: its last fifth lies inside the gall bladder's open start.
-                // Each clip where the shaft reaches it clear of the static anatomy, nearest its planned place (as the
-                // artery's).
-                float d1 = ClearShare(Duct, DuctLine, 0.30f, 0.22f, 0.40f, 0.005f);
-                float d2 = ClearShare(Duct, DuctLine, 0.45f, Mathf.Max(d1 + 0.08f, 0.38f), 0.54f, 0.005f);
-                float d3 = ClearShare(Duct, DuctLine, 0.72f, 0.66f, 0.76f, 0.005f);
-                foreach (float t in new[] { d1, d2, d3 })
+                foreach (float t in new[] { 0.30f, 0.45f, 0.72f })
                 {
                     yield return PlaceClip(Duct, DuctLine, t, 0.0018f, 0.005f);
                     if (Procedure != null) Procedure.DuctClips++;
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
-                // 60 % with the clips as planned.
-                yield return Divide(Duct, DuctLine, 0.5f * (d2 + d3) + 0.015f, 0.004f, () =>
+                yield return Divide(Duct, DuctLine, 0.60f, 0.004f, () =>
                 {
                     if (Pieces == null) return false;
                     Pieces.ComputePieces();
@@ -887,8 +874,12 @@ namespace Surgeo.Demo
             Scope(centre + Anterior * 0.003f, 0.05f);
             if (Clip != null) Clip.gameObject.SetActive(true);
             yield return Jaws(ClipApplier, 1f, 0.3f);
-            yield return MoveTipOriented(ClipApplier, port, centre - shaft * 0.006f, squeeze, 1.0f);
-            yield return MoveTipOriented(ClipApplier, port, centre + shaft * 0.002f, squeeze, 0.6f);
+            // Slowly (4.0 s and 2.0 s; 1.0 s and 0.6 s before): the applier's shaft presses the lining by the hilum aside,
+            // and at 1.0 s its need grew 5 mm a frame; the lining, given at up to 200 mm/s, was pushed onto the peritoneum
+            // over Calot's triangle faster than the step cap (50 mm/s) lets the sheet go ahead of it, which lay 3.3 to
+            // 7.1 mm behind it (runs j35v to j37v, step 12; suspected).
+            yield return MoveTipOriented(ClipApplier, port, centre - shaft * 0.006f, squeeze, 4.0f);
+            yield return MoveTipOriented(ClipApplier, port, centre + shaft * 0.002f, squeeze, 2.0f);
             // The clip goes on: a copy stays on the tube; the one on the applier is the next one (it reloads).
             Transform placed = null, barA = null, barB = null;
             if (Clip != null)
@@ -910,35 +901,8 @@ namespace Surgeo.Demo
             });
             Debug.Log("[Surgeo] Lap surgeon: clip on " + tube.name + " at " + (t * 100f).ToString("0") + " % (" + clip.Count + " particles, " + (r0 * 2000f).ToString("0.0") + " mm closed flat).");
             yield return Jaws(ClipApplier, 0.6f, 0.25f);
-            yield return MoveTip(ClipApplier, port, centre - shaft * 0.015f, 0.7f);
+            yield return MoveTip(ClipApplier, port, centre - shaft * 0.015f, 2.0f);
             if (Clip != null) Clip.gameObject.SetActive(true);
-        }
-
-        /// <summary>
-        /// The share of the tube's line nearest t, in lo to hi (steps of 2 %), where the clip applier's shaft through the
-        /// epigastric port reaches the tube clear of the static anatomy, both as it comes up to it and as it goes round it
-        /// (PlaceClip's two poses); t when none is.
-        /// </summary>
-        float ClearShare(LayeredTissueBody tube, Vector3[] line, float t, float lo, float hi, float reach)
-        {
-            Trocar port = PortEpigastric;
-            if (tube == null || tube.Body == null || port == null || hi < lo) return t;
-            t = Mathf.Clamp(t, lo, hi);
-            float planned = t;
-            for (int k = 0; k <= 30; k++)
-            {
-                float s = planned + (k % 2 == 1 ? 1f : -1f) * 0.02f * ((k + 1) / 2);
-                if (s < lo - 1e-4f || s > hi + 1e-4f) continue;
-                Vector3 centre = TubeNow(tube, line, s, out _, 0.0012f, reach);
-                Vector3 shaft = (centre - port.transform.position).normalized;
-                if (PoseClearOfStatic(port, centre - shaft * 0.006f) && PoseClearOfStatic(port, centre + shaft * 0.002f))
-                {
-                    if (Mathf.Abs(s - planned) > 1e-4f) Debug.Log("[Surgeo] Lap surgeon: a clip on " + tube.name + " at " + (s * 100f).ToString("0") + " % (planned " + (planned * 100f).ToString("0") + " %), where the applier's shaft reaches it clear of the static anatomy.");
-                    return s;
-                }
-            }
-            Debug.Log("[Surgeo] Lap surgeon: a clip on " + tube.name + " at " + (planned * 100f).ToString("0") + " % as planned: no place from " + (lo * 100f).ToString("0") + " to " + (hi * 100f).ToString("0") + " % has the applier's shaft clear of the static anatomy.");
-            return planned;
         }
 
         /// <summary>Scissors through the epigastric port divide a tube at share t of its line (between its clips).</summary>

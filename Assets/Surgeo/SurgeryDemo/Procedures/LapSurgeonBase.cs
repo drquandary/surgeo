@@ -1707,15 +1707,6 @@ namespace Surgeo.Demo
         protected static Vector3 BagPoint(Transform bag, float depth) => bag.TransformPoint(new Vector3(0f, -0.035f - depth, 0.02f));
 
         /// <summary>True when a shaft from the port's pivot to the point (less spare at its end) passes no surface of any active soft body.</summary>
-        /// <summary>True when the shaft through the port with its tip at the point passes none of the static anatomy (the
-        /// test Way makes before it says a goal has no clear way); true when the cavity is not known.</summary>
-        protected bool PoseClearOfStatic(Trocar port, Vector3 tip)
-        {
-            if (port == null || Director == null || Director.Clearance == null || !Director.Clearance.GasKnown) return true;
-            ScopeClearance clear = Director.Clearance;
-            return InstrumentPath.PoseClear(CoreConvert.ToVec3(port.transform.position), CoreConvert.ToVec3(tip), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out _);
-        }
-
         protected bool ShaftClearOfAll(Trocar port, Vector3 point, float spare)
         {
             if (_allSoft == null) _allSoft = FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None);
