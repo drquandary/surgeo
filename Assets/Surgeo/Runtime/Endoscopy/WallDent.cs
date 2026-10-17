@@ -31,7 +31,8 @@ namespace Surgeo.Runtime
         [Tooltip("A dent widens or narrows at most this fast (m/s; with MaxDepthSpeed above 0). The click narrowed the needle's tent from 22 to 6 mm at once and the wall between jumped 11.6 mm (run j6v).")]
         public float MaxRadiusSpeed = 0.1f;
         [Tooltip("No vertex is drawn moving faster than this (m/s) off where it was drawn the frame before, all dents and the extra push together (0: at once). The lining's push from OrganGive came and went at once: it was drawn 3.6 mm off its place in one frame and stopped there (jump probe, run j18v, step 10, the hook near the lining).")]
-        public float MaxVertexSpeed = 0.08f;
+        // 0.2 m/s with OrganGive's MaxGiveSpeed (the lining fell up to 16 mm behind a shaft at 0.08, run j25v, step 10).
+        public float MaxVertexSpeed = 0.2f;
         [Tooltip("Nor does its speed change faster than this (m/s per s): it slows down to stop at its place.")]
         public float MaxVertexAccel = 1.5f;
         /// <summary>The other push on the targets (null none).</summary>

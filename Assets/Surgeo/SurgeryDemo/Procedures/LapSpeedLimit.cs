@@ -29,6 +29,12 @@ namespace Surgeo.Demo
         public LapSurgeonBase Surgeon;
         [Tooltip("The particles a grasp holds are not capped. Off by default since run j17v (step 8: with the liver's lift the fundus grasp's particles, left free, were drawn 11 mm off their motion; the jaws move at 10 to 30 mm/s, under the cap).")]
         public bool FreeGrasps;
+        [Tooltip("A particle held this stiffly (m/N; a point hold that is not a grasp) is capped against its hold's target: its move less the target's move in the step (0: capped as the others). Capped as the others, the cystic artery fell up to 10 mm behind its links' targets and lay up to 8.6 mm behind the lining (runs j25v and j26v, steps 8 and 10).")]
+        public float FollowStiff = 1e-6f;
+        int _followed;
+        int _stamp;
+        readonly List<Vec3[]> _tNow = new List<Vec3[]>(), _tLast = new List<Vec3[]>(), _refLast = new List<Vec3[]>();
+        readonly List<int[]> _tAt = new List<int[]>(), _tLastAt = new List<int[]>();
 
         // Per step: the particles caught, the largest asked move (m) and where; per surgeon step, logged at its end.
         int _phase = -1, _caught, _steps, _stepsCaught;
@@ -108,6 +114,29 @@ namespace Surgeo.Demo
                     }
                 }
                 float limit = MaxStepMove * b.WorldToSimScale, limit2 = limit * limit;
+                // The stiff holds' targets now and a step ago: what the particle is asked to move with.
+                while (_tNow.Count <= i) { _tNow.Add(new Vec3[0]); _tLast.Add(new Vec3[0]); _refLast.Add(new Vec3[0]); _tAt.Add(new int[0]); _tLastAt.Add(new int[0]); }
+                if (_tNow[i].Length < n)
+                {
+                    int m = n + n / 4;
+                    _tNow[i] = new Vec3[m]; _tLast[i] = new Vec3[m]; _refLast[i] = new Vec3[m]; _tAt[i] = new int[m]; _tLastAt[i] = new int[m];
+                }
+                Vec3[] tNow = _tNow[i], tLast = _tLast[i], refLast = _refLast[i];
+                int[] tAt = _tAt[i], tLastAt = _tLastAt[i];
+                _stamp++;
+                if (FollowStiff > 0f)
+                {
+                    if (Surgeon != null && !FreeGrasps) { Surgeon.HoldsOn(b, _holds); _grasps.Clear(); foreach (var (owner, _) in _holds) _grasps.Add(owner); }
+                    var items = s.Attachments.Items;
+                    for (int k = 0; k < s.Attachments.Count; k++)
+                    {
+                        int q = items[k].Particle;
+                        if (q < 0 || q >= n || items[k].Mode != AttachmentMode.Point || items[k].Compliance > FollowStiff || _grasps.Contains(items[k].Owner)) continue;
+                        if (tAt[q] == _stamp) continue;
+                        tAt[q] = _stamp;
+                        tNow[q] = items[k].Target;
+                    }
+                }
                 Vec3[] pos = s.Positions, vel = s.Velocities, was = _before[i], last = _beforeLast[i];
                 float[] inv = s.InvMass;
                 bool lastKnown = _countLast[i] == s.ParticleCount && last.Length >= n;
@@ -116,12 +145,19 @@ namespace Surgeo.Demo
                 for (int p = 0; p < n; p++)
                 {
                     if (!_free[p] || (inv != null && p < inv.Length && inv[p] <= 0f)) continue;
-                    Vec3 d = pos[p] - was[p];
+                    // Against its stiff hold's target's move in the step, when it has one (else nothing).
+                    bool follows = tAt[p] == _stamp && tLastAt[p] == _stamp - 1;
+                    Vec3 r = follows ? tNow[p] - tLast[p] : new Vec3(0f, 0f, 0f);
+                    Vec3 rHad = refLast[p];
+                    refLast[p] = r;
+                    if (tAt[p] == _stamp) { tLast[p] = tNow[p]; tLastAt[p] = _stamp; }
+                    if (follows) _followed++;
+                    Vec3 d = pos[p] - was[p] - r;
                     Vec3 asked = d;
                     bool cut = false;
                     if (change > 0f && lastKnown)
                     {
-                        Vec3 had = was[p] - last[p];
+                        Vec3 had = was[p] - last[p] - rHad;
                         Vec3 dd = d - had;
                         float c2 = dd.LengthSq;
                         if (c2 > change2) { d = had + dd * (change / Mathf.Sqrt(c2)); cut = true; _changed++; }
@@ -129,6 +165,7 @@ namespace Surgeo.Demo
                     float d2 = d.LengthSq;
                     if (d2 > limit2) { d = d * (limit / Mathf.Sqrt(d2)); cut = true; }
                     if (!cut) continue;
+                    d = d + r;
                     pos[p] = was[p] + d;
                     if (vel != null && p < vel.Length) vel[p] = d * (1f / dt);
                     _caught++;
@@ -213,9 +250,9 @@ namespace Surgeo.Demo
         void Flush()
         {
             if (_phase >= 0 && _steps > 0)
-                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * 1000f).ToString("0.0") + " mm or to " + (MaxStepChange * 1000f).ToString("0.0") + " mm from the step before's, " + _changed + " of them by the change)" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + (MaxLateMove > 0f ? "; before drawing " + _lateFrames + " frames cut " + _late + " late moves to " + (MaxLateMove * 1000f).ToString("0.0") + " mm (the largest asked " + (_lateMost * 1000f).ToString("0.0") + " mm)" : "") + ".");
+                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * 1000f).ToString("0.0") + " mm or to " + (MaxStepChange * 1000f).ToString("0.0") + " mm from the step before's, " + _changed + " of them by the change; particle steps capped against a stiff hold's target " + _followed + ")" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + (MaxLateMove > 0f ? "; before drawing " + _lateFrames + " frames cut " + _late + " late moves to " + (MaxLateMove * 1000f).ToString("0.0") + " mm (the largest asked " + (_lateMost * 1000f).ToString("0.0") + " mm)" : "") + ".");
             _late = 0; _lateFrames = 0; _lateMost = 0f;
-            _caught = 0; _changed = 0; _steps = 0; _stepsCaught = 0; _most = 0f; _mostWhat = "";
+            _caught = 0; _changed = 0; _followed = 0; _steps = 0; _stepsCaught = 0; _most = 0f; _mostWhat = "";
         }
 
         void OnDestroy() => Flush();

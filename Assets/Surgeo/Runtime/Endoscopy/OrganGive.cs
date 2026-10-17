@@ -50,7 +50,9 @@ namespace Surgeo.Runtime
         [Tooltip("The most a pressed surface moves (m/s), and in one frame (m), where a soft body lies within a centimetre of it; 0: no limit (the laparoscopy's static boundary puts back what a push carries a surface over; capped at 0.12, the organs were left up to 10 mm in the shafts, c51, c59).")]
         public float MaxPushRate = 0f, MaxPushStep = 0.006f;
         [Tooltip("Any push (an organ's or the lining's) grows, turns and comes back at most this fast (m/s; 0: no limit). Without it the pushes went at once: the stomach was drawn 30.7 mm from the frame before as the laparoscope went past it and liver segment IV 16 mm as the epigastric cannula went in (jump probe, run j4v).")]
-        public float MaxGiveSpeed = 0.08f;
+        // 0.2 m/s, under the jump probe's 250 mm/s (the speed change limit below keeps the motion smooth): at 0.08 the
+        // pushes fell behind the cannulas going in, the organ left up to 5 mm in the epigastric cannula (run j26v, step 5).
+        public float MaxGiveSpeed = 0.2f;
         [Tooltip("And a drawn point's speed changes at most this fast (m/s per second; 0: at once): limited in speed alone, a push that turned about sent points from 80 mm/s one way to 80 mm/s the other in one frame (run j8v, step 4).")]
         public float MaxGiveAccel = 1.5f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]

@@ -1935,66 +1935,6 @@ namespace Surgeo.Demo
         /// shape's tissue or the shape or the particle moved more than Reach this frame). nearest: how near the nearest
         /// triangle of any shape is (Reach when none within it), zero on an interior side where distance is not clearance.
         /// </summary>
-        // The shapes a look found a triangle of (Deepest), and those it may look in (Candidates).
-        readonly List<Shape> _touched = new List<Shape>(), _cands = new List<Shape>(), _coarseAll = new List<Shape>(), _linings = new List<Shape>();
-        readonly Dictionary<long, List<Shape>> _coarse = new Dictionary<long, List<Shape>>();
-        readonly Dictionary<string, List<Shape>> _byName = new Dictionary<string, List<Shape>>();
-        int _coarseSerial = int.MinValue;
-        int[] _candStamp = new int[0];
-        const float CoarseCell = 0.04f;
-
-        /// <summary>The near shapes whose triangles' box, out to 12 mm, holds p, and those named organ (the field's, at p; "" the lining).</summary>
-        void Candidates(Vector3 p, string organ)
-        {
-            if (_coarseSerial != _readSerial)
-            {
-                _coarseSerial = _readSerial;
-                foreach (var l in _coarse.Values) l.Clear();
-                foreach (var l in _byName.Values) l.Clear();
-                _coarseAll.Clear();
-                _linings.Clear();
-                foreach (Shape sh in _near)
-                {
-                    if (sh.Lining) _linings.Add(sh);
-                    if (sh.Filter != null)
-                    {
-                        if (!_byName.TryGetValue(sh.Filter.name, out List<Shape> named)) _byName[sh.Filter.name] = named = new List<Shape>();
-                        named.Add(sh);
-                    }
-                    Bounds box = sh.TriBox;
-                    box.Expand(2f * 0.012f);
-                    int x0 = Mathf.FloorToInt(box.min.x / CoarseCell), x1 = Mathf.FloorToInt(box.max.x / CoarseCell);
-                    int y0 = Mathf.FloorToInt(box.min.y / CoarseCell), y1 = Mathf.FloorToInt(box.max.y / CoarseCell);
-                    int z0 = Mathf.FloorToInt(box.min.z / CoarseCell), z1 = Mathf.FloorToInt(box.max.z / CoarseCell);
-                    long cells = (long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
-                    if (cells > 4096 || cells <= 0) { _coarseAll.Add(sh); continue; }
-                    for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++)
-                    {
-                        long k = Key(x, y, z);
-                        if (!_coarse.TryGetValue(k, out List<Shape> list)) _coarse[k] = list = new List<Shape>();
-                        list.Add(sh);
-                    }
-                }
-            }
-            _cands.Clear();
-            if (_candStamp.Length < _seen.Length) _candStamp = new int[_seen.Length];
-            if (_coarse.TryGetValue(Key(Mathf.FloorToInt(p.x / CoarseCell), Mathf.FloorToInt(p.y / CoarseCell), Mathf.FloorToInt(p.z / CoarseCell)), out List<Shape> here))
-                foreach (Shape sh in here) AddCand(sh);
-            foreach (Shape sh in _coarseAll) AddCand(sh);
-            if (organ != null)
-            {
-                if (organ.Length == 0) { foreach (Shape sh in _linings) AddCand(sh); }
-                else if (_byName.TryGetValue(organ, out List<Shape> named)) foreach (Shape sh in named) AddCand(sh);
-            }
-        }
-
-        void AddCand(Shape sh)
-        {
-            if (_candStamp[sh.Slot] == _look) return;
-            _candStamp[sh.Slot] = _look;
-            _cands.Add(sh);
-        }
-
         bool Deepest(Body b, int i, Vector3 p, float step, ScopeClearance clear, out Shape worst, out float depth, out float baseDepth, out Vector3 outward, out float nearest)
         {
             worst = null; depth = 0f; baseDepth = 0f; outward = Vector3.zero; nearest = Reach;
@@ -2004,7 +1944,6 @@ namespace Surgeo.Demo
             bool first = step < 0f;
             if (first) step = 0f;
             _look++;
-            _touched.Clear();
             long key = Key(Mathf.FloorToInt(p.x / CellSize), Mathf.FloorToInt(p.y / CellSize), Mathf.FloorToInt(p.z / CellSize));
             float reach2 = Reach * Reach;
             int where = -2;
@@ -2023,18 +1962,14 @@ namespace Surgeo.Demo
             // than Reach less Tolerance this frame, or the clearance field puts it in that shape's tissue; looked for
             // ring by ring of cells out to that far (at most 12 mm and as deep as the shape can hold a point: out to
             // 3 cm for every particle of the cut peritoneum over Calot's triangle, one frame took 32 s, c59).
-            // Only the shapes whose box out to 12 mm holds the particle (a coarse grid of the boxes) and those the field
-            // puts it in: every near shape looked at for every particle, about 1000 of them, was most of the boundary's
-            // seconds a frame in steps 10 to 12 (run j24v). The others were passed over below all the same.
-            if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
-            Candidates(p, where == 2 ? gridOrgan : null);
-            foreach (Shape sh in _cands)
+            foreach (Shape sh in _near)
             {
                 if (_seen[sh.Slot] == _look && _best[sh.Slot] <= reach2) continue;
                 // Where the clearance field puts the particle in this shape's tissue, as deep as the shape can hold a point
                 // and 3 cm (at 12 mm the ileocaecal junction 15.9 mm behind the lining was never found, l72), even outside
                 // the box of the shape's triangles near the bodies (the soft ileum 13.9 mm in the descending colon lay 26 mm
                 // from the colon's nearest triangle, beyond that box, and was not looked for, l78).
+                if (where == -2) { where = clear.Where(p); gridOrgan = where == 2 ? clear.OrganAt(p) : null; }
                 bool inIt = where == 2 && gridOrgan != null && (sh.Lining ? gridOrgan.Length == 0 : gridOrgan == sh.Filter.name);
                 if (!inIt && !sh.TriBox.Contains(p))
                 {
@@ -2048,7 +1983,7 @@ namespace Surgeo.Demo
                 Rings(sh, p, Mathf.Min(most, Mathf.Max(far, inIt ? most : 0f) + 0.001f));
             }
             float bestOver = Tolerance;
-            foreach (Shape sh in _touched)
+            foreach (Shape sh in _near)
             {
                 if (_seen[sh.Slot] != _look) continue;
                 float d = Mathf.Sqrt(_best[sh.Slot]);
@@ -2139,7 +2074,6 @@ namespace Surgeo.Demo
         {
             int slot = sh.Slot;
             if (_nBest == float.MaxValue) { _seen[slot] = -1; return; }
-            if (_seen[slot] != _look) _touched.Add(sh);
             _seen[slot] = _look;
             _best[slot] = _nBest;
             _tri[slot] = _nTri;
