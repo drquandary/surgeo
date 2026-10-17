@@ -502,6 +502,7 @@ namespace Surgeo.Demo
                 _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
                 _liningField.Build(_liningCorners, _liningFronts, box, _liningIds, _liningVertices);
                 _liningSeen = LiningMeshVersion();
+                KeepLining();
                 _fieldBox = box;
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
@@ -516,6 +517,7 @@ namespace Surgeo.Demo
                     _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox, _fieldIds, _fieldVertices);
                     _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox, _liningIds, _liningVertices);
                     _liningSeen = LiningMeshVersion();
+                    KeepLining();
                     _fieldBlend = blend; _fieldFrame = Time.frameCount; _fieldBuilds++;
                 }
                 else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
@@ -532,8 +534,15 @@ namespace Surgeo.Demo
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (FieldTrianglesNow(true))
                     {
-                        _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox, _liningIds, _liningVertices);
-                        _liningSeen = lv; _liningFrame = Time.frameCount; _liningBuilds++;
+                        // Only the cubes near the triangles that moved (their old and new places).
+                        if (MovedLining(out Bounds region))
+                        {
+                            _liningField.ScheduleRegion(_liningCorners, _liningFronts, region, _liningIds, _liningVertices);
+                            _liningBuilds++;
+                            _liningCubes += _liningField.RegionCubes;
+                        }
+                        KeepLining();
+                        _liningSeen = lv; _liningFrame = Time.frameCount;
                     }
                     _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 }
@@ -708,7 +717,29 @@ namespace Surgeo.Demo
         [Tooltip("The lining field is built again from the drawn lining (its dents and pushes) at most every this many frames, in the background.")]
         public int LiningFieldEvery = 3;
         int _liningSeen = int.MinValue, _liningFrame, _liningBuilds;
+        long _liningCubes;
         double _liningGatherMs;
+        readonly List<Vector3> _liningPrev = new List<Vector3>(1 << 14);
+
+        void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); }
+
+        /// <summary>The box round the lining triangles that moved since the field was last built from them (old and new places); the whole field's box when their count changed.</summary>
+        bool MovedLining(out Bounds region)
+        {
+            region = _fieldBox;
+            if (_liningPrev.Count != _liningCorners.Count) return true;
+            bool any = false;
+            for (int k = 0; k < _liningCorners.Count; k += 3)
+            {
+                Vector3 a = _liningCorners[k], b = _liningCorners[k + 1], c = _liningCorners[k + 2];
+                Vector3 pa = _liningPrev[k], pb = _liningPrev[k + 1], pc = _liningPrev[k + 2];
+                if ((a - pa).sqrMagnitude <= 1e-12f && (b - pb).sqrMagnitude <= 1e-12f && (c - pc).sqrMagnitude <= 1e-12f) continue;
+                if (!any) { region = new Bounds(a, Vector3.zero); any = true; }
+                region.Encapsulate(a); region.Encapsulate(b); region.Encapsulate(c);
+                region.Encapsulate(pa); region.Encapsulate(pb); region.Encapsulate(pc);
+            }
+            return any;
+        }
 
         /// <summary>The drawn lining's mesh and its write count, as one number (changes when a dent or a push writes it).</summary>
         int LiningMeshVersion()
@@ -763,9 +794,9 @@ namespace Surgeo.Demo
                 if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " (of the organs) and " + _liningMoves + " (of the lining) over " + _fieldFrames +
                                                 " frames; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
                                                 " ms a time on the main thread, last build " + (_field != null ? _field.BuildMilliseconds.ToString("0") : "0") + " ms in the background); the lining alone built again " + _liningBuilds +
-                                                " times as its drawn mesh changed (triangles " + (_liningBuilds > 0 ? (_liningGatherMs / _liningBuilds).ToString("0.0") : "0") + " ms a time on the main thread, last build " +
+                                                " times as its drawn mesh changed (" + (_liningBuilds > 0 ? (_liningCubes / _liningBuilds).ToString() : "0") + " cubes a time; triangles " + (_liningBuilds > 0 ? (_liningGatherMs / _liningBuilds).ToString("0.0") : "0") + " ms a time on the main thread, last build " +
                                                 (_liningField != null ? _liningField.BuildMilliseconds.ToString("0") : "0") + " ms in the background).");
-                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0; _liningBuilds = 0; _liningGatherMs = 0;
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0; _liningBuilds = 0; _liningGatherMs = 0; _liningCubes = 0;
             }
             _fieldFrames++;
             // Every 30 frames: how deep the bound particles lie in each field past their as built depth (what the field
