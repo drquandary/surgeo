@@ -424,8 +424,12 @@ namespace Surgeo.Demo
         /// </summary>
         [System.NonSerialized] public bool FieldOn = SurgeoCommandLine.Has("-surgeo-lap-field");
         StaticDistanceField _field;
+        // The lining's field apart from the organs': in one field the nearest triangle sets the sign, and behind the lining
+        // the organs packed there were nearer (the cystic artery stayed 9.5 mm behind the lining, field moves 28 in step 8, p15).
+        StaticDistanceField _liningField;
         Bounds _fieldBox;
         readonly List<Vector3> _fieldCorners = new List<Vector3>(1 << 16), _fieldFronts = new List<Vector3>(1 << 14);
+        readonly List<Vector3> _liningCorners = new List<Vector3>(1 << 14), _liningFronts = new List<Vector3>(1 << 12);
         readonly List<Vector3> _fieldVerts = new List<Vector3>(1 << 16);
 
         /// <summary>A static mesh's triangles in the field: their corners (vertex indices, three a triangle) and the side the gas is on.</summary>
@@ -433,6 +437,7 @@ namespace Surgeo.Demo
         {
             public MeshFilter Filter;
             public int VertexCount;
+            public bool Lining;
             public readonly List<int> Corners = new List<int>();
             public readonly List<sbyte> Sides = new List<sbyte>();
         }
@@ -468,6 +473,7 @@ namespace Surgeo.Demo
             }
             if (!any) return;
             if (_field != null) _field.Finish(false);
+            if (_liningField != null) _liningField.Finish(false);
             int blend = BlendVersion();
             if (_field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
             {
@@ -478,18 +484,21 @@ namespace Surgeo.Demo
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
                 _field.Build(_fieldCorners, _fieldFronts, box);
+                _liningField ??= new StaticDistanceField();
+                _liningField.Build(_liningCorners, _liningFronts, box);
                 _fieldBox = box;
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
-                          " triangles (lining faces with no gas near " + liningNoGas + ", organ faces by winding " + byWinding + "), built in " +
-                          _field.BuildMilliseconds.ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
+                          " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", organ faces by winding " + byWinding + "), built in " +
+                          (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
             }
-            else if (blend != _fieldBlend && !_field.Busy && Time.frameCount - _fieldFrame >= 10)
+            else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (FieldTrianglesNow())
                 {
                     _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox);
+                    _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox);
                     _fieldBlend = blend; _fieldFrame = Time.frameCount; _fieldBuilds++;
                 }
                 else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
@@ -501,6 +510,9 @@ namespace Surgeo.Demo
                 s.StaticField ??= new StaticFieldBinding();
                 s.StaticField.Field = _field;
                 s.StaticField.Enabled = !Leaving.Contains(s);
+                s.StaticLiningField ??= new StaticFieldBinding();
+                s.StaticLiningField.Field = _liningField;
+                s.StaticLiningField.Enabled = !Leaving.Contains(s);
             }
         }
 
@@ -511,7 +523,7 @@ namespace Surgeo.Demo
         /// </summary>
         (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
         {
-            _fieldCorners.Clear(); _fieldFronts.Clear(); _fieldMeshes.Clear();
+            _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
             int byWinding = 0, liningNoGas = 0;
             var verts = _fieldVerts;
             for (int k = 0; k < clear.Static.Count; k++)
@@ -526,7 +538,8 @@ namespace Surgeo.Demo
                 for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
                 float wind = vol >= 0 ? 1f : -1f;
                 Matrix4x4 toWorld = f.transform.localToWorldMatrix;
-                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count };
+                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = k == 0 };
+                List<Vector3> corners = k == 0 ? _liningCorners : _fieldCorners, fronts = k == 0 ? _liningFronts : _fieldFronts;
                 for (int j = 0; j + 2 < t.Length; j += 3)
                 {
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
@@ -547,8 +560,8 @@ namespace Surgeo.Demo
                     }
                     fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
                     fm.Sides.Add((sbyte)side);
-                    _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
-                    _fieldFronts.Add(n * side);
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * side);
                 }
                 if (fm.Sides.Count > 0) _fieldMeshes.Add(fm);
             }
@@ -558,10 +571,11 @@ namespace Surgeo.Demo
         /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
         bool FieldTrianglesNow()
         {
-            _fieldCorners.Clear(); _fieldFronts.Clear();
+            _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear();
             var verts = _fieldVerts;
             foreach (FieldMesh fm in _fieldMeshes)
             {
+                List<Vector3> corners = fm.Lining ? _liningCorners : _fieldCorners, fronts = fm.Lining ? _liningFronts : _fieldFronts;
                 Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
                 if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
                 m.GetVertices(verts);
@@ -572,8 +586,8 @@ namespace Surgeo.Demo
                     Vector3 n = Vector3.Cross(b - a, c - a);
                     if (n.sqrMagnitude < 1e-20f) continue;
                     n.Normalize();
-                    _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
-                    _fieldFronts.Add(n * fm.Sides[i]);
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * fm.Sides[i]);
                 }
             }
             return true;
@@ -583,23 +597,28 @@ namespace Surgeo.Demo
         {
             _field?.Dispose();
             _field = null;
+            _liningField?.Dispose();
+            _liningField = null;
         }
 
-        int _fieldFrames, _fieldMoves, _fieldPhase = -1;
+        int _fieldFrames, _fieldMoves, _liningMoves, _fieldPhase = -1;
 
         /// <summary>The particles the field moved out (the last physics step of each frame, summed) and its builds, logged per surgeon step.</summary>
         void CountField()
         {
             if (PhaseIndex != _fieldPhase)
             {
-                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " over " + _fieldFrames +
+                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " (of the organs) and " + _liningMoves + " (of the lining) over " + _fieldFrames +
                                                 " frames; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
                                                 " ms a time on the main thread, last build " + (_field != null ? _field.BuildMilliseconds.ToString("0") : "0") + " ms in the background).");
-                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0;
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0;
             }
             _fieldFrames++;
             foreach (SoftBodyObject s in _fieldBodies)
+            {
                 if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldMoves += s.StaticField.Stats[0];
+                if (s != null && s.StaticLiningField != null && s.StaticLiningField.Stats.IsCreated) _liningMoves += s.StaticLiningField.Stats[0];
+            }
         }
 
         void RefreshStaticContacts()

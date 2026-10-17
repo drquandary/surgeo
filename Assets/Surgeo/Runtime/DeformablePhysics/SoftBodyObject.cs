@@ -138,6 +138,8 @@ namespace Surgeo.Runtime
         public float LastStepMilliseconds { get; private set; }
         /// <summary>The static anatomy as a distance field kept out of in every substep (Burst backend only; none: not used).</summary>
         [System.NonSerialized] public StaticFieldBinding StaticField;
+        /// <summary>The lining's field, kept apart from the organs' (see BurstSolverBackend.Field2).</summary>
+        [System.NonSerialized] public StaticFieldBinding StaticLiningField;
         /// <summary>Time of the last step's collision gather (colliders and shape providers) and the shapes it gave.</summary>
         public float LastGatherMilliseconds { get; private set; }
         public int LastShapeCount { get; private set; }
@@ -412,6 +414,8 @@ namespace Surgeo.Runtime
             {
                 if (StaticField != null) StaticField.Refresh(State, SimToWorld, WorldToSim);
                 burst.Field = StaticField;
+                if (StaticLiningField != null) StaticLiningField.Refresh(State, SimToWorld, WorldToSim);
+                burst.Field2 = StaticLiningField;
             }
             using (CutProfiling.Measure(CutPhase.SolverBegin))
                 _solver.Begin(State, _solverSettings, dt, _shapeArray, shapeCount);

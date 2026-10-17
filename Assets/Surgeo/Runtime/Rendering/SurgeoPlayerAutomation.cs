@@ -259,6 +259,7 @@ namespace Surgeo.Runtime
             var timing = new FrameTiming[1];
             bool timings = FrameTimingManager.IsFeatureEnabled();
             FrameCostProbe.Ensure();
+            if (SurgeoCommandLine.Has("-surgeo-perf-loop")) { PlayerLoopCost.Install(); Debug.Log("Surgeo: the player loop's phases and systems timed (-surgeo-perf-loop)."); }
             FrameCost.Clear();
             int hitches = 0, gcLast = System.GC.CollectionCount(0);
             float worstLogged = 0f;
@@ -312,7 +313,7 @@ namespace Surgeo.Runtime
                 var list = new List<KeyValuePair<string, double>>(stepCosts);
                 list.Sort((x, y) => y.Value.CompareTo(x.Value));
                 var sb = new System.Text.StringBuilder();
-                for (int k = 0; k < list.Count && k < 24; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
+                for (int k = 0; k < list.Count && k < 40; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
                 Debug.Log("Surgeo: frame cost, step " + step + ": " + FrameStats(stepDeltas) + "; a frame on average: " + sb + ".");
                 if (timings) Debug.Log("Surgeo: frame timings, step " + step + ": median CPU main thread " + Median(stepCpu) + ", CPU render thread " + Median(stepRender) + ", GPU " + Median(stepGpu) + ".");
                 stepDeltas.Clear(); stepCpu.Clear(); stepRender.Clear(); stepGpu.Clear();

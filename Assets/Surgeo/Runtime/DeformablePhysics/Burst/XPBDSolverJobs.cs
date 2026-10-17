@@ -873,6 +873,8 @@ namespace Surgeo.Runtime
         private bool _scheduled;
         /// <summary>The static anatomy as a distance field the particles are kept out of in every substep (none: not used).</summary>
         public StaticFieldBinding Field;
+        /// <summary>A second field kept out of the same way (the lining's, apart from the organs': in one field the organs packed behind the lining set the sign there, p15).</summary>
+        public StaticFieldBinding Field2;
         private bool _usedFallback;
         private bool _skipped;
         private SolverSettings _settings;
@@ -955,6 +957,8 @@ namespace Surgeo.Runtime
             JobHandle handle = default;
             bool field = Field != null && Field.Active;
             if (field) Field.Stats[0] = 0;
+            bool field2 = Field2 != null && Field2.Active;
+            if (field2) Field2.Stats[0] = 0;
             for (int s = 0; s < substeps; s++)
             {
                 bool last = s == substeps - 1;
@@ -1040,6 +1044,15 @@ namespace Surgeo.Runtime
                         Positions = b.Positions, InvMass = b.InvMass, Base = Field.Base, Dist = Field.Field.Dist, Stats = Field.Stats,
                         Origin = Field.Field.Origin, Dims = Field.Field.Dims, Cell = Field.Field.Cell, Tolerance = Field.Tolerance, MaxStep = Field.MaxStep,
                         SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim
+                    }.Schedule(n, BatchSize, handle);
+                }
+                if (field2)
+                {
+                    handle = new FieldConstraintJob
+                    {
+                        Positions = b.Positions, InvMass = b.InvMass, Base = Field2.Base, Dist = Field2.Field.Dist, Stats = Field2.Stats,
+                        Origin = Field2.Field.Origin, Dims = Field2.Field.Dims, Cell = Field2.Field.Cell, Tolerance = Field2.Tolerance, MaxStep = Field2.MaxStep,
+                        SimToWorld = Field2.SimToWorld, WorldToSim = Field2.WorldToSim
                     }.Schedule(n, BatchSize, handle);
                 }
 
