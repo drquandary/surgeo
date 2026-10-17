@@ -871,6 +871,8 @@ namespace Surgeo.Runtime
 
         private JobHandle _handle;
         private bool _scheduled;
+        /// <summary>The static anatomy as a distance field the particles are kept out of in every substep (none: not used).</summary>
+        public StaticFieldBinding Field;
         private bool _usedFallback;
         private bool _skipped;
         private SolverSettings _settings;
@@ -951,6 +953,8 @@ namespace Surgeo.Runtime
             Vec3 up = settings.Gravity.LengthSq > 0f ? -settings.Gravity.Normalized : Vec3.Zero;
 
             JobHandle handle = default;
+            bool field = Field != null && Field.Active;
+            if (field) Field.Stats[0] = 0;
             for (int s = 0; s < substeps; s++)
             {
                 bool last = s == substeps - 1;
@@ -1026,6 +1030,16 @@ namespace Surgeo.Runtime
                         Supported = b.Supported, Up = up,
                         UseGrid = b.UseGrid, GridMin = b.GridMin, GridInvCell = b.GridInvCell, GridNx = b.GridNx, GridNy = b.GridNy, GridNz = b.GridNz,
                         GridStart = b.GridStart, GridItems = b.GridItems, GridAlways = b.GridAlways, GridAlwaysCount = b.GridAlwaysCount
+                    }.Schedule(n, BatchSize, handle);
+                }
+
+                if (field)
+                {
+                    handle = new FieldConstraintJob
+                    {
+                        Positions = b.Positions, InvMass = b.InvMass, Base = Field.Base, Dist = Field.Field.Dist, Stats = Field.Stats,
+                        Origin = Field.Field.Origin, Dims = Field.Field.Dims, Cell = Field.Field.Cell, Tolerance = Field.Tolerance, MaxStep = Field.MaxStep,
+                        SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim
                     }.Schedule(n, BatchSize, handle);
                 }
 

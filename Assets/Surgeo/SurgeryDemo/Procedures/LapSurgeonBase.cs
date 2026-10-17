@@ -264,6 +264,7 @@ namespace Surgeo.Demo
         {
             FitCannulaDepths(Time.deltaTime);
             RefreshStaticContacts();
+            if (FieldOn) CountField();
             // The port marks ride on the wall as it rises and falls.
             float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
             for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
@@ -417,6 +418,97 @@ namespace Surgeo.Demo
         /// most 10 times a second), or the body moved 3 cm: the triangles within 5 cm of the body of the organs (not
         /// buried in others) and the lining, as drawn, one sided where the organ's closed mesh or the gas tells its front.
         /// </summary>
+        /// <summary>
+        /// The static anatomy as a distance field the soft bodies are kept out of inside the solver, in every substep
+        /// (-surgeo-lap-field; the static boundary's look after each step cost about 330 ms a frame, run p1).
+        /// </summary>
+        [System.NonSerialized] public bool FieldOn = SurgeoCommandLine.Has("-surgeo-lap-field");
+        StaticDistanceField _field;
+        Bounds _fieldBox;
+        readonly List<Vector3> _fieldCorners = new List<Vector3>(1 << 16), _fieldFronts = new List<Vector3>(1 << 14);
+
+        /// <summary>Builds the field round the bodies (6 cm more) when they are not inside the one there is, and binds them to it.</summary>
+        void RefreshField(ScopeClearance clear)
+        {
+            bool any = false;
+            Bounds bodies = default;
+            foreach (var kv in _staticContacts)
+            {
+                if (kv.Key == null || kv.Key.State == null) continue;
+                if (!any) { bodies = kv.Key.WorldBounds; any = true; } else bodies.Encapsulate(kv.Key.WorldBounds);
+            }
+            if (!any) return;
+            if (_field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                Bounds box = bodies;
+                box.Expand(2f * 0.06f);
+                _fieldCorners.Clear(); _fieldFronts.Clear();
+                int dropped = 0, byWinding = 0;
+                var verts = new List<Vector3>(1 << 16);
+                for (int k = 0; k < clear.Static.Count; k++)
+                {
+                    MeshFilter f = clear.Static[k];
+                    Mesh m = f != null ? f.sharedMesh : null;
+                    if (m == null || !m.isReadable) continue;
+                    m.GetVertices(verts);
+                    int[] t = m.triangles;
+                    // A closed organ's winding: outward when its signed volume is positive.
+                    double vol = 0;
+                    for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
+                    float wind = vol >= 0 ? 1f : -1f;
+                    Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                    for (int j = 0; j + 2 < t.Length; j += 3)
+                    {
+                        Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
+                        Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                        if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
+                        Vector3 n = Vector3.Cross(b - a, c - a);
+                        if (n.sqrMagnitude < 1e-20f) continue;
+                        n.Normalize();
+                        // The front faces the gas (as the static contact's lining); a face with tissue or gas on both sides
+                        // near it: the lining's left out, an organ's by its winding.
+                        int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
+                        if (side == 0)
+                        {
+                            if (k == 0) { dropped++; continue; }
+                            side = (int)wind;
+                            byWinding++;
+                        }
+                        _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
+                        _fieldFronts.Add(n * side);
+                    }
+                }
+                _field ??= new StaticDistanceField();
+                _field.Build(_fieldCorners, _fieldFronts, box);
+                _fieldBox = box;
+                Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
+                          " triangles (lining faces left out " + dropped + ", organ faces by winding " + byWinding + "), built in " + _field.BuildMilliseconds.ToString("0") + " ms, " +
+                          ((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms with the triangles.");
+            }
+            foreach (var kv in _staticContacts)
+            {
+                if (kv.Key == null) continue;
+                kv.Key.StaticField ??= new StaticFieldBinding();
+                kv.Key.StaticField.Field = _field;
+            }
+        }
+
+        int _fieldFrames, _fieldMoves, _fieldPhase = -1;
+
+        /// <summary>The particles the field moved out (the last physics step of each frame, summed), logged per surgeon step.</summary>
+        void CountField()
+        {
+            if (PhaseIndex != _fieldPhase)
+            {
+                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " over " + _fieldFrames + " frames.");
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0;
+            }
+            _fieldFrames++;
+            foreach (var kv in _staticContacts)
+                if (kv.Key != null && kv.Key.StaticField != null && kv.Key.StaticField.Stats.IsCreated) _fieldMoves += kv.Key.StaticField.Stats[0];
+        }
+
         void RefreshStaticContacts()
         {
             if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
@@ -445,6 +537,7 @@ namespace Surgeo.Demo
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
+            if (FieldOn) RefreshField(clear);
             int v = BlendVersion();
             bool blends = v != _contactVersion;
             // The drawn organs and lining changed shape (the shafts push them): the soft bodies meet them as drawn, read
