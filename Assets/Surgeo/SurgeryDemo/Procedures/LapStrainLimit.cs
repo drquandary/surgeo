@@ -46,8 +46,12 @@ namespace Surgeo.Demo
         public float BedVolumeCompliance = 1e-4f;
         [Tooltip("The volume correction again after the late rules (the static boundary), and the boundary once more for the body: at step 14 the boundary turned over 1,000 elements of the bed it let go (run s3i).")]
         public bool LateVolume = true;
-        /// <summary>No late pass (-surgeo-strain-late-off): to see what it still does with the static boundary off (it cost 6 to 9 ms a frame, p29).</summary>
-        [System.NonSerialized] public bool LateOff = SurgeoCommandLine.Has("-surgeo-strain-late-off");
+        /// <summary>
+        /// No late pass unless -surgeo-strain-late-on. With the static boundary off it cost 5 to 9 ms a frame (p31) and changed
+        /// none of the checks: off (p32) against on (p31), drawn jumps 0 in both, steps 4 to 12; gall bladder samples behind the
+        /// lining 29 and 72 against 34 and 74 (steps 10, 12); the longest extension left 23.1 mm against 21.4 mm.
+        /// </summary>
+        [System.NonSerialized] public bool LateOff = !SurgeoCommandLine.Has("-surgeo-strain-late-on");
         [Tooltip("In the late pass, particles held at BedVolumeCompliance or stiffer (the grasps and the bed) stay, as in the step: moved, their holds drew them back each step and they shimmered as drawn (run j8v).")]
         public bool LateHoldsStay = true;
 
