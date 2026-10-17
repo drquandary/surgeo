@@ -138,6 +138,7 @@ namespace Surgeo.Runtime
             for (int i = _bodies.Count - 1; i >= 0; i--) if (_bodies[i] == null) _bodies.RemoveAt(i);
             _stopwatch.Stop();
             LastStepMilliseconds = (float)_stopwatch.Elapsed.TotalMilliseconds;
+            FrameCost.Add("Soft body physics (all bodies)", LastStepMilliseconds);
             ActiveBodyCount = active;
             if(active>0) LastSimulationFrame=Time.frameCount;
         }

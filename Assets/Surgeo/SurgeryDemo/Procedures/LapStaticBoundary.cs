@@ -749,7 +749,9 @@ namespace Surgeo.Demo
                 // Behind the lining by its shape too: the field is rebuilt every 0.7 s or so and does not yet know a lining a
                 // shaft has just pushed over the particle (the peritoneum over Calot's triangle 6.1 to 7.1 mm behind the
                 // lining the clip applier pushed, its look 1 mm, run j36v, step 12; suspected).
-                if (MaxMoveWall > most && l > most && (behindLining || (clear.Where(start) == 2 && clear.OrganAt(start).Length == 0))) most = MaxMoveWall;
+                // And out of a static organ the same (OrganMaxMoveWall): the gall bladder lay 3.1 to 3.5 mm in liver
+                // segment V, each look asking it out by the full depth (run j39v, step 8; 2.8 to 2.9 mm in j36v to j38v).
+                if (MaxMoveWall > most && l > most && (behindLining || OrganMaxMoveWall || (clear.Where(start) == 2 && clear.OrganAt(start).Length == 0))) most = MaxMoveWall;
                 if (l > most)
                 {
                     p = start + d * (most / l);
@@ -836,6 +838,8 @@ namespace Surgeo.Demo
         public float MaxMove;
         [Tooltip("A particle that starts the look in the wall's tissue (the field's tissue in no organ) moves up to this (m) in one look, when more than MaxMove.")]
         public float MaxMoveWall = 0.004f;
+        [Tooltip("MaxMoveWall holds for a particle in a static organ too.")]
+        public bool OrganMaxMoveWall = true;
         /// <summary>Looks that moved a particle less than asked (MaxMove), and the most asked (m).</summary>
         public int Capped { get; private set; }
         public float CappedMost { get; private set; }

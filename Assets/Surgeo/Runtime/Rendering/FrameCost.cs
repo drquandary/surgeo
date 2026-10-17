@@ -40,5 +40,19 @@ namespace Surgeo.Runtime
         }
 
         public static void Clear() { _sums.Clear(); _counts.Clear(); }
+
+        /// <summary>Adds ms measured elsewhere under the name.</summary>
+        public static void Add(string name, double ms)
+        {
+            if (!Enabled) return;
+            _sums[name] = (_sums.TryGetValue(name, out double s) ? s : 0.0) + ms;
+            _counts[name] = (_counts.TryGetValue(name, out int c) ? c : 0) + 1;
+        }
+
+        /// <summary>Adds the sums since the last Clear to into (milliseconds by name).</summary>
+        public static void AddTo(Dictionary<string, double> into)
+        {
+            foreach (var kv in _sums) into[kv.Key] = (into.TryGetValue(kv.Key, out double s) ? s : 0.0) + kv.Value;
+        }
     }
 }

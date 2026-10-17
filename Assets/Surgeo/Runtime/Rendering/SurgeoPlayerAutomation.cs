@@ -265,6 +265,31 @@ namespace Surgeo.Runtime
             string recordFolder = SurgeoCommandLine.RawValue("-surgeo-record");
             _recording = false;
             if (!string.IsNullOrEmpty(recordFolder)) StartCoroutine(Record(recordFolder, run));
+            // Game time a fixed 1/N s a frame without recording (-surgeo-fixed-fps N): the run plays as recorded and each
+            // frame's wall time is what it costs to compute (real time at N frames a second needs every frame under 1/N s).
+            int oldFixedCapture = Time.captureFramerate;
+            if (string.IsNullOrEmpty(recordFolder) && int.TryParse(SurgeoCommandLine.RawValue("-surgeo-fixed-fps"), out int fixedFps) && fixedFps >= 1)
+            {
+                Time.captureFramerate = fixedFps;
+                Debug.Log("Surgeo: demo surgery at a fixed " + fixedFps + " frames a game second, not recorded.");
+            }
+            // Per step: the frame times and where the time went (FrameCost), logged as each step ends.
+            string stepNow = null;
+            var stepDeltas = new List<float>(4096);
+            var stepCosts = new Dictionary<string, double>();
+            var allCosts = new Dictionary<string, double>();
+            int allFrames = 0;
+            void StepReport(string step)
+            {
+                if (step == null || stepDeltas.Count == 0) return;
+                var list = new List<KeyValuePair<string, double>>(stepCosts);
+                list.Sort((x, y) => y.Value.CompareTo(x.Value));
+                var sb = new System.Text.StringBuilder();
+                for (int k = 0; k < list.Count && k < 12; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
+                Debug.Log("Surgeo: frame cost, step " + step + ": " + FrameStats(stepDeltas) + "; a frame on average: " + sb + ".");
+                stepDeltas.Clear();
+                stepCosts.Clear();
+            }
             run.BeginScriptedRun();
             Debug.Log("Surgeo: demo surgery started.");
             // Recording renders and saves every frame again (seconds per frame with ray tracing): the run may take much longer.
@@ -305,6 +330,20 @@ namespace Surgeo.Runtime
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + " (garbage collections since the last frame " +
                               (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report() + ".");
                 }
+                {
+                    string st = run.StatusLine ?? "";
+                    string key = null;
+                    if (st.StartsWith("step "))
+                    {
+                        int e = 5;
+                        while (e < st.Length && char.IsDigit(st[e])) e++;
+                        if (e > 5) key = st.Substring(5, e - 5);
+                    }
+                    if (key != stepNow) { StepReport(stepNow); stepNow = key; }
+                    if (frames > 1) { stepDeltas.Add(dt); allFrames++; }
+                    FrameCost.AddTo(stepCosts);
+                    FrameCost.AddTo(allCosts);
+                }
                 FrameCost.Clear();
                 gcLast = gcNow;
                 while (pending.Count > 0)
@@ -341,6 +380,15 @@ namespace Surgeo.Runtime
             }
             float seconds = Time.realtimeSinceStartup - start;
             Debug.Log("Surgeo: demo surgery " + (run.ScriptedRunFinished ? "finished" : "timed out") + " after " + seconds.ToString("0.0") + " s, " + frames + " frames (mean " + (seconds * 1000f / Mathf.Max(1, frames)).ToString("0.0") + " ms, worst " + (worst * 1000f).ToString("0.0") + " ms): " + run.StatusLine);
+            StepReport(stepNow);
+            {
+                var list = new List<KeyValuePair<string, double>>(allCosts);
+                list.Sort((x, y) => y.Value.CompareTo(x.Value));
+                var sb = new System.Text.StringBuilder();
+                for (int k = 0; k < list.Count && k < 15; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / Mathf.Max(1, allFrames)).ToString("0.0")).Append(" ms");
+                Debug.Log("Surgeo: frame cost, whole run, a frame on average: " + sb + ".");
+            }
+            Time.captureFramerate = oldFixedCapture;
             Debug.Log("Surgeo: demo surgery frame times: " + FrameStats(deltas) + ".");
             if (timings)
                 Debug.Log("Surgeo: demo surgery CPU main thread: " + FrameStats(cpuMain) + "; CPU render thread: " + FrameStats(cpuRender) + "; GPU: " + FrameStats(gpu) + ".");
