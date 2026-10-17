@@ -1348,6 +1348,7 @@ namespace Surgeo.Runtime
         void Apply(Pushed p)
         {
             Basis basis = p.Basis;
+            long cf = FrameCost.Begin();
             foreach (int i in p.Touched) p.Current[i] = basis.Local[i];
             p.Touched.Clear();
             p.TouchedSet.Clear();
@@ -1365,8 +1366,13 @@ namespace Surgeo.Runtime
                 if (!_seamWeights.TryGetValue((p.Filter, owner.Filter), out float[] w) || w == null || w.Length != basis.World.Length) continue;
                 grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
             }
+            FrameCost.End("OrganGive write: fields", cf);
+            cf = FrameCost.Begin();
             Ease(p);
+            FrameCost.End("OrganGive write: ease", cf);
+            cf = FrameCost.Begin();
             p.Work.SetVertices(p.Current);
+            FrameCost.End("OrganGive write: set vertices", cf);
             MeshBlend.Wrote(p.Work);
             Writes++;
             Bounds bb = basis.Mesh.bounds;
