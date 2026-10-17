@@ -55,6 +55,11 @@ namespace Surgeo.Runtime
         public float MaxGiveSpeed = 0.2f;
         [Tooltip("What a push turning about costs its way's score (m of push; half that at 90 degrees).")]
         public float TurnCost = 0.02f;
+        [Tooltip("The wall's side a lining contact goes by turns at most this many degrees a frame (0: as the field says each frame).")]
+        public float LiningOutTurn = 10f;
+        [Tooltip("A way the lining's push would carry it over a soft body scores TissuePenalty more, as one into the cavity does.")]
+        public bool LiningSoft = true;
+        int _liningSoftHits;
         [Tooltip("And a drawn point's speed changes at most this fast (m/s per second; 0: at once): limited in speed alone, a push that turned about sent points from 80 mm/s one way to 80 mm/s the other in one frame (run j8v, step 4).")]
         public float MaxGiveAccel = 1.5f;
         [Tooltip("The shaft from the pivot this far (m) lies in the wall when the cavity is not known.")]
@@ -86,7 +91,10 @@ namespace Surgeo.Runtime
         public int PushedOrgans => _pushed.Count;
 
         const float CellSize = 0.02f;
-        const int Ways = 12;
+        // 24 ways, 15 degrees apart: at 12 (30 degrees) a push that changed its way turned 29 degrees at once and the
+        // lining's need along the new way was 5.3 mm more, so the push fell 4.1 mm short of the L hook's shaft (run j29v,
+        // step 10).
+        const int Ways = 24;
 
         /// <summary>A mesh's vertices as built (world) in cells, and which of them lie behind the lining.</summary>
         sealed class Basis
@@ -126,7 +134,7 @@ namespace Surgeo.Runtime
         /// <summary>A shaft pressing on a mesh. Ahead: the push is along the shaft, past its tip (a tent).</summary>
         sealed class Contact
         {
-            public Vector3 Push, TargetDir, From, To, LastA, LastB;
+            public Vector3 Push, TargetDir, From, To, LastA, LastB, LiningOut;
             public float Target, Need, LastNeed;
             public bool Seen, Pressing, Ahead, LoggedHits;
             // What the mesh shows (the last write): a mesh is written again only when a push moved more than WriteStep.
@@ -960,6 +968,11 @@ namespace Surgeo.Runtime
             // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
             // l40). The ways are looked at from the least score up, until none left can do better.
             WaysContext(lining, basis, world, a, ab, l2, lo, hi, tMin, tMax, r);
+            // The wall's side as the field's votes give it turns at most LiningOutTurn degrees a frame from the one this
+            // contact had (the votes of 24 points flip it by tens of degrees from one frame to the next, and with it which
+            // ways are free: suspected for the lining's sudden needs off the L hook, run j29v, step 10).
+            if (lining && _liningOutKnown && c != null && c.LiningOut.sqrMagnitude > 0.5f && LiningOutTurn > 0f)
+                _liningOut = Vector3.RotateTowards(c.LiningOut, _liningOut, LiningOutTurn * Mathf.Deg2Rad, 0f).normalized;
             int best = -2, plain = -2, bestHits = 0, plainHits = 0;
             float bestScore = float.MaxValue, plainScore = float.MaxValue;
             for (int round = 0; round <= Ways; round++)
@@ -975,7 +988,16 @@ namespace Surgeo.Runtime
                 else { aheadLooked = true; hits = WayHits(lining, f.name, a, ab, l2, tMin, tMax, axis, Mathf.Min(most, needAhead), true); }
                 if (pick == plain) plainHits = hits;
                 // Every way into tissue scores the same 1 m more: when all are, the least push is taken, as before.
-                float score = low + (hits > 0 ? TissuePenalty : 0f);
+                float pen = hits > 0 ? TissuePenalty : 0f;
+                // The lining's ways go from free to into the cavity over a band (cos 0.85 to 0.75 off the wall's side, about
+                // 32 to 41 degrees), not at one angle (suspected cause: the lining's push off the L hook turned 29 to 56
+                // degrees in a frame to a way with 5 to 6 mm more need, run j29v, step 10).
+                if (lining && pick >= 0 && _liningOutKnown && TissuePenalty < 1f)
+                {
+                    float w = Mathf.Clamp01((0.85f - Vector3.Dot(_dirs[pick], _liningOut)) / 0.1f);
+                    pen = TissuePenalty * w * w * (3f - 2f * w) + (_liningSoftHits > 0 ? TissuePenalty : 0f);
+                }
+                float score = low + pen;
                 if (score < bestScore) { bestScore = score; best = pick; bestHits = hits; }
             }
             if (best == -2) best = 0;
@@ -1008,6 +1030,7 @@ namespace Surgeo.Runtime
             }
             c.Seen = true;
             c.Pressing = true;
+            if (lining && _liningOutKnown) c.LiningOut = _liningOut;
             c.Target = Mathf.Min(most, need);
             c.Need = need;
             c.TargetDir = dir;
@@ -1031,6 +1054,14 @@ namespace Surgeo.Runtime
             if (Clearance == null || !Clearance.GasKnown) return;
             if (lining)
             {
+                if (LiningSoft)
+                {
+                    Vector3 sf = a + ab * Mathf.Clamp01(tMin), st = a + ab * Mathf.Clamp01(tMax);
+                    Bounds sbox = new Bounds(sf, Vector3.zero);
+                    sbox.Encapsulate(st);
+                    sbox.Expand(2f * (Core + Reach + LiningMaxPush));
+                    Clearance.SoftIn(sbox, _softPts);
+                }
                 Vector3 sum = Vector3.zero, nsum = Vector3.zero;
                 int n = 0;
                 float reach2 = (r + 0.006f) * (r + 0.006f);
@@ -1051,7 +1082,7 @@ namespace Surgeo.Runtime
                 for (int k = 0; k < Ways; k++)
                     for (int s = 1; s <= 2; s++)
                         outward += _dirs[k] * WallSide(at + _dirs[k] * (0.004f * s));
-                // Twelve ways, two points each: at least a net of two that say the same.
+                // Each way, two points: at least a net of two that say the same.
                 if (outward.sqrMagnitude >= 4f)
                 {
                     _liningOut = outward.normalized;
@@ -1117,7 +1148,34 @@ namespace Surgeo.Runtime
                 }
                 // Within 37 degrees of it (at 60 to 70 degrees off, the push along the wall swept the lining 3.6 mm over the
                 // gall bladder lying against it, c49).
-                return Vector3.Dot(dir, _liningOut) >= 0.8f ? 0 : 1;
+                _liningSoftHits = 0;
+                if (LiningSoft && _softPts.Count > 0 && push >= 0.001f)
+                {
+                    // And not over a soft body: a soft particle in the push's column that the moved lining would leave on
+                    // the wall's side (the lining pushed 15 to 19 mm off the L hook left the gall bladder 6.3 mm behind it,
+                    // run j29v, step 10).
+                    Vector3 lf = a + ab * Mathf.Clamp01(tMin), lt = a + ab * Mathf.Clamp01(tMax);
+                    Vector3 ls = lt - lf;
+                    float ls2 = ls.sqrMagnitude, lfar = Core + Reach, lcol = push + Core;
+                    foreach (Vector3 q in _softPts)
+                    {
+                        float t = ls2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(q - lf, ls) / ls2) : 0f;
+                        Vector3 off = q - (lf + ls * t);
+                        float sm = Vector3.Dot(off, dir);
+                        if (sm <= 0f) continue;
+                        float d = (off - dir * sm).magnitude;
+                        if (d >= lfar) continue;
+                        float dm = sm - lcol;
+                        if (dm >= Reach) continue;
+                        float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
+                        w = w * w * (3f - 2f * w);
+                        if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
+                        float move = w * push;
+                        if (move < 0.002f) continue;
+                        if (WallSide(q) <= 0f && WallSide(q - dir * move) > 0f) _liningSoftHits++;
+                    }
+                }
+                return (Vector3.Dot(dir, _liningOut) >= 0.8f ? 0 : 1) + _liningSoftHits;
             }
             if (_softPts.Count == 0 || push < 0.001f) return 0;
             Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);

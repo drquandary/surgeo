@@ -215,7 +215,7 @@ namespace Surgeo.Demo
         void Flush()
         {
             if (_phase >= 0 && (StepMoves > 0 || _phase > 0))
-                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + "; shape reads skipped (unchanged) " + Skipped + ".");
+                Debug.Log("[Surgeo] Static boundary step " + _phase + " '" + _phaseName + "': particles put back out of the static anatomy " + _stepParticles.Count + " (" + StepMoves + " moves, most " + (StepDeepest * 1000f).ToString("0.0") + " mm" + (StepDeepestWhat.Length > 0 ? ", " + StepDeepestWhat : "") + "); in all " + TotalMoves + " moves, most " + (TotalDeepest * 1000f).ToString("0.0") + " mm" + (TotalDeepestWhat.Length > 0 ? ", " + TotalDeepestWhat : "") + "; deep readings not taken " + Doubted + "; shape reads skipped (unchanged) " + Skipped + "; held particles looked at in the wall " + HoldsInWall + ".");
             if (_stepByBody.Count > 0)
             {
                 var sb = new StringBuilder();
@@ -565,7 +565,7 @@ namespace Surgeo.Demo
             // pin) is left to its hold, whose target the hold guard keeps out of the anatomy. Put out here, the hold drew
             // it back in the next step: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame, drawn
             // back in the step, set its free neighbours flying at up to 1.9 m/s (jump probe, run j9, step 10).
-            bool decide = HoldsDecide && Mark(s, n, soft.WorldToSimScale);
+            bool decide = HoldsDecide && Mark(s, n, soft.WorldToSimScale, soft.SimToWorld, clear);
             _keepLook++;
             if (b.From.Length < n) { Array.Resize(ref b.From, n + n / 4); Array.Resize(ref b.FromLook, b.From.Length); }
             int movedHere = 0;
@@ -831,13 +831,17 @@ namespace Surgeo.Demo
         public float HoldsDecideCompliance = 1e-6f;
         [Tooltip("A held particle is left to its hold only while within this (m) of the hold's target (0: always).")]
         public float HoldsDecideNear = 0.003f;
+        [Tooltip("A held particle the clearance field puts in the wall's tissue (behind the lining) is not left to its hold.")]
+        public bool HoldsDecideWall = true;
+        /// <summary>Held particles not left to their holds because the field put them in the wall (in all).</summary>
+        [System.NonSerialized] public int HoldsInWall;
         /// <summary>Looks at held particles left to their holds (in all).</summary>
         public int HoldsLeft { get; private set; }
         bool[] _held = new bool[0];
         int _keepLook;
 
         /// <summary>Marks the particles held at HoldsDecideCompliance or stiffer; true when any is.</summary>
-        bool Mark(SoftBodyState s, int n, float worldToSim)
+        bool Mark(SoftBodyState s, int n, float worldToSim, Matrix4x4 simToWorld, ScopeClearance clear)
         {
             // Only while the particle is near its hold's target: one left far behind it is not kept by the hold, and is
             // put out here (the cystic artery lay up to 8.6 mm behind the lining, 6 to 10 mm from its links' targets and
@@ -853,6 +857,14 @@ namespace Surgeo.Demo
                 int q = att[k].Particle;
                 if (att[k].Mode != AttachmentMode.Point || q < 0 || q >= n || att[k].Compliance > HoldsDecideCompliance) continue;
                 if (near2 < float.MaxValue && (pos[q] - att[k].Target).LengthSq > near2) continue;
+                // Nor one the field puts in the wall's tissue: there its hold had not kept it out (the cystic artery lay 3.3
+                // to 4.8 mm behind the lining, within 3 mm of its stiff link's target or on it, left to the hold, run j29v,
+                // step 8).
+                if (HoldsDecideWall && clear != null)
+                {
+                    Vector3 w = simToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
+                    if (clear.Where(w) == 2 && clear.OrganAt(w).Length == 0) { HoldsInWall++; continue; }
+                }
                 _held[q] = true;
                 any = true;
             }
@@ -2279,7 +2291,8 @@ namespace Surgeo.Demo
                     bool left = false;
                     for (int k = 0; k < s.Attachments.Count; k++)
                         if (att[k].Particle == i && att[k].Mode == AttachmentMode.Point && att[k].Compliance <= HoldsDecideCompliance
-                            && (HoldsDecideNear <= 0f || (s.Positions[i] - att[k].Target).Length <= HoldsDecideNear * soft.WorldToSimScale)) { left = true; break; }
+                            && (HoldsDecideNear <= 0f || (s.Positions[i] - att[k].Target).Length <= HoldsDecideNear * soft.WorldToSimScale)
+                            && !(HoldsDecideWall && clear.Where(at) == 2 && clear.OrganAt(at).Length == 0)) { left = true; break; }
                     sb.Append(left ? "; left to its hold here" : "; not left to a hold");
                 }
             }
