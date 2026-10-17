@@ -166,15 +166,42 @@ namespace Surgeo.Editor.BodyParts3D
                         foreach (var tri in list) best = Math.Min(best, Vec3.Distance(p, MathUtil.ClosestPointOnTriangle(p, tri.a, tri.b, tri.c, out _)));
                     return best;
                 }
+                // Parity of a ray's crossings (a slightly tilted ray, so it does not run along edges). The ray can only cross
+                // a triangle whose shadow on the plane across the ray covers the point's, so each part's triangles are put
+                // in a grid on that plane (cells of 8 mm): a CT liver is one part of 40,000 triangles, and testing them all
+                // for every vertex and every step of the search below took the build more than ten minutes.
+                Vec3 d = new Vec3(0.8017f, 0.4529f, 0.3901f);
+                Vec3 pu = Vec3.Cross(d, new Vec3(0f, 0f, 1f)).Normalized, pw = Vec3.Cross(d, pu).Normalized;
+                const float rayCell = 0.008f;
+                long RayKey(float a, float b) => ((long)(int)Math.Floor(a / rayCell) << 32) ^ (uint)(int)Math.Floor(b / rayCell);
+                var rayGrids = new List<Dictionary<long, List<int>>>();
+                foreach (var (v, t, b) in parts)
+                {
+                    var g = new Dictionary<long, List<int>>();
+                    for (int k = 0; k + 2 < t.Length; k += 3)
+                    {
+                        float u0 = Vec3.Dot(v[t[k]], pu), u1 = Vec3.Dot(v[t[k + 1]], pu), u2 = Vec3.Dot(v[t[k + 2]], pu);
+                        float w0 = Vec3.Dot(v[t[k]], pw), w1 = Vec3.Dot(v[t[k + 1]], pw), w2 = Vec3.Dot(v[t[k + 2]], pw);
+                        int ia = (int)Math.Floor(Math.Min(u0, Math.Min(u1, u2)) / rayCell), ib = (int)Math.Floor(Math.Max(u0, Math.Max(u1, u2)) / rayCell);
+                        int ja = (int)Math.Floor(Math.Min(w0, Math.Min(w1, w2)) / rayCell), jb = (int)Math.Floor(Math.Max(w0, Math.Max(w1, w2)) / rayCell);
+                        for (int i = ia; i <= ib; i++) for (int j = ja; j <= jb; j++)
+                        {
+                            long key = ((long)i << 32) ^ (uint)j;
+                            if (!g.TryGetValue(key, out var list)) g[key] = list = new List<int>();
+                            list.Add(k);
+                        }
+                    }
+                    rayGrids.Add(g);
+                }
                 bool Inside(Vec3 p)
                 {
-                    foreach (var (v, t, b) in parts)
+                    for (int pi = 0; pi < parts.Count; pi++)
                     {
+                        var (v, t, b) = parts[pi];
                         if (p.x < b.Min.x || p.y < b.Min.y || p.z < b.Min.z || p.x > b.Max.x || p.y > b.Max.y || p.z > b.Max.z) continue;
-                        // Parity of a ray's crossings (a slightly tilted ray, so it does not run along edges).
-                        Vec3 d = new Vec3(0.8017f, 0.4529f, 0.3901f);
+                        if (!rayGrids[pi].TryGetValue(RayKey(Vec3.Dot(p, pu), Vec3.Dot(p, pw)), out var cellTris)) continue;
                         int hits = 0;
-                        for (int k = 0; k + 2 < t.Length; k += 3)
+                        foreach (int k in cellTris)
                         {
                             Vec3 a = v[t[k]], e1 = v[t[k + 1]] - a, e2 = v[t[k + 2]] - a;
                             Vec3 q = Vec3.Cross(d, e2); float det = Vec3.Dot(e1, q);
