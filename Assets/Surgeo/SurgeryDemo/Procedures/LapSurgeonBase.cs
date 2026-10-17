@@ -428,6 +428,8 @@ namespace Surgeo.Demo
         /// (-surgeo-lap-field; the static boundary's look after each step cost about 330 ms a frame, run p1).
         /// </summary>
         [System.NonSerialized] public bool FieldOn = SurgeoCommandLine.Has("-surgeo-lap-field");
+        /// <summary>The static fields alone keep the bodies out of the static anatomy: no static triangles in the contacts (-surgeo-lap-field-only; their gather cost 10 to 13 ms a frame, p18).</summary>
+        [System.NonSerialized] public bool FieldOnly = SurgeoCommandLine.Has("-surgeo-lap-field-only");
         StaticDistanceField _field;
         // The lining's field apart from the organs': in one field the nearest triangle sets the sign, and behind the lining
         // the organs packed there were nearer (the cystic artery stayed 9.5 mm behind the lining, field moves 28 in step 8, p15).
@@ -497,7 +499,7 @@ namespace Surgeo.Demo
                 _fieldBox = box;
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
-                          " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", organ faces by winding " + byWinding + "), built in " +
+                          " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", with the gas against their winding " + liningAgainst + ", organ faces by winding " + byWinding + "), built in " +
                           (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
             }
             else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
@@ -529,10 +531,13 @@ namespace Surgeo.Demo
         /// organ's by its winding and the lining's as the contact meets it, by LiningNoGas: left out, 25113 of the lining's
         /// faces were and the bodies went up to 9.7 mm behind it, p13).
         /// </summary>
+        int liningAgainst;
+
         (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
             int byWinding = 0, liningNoGas = 0;
+            liningAgainst = 0;
             var verts = _fieldVerts;
             for (int k = 0; k < clear.Static.Count; k++)
             {
@@ -557,15 +562,18 @@ namespace Surgeo.Demo
                     if (n.sqrMagnitude < 1e-20f) continue;
                     n.Normalize();
                     int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
-                    if (side == 0)
+                    if (k == 0)
                     {
-                        if (k == 0)
-                        {
-                            side = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, middle - a) >= 0f ? 1 : -1);
-                            liningNoGas++;
-                        }
-                        else { side = (int)wind; byWinding++; }
+                        // The lining by its winding (LiningNoGas 0: it faces the cavity, true of 98 % of its faces with gas
+                        // near): the gas when the field is built is not the gas later (by the gas at the camera's way in,
+                        // the lining field read 6.9 mm in front where the probe, by the gas then, read 6.9 mm behind: the
+                        // cystic artery, p19, step 8).
+                        int wound = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, middle - a) >= 0f ? 1 : -1);
+                        if (side == 0) liningNoGas++;
+                        else if (side != wound) liningAgainst++;
+                        side = wound;
                     }
+                    else if (side == 0) { side = (int)wind; byWinding++; }
                     fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
                     fm.Sides.Add((sbyte)side);
                     corners.Add(a); corners.Add(b); corners.Add(c);
@@ -706,6 +714,7 @@ namespace Surgeo.Demo
                     kept.Contains(body.min) && kept.Contains(body.max)) region = kept;
                 else { region = body; region.Expand(2f * 0.05f); }
                 _contactRegion[kv.Key] = region;
+                if (FieldOnly && FieldOn) { if (kv.Value.StaticSurfaces == null || kv.Value.StaticSurfaces.Length > 0) kv.Value.SetStatic(new SoftBodySurfaceContact.StaticSurface[0], region); continue; }
                 if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : ExemptInsideAsBuilt(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null, ExemptSkin) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
