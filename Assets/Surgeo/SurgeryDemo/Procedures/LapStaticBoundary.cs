@@ -741,9 +741,14 @@ namespace Surgeo.Demo
             {
                 Vector3 d = p - start;
                 float l = d.magnitude;
-                if (l > MaxMove)
+                // Out of the wall faster (MaxMoveWall; the step caps still bound what it moves in a step and before it is
+                // drawn): at 1 mm a look the cystic artery lay 3.1 to 4.2 mm behind the lining, each look asking it 3 to
+                // 4 mm out (runs j34v and j35v, step 8; suspected to be this limit holding it there).
+                float most = MaxMove;
+                if (MaxMoveWall > most && l > most && clear.Where(start) == 2 && clear.OrganAt(start).Length == 0) most = MaxMoveWall;
+                if (l > most)
                 {
-                    p = start + d * (MaxMove / l);
+                    p = start + d * (most / l);
                     pos[i] = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(p));
                     b.Last[i] = p;
                     free = 0f;
@@ -825,6 +830,8 @@ namespace Surgeo.Demo
         [System.NonSerialized] public int Skipped;
         [Tooltip("A particle is moved at most this far (m) in one look (0: as far as it takes).")]
         public float MaxMove;
+        [Tooltip("A particle that starts the look in the wall's tissue (the field's tissue in no organ) moves up to this (m) in one look, when more than MaxMove.")]
+        public float MaxMoveWall = 0.004f;
         /// <summary>Looks that moved a particle less than asked (MaxMove), and the most asked (m).</summary>
         public int Capped { get; private set; }
         public float CappedMost { get; private set; }
