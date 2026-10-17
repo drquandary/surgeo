@@ -632,6 +632,65 @@ namespace Surgeo.Demo
             return (o, l);
         }
 
+        /// <summary>
+        /// The lining triangles nearest a world point, worked out over every triangle the lining field was built from: the
+        /// nearest one, its distance, the side its front puts the point on, and the triangles within 0.2 mm of that distance
+        /// by side (to compare with the field's value and the probe's).
+        /// </summary>
+        public string LiningExplain(Vector3 w)
+        {
+            int n = _liningCorners.Count / 3;
+            if (n == 0 || _liningFronts.Count != n) return "";
+            float best = float.MaxValue; int bt = -1;
+            var dists = _explainDists;
+            if (dists.Length < n) dists = _explainDists = new float[n];
+            for (int t = 0; t < n; t++)
+            {
+                Vector3 q = ClosestOnTriangle(w, _liningCorners[3 * t], _liningCorners[3 * t + 1], _liningCorners[3 * t + 2]);
+                float d = (w - q).magnitude;
+                dists[t] = d;
+                if (d < best) { best = d; bt = t; }
+            }
+            int front = 0, back = 0;
+            Vector3 sum = Vector3.zero;
+            for (int t = 0; t < n; t++)
+            {
+                if (dists[t] > best + 0.0002f) continue;
+                Vector3 q = ClosestOnTriangle(w, _liningCorners[3 * t], _liningCorners[3 * t + 1], _liningCorners[3 * t + 2]);
+                float s = Vector3.Dot(w - q, _liningFronts[t]);
+                if (s >= 0f) front++; else back++;
+                sum += _liningFronts[t];
+            }
+            Vector3 qb = ClosestOnTriangle(w, _liningCorners[3 * bt], _liningCorners[3 * bt + 1], _liningCorners[3 * bt + 2]);
+            float sb = Vector3.Dot(w - qb, _liningFronts[bt]);
+            float ss = Vector3.Dot(w - qb, sum);
+            return "; over the lining field's " + n + " triangles the nearest is " + bt + " at " + (best * 1000f).ToString("0.0") + " mm, on its " + (sb >= 0f ? "front" : "back") +
+                   ", within 0.2 mm of that " + front + " put it in front and " + back + " behind (their summed fronts: " + (ss >= 0f ? "front" : "behind") + ")";
+        }
+
+        float[] _explainDists = new float[0];
+
+        static Vector3 ClosestOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) return a;
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) return b;
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f) return a + ab * (d1 / (d1 - d3));
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) return c;
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f) return a + ac * (d2 / (d2 - d6));
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+            float den = 1f / (va + vb + vc);
+            return a + ab * (vb * den) + ac * (vc * den);
+        }
+
         protected virtual void OnDestroy()
         {
             _field?.Dispose();

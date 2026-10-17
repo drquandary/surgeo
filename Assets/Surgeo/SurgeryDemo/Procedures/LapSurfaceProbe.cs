@@ -470,7 +470,7 @@ namespace Surgeo.Demo
         {
             if (Surgeon == null || !Surgeon.FieldOn) return "";
             var (o, l) = Surgeon.FieldAt(at);
-            return "; the static fields there: lining " + (float.IsNaN(l) ? "none" : (l * 1000f).ToString("0.0") + " mm") + ", organs " + (float.IsNaN(o) ? "none" : (o * 1000f).ToString("0.0") + " mm");
+            return "; the static fields there: lining " + (float.IsNaN(l) ? "none" : (l * 1000f).ToString("0.0") + " mm") + ", organs " + (float.IsNaN(o) ? "none" : (o * 1000f).ToString("0.0") + " mm") + Surgeon.LiningExplain(at);
         }
 
         float Behind(StaticDrawn sd, Vector3 p)

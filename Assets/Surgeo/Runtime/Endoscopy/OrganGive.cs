@@ -1,4 +1,8 @@
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Surgeo.Runtime
@@ -178,6 +182,8 @@ namespace Surgeo.Runtime
             public Vector3[] Current;
             public readonly List<int> Touched = new List<int>();
             public readonly HashSet<int> TouchedSet = new HashSet<int>();
+            // 1 for the vertices in TouchedSet (the Burst field marks them there).
+            public byte[] Mark;
             public readonly Dictionary<LapInstrument, Contact> Contacts = new Dictionary<LapInstrument, Contact>();
             public int ShownCount = -1, ShownLining = -1;
             /// <summary>Contacts of other organs this one touches (or lies in) where they press: it moves with them there.</summary>
@@ -1358,11 +1364,13 @@ namespace Surgeo.Runtime
         {
             Basis basis = p.Basis;
             long cf = FrameCost.Begin();
-            foreach (int i in p.Touched) p.Current[i] = basis.Local[i];
+            if (p.Mark == null || p.Mark.Length != p.Current.Length) p.Mark = new byte[p.Current.Length];
+            foreach (int i in p.Touched) { p.Current[i] = basis.Local[i]; if (i < p.Mark.Length) p.Mark[i] = 0; }
             p.Touched.Clear();
             p.TouchedSet.Clear();
             Matrix4x4 toLocal = p.Filter.transform.worldToLocalMatrix;
             float grow = 0f;
+            _mark = p.Mark;
             foreach (Contact c in p.Contacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet));
             if (p.IsLining || p.Lined)
             {
@@ -1375,6 +1383,7 @@ namespace Surgeo.Runtime
                 if (!_seamWeights.TryGetValue((p.Filter, owner.Filter), out float[] w) || w == null || w.Length != basis.World.Length) continue;
                 grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, w));
             }
+            _mark = null;
             FrameCost.End("OrganGive write: fields", cf);
             cf = FrameCost.Begin();
             Ease(p);
@@ -1407,7 +1416,7 @@ namespace Surgeo.Runtime
             float dt = _dt, vmax = MaxGiveSpeed / scale, amax = MaxGiveAccel > 0f ? MaxGiveAccel / scale : float.MaxValue;
             if (p.ShownVel == null || p.ShownVel.Length != p.Shown.Length) p.ShownVel = new Vector3[p.Shown.Length];
             Vector3[] local = p.Basis.Local;
-            foreach (int i in p.Off) if (p.TouchedSet.Add(i)) p.Touched.Add(i);
+            foreach (int i in p.Off) if (p.TouchedSet.Add(i)) { p.Touched.Add(i); if (p.Mark != null && i < p.Mark.Length) p.Mark[i] = 1; }
             p.Off.Clear();
             // Every vertex, not only the pushed ones: a blend's new shape under a push moved the others at once (the bowel
             // 6.4 mm in a frame at the end of the table tilt, run j15v, step 7).
@@ -1468,6 +1477,11 @@ namespace Surgeo.Runtime
             float l2 = ab.sqrMagnitude;
             // Along the push the column is whole out to the push and Core either side, then fades over Reach.
             float column = m + Core;
+            if (BurstField && _mark != null && _mark.Length == v.Length && basis.World.Length == v.Length)
+            {
+                FieldBurst(basis, c, local, along, ab, l2, column, far, only, scale, v, touched, touchedSet);
+                return m;
+            }
             basis.Gather(ColumnBox(c), _near);
             foreach (int i in _near)
             {
@@ -1509,6 +1523,91 @@ namespace Surgeo.Runtime
         }
 
         public bool Pushes(MeshFilter f) => f != null && f == Lining && _liningOn && isActiveAndEnabled;
+
+        [Tooltip("The contacts' columns on a pushed mesh's vertices worked out in Burst (in C# they were 13 to 17 ms a frame, p18, steps 10 and 12).")]
+        public bool BurstField = true;
+        // The mark array of the mesh Apply is writing (null elsewhere: WallDent's AddPush keeps the C# path).
+        byte[] _mark;
+        int[] _fieldOut = new int[0];
+
+        /// <summary>Field's column in Burst over the cells the column's box overlaps; the same weights as the C# path.</summary>
+        unsafe void FieldBurst(Basis basis, Contact c, Vector3 local, Vector3 along, Vector3 ab, float l2, float column, float far, bool[] only, float[] scale, Vector3[] v, List<int> touched, HashSet<int> touchedSet)
+        {
+            Bounds box = ColumnBox(c);
+            Vector3 lo = box.min - basis.Origin, hi = box.max - basis.Origin;
+            int x0 = Mathf.Max(0, Mathf.FloorToInt(lo.x / CellSize)), y0 = Mathf.Max(0, Mathf.FloorToInt(lo.y / CellSize)), z0 = Mathf.Max(0, Mathf.FloorToInt(lo.z / CellSize));
+            int x1 = Mathf.Min(basis.Nx - 1, Mathf.FloorToInt(hi.x / CellSize)), y1 = Mathf.Min(basis.Ny - 1, Mathf.FloorToInt(hi.y / CellSize)), z1 = Mathf.Min(basis.Nz - 1, Mathf.FloorToInt(hi.z / CellSize));
+            if (x1 < x0 || y1 < y0 || z1 < z0) return;
+            if (_fieldOut.Length < v.Length) _fieldOut = new int[v.Length];
+            int count = 0;
+            fixed (Vector3* world = basis.World)
+            fixed (Vector3* vv = v)
+            fixed (int* start = basis.Start)
+            fixed (int* index = basis.Index)
+            fixed (byte* mark = _mark)
+            fixed (int* outIdx = _fieldOut)
+            fixed (bool* onlyP = only)
+            fixed (float* scaleP = scale)
+            {
+                var job = new FieldJob
+                {
+                    World = (float3*)world, V = (float3*)vv, Start = start, Index = index, Mark = mark, Out = outIdx, Count = &count,
+                    Only = onlyP, Scale = scaleP, Nx = basis.Nx, Ny = basis.Ny, Nz = basis.Nz,
+                    X0 = x0, X1 = x1, Y0 = y0, Y1 = y1, Z0 = z0, Z1 = z1,
+                    From = c.From, Ab = ab, L2 = l2, Along = along, Local = local, Column = column, Far = far, Core = Core, Reach = Reach, Ahead = c.Ahead,
+                };
+                job.Run();
+            }
+            for (int k = 0; k < count; k++) { int i = _fieldOut[k]; touched.Add(i); touchedSet.Add(i); }
+        }
+
+        [BurstCompile]
+        unsafe struct FieldJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* World, V;
+            [NativeDisableUnsafePtrRestriction] public int* Start, Index, Out, Count;
+            [NativeDisableUnsafePtrRestriction] public byte* Mark;
+            [NativeDisableUnsafePtrRestriction] public bool* Only;
+            [NativeDisableUnsafePtrRestriction] public float* Scale;
+            public int Nx, Ny, Nz, X0, X1, Y0, Y1, Z0, Z1;
+            public float3 From, Ab, Along, Local;
+            public float L2, Column, Far, Core, Reach;
+            public bool Ahead;
+
+            public void Execute()
+            {
+                int n = *Count;
+                for (int x = X0; x <= X1; x++)
+                    for (int y = Y0; y <= Y1; y++)
+                        for (int z = Z0; z <= Z1; z++)
+                        {
+                            int cell = (x * Ny + y) * Nz + z;
+                            for (int k = Start[cell]; k < Start[cell + 1]; k++)
+                            {
+                                int i = Index[k];
+                                if (Only != null && !Only[i]) continue;
+                                if (Scale != null && Scale[i] <= 0f) continue;
+                                float3 w0 = World[i];
+                                float t = L2 > 1e-10f ? math.saturate(math.dot(w0 - From, Ab) / L2) : 0f;
+                                float3 off = w0 - (From + Ab * t);
+                                float sm = math.dot(off, Along);
+                                float d = math.length(off - Along * sm);
+                                if (d >= Far) continue;
+                                bool behind = Ahead && sm < 0f;
+                                float dm = behind ? -sm - Core : math.abs(sm) - Column;
+                                float fade = behind ? Core : Reach;
+                                if (dm >= fade) continue;
+                                float w = d <= Core ? 1f : 1f - (d - Core) / Reach;
+                                w = w * w * (3f - 2f * w);
+                                if (dm > 0f) { float w2 = 1f - dm / fade; w *= w2 * w2 * (3f - 2f * w2); }
+                                if (Scale != null) w *= Scale[i];
+                                if (Mark[i] == 0) { Mark[i] = 1; Out[n++] = i; }
+                                V[i] += Local * w;
+                            }
+                        }
+                *Count = n;
+            }
+        }
 
         public void AddPush(MeshFilter f, Vector3[] baseLocal, Vector3[] v, List<int> touched, HashSet<int> touchedSet)
         {
