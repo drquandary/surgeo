@@ -438,6 +438,10 @@ namespace Surgeo.Demo
         }
 
         readonly List<FieldMesh> _fieldMeshes = new List<FieldMesh>();
+        // The bodies bound to the field: every soft body drawn (as the static boundary looks at), found again every 60
+        // frames (bound to the gall bladder alone, its contact's body, the cystic artery went 9.5 mm behind the lining, p14).
+        readonly List<SoftBodyObject> _fieldBodies = new List<SoftBodyObject>();
+        int _fieldBodiesFrame = -1000;
         int _fieldBlend = int.MinValue, _fieldFrame = -1000, _fieldBuilds;
         double _fieldGatherMs;
 
@@ -448,12 +452,19 @@ namespace Surgeo.Demo
         /// </summary>
         void RefreshField(ScopeClearance clear)
         {
+            if (Time.frameCount - _fieldBodiesFrame >= 60)
+            {
+                _fieldBodiesFrame = Time.frameCount;
+                _fieldBodies.Clear();
+                foreach (SoftBodyObject s in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                    if (s.GetComponent<MeshFilter>() != null && s.GetComponent<Renderer>() != null) _fieldBodies.Add(s);
+            }
             bool any = false;
             Bounds bodies = default;
-            foreach (var kv in _staticContacts)
+            foreach (SoftBodyObject s in _fieldBodies)
             {
-                if (kv.Key == null || kv.Key.State == null) continue;
-                if (!any) { bodies = kv.Key.WorldBounds; any = true; } else bodies.Encapsulate(kv.Key.WorldBounds);
+                if (s == null || s.State == null || !s.isActiveAndEnabled || Leaving.Contains(s)) continue;
+                if (!any) { bodies = s.WorldBounds; any = true; } else bodies.Encapsulate(s.WorldBounds);
             }
             if (!any) return;
             if (_field != null) _field.Finish(false);
@@ -484,11 +495,12 @@ namespace Surgeo.Demo
                 else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
                 _fieldGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
-            foreach (var kv in _staticContacts)
+            foreach (SoftBodyObject s in _fieldBodies)
             {
-                if (kv.Key == null) continue;
-                kv.Key.StaticField ??= new StaticFieldBinding();
-                kv.Key.StaticField.Field = _field;
+                if (s == null) continue;
+                s.StaticField ??= new StaticFieldBinding();
+                s.StaticField.Field = _field;
+                s.StaticField.Enabled = !Leaving.Contains(s);
             }
         }
 
@@ -586,8 +598,8 @@ namespace Surgeo.Demo
                 _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0;
             }
             _fieldFrames++;
-            foreach (var kv in _staticContacts)
-                if (kv.Key != null && kv.Key.StaticField != null && kv.Key.StaticField.Stats.IsCreated) _fieldMoves += kv.Key.StaticField.Stats[0];
+            foreach (SoftBodyObject s in _fieldBodies)
+                if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldMoves += s.StaticField.Stats[0];
         }
 
         void RefreshStaticContacts()

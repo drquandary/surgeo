@@ -299,6 +299,10 @@ namespace Surgeo.Runtime
             // Per step: the frame times and where the time went (FrameCost), logged as each step ends.
             string stepNow = null;
             var stepDeltas = new List<float>(4096);
+            // The engine's own frame timings per step (with -surgeo-profile-build): whether the main thread, the render
+            // thread or the GPU sets the frame time.
+            var stepCpu = new List<float>(4096); var stepRender = new List<float>(4096); var stepGpu = new List<float>(4096);
+            string Median(List<float> v) { if (v.Count == 0) return "none"; var c = new List<float>(v); c.Sort(); return (c[c.Count / 2] * 1000f).ToString("0.0") + " ms"; }
             var stepCosts = new Dictionary<string, double>();
             var allCosts = new Dictionary<string, double>();
             int allFrames = 0;
@@ -310,7 +314,8 @@ namespace Surgeo.Runtime
                 var sb = new System.Text.StringBuilder();
                 for (int k = 0; k < list.Count && k < 24; k++) sb.Append(k > 0 ? "; " : "").Append(list[k].Key).Append(' ').Append((list[k].Value / stepDeltas.Count).ToString("0.0")).Append(" ms");
                 Debug.Log("Surgeo: frame cost, step " + step + ": " + FrameStats(stepDeltas) + "; a frame on average: " + sb + ".");
-                stepDeltas.Clear();
+                if (timings) Debug.Log("Surgeo: frame timings, step " + step + ": median CPU main thread " + Median(stepCpu) + ", CPU render thread " + Median(stepRender) + ", GPU " + Median(stepGpu) + ".");
+                stepDeltas.Clear(); stepCpu.Clear(); stepRender.Clear(); stepGpu.Clear();
                 stepCosts.Clear();
             }
             run.BeginScriptedRun();
@@ -334,9 +339,9 @@ namespace Surgeo.Runtime
                     FrameTimingManager.CaptureFrameTimings();
                     if (FrameTimingManager.GetLatestTimings(1, timing) > 0)
                     {
-                        if (timing[0].cpuMainThreadFrameTime > 0) cpuMain.Add((float)timing[0].cpuMainThreadFrameTime * 0.001f);
-                        if (timing[0].cpuRenderThreadFrameTime > 0) cpuRender.Add((float)timing[0].cpuRenderThreadFrameTime * 0.001f);
-                        if (timing[0].gpuFrameTime > 0) gpu.Add((float)timing[0].gpuFrameTime * 0.001f);
+                        if (timing[0].cpuMainThreadFrameTime > 0) { cpuMain.Add((float)timing[0].cpuMainThreadFrameTime * 0.001f); stepCpu.Add((float)timing[0].cpuMainThreadFrameTime * 0.001f); }
+                        if (timing[0].cpuRenderThreadFrameTime > 0) { cpuRender.Add((float)timing[0].cpuRenderThreadFrameTime * 0.001f); stepRender.Add((float)timing[0].cpuRenderThreadFrameTime * 0.001f); }
+                        if (timing[0].gpuFrameTime > 0) { gpu.Add((float)timing[0].gpuFrameTime * 0.001f); stepGpu.Add((float)timing[0].gpuFrameTime * 0.001f); }
                     }
                 }
                 int gcNow = System.GC.CollectionCount(0);

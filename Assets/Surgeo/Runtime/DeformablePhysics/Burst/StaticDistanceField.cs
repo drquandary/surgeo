@@ -105,7 +105,7 @@ namespace Surgeo.Runtime
             JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
             h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band }.Schedule(tris, 8, h);
             h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell }.Schedule(count, 4096, h);
-            h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band }.Schedule(h);
+            h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
             _job = h;
             Busy = true;
             JobHandle.ScheduleBatchedJobs();
@@ -252,22 +252,66 @@ namespace Surgeo.Runtime
             }
         }
 
-        /// <summary>The cubes beyond the band: Band with the sign of the last banded cube along x, then y, then z, each way (none: gas).</summary>
+        /// <summary>
+        /// The cubes beyond the band: the sign of the last banded cube along x, then y, then z, each way (none: gas), and
+        /// as size a chamfer distance (the nearest banded cube's size and a cube a step, two sweeps over the six
+        /// neighbours). (Flat at the band, Band beyond it, the field had no gradient there: a particle more than the band
+        /// deep was never moved out, the cystic artery stayed 9.5 mm behind the lining, p14.)
+        /// </summary>
         [BurstCompile]
         struct CarryJob : IJob
         {
             public NativeArray<float> Dist;
             public int3 Dims;
             public float Band;
+            public float Cell;
+
+            const float Far = 1e3f;
 
             public void Execute()
             {
                 int sx = 1, sy = Dims.x, sz = Dims.x * Dims.y;
-                // A cube carries only a known sign (a banded cube's, or one carried in an earlier sweep); the unknown stay NaN.
+                // A cube carries only a known sign (a banded cube's, or one carried in an earlier sweep); the unknown stay
+                // NaN. A carried cube is marked Far with its sign (its size comes from the sweeps after).
                 for (int z = 0; z < Dims.z; z++) for (int y = 0; y < Dims.y; y++) Line(y * sy + z * sz, sx, Dims.x);
                 for (int z = 0; z < Dims.z; z++) for (int x = 0; x < Dims.x; x++) Line(x + z * sz, sy, Dims.y);
                 for (int y = 0; y < Dims.y; y++) for (int x = 0; x < Dims.x; x++) Line(x + y * sy, sz, Dims.z);
-                for (int i = 0; i < Dist.Length; i++) if (math.isnan(Dist[i])) Dist[i] = Band;
+                for (int i = 0; i < Dist.Length; i++) if (math.isnan(Dist[i])) Dist[i] = Far;
+                for (int z = 0; z < Dims.z; z++)
+                    for (int y = 0; y < Dims.y; y++)
+                        for (int x = 0; x < Dims.x; x++)
+                        {
+                            int i = x + y * sy + z * sz;
+                            float v = Dist[i];
+                            if (math.abs(v) < Far) continue;
+                            float m = Far;
+                            if (x > 0) m = math.min(m, Size(Dist[i - sx]) + Cell);
+                            if (y > 0) m = math.min(m, Size(Dist[i - sy]) + Cell);
+                            if (z > 0) m = math.min(m, Size(Dist[i - sz]) + Cell);
+                            if (m < Far) Dist[i] = v < 0f ? -m - Far : m + Far; // still marked (Far more) for the way back
+                        }
+                for (int z = Dims.z - 1; z >= 0; z--)
+                    for (int y = Dims.y - 1; y >= 0; y--)
+                        for (int x = Dims.x - 1; x >= 0; x--)
+                        {
+                            int i = x + y * sy + z * sz;
+                            float v = Dist[i];
+                            if (math.abs(v) < Far) continue;
+                            float m = math.abs(v) - Far;
+                            if (m <= 0f) m = Far;
+                            if (x < Dims.x - 1) m = math.min(m, Size(Dist[i + sx]) + Cell);
+                            if (y < Dims.y - 1) m = math.min(m, Size(Dist[i + sy]) + Cell);
+                            if (z < Dims.z - 1) m = math.min(m, Size(Dist[i + sz]) + Cell);
+                            m = math.max(m, Band);
+                            Dist[i] = v < 0f ? -m : m;
+                        }
+            }
+
+            /// <summary>A cube's size: banded or swept back, as it is; still marked, less the mark.</summary>
+            static float Size(float v)
+            {
+                float a = math.abs(v);
+                return a < Far ? a : (a - Far > 0f ? a - Far : Far);
             }
 
             void Line(int start, int stride, int length)
@@ -277,7 +321,7 @@ namespace Surgeo.Runtime
                 {
                     int i = start + k * stride;
                     float v = Dist[i];
-                    if (!math.isnan(v)) { carry = v < 0f ? -Band : Band; continue; }
+                    if (!math.isnan(v)) { carry = v < 0f ? -Far : Far; continue; }
                     if (!math.isnan(carry)) Dist[i] = carry;
                 }
                 carry = float.NaN;
@@ -285,7 +329,7 @@ namespace Surgeo.Runtime
                 {
                     int i = start + k * stride;
                     float v = Dist[i];
-                    if (!math.isnan(v)) { carry = v < 0f ? -Band : Band; continue; }
+                    if (!math.isnan(v)) { carry = v < 0f ? -Far : Far; continue; }
                     if (!math.isnan(carry)) Dist[i] = carry;
                 }
             }
