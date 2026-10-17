@@ -339,7 +339,9 @@ namespace Surgeo.Runtime
                     Vector3 a = w.V[w.Tris[t]], b = w.V[w.Tris[t + 1]], cc = w.V[w.Tris[t + 2]];
                     sum += Vector3.Cross(b - a, cc - a);
                 }
-                if (sum.sqrMagnitude > 1e-20f) w.N[i] = sum.normalized;
+                // Divided by its length, not normalized: Unity's normalized is zero under 1e-5, the summed cross products of
+                // triangles of a few square mm (suspected to have left small-triangle vertices with no normal).
+                if (sum.sqrMagnitude > 1e-20f) w.N[i] = sum / sum.magnitude;
             }
             w.Copy.SetVertices(w.V);
             w.Copy.SetNormals(w.N);

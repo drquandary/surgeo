@@ -567,7 +567,7 @@ namespace Surgeo.Demo
                     if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
                     Vector3 n = Vector3.Cross(b - a, c - a);
                     if (n.sqrMagnitude < 1e-20f) continue;
-                    n.Normalize();
+                    n /= n.magnitude; // not Normalize(): it returns zero when the cross product is under 1e-5, a triangle under 5 square mm (the lining field had no front at the cystic artery, p24)
                     int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
                     if (k == 0)
                     {
@@ -617,7 +617,7 @@ namespace Surgeo.Demo
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
                     Vector3 n = Vector3.Cross(b - a, c - a);
                     if (n.sqrMagnitude < 1e-20f) continue;
-                    n.Normalize();
+                    n /= n.magnitude;
                     corners.Add(a); corners.Add(b); corners.Add(c);
                     fronts.Add(n * fm.Sides[i]);
                     if (fm.Lining) _liningTri.Add(fm.Tri[i]);
@@ -667,7 +667,7 @@ namespace Surgeo.Demo
                 float s = Vector3.Dot(w - q, _liningFronts[t]);
                 if (s >= 0f) front++; else back++;
                 sum += _liningFronts[t];
-                Vector3 wn = Vector3.Cross(b - a, c - a).normalized;
+                Vector3 wn = Vector3.Cross(b - a, c - a); wn /= Mathf.Max(1e-30f, wn.magnitude);
                 if (tris && _liningFront.TryGetValue(_liningTri[t], out sbyte pf)) { if (pf > 0) probeAlong++; else probeAgainst++; probeSum += wn * pf; }
                 else probeNot++;
                 int g = clear != null ? GasSide(clear, (a + b + c) / 3f, wn) : 0;
@@ -676,7 +676,9 @@ namespace Surgeo.Demo
             Vector3 qb = ClosestOnTriangle(w, _liningCorners[3 * bt], _liningCorners[3 * bt + 1], _liningCorners[3 * bt + 2]);
             float sb = Vector3.Dot(w - qb, _liningFronts[bt]);
             float ss = Vector3.Dot(w - qb, sum);
-            return "; over the lining field's " + n + " triangles the nearest is " + bt + " at " + (best * 1000f).ToString("0.0") + " mm, on its " + (sb >= 0f ? "front" : "back") +
+            string mesh = "";
+            foreach (FieldMesh fm in _fieldMeshes) if (fm.Lining && fm.Filter != null) mesh = fm.Filter.name;
+            return "; over the lining field's " + n + " triangles (of " + mesh + ") the nearest is " + bt + " (" + _liningCorners[3 * bt].ToString("F4") + " " + _liningCorners[3 * bt + 1].ToString("F4") + " " + _liningCorners[3 * bt + 2].ToString("F4") + ", front " + _liningFronts[bt].ToString("F3") + ") at " + (best * 1000f).ToString("0.0") + " mm, on its " + (sb >= 0f ? "front" : "back") +
                    ", within 0.2 mm of that " + front + " put it in front and " + back + " behind (their summed fronts: " + (ss >= 0f ? "front" : "behind") + "); the surgeon's fronts for them (the probe's): along their winding " + probeAlong + ", against " + probeAgainst + ", not asked " + probeNot +
                    " (summed: " + (Vector3.Dot(w - qb, probeSum) >= 0f ? "front" : "behind") + "); the gas now along their winding " + gasAlong + ", against " + gasAgainst + ", on neither side " + gasNone;
         }
@@ -1109,7 +1111,7 @@ namespace Surgeo.Demo
                     Vector3 a = wv[t[3 * k]], b = wv[t[3 * k + 1]], c = wv[t[3 * k + 2]];
                     Vector3 nn = Vector3.Cross(b - a, c - a);
                     if (nn.sqrMagnitude < 1e-20f) continue;
-                    nn.Normalize();
+                    nn /= nn.magnitude;
                     Vector3 centre = (a + b + c) / 3f;
                     if (clear.Where(centre + nn * (1.5f * vox)) < 0 || clear.Where(centre - nn * (1.5f * vox)) < 0) continue;
                     tested++;

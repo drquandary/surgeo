@@ -410,7 +410,9 @@ namespace Surgeo.Runtime
                             Vector3 fn = Vector3.Cross(pb - pa, pc - pa);
                             if (fn.sqrMagnitude > 1e-20f)
                             {
-                                fn = fn.normalized;
+                                // Not normalized: Unity's normalized is zero under 1e-5, every triangle under 5 square mm (the
+                                // lining field's fronts at the cystic artery were zero so, p24).
+                                fn /= fn.magnitude;
                                 sd = f.Flip ? -1f : 1f;
                                 if (f.Front != null)
                                 {
@@ -452,7 +454,7 @@ namespace Surgeo.Runtime
                     if (cache.Side[j] != 0f)
                     {
                         fn = Vector3.Cross(pb - pa, pc - pa);
-                        fn = fn.sqrMagnitude > 1e-20f ? fn.normalized * cache.Side[j] : Vector3.zero;
+                        fn = fn.sqrMagnitude > 1e-20f ? fn / fn.magnitude * cache.Side[j] : Vector3.zero;
                     }
                     int at = _staticCount++;
                     if (at >= _staticA.Length)
