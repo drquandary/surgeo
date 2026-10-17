@@ -123,7 +123,7 @@ namespace Surgeo.Runtime
         sealed class Contact
         {
             public Vector3 Push, TargetDir, From, To, LastA, LastB;
-            public float Target, Need;
+            public float Target, Need, LastNeed;
             public bool Seen, Pressing, Ahead, LoggedHits;
             // What the mesh shows (the last write): a mesh is written again only when a push moved more than WriteStep.
             public Vector3 ShownPush, ShownFrom, ShownTo;
@@ -258,7 +258,9 @@ namespace Surgeo.Runtime
 
             foreach (Trocar port in Ports)
             {
-                if (port == null || !port.gameObject.activeInHierarchy || port.Insertion < 0.99f) continue;
+                // Going in as well as in: the organs give way as the cannula comes (pressed only once fully in, the push's
+                // need would come at once; suspected for the organ left 13 mm in the epigastric cannula, run j25v, step 5).
+                if (port == null || !port.gameObject.activeInHierarchy) continue;
                 Vector3 pivot = port.transform.position, axis = port.transform.forward;
                 float inside = Vector3.Dot(port.TipPosition - pivot, axis);
                 if (!WallEnd(pivot, axis, inside, out float start) || inside - start < 0.003f) continue;
@@ -310,7 +312,7 @@ namespace Surgeo.Runtime
             // The lining's contacts follow their targets; when one moved more than WriteStep since the lining was last
             // written (or one came or went), the lining and the meshes its push reaches are written again.
             LargestLiningPush = LargestLiningLeft = 0f;
-            Follow(_liningContacts, dt, true, out bool liningAny);
+            Follow(_liningContacts, dt, true, out bool liningAny, "the lining");
             bool liningChanged = _liningContacts.Count != _liningShownCount;
             if (!liningChanged) foreach (Contact c in _liningContacts.Values) if (c.MovedSinceShown() > WriteStep) { liningChanged = true; break; }
             if (liningChanged)
@@ -332,7 +334,7 @@ namespace Surgeo.Runtime
             foreach (var kv in _pushed)
             {
                 Pushed p = kv.Value;
-                Follow(p.Contacts, dt, false, out bool any);
+                Follow(p.Contacts, dt, false, out bool any, p.Filter != null ? p.Filter.name : "?");
                 p.Changed = p.Contacts.Count != p.ShownCount;
                 if (!p.Changed) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { p.Changed = true; break; }
                 if (p.Changed) { anyChanged = true; foreach (Contact c in p.Contacts.Values) c.Shown(); p.ShownCount = p.Contacts.Count; }
@@ -499,7 +501,11 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The contacts follow their targets (fast in, slow out); the ones let go are removed. A sum that changes when any push changes.</summary>
-        float Follow(Dictionary<LapInstrument, Contact> contacts, float dt, bool lining, out bool any)
+        /// <summary>Pushes whose need grew more than 3 mm in a frame (a shaft that met a surface already deep in it): counted, the first ones logged.</summary>
+        public static int SuddenNeeds;
+        public static float SuddenNeedMost;
+
+        float Follow(Dictionary<LapInstrument, Contact> contacts, float dt, bool lining, out bool any, string what)
         {
             any = false;
             _gone.Clear();
@@ -508,6 +514,16 @@ namespace Surgeo.Runtime
             {
                 Contact c = ck.Value;
                 if (!c.Seen) { c.Target = 0f; c.Need = 0f; c.Pressing = false; }
+                // A need that grows faster than a push may follow is tissue left in the shaft (the lining 16 mm behind the
+                // hook electrode's shaft, run j25v, step 10): where it comes from, logged.
+                float grew = c.Pressing ? c.Need - c.LastNeed : 0f;
+                if (grew > 0.003f)
+                {
+                    SuddenNeeds++;
+                    SuddenNeedMost = Mathf.Max(SuddenNeedMost, grew);
+                    if (SuddenNeeds <= 60) Debug.Log("[Surgeo] Organ give: sudden need, " + what + " off " + (ck.Key != null ? ck.Key.name : "?") + " at " + Time.time.ToString("0.00") + " s: " + (c.LastNeed * 1000f).ToString("0.0") + " to " + (c.Need * 1000f).ToString("0.0") + " mm in a frame (push " + (c.Push.magnitude * 1000f).ToString("0.0") + " mm).");
+                }
+                c.LastNeed = c.Pressing ? c.Need : 0f;
                 float now = c.Push.magnitude;
                 // Growing at once (Grow 0): at 60 per second the epigastric cannula going in left segment IV 6 mm in
                 // it for a frame or two (c61); it comes back at Relax.

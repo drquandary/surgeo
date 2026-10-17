@@ -61,7 +61,7 @@ namespace Surgeo.Demo
             }
             static string Mm(float m) => (m * 1000f).ToString("0");
             public string Line() =>
-                "organs pushed aside " + StepsPushed + " (most " + Mm(WorstPush) + " mm), tissue left in a shaft after the push " + StepsLeft + " (more than 1 mm; most " + Mm(WorstLeft) + " mm); organs put off the camera's line of sight " + StepsSight + "; writes easing an organ back before giving it back (all steps) " + OrganGive.EasedBack + "; " +
+                "organs pushed aside " + StepsPushed + " (most " + Mm(WorstPush) + " mm), tissue left in a shaft after the push " + StepsLeft + " (more than 1 mm; most " + Mm(WorstLeft) + " mm); organs put off the camera's line of sight " + StepsSight + "; writes easing an organ back before giving it back (all steps) " + OrganGive.EasedBack + "; pushes whose need grew more than 3 mm in a frame (all steps) " + OrganGive.SuddenNeeds + " (most " + Mm(OrganGive.SuddenNeedMost) + " mm); " +
                 "lining pushed " + StepsLiningPushed + " (most " + Mm(WorstLiningPush) + " mm), lining left in a shaft " + StepsLiningLeft + " (more than 1 mm; most " + Mm(WorstLiningLeft) + " mm); " +
                 "deep under the lining: in a closed gap " + StepsGap + " (most " + Mm(WorstGap) + " mm), in the wall " + StepsDeep + " (most " + Mm(WorstDeep) + " mm); in the wall past its cannula " + StepsPast + " (more than 5 mm; most " + Mm(WorstPast) + " mm" + (WorstPastTool.Length > 0 ? ", " + WorstPastTool : "") + "); " +
                 "cannulas showing less than 10 mm in the gas " + StepsShort + " (least " + (LeastShow < float.MaxValue ? Mm(LeastShow) + " mm" + (LeastShowTool.Length > 0 ? ", " + LeastShowTool : "") : "none measured") + "); against the organs as built: " +
