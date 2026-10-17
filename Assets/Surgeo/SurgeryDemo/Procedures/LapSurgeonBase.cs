@@ -426,8 +426,26 @@ namespace Surgeo.Demo
         StaticDistanceField _field;
         Bounds _fieldBox;
         readonly List<Vector3> _fieldCorners = new List<Vector3>(1 << 16), _fieldFronts = new List<Vector3>(1 << 14);
+        readonly List<Vector3> _fieldVerts = new List<Vector3>(1 << 16);
 
-        /// <summary>Builds the field round the bodies (6 cm more) when they are not inside the one there is, and binds them to it.</summary>
+        /// <summary>A static mesh's triangles in the field: their corners (vertex indices, three a triangle) and the side the gas is on.</summary>
+        sealed class FieldMesh
+        {
+            public MeshFilter Filter;
+            public int VertexCount;
+            public readonly List<int> Corners = new List<int>();
+            public readonly List<sbyte> Sides = new List<sbyte>();
+        }
+
+        readonly List<FieldMesh> _fieldMeshes = new List<FieldMesh>();
+        int _fieldBlend = int.MinValue, _fieldFrame = -1000, _fieldBuilds;
+        double _fieldGatherMs;
+
+        /// <summary>
+        /// Builds the field round the bodies (6 cm more) when they are not inside the one there is (waiting for it), builds it
+        /// again in the background when the blends moved the anatomy (at most every 10 frames; the triangles and their sides
+        /// as first found, at the corners' places now), and binds the bodies to it.
+        /// </summary>
         void RefreshField(ScopeClearance clear)
         {
             bool any = false;
@@ -438,53 +456,33 @@ namespace Surgeo.Demo
                 if (!any) { bodies = kv.Key.WorldBounds; any = true; } else bodies.Encapsulate(kv.Key.WorldBounds);
             }
             if (!any) return;
+            if (_field != null) _field.Finish(false);
+            int blend = BlendVersion();
             if (_field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 Bounds box = bodies;
                 box.Expand(2f * 0.06f);
-                _fieldCorners.Clear(); _fieldFronts.Clear();
-                int dropped = 0, byWinding = 0;
-                var verts = new List<Vector3>(1 << 16);
-                for (int k = 0; k < clear.Static.Count; k++)
-                {
-                    MeshFilter f = clear.Static[k];
-                    Mesh m = f != null ? f.sharedMesh : null;
-                    if (m == null || !m.isReadable) continue;
-                    m.GetVertices(verts);
-                    int[] t = m.triangles;
-                    // A closed organ's winding: outward when its signed volume is positive.
-                    double vol = 0;
-                    for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
-                    float wind = vol >= 0 ? 1f : -1f;
-                    Matrix4x4 toWorld = f.transform.localToWorldMatrix;
-                    for (int j = 0; j + 2 < t.Length; j += 3)
-                    {
-                        Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
-                        Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
-                        if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
-                        Vector3 n = Vector3.Cross(b - a, c - a);
-                        if (n.sqrMagnitude < 1e-20f) continue;
-                        n.Normalize();
-                        // The front faces the gas (as the static contact's lining); a face with tissue or gas on both sides
-                        // near it: the lining's left out, an organ's by its winding.
-                        int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
-                        if (side == 0)
-                        {
-                            if (k == 0) { dropped++; continue; }
-                            side = (int)wind;
-                            byWinding++;
-                        }
-                        _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
-                        _fieldFronts.Add(n * side);
-                    }
-                }
+                var (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center);
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
                 _field.Build(_fieldCorners, _fieldFronts, box);
                 _fieldBox = box;
+                _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
-                          " triangles (lining faces left out " + dropped + ", organ faces by winding " + byWinding + "), built in " + _field.BuildMilliseconds.ToString("0") + " ms, " +
-                          ((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms with the triangles.");
+                          " triangles (lining faces with no gas near " + liningNoGas + ", organ faces by winding " + byWinding + "), built in " +
+                          _field.BuildMilliseconds.ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
+            }
+            else if (blend != _fieldBlend && !_field.Busy && Time.frameCount - _fieldFrame >= 10)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (FieldTrianglesNow())
+                {
+                    _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox);
+                    _fieldBlend = blend; _fieldFrame = Time.frameCount; _fieldBuilds++;
+                }
+                else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
+                _fieldGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
             foreach (var kv in _staticContacts)
             {
@@ -494,15 +492,98 @@ namespace Surgeo.Demo
             }
         }
 
+        /// <summary>
+        /// The static triangles in box, each with its front toward the gas (the clearance field's side; with none there, an
+        /// organ's by its winding and the lining's as the contact meets it, by LiningNoGas: left out, 25113 of the lining's
+        /// faces were and the bodies went up to 9.7 mm behind it, p13).
+        /// </summary>
+        (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
+        {
+            _fieldCorners.Clear(); _fieldFronts.Clear(); _fieldMeshes.Clear();
+            int byWinding = 0, liningNoGas = 0;
+            var verts = _fieldVerts;
+            for (int k = 0; k < clear.Static.Count; k++)
+            {
+                MeshFilter f = clear.Static[k];
+                Mesh m = f != null ? f.sharedMesh : null;
+                if (m == null || !m.isReadable) continue;
+                m.GetVertices(verts);
+                int[] t = m.triangles;
+                // A closed organ's winding: outward when its signed volume is positive.
+                double vol = 0;
+                for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
+                float wind = vol >= 0 ? 1f : -1f;
+                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count };
+                for (int j = 0; j + 2 < t.Length; j += 3)
+                {
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n.Normalize();
+                    int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
+                    if (side == 0)
+                    {
+                        if (k == 0)
+                        {
+                            side = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, middle - a) >= 0f ? 1 : -1);
+                            liningNoGas++;
+                        }
+                        else { side = (int)wind; byWinding++; }
+                    }
+                    fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
+                    fm.Sides.Add((sbyte)side);
+                    _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
+                    _fieldFronts.Add(n * side);
+                }
+                if (fm.Sides.Count > 0) _fieldMeshes.Add(fm);
+            }
+            return (byWinding, liningNoGas);
+        }
+
+        /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
+        bool FieldTrianglesNow()
+        {
+            _fieldCorners.Clear(); _fieldFronts.Clear();
+            var verts = _fieldVerts;
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
+                m.GetVertices(verts);
+                Matrix4x4 toWorld = fm.Filter.transform.localToWorldMatrix;
+                for (int i = 0; i < fm.Sides.Count; i++)
+                {
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n.Normalize();
+                    _fieldCorners.Add(a); _fieldCorners.Add(b); _fieldCorners.Add(c);
+                    _fieldFronts.Add(n * fm.Sides[i]);
+                }
+            }
+            return true;
+        }
+
+        protected virtual void OnDestroy()
+        {
+            _field?.Dispose();
+            _field = null;
+        }
+
         int _fieldFrames, _fieldMoves, _fieldPhase = -1;
 
-        /// <summary>The particles the field moved out (the last physics step of each frame, summed), logged per surgeon step.</summary>
+        /// <summary>The particles the field moved out (the last physics step of each frame, summed) and its builds, logged per surgeon step.</summary>
         void CountField()
         {
             if (PhaseIndex != _fieldPhase)
             {
-                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " over " + _fieldFrames + " frames.");
-                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0;
+                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " over " + _fieldFrames +
+                                                " frames; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
+                                                " ms a time on the main thread, last build " + (_field != null ? _field.BuildMilliseconds.ToString("0") : "0") + " ms in the background).");
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0;
             }
             _fieldFrames++;
             foreach (var kv in _staticContacts)

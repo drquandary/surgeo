@@ -26,51 +26,106 @@ namespace Surgeo.Runtime
         public float Band = 0.008f;
         public float3 Origin;
         public int3 Dims;
+        /// <summary>The field the solver reads; a build in the background fills another and they are swapped when it is done.</summary>
         public NativeArray<float> Dist;
         public bool Ready => Dist.IsCreated;
-        /// <summary>The grid's size in cubes, as text (x by y by z).</summary>
         public string Size => Dims.x + " x " + Dims.y + " x " + Dims.z;
         public Bounds Box { get; private set; }
         public int TriangleCount { get; private set; }
         public double BuildMilliseconds { get; private set; }
-        /// <summary>Goes up with every build (a binding then takes its particles' as built depths again).</summary>
+        /// <summary>Goes up with every finished build.</summary>
         public int Version { get; private set; }
+        /// <summary>A build is running in the background (see <see cref="Finish"/>).</summary>
+        public bool Busy { get; private set; }
+
+        NativeArray<float> _next;
+        NativeArray<long> _best;
+        NativeArray<float3> _tri, _front;
+        float3 _nextOrigin;
+        int3 _nextDims;
+        Bounds _nextBox;
+        int _nextTris;
+        long _started;
+        JobHandle _job;
 
         public void Dispose()
         {
+            if (Busy) { _job.Complete(); Busy = false; }
             if (Dist.IsCreated) Dist.Dispose();
+            if (_next.IsCreated) _next.Dispose();
+            if (_best.IsCreated) _best.Dispose();
+            if (_tri.IsCreated) _tri.Dispose();
+            if (_front.IsCreated) _front.Dispose();
+        }
+
+        static void Ensure<T>(ref NativeArray<T> a, int count) where T : struct
+        {
+            if (a.IsCreated && a.Length == count) return;
+            if (a.IsCreated) a.Dispose();
+            a = new NativeArray<T>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+        }
+
+        static void Grow<T>(ref NativeArray<T> a, int count) where T : struct
+        {
+            if (a.IsCreated && a.Length >= count) return;
+            if (a.IsCreated) a.Dispose();
+            a = new NativeArray<T>(Math.Max(16, count + count / 4), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+        }
+
+        /// <summary>Builds the field in box from world triangles (three corners a triangle, each one's unit front toward the gas), waiting for it.</summary>
+        public void Build(List<Vector3> corners, List<Vector3> fronts, Bounds box)
+        {
+            Schedule(corners, fronts, box);
+            Finish(true);
         }
 
         /// <summary>
-        /// Builds the field in box from world triangles: corners (three a triangle) and each one's unit front (toward the gas).
+        /// Starts a build in the background (any running one is finished first); the field read until <see cref="Finish"/>
+        /// swaps it in is the last one built. The triangles are copied, so the lists may change after.
         /// </summary>
-        public void Build(List<Vector3> corners, List<Vector3> fronts, Bounds box)
+        public void Schedule(List<Vector3> corners, List<Vector3> fronts, Bounds box)
         {
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            Dispose();
-            Box = box;
-            Origin = (float3)box.min;
-            Dims = (int3)math.ceil((float3)box.size / Cell) + 1;
-            int count = Dims.x * Dims.y * Dims.z;
+            if (Busy) Finish(true);
+            _started = System.Diagnostics.Stopwatch.GetTimestamp();
+            _nextBox = box;
+            _nextOrigin = (float3)box.min;
+            _nextDims = (int3)math.ceil((float3)box.size / Cell) + 1;
+            int count = _nextDims.x * _nextDims.y * _nextDims.z;
             int tris = Math.Min(fronts.Count, corners.Count / 3);
-            TriangleCount = tris;
-            var tri = new NativeArray<float3>(Math.Max(3, tris * 3), Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            var front = new NativeArray<float3>(Math.Max(1, tris), Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            _nextTris = tris;
+            Grow(ref _tri, Math.Max(3, tris * 3));
+            Grow(ref _front, Math.Max(1, tris));
             for (int t = 0; t < tris; t++)
             {
-                tri[3 * t] = corners[3 * t]; tri[3 * t + 1] = corners[3 * t + 1]; tri[3 * t + 2] = corners[3 * t + 2];
-                front[t] = fronts[t];
+                _tri[3 * t] = corners[3 * t]; _tri[3 * t + 1] = corners[3 * t + 1]; _tri[3 * t + 2] = corners[3 * t + 2];
+                _front[t] = fronts[t];
             }
-            var best = new NativeArray<long>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            Dist = new NativeArray<float>(count, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-            JobHandle h = new FillLongJob { Values = best, Value = long.MaxValue }.Schedule(count, 4096);
-            h = new SplatJob { Tri = tri, Best = best, Origin = Origin, Dims = Dims, Cell = Cell, Band = Band }.Schedule(tris, 8, h);
-            h = new SignJob { Tri = tri, Front = front, Best = best, Dist = Dist, Origin = Origin, Dims = Dims, Cell = Cell }.Schedule(count, 4096, h);
-            h = new CarryJob { Dist = Dist, Dims = Dims, Band = Band }.Schedule(h);
-            h.Complete();
-            tri.Dispose(); front.Dispose(); best.Dispose();
+            Ensure(ref _best, count);
+            Ensure(ref _next, count);
+            JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
+            h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band }.Schedule(tris, 8, h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell }.Schedule(count, 4096, h);
+            h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band }.Schedule(h);
+            _job = h;
+            Busy = true;
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        /// <summary>
+        /// Swaps in a build done in the background (waiting for it when wait); true when one was swapped in. Call it only
+        /// while no solver job reads <see cref="Dist"/> (they are all done by LateUpdate).
+        /// </summary>
+        public bool Finish(bool wait)
+        {
+            if (!Busy) return false;
+            if (!wait && !_job.IsCompleted) return false;
+            _job.Complete();
+            Busy = false;
+            (Dist, _next) = (_next, Dist);
+            Origin = _nextOrigin; Dims = _nextDims; Box = _nextBox; TriangleCount = _nextTris;
             Version++;
-            BuildMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            BuildMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - _started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            return true;
         }
 
         /// <summary>Trilinear value at a world point; false outside the grid.</summary>
@@ -248,29 +303,40 @@ namespace Surgeo.Runtime
         public float Tolerance = 0.001f;
         public float MaxStep = 0.001f;
         public bool Enabled = true;
+        /// <summary>
+        /// Each particle's depth in the field at its rest place, taken from the first field it meets and kept when the
+        /// field is built again (built again after the organs moved, the depths there are of moved organs: suspected to
+        /// have let particles be held in or pushed by them).
+        /// </summary>
         public NativeArray<float> Base;
-        int _fieldVersion = -1, _particleVersion = int.MinValue, _count = -1;
+        int _count;
         public Matrix4x4 SimToWorld, WorldToSim;
         /// <summary>Particles moved out of the field in the last step (all substeps), and the most (m) one moved in a substep.</summary>
         public NativeArray<int> Stats;
 
-        public bool Active => Enabled && Field != null && Field.Ready && Base.IsCreated;
+        public bool Active => Enabled && Field != null && Field.Ready && Base.IsCreated && _count > 0;
 
-        /// <summary>Takes the particles' as built depths again when the field was built again or particles were added.</summary>
+        /// <summary>Takes the as built depths of the particles that have none yet (all, the first time; those added since, after).</summary>
         public void Refresh(SoftBodyState s, Matrix4x4 simToWorld, Matrix4x4 worldToSim)
         {
             SimToWorld = simToWorld; WorldToSim = worldToSim;
             if (!Stats.IsCreated) Stats = new NativeArray<int>(2, Allocator.Persistent);
             if (Field == null || !Field.Ready || s == null) return;
             int n = s.ParticleCount;
-            if (_fieldVersion == Field.Version && _particleVersion == s.ParticleVersion && _count == n && Base.IsCreated) return;
-            if (Base.IsCreated && Base.Length < n) Base.Dispose();
-            if (!Base.IsCreated) Base = new NativeArray<float>(Math.Max(16, n + n / 4), Allocator.Persistent);
-            var rest = new NativeArray<Vec3>(n, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            NativeArray<Vec3>.Copy(s.RestPositions, 0, rest, 0, n);
-            new BaseJob { Rest = rest, Base = Base, Dist = Field.Dist, Origin = Field.Origin, Dims = Field.Dims, Cell = Field.Cell, SimToWorld = simToWorld }.Schedule(n, 256).Complete();
+            if (n < _count) _count = n;
+            if (_count == n && Base.IsCreated) return;
+            if (!Base.IsCreated || Base.Length < n)
+            {
+                var grown = new NativeArray<float>(Math.Max(16, n + n / 4), Allocator.Persistent);
+                if (Base.IsCreated) { NativeArray<float>.Copy(Base, 0, grown, 0, _count); Base.Dispose(); }
+                Base = grown;
+            }
+            int from = _count, add = n - from;
+            var rest = new NativeArray<Vec3>(add, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            NativeArray<Vec3>.Copy(s.RestPositions, from, rest, 0, add);
+            new BaseJob { Rest = rest, From = from, Base = Base, Dist = Field.Dist, Origin = Field.Origin, Dims = Field.Dims, Cell = Field.Cell, SimToWorld = simToWorld }.Schedule(add, 256).Complete();
             rest.Dispose();
-            _fieldVersion = Field.Version; _particleVersion = s.ParticleVersion; _count = n;
+            _count = n;
         }
 
         public void Dispose()
@@ -283,7 +349,8 @@ namespace Surgeo.Runtime
         struct BaseJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<Vec3> Rest;
-            public NativeArray<float> Base;
+            public int From;
+            [NativeDisableParallelForRestriction] public NativeArray<float> Base;
             [ReadOnly] public NativeArray<float> Dist;
             public float3 Origin;
             public int3 Dims;
@@ -294,7 +361,7 @@ namespace Surgeo.Runtime
             {
                 Vec3 r = Rest[i];
                 float3 w = math.transform(SimToWorld, new float3(r.x, r.y, r.z));
-                Base[i] = StaticDistanceField.Sample(Dist, Origin, Dims, Cell, w, out float d) ? math.max(0f, -d) : 0f;
+                Base[From + i] = StaticDistanceField.Sample(Dist, Origin, Dims, Cell, w, out float d) ? math.max(0f, -d) : 0f;
             }
         }
     }
