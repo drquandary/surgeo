@@ -287,7 +287,32 @@ namespace Surgeo.Demo
             ResetScene();
             if (Room != null) Room.ReleaseToScript();
             ScriptedRunFinished = false;
-            _run = StartCoroutine(Play());
+            _run = StartCoroutine(Timed(Play()));
+        }
+
+        /// <summary>Runs a script coroutine with its nested IEnumerators inline (as Unity would) and times each resume
+        /// as "Surgeon script" (frame cost: the script runs between Update and LateUpdate).</summary>
+        static IEnumerator Timed(IEnumerator root)
+        {
+            var stack = new Stack<IEnumerator>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                long cost = FrameCost.Begin();
+                bool yielded = false;
+                object current = null;
+                while (stack.Count > 0)
+                {
+                    IEnumerator top = stack.Peek();
+                    if (!top.MoveNext()) { stack.Pop(); continue; }
+                    if (top.Current is IEnumerator nested) { stack.Push(nested); continue; }
+                    current = top.Current;
+                    yielded = true;
+                    break;
+                }
+                FrameCost.End("Surgeon script", cost);
+                if (yielded) yield return current;
+            }
         }
 
         IEnumerator Play()

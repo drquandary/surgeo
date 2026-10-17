@@ -273,6 +273,20 @@ namespace Surgeo.Runtime
                 Time.captureFramerate = fixedFps;
                 Debug.Log("Surgeo: demo surgery at a fixed " + fixedFps + " frames a game second, not recorded.");
             }
+            // Fix-up layers switched off by type name (-surgeo-perf-off A,B,...) to measure what a frame costs without them
+            // (a floor only: tissue may then go into the static anatomy).
+            string offArg = SurgeoCommandLine.RawValue("-surgeo-perf-off");
+            var offNames = string.IsNullOrEmpty(offArg) ? null : new HashSet<string>(offArg.Split(','));
+            var offLogged = new HashSet<string>();
+            void SwitchOff()
+            {
+                foreach (var mb in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+                {
+                    if (!mb.enabled || !offNames.Contains(mb.GetType().Name)) continue;
+                    mb.enabled = false;
+                    if (offLogged.Add(mb.GetType().Name + " " + mb.name)) Debug.Log("Surgeo: switched off " + mb.GetType().Name + " on " + mb.name + " (-surgeo-perf-off).");
+                }
+            }
             // Per step: the frame times and where the time went (FrameCost), logged as each step ends.
             string stepNow = null;
             var stepDeltas = new List<float>(4096);
@@ -340,6 +354,7 @@ namespace Surgeo.Runtime
                         if (e > 5) key = st.Substring(5, e - 5);
                     }
                     if (key != stepNow) { StepReport(stepNow); stepNow = key; }
+                    if (offNames != null && frames % 30 == 0) SwitchOff();
                     if (frames > 1) { stepDeltas.Add(dt); allFrames++; }
                     FrameCost.AddTo(stepCosts);
                     FrameCost.AddTo(allCosts);
