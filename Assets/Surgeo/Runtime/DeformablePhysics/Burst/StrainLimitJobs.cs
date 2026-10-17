@@ -33,7 +33,7 @@ namespace Surgeo.Runtime
         public void Load(Vec3[] pos, int n, float[] w, float[] volW, DistanceConstraintData[] dist, int m, VolumeConstraintData[] vol, int vc)
         {
             _n = n; _m = dist != null ? m : 0; _vc = vol != null ? vc : 0;
-            Ensure(ref _pos, n); Ensure(ref _w, n); Ensure(ref _volW, n); Ensure(ref _lambda, _m); Ensure(ref _dist, _m); Ensure(ref _vol, _vc); Ensure(ref _out, 2);
+            Ensure(ref _pos, n); Ensure(ref _w, n); Ensure(ref _volW, n); Ensure(ref _lambda, _m); Ensure(ref _dist, _m); Ensure(ref _vol, _vc); Ensure(ref _out, 2); Ensure(ref _outF, 1);
             NativeArray<Vec3>.Copy(pos, 0, _pos, 0, n);
             NativeArray<float>.Copy(w, 0, _w, 0, n);
             NativeArray<float>.Copy(volW, 0, _volW, 0, n);
@@ -58,8 +58,19 @@ namespace Surgeo.Runtime
             return (_out[0], _out[1]);
         }
 
+        /// <summary>The longest extension past rest (sim units) of the stretch edges loaded, as LapStrainLimit's WorstExtension.</summary>
+        public float WorstExtension()
+        {
+            if (_m <= 0) return 0f;
+            new WorstJob { Pos = _pos, Items = _dist, Count = _m, Out = _outF }.Run();
+            return _outF[0];
+        }
+
+        NativeArray<float> _outF;
+
         public void Dispose()
         {
+            if (_outF.IsCreated) _outF.Dispose();
             if (_pos.IsCreated) _pos.Dispose();
             if (_w.IsCreated) _w.Dispose();
             if (_volW.IsCreated) _volW.Dispose();
@@ -67,6 +78,28 @@ namespace Surgeo.Runtime
             if (_dist.IsCreated) _dist.Dispose();
             if (_vol.IsCreated) _vol.Dispose();
             if (_out.IsCreated) _out.Dispose();
+        }
+
+        [BurstCompile]
+        struct WorstJob : IJob
+        {
+            [ReadOnly] public NativeArray<Vec3> Pos;
+            [ReadOnly] public NativeArray<DistanceConstraintData> Items;
+            public NativeArray<float> Out;
+            public int Count;
+
+            public void Execute()
+            {
+                float most = 0f;
+                for (int i = 0; i < Count; i++)
+                {
+                    var c = Items[i];
+                    if (c.Type == DistanceConstraintType.Bend || c.RestLength <= ConstraintKernels.MinLength) continue;
+                    float e = math.sqrt((Pos[c.B] - Pos[c.A]).LengthSq) - c.RestLength;
+                    if (e > most) most = e;
+                }
+                Out[0] = most;
+            }
         }
 
         [BurstCompile]

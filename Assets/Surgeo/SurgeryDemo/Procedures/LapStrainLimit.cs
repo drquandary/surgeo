@@ -96,8 +96,12 @@ namespace Surgeo.Demo
                 System.Array.Copy(pos, _before, n);
                 System.Array.Clear(_lambda, 0, m);
                 float toMm = 1000f / Mathf.Max(1e-9f, body.WorldToSimScale);
-                float worst = WorstExtension(s);
-                if (worst * toMm > _mostBefore) _mostBefore = worst * toMm;
+                // The longest extensions before and after, in Burst with the passes (managed, the two looks cost 3 ms a frame,
+                // p41).
+                long cw = FrameCost.Begin();
+                _worstBefore = _worstAfter = -1f;
+                if (!UseBurst) _worstBefore = WorstExtension(s);
+                FrameCost.End("Strain limit: worst edges", cw);
                 // The strain limit and the volume correction in turns (a volume correction alone after the limit left an edge
                 // 35 mm over rest, run s3h; the limit alone after the correction undid it, run m2); the grasped corners' share of a
                 // correction takes their grasp's targets with them.
@@ -127,8 +131,12 @@ namespace Surgeo.Demo
                     if (mm > _mostMove) _mostMove = mm;
                 }
                 if (moved > 0) body.NotifyPositionsMoved();
-                float after = WorstExtension(s);
-                if (after * toMm > _mostAfter) _mostAfter = after * toMm;
+                cw = FrameCost.Begin();
+                if (_worstAfter < 0f) _worstAfter = WorstExtension(s);
+                if (_worstBefore < 0f) _worstBefore = _worstAfter;
+                if (_worstBefore * toMm > _mostBefore) _mostBefore = _worstBefore * toMm;
+                if (_worstAfter * toMm > _mostAfter) _mostAfter = _worstAfter * toMm;
+                FrameCost.End("Strain limit: worst edges", cw);
                 _moved += moved;
                 _steps++;
                 FrameCost.End("Strain limit", cost);
@@ -195,22 +203,31 @@ namespace Surgeo.Demo
             }
             // The same passes as Burst jobs (StrainLimitJobs): the managed loops cost about 50 ms a frame (run p1).
             _jobs ??= new StrainLimitJobs();
+            long cl = FrameCost.Begin();
             _jobs.Load(s.Positions, s.ParticleCount, _mass, _volMass, MaximumStrain >= 0f ? s.Distance.Items : null, m, MinVolumeShare >= 0f ? s.Volume.Items : null, s.Volume.Count);
+            FrameCost.End("Strain limit: load", cl);
+            if (!late && MaximumStrain >= 0f) _worstBefore = _jobs.WorstExtension();
             float maxMove = VolumeMaxMove * scale;
             for (int r = 0; r < rounds; r++)
             {
+                long cd = FrameCost.Begin();
                 if (MaximumStrain >= 0f) _jobs.MaximumDistances(MaximumStrain, sp);
+                FrameCost.End("Strain limit: distances", cd);
                 if (MinVolumeShare >= 0f)
                 {
+                    long cv = FrameCost.Begin();
                     var (first, left) = _jobs.Uninvert(MinVolumeShare, maxMove, vp);
+                    FrameCost.End("Strain limit: volumes", cv);
                     if (r == 0) _turned += first;
                     if (r == rounds - 1) _left = Mathf.Max(_left, left);
                 }
             }
+            if (!late && MaximumStrain >= 0f) _worstAfter = _jobs.WorstExtension();
             _jobs.Store(s.Positions);
         }
 
         StrainLimitJobs _jobs;
+        float _worstBefore = -1f, _worstAfter = -1f;
 
         void OnDestroy() { _jobs?.Dispose(); _jobs = null; }
 
