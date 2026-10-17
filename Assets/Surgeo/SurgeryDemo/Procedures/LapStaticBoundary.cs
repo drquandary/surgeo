@@ -2285,6 +2285,20 @@ namespace Surgeo.Demo
                       .Append(" m/N, its target ").Append((Vector3.Distance(tw, at) * 1000f).ToString("0.0")).Append(" mm from it");
                     if (Deepest(b, i, tw, 0f, clear, out Shape tws, out float td, out float tb, out _, out _))
                         sb.Append(" and ").Append(((td - tb) * 1000f).ToString("0.0")).Append(" mm over in ").Append(tws.Lining ? "the lining" : tws.Filter.name);
+                    // What the hold guard wrote for it in the last step (given back after the step).
+                    if (Surgeon != null)
+                        foreach (LapHoldGuard g in Surgeon.GetComponents<LapHoldGuard>())
+                        {
+                            if (g.LastBody != soft) continue;
+                            if (g.LastWritten.TryGetValue(k, out var lw))
+                            {
+                                Vector3 gw = soft.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(lw.written));
+                                sb.Append(" (the guard wrote it ").Append((Vector3.Distance(gw, tw) * 1000f).ToString("0.0")).Append(" mm away, how ").Append(lw.how).Append(", ").Append((Vector3.Distance(gw, at) * 1000f).ToString("0.0")).Append(" mm from the particle");
+                                if (Deepest(b, i, gw, 0f, clear, out Shape gs, out float gd, out float gb, out _, out _)) sb.Append(", ").Append(((gd - gb) * 1000f).ToString("0.0")).Append(" mm over");
+                                sb.Append(')');
+                            }
+                            else sb.Append(" (the guard left it)");
+                        }
                 }
                 if (HoldsDecide)
                 {

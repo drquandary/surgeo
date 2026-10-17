@@ -166,6 +166,9 @@ namespace Surgeo.Demo
                     g.BodyName = name;
                     g.HoldWhereFar = guard.HoldWhereFar;
                     g.StiffCompliance = guard.StiffCompliance;
+                    // The two tubes' holds do not draw them through the wall (the cystic artery 6.2 mm behind the lining,
+                    // run j33v, step 9); the sheet lies on the lining, its pins within a voxel of the wall.
+                    g.PathCheck = tissue != Calot;
                 }
                 // The guard's answers for holds that are not grasps last the step only (LapHoldGuard.Restoring; run j15v):
                 // -surgeo-lap-guard-keeps leaves them on the holds, as before.
@@ -533,7 +536,10 @@ namespace Surgeo.Demo
                 // (checked against the liver still down, the held fundus stopped 29 mm short of its goal, c41).
                 if (LiverLift != null)
                 {
-                    yield return LiverLift.AnimateTo(1f, 2.0f / Mathf.Max(0.05f, Speed));
+                    // Over 5 s (2 s before): the cystic artery lay 3.1 to 4.6 mm behind the lining only while the liver
+                    // lifted (71.6 to 73.6 s, run j33v, step 8). Suspected: the lift outpaced what the step cap (1 mm a
+                    // step) lets the tissue follow.
+                    yield return LiverLift.AnimateTo(1f, 5.0f / Mathf.Max(0.05f, Speed));
                     if (Director != null && Director.Clearance != null) Director.Clearance.Invalidate();
                     yield return Wait(1.2f);
                 }

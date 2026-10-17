@@ -58,7 +58,27 @@ namespace Surgeo.Demo
         float _most, _mostYield;
         string _mostWhat = "";
         readonly Dictionary<int, int> _byOwner = new Dictionary<int, int>();
-        int _hereOut;
+        int _hereOut, _through;
+        [Tooltip("A hold (not a grasp) whose way from its particle to its target crosses the wall holds the particle where it is, put out.")]
+        public bool PathCheck;
+
+        /// <summary>True when the way from a to b (world) crosses the wall's tissue (the field's tissue in no organ), looked at every 2 mm.</summary>
+        static bool ThroughWall(ScopeClearance clear, Vector3 a, Vector3 b)
+        {
+            float d = Vector3.Distance(a, b);
+            if (d < 0.002f) return false;
+            int n = Mathf.CeilToInt(d / 0.002f);
+            for (int i = 1; i < n; i++)
+            {
+                Vector3 p = Vector3.Lerp(a, b, (float)i / n);
+                if (clear.Where(p) == 2 && clear.OrganAt(p).Length == 0) return true;
+            }
+            return false;
+        }
+        byte[] _how = new byte[0];
+        /// <summary>The targets this guard wrote in the last step, by hold index, and how (1 put out, 2 far: where the particle is put out, 3 far: where it is, 4 the last answer moved with it, 5 given way).</summary>
+        public readonly Dictionary<int, (Vec3 written, byte how)> LastWritten = new Dictionary<int, (Vec3, byte)>();
+        public SoftBodyObject LastBody => Body != null ? Body() : null;
         readonly HashSet<int> _grasps = new HashSet<int>();
         Dictionary<long, Vec3> _offsetPrev = new Dictionary<long, Vec3>(), _offsetNow = new Dictionary<long, Vec3>();
         readonly List<(int owner, Transform point)> _holds = new List<(int, Transform)>(4);
@@ -103,6 +123,7 @@ namespace Surgeo.Demo
             long cost = FrameCost.Begin();
             SoftBodyState s = body.State;
             Matrix4x4 toWorld = body.SimToWorld, toSim = body.WorldToSim;
+            ScopeClearance clearance = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
             Surgeon.HoldsOn(body, _holds);
             _grasps.Clear();
             foreach (var (owner, _) in _holds) _grasps.Add(owner);
@@ -126,6 +147,9 @@ namespace Surgeo.Demo
                 if (_asked.Length < s.Attachments.Count) _asked = new Vec3[s.Attachments.Capacity];
                 for (int k = 0; k < s.Attachments.Count; k++) _asked[k] = items[k].Target;
             }
+            if (_how.Length < s.Attachments.Count) _how = new byte[s.Attachments.Capacity];
+            System.Array.Clear(_how, 0, s.Attachments.Count);
+            LastWritten.Clear();
             for (int k = 0; k < s.Attachments.Count; k++)
             {
                 if (items[k].Compliance > StiffCompliance || items[k].Mode != AttachmentMode.Point) continue;
@@ -174,7 +198,7 @@ namespace Surgeo.Demo
                     }
                     if (same)
                     {
-                        if (_cacheMoved[k]) { items[k].Target = _cacheOut[k] + (items[k].Target - _cacheIn[k]); moved++; }
+                        if (_cacheMoved[k]) { items[k].Target = _cacheOut[k] + (items[k].Target - _cacheIn[k]); moved++; _how[k] = 4; }
                     }
                     else
                     {
@@ -202,13 +226,14 @@ namespace Surgeo.Demo
                             // mm moves of the gall bladder each step, 361 of them, run j31v, step 4; suspected).
                             Vec3 here = pos[q];
                             Vector3 hw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(here));
-                            if (boundary.HoldPlace(body, q, ref hw, 0f)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; }
+                            _how[k] = 3;
+                            if (boundary.HoldPlace(body, q, ref hw, 0f)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _hereOut++; _how[k] = 2; }
                             items[k].Target = over >= 1f ? here : Vec3.Lerp(CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)), here, over);
                             _far++;
                             float fd = (w - was).magnitude;
                             if (fd > _mostFar) _mostFar = fd;
                         }
-                        else if (put) items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w));
+                        else if (put) { items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(w)); _how[k] = 1; }
                         if (k >= _cacheIn.Length) GrowCache(s.Attachments.Capacity);
                         _cacheIn[k] = inSim; _cacheOut[k] = items[k].Target; _cacheMoved[k] = put; _cacheStep[k] = _step; _cacheKey[k] = key;
                         _cacheAt[k] = pos[q]; _cacheSerial[k] = boundary.MovedSerial;
@@ -220,6 +245,23 @@ namespace Surgeo.Demo
                             float d = (w - was).magnitude;
                             if (d > _most) { _most = d; _mostWhat = "o" + o + " particle " + q; }
                         }
+                    }
+                }
+                // A hold whose way from its particle to its target crosses the wall (tissue the clearance field puts in no
+                // organ) holds the particle where it is, put out of the anatomy: the cystic artery's links drew it through
+                // the lining toward targets 7.4 mm off, on its far side, and the boundary's 1 mm a step could not keep it
+                // out (6.2 mm behind the lining, run j33v, step 9).
+                if (guard && PathCheck && !grasp && clearance != null && clearance.GasKnown)
+                {
+                    Vector3 pw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q]));
+                    Vector3 tw = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                    if (ThroughWall(clearance, pw, tw))
+                    {
+                        Vector3 hw = pw;
+                        boundary.HoldPlace(body, q, ref hw, 0f);
+                        items[k].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw));
+                        _how[k] = 6;
+                        _through++;
                     }
                 }
                 if (grasp)
@@ -237,6 +279,7 @@ namespace Surgeo.Demo
                     if (len > yieldSim)
                     {
                         items[k].Target = pos[q] + off * (yieldSim / len);
+                        _how[k] = 5;
                         _yielded++;
                         float mm = (len - yieldSim) / Mathf.Max(1e-9f, body.WorldToSimScale);
                         if (mm > _mostYield) _mostYield = mm;
@@ -273,6 +316,7 @@ namespace Surgeo.Demo
                 {
                     if (items[k].Target == _asked[k] || _grasps.Contains(items[k].Owner)) continue;
                     _restore.Add((k, items[k].Owner, items[k].Particle, _asked[k], items[k].Target));
+                    LastWritten[k] = (items[k].Target, _how[k]);
                 }
             _moved += moved;
             _frames++;
@@ -310,12 +354,12 @@ namespace Surgeo.Demo
                     foreach (var kv in _byOwner) sb.Append(" o").Append(kv.Key).Append(' ').Append(kv.Value);
                     sb.Append(')');
                 }
-                if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm; where the particle is put out first ").Append(_hereOut).Append(")");
+                if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm; where the particle is put out first ").Append(_hereOut).Append(")").Append("; holds whose way crossed the wall ").Append(_through);
                 if (OneTarget) sb.Append("; softer holds given their particle's stiffest hold's target ").Append(_copied).Append(" times");
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _hereOut = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _hereOut = 0; _through = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
