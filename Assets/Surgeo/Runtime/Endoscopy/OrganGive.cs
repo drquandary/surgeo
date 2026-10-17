@@ -875,6 +875,11 @@ namespace Surgeo.Runtime
             int n = _tmp.Count;
             var b = new Basis { Mesh = shown, Version = MeshBlend.VersionOf(shown), Local = _tmp.ToArray(), World = new Vector3[n] };
             Matrix4x4 m = t.localToWorldMatrix;
+            if (BurstField && n > 0)
+            {
+                MakeBasisBurst(b, m, n);
+                return b;
+            }
             var bounds = new Bounds(n > 0 ? m.MultiplyPoint3x4(_tmp[0]) : t.position, Vector3.zero);
             for (int i = 0; i < n; i++) { b.World[i] = m.MultiplyPoint3x4(_tmp[i]); bounds.Encapsulate(b.World[i]); }
             b.Bounds = bounds;
@@ -897,6 +902,162 @@ namespace Surgeo.Runtime
             var fill = (int[])b.Start.Clone();
             for (int i = 0; i < n; i++) b.Index[fill[cellOf[i]]++] = i;
             return b;
+        }
+
+        int[] _cellOf = new int[0], _easeList = new int[0], _offOut = new int[0];
+
+        /// <summary>Ease's loop in Burst (the same steps; in C# 6.7 to 8.9 ms a frame, p22, steps 7 and 8).</summary>
+        unsafe void EaseBurst(Pushed p, bool all, int total, Vector3[] local, float dt, float vmax, float amax)
+        {
+            int count = p.Current.Length;
+            if (local.Length < count || p.ShownVel.Length < count) return;
+            if (!all)
+            {
+                if (_easeList.Length < total) _easeList = new int[Mathf.Max(total, 1024)];
+                p.EaseList.CopyTo(0, _easeList, 0, total);
+            }
+            if (_offOut.Length < total) _offOut = new int[Mathf.Max(total, 1024)];
+            int offCount = 0;
+            bool easing = false;
+            fixed (Vector3* cur = p.Current)
+            fixed (Vector3* shown = p.Shown)
+            fixed (Vector3* vel = p.ShownVel)
+            fixed (Vector3* loc = local)
+            fixed (int* list = _easeList)
+            fixed (int* off = _offOut)
+            {
+                var job = new EaseJob
+                {
+                    Current = (float3*)cur, Shown = (float3*)shown, Vel = (float3*)vel, Local = (float3*)loc, List = all ? null : list, Off = off,
+                    OffCount = &offCount, Easing = &easing, Total = total, Count = count, Dt = dt, Vmax = vmax, Amax = amax,
+                };
+                job.Run();
+            }
+            if (easing) p.Easing = true;
+            for (int k = 0; k < offCount; k++) p.Off.Add(_offOut[k]);
+        }
+
+        [BurstCompile]
+        unsafe struct EaseJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* Current, Shown, Vel, Local;
+            [NativeDisableUnsafePtrRestriction] public int* List, Off, OffCount;
+            [NativeDisableUnsafePtrRestriction] public bool* Easing;
+            public int Total, Count;
+            public float Dt, Vmax, Amax;
+            const float Same = 9.99999944E-11f;
+
+            public void Execute()
+            {
+                int nOff = 0;
+                bool easing = false;
+                for (int j = 0; j < Total; j++)
+                {
+                    int i = List == null ? j : List[j];
+                    if (i >= Count) continue;
+                    float3 v0 = Vel[i];
+                    // As Vector3's == (within 1e-5 m), so a vertex a float's noise off its place is let go as in C#.
+                    if (math.lengthsq(Current[i] - Shown[i]) < Same && math.lengthsq(v0) < Same) continue;
+                    float3 d = Current[i] - Shown[i];
+                    float dist = math.length(d);
+                    float want = math.min(Vmax, math.min(math.sqrt(2f * Amax * dist), dist / Dt));
+                    float3 vWant = dist > 1e-9f ? d * (want / dist) : float3.zero;
+                    float3 dv = vWant - v0;
+                    float dvl = math.length(dv), dvMax = Amax * Dt;
+                    float3 v = dvl > dvMax ? v0 + dv * (dvMax / dvl) : vWant;
+                    float3 move = v * Dt;
+                    if (math.dot(move, d) > 0f && math.lengthsq(move) > dist * dist)
+                    {
+                        float3 vd = d / Dt;
+                        if (math.lengthsq(vd - v0) <= dvMax * dvMax) { move = d; v = vd; }
+                    }
+                    if (math.lengthsq(d - move) > 1e-14f || math.lengthsq(v) > 1e-12f) easing = true;
+                    float3 now = Shown[i] + move;
+                    Current[i] = now;
+                    Vel[i] = v;
+                    Shown[i] = now;
+                    if (math.lengthsq(now - Local[i]) >= Same || math.lengthsq(v) >= Same) Off[nOff++] = i;
+                }
+                *OffCount = nOff;
+                *Easing = easing;
+            }
+        }
+
+        /// <summary>MakeBasisNow's world places and cells in Burst (in C# the bases made while a blend wrote the meshes were 7 to 10 ms a frame, p22, steps 7 and 8).</summary>
+        unsafe void MakeBasisBurst(Basis b, Matrix4x4 m, int n)
+        {
+            if (_cellOf.Length < n) _cellOf = new int[n];
+            float3 lo, hi;
+            fixed (Vector3* local = b.Local)
+            fixed (Vector3* world = b.World)
+            {
+                var job = new BasisWorldJob { Local = (float3*)local, World = (float3*)world, N = n, M = m, Lo = &lo, Hi = &hi };
+                job.Run();
+            }
+            var bounds = new Bounds();
+            bounds.SetMinMax(lo, hi);
+            b.Bounds = bounds;
+            b.Origin = bounds.min;
+            b.Nx = Mathf.Max(1, Mathf.CeilToInt(bounds.size.x / CellSize) + 1);
+            b.Ny = Mathf.Max(1, Mathf.CeilToInt(bounds.size.y / CellSize) + 1);
+            b.Nz = Mathf.Max(1, Mathf.CeilToInt(bounds.size.z / CellSize) + 1);
+            int cells = b.Nx * b.Ny * b.Nz;
+            b.Start = new int[cells + 1];
+            b.Index = new int[n];
+            fixed (Vector3* world = b.World)
+            fixed (int* start = b.Start)
+            fixed (int* index = b.Index)
+            fixed (int* cellOf = _cellOf)
+            {
+                var job = new BasisCellsJob { World = (float3*)world, N = n, Origin = b.Origin, Nx = b.Nx, Ny = b.Ny, Nz = b.Nz, Cells = cells, Start = start, Index = index, CellOf = cellOf };
+                job.Run();
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct BasisWorldJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* Local, World, Lo, Hi;
+            public int N;
+            public float4x4 M;
+
+            public void Execute()
+            {
+                float3 lo = float.MaxValue, hi = float.MinValue;
+                for (int i = 0; i < N; i++)
+                {
+                    float3 w = math.mul(M, new float4(Local[i], 1f)).xyz;
+                    World[i] = w;
+                    lo = math.min(lo, w); hi = math.max(hi, w);
+                }
+                *Lo = lo; *Hi = hi;
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct BasisCellsJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* World;
+            [NativeDisableUnsafePtrRestriction] public int* Start, Index, CellOf;
+            public int N, Nx, Ny, Nz, Cells;
+            public float3 Origin;
+
+            public void Execute()
+            {
+                for (int i = 0; i < N; i++)
+                {
+                    float3 q = World[i] - Origin;
+                    int c = (math.min(Nx - 1, (int)(q.x / CellSize)) * Ny + math.min(Ny - 1, (int)(q.y / CellSize))) * Nz + math.min(Nz - 1, (int)(q.z / CellSize));
+                    CellOf[i] = c;
+                    Start[c + 1]++;
+                }
+                for (int c = 0; c < Cells; c++) Start[c + 1] += Start[c];
+                // Filled from each cell's end back (the same order within a cell as filling forward); the ends then hold
+                // the starts, one place along.
+                for (int i = N - 1; i >= 0; i--) { int c = CellOf[i]; Index[--Start[c + 1]] = i; }
+                for (int c = 0; c < Cells; c++) Start[c] = Start[c + 1];
+                Start[Cells] = N;
+            }
         }
 
         /// <summary>The points inside the basis's triangles, made once (see Basis.Samples).</summary>
@@ -1430,6 +1591,7 @@ namespace Surgeo.Runtime
             list.Clear();
             if (!all) list.AddRange(p.Touched);
             int total = all ? count : list.Count;
+            if (BurstField) { EaseBurst(p, all, total, local, dt, vmax, amax); return; }
             for (int j = 0; j < total; j++)
             {
                 int i = all ? j : list[j];

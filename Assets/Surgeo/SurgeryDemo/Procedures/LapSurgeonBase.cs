@@ -450,6 +450,7 @@ namespace Surgeo.Demo
             public bool Lining;
             public int Offset;
             public readonly List<int> Corners = new List<int>();
+            public readonly List<int> Tri = new List<int>();
             public readonly List<sbyte> Sides = new List<sbyte>();
         }
 
@@ -540,7 +541,7 @@ namespace Surgeo.Demo
         (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
-            _fieldIds.Clear(); _liningIds.Clear(); _fieldVertices = 0; _liningVertices = 0;
+            _fieldIds.Clear(); _liningIds.Clear(); _liningTri.Clear(); _fieldVertices = 0; _liningVertices = 0;
             int byWinding = 0, liningNoGas = 0;
             liningAgainst = 0;
             var verts = _fieldVerts;
@@ -582,6 +583,8 @@ namespace Surgeo.Demo
                     else if (side == 0) { side = (int)wind; byWinding++; }
                     fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
                     fm.Sides.Add((sbyte)side);
+                    fm.Tri.Add(j);
+                    if (k == 0) _liningTri.Add(j);
                     corners.Add(a); corners.Add(b); corners.Add(c);
                     fronts.Add(n * side);
                     ids.Add(fm.Offset + t[j]); ids.Add(fm.Offset + t[j + 1]); ids.Add(fm.Offset + t[j + 2]);
@@ -599,7 +602,7 @@ namespace Surgeo.Demo
         bool FieldTrianglesNow()
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear();
-            _fieldIds.Clear(); _liningIds.Clear();
+            _fieldIds.Clear(); _liningIds.Clear(); _liningTri.Clear();
             var verts = _fieldVerts;
             foreach (FieldMesh fm in _fieldMeshes)
             {
@@ -617,6 +620,7 @@ namespace Surgeo.Demo
                     n.Normalize();
                     corners.Add(a); corners.Add(b); corners.Add(c);
                     fronts.Add(n * fm.Sides[i]);
+                    if (fm.Lining) _liningTri.Add(fm.Tri[i]);
                     ids.Add(fm.Offset + fm.Corners[3 * i]); ids.Add(fm.Offset + fm.Corners[3 * i + 1]); ids.Add(fm.Offset + fm.Corners[3 * i + 2]);
                 }
             }
@@ -651,24 +655,35 @@ namespace Surgeo.Demo
                 dists[t] = d;
                 if (d < best) { best = d; bt = t; }
             }
-            int front = 0, back = 0;
-            Vector3 sum = Vector3.zero;
+            int front = 0, back = 0, probeAgainst = 0, probeAlong = 0, probeNot = 0, gasAlong = 0, gasAgainst = 0, gasNone = 0;
+            Vector3 sum = Vector3.zero, probeSum = Vector3.zero;
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            bool tris = _liningTri.Count == n;
             for (int t = 0; t < n; t++)
             {
                 if (dists[t] > best + 0.0002f) continue;
-                Vector3 q = ClosestOnTriangle(w, _liningCorners[3 * t], _liningCorners[3 * t + 1], _liningCorners[3 * t + 2]);
+                Vector3 a = _liningCorners[3 * t], b = _liningCorners[3 * t + 1], c = _liningCorners[3 * t + 2];
+                Vector3 q = ClosestOnTriangle(w, a, b, c);
                 float s = Vector3.Dot(w - q, _liningFronts[t]);
                 if (s >= 0f) front++; else back++;
                 sum += _liningFronts[t];
+                Vector3 wn = Vector3.Cross(b - a, c - a).normalized;
+                if (tris && _liningFront.TryGetValue(_liningTri[t], out sbyte pf)) { if (pf > 0) probeAlong++; else probeAgainst++; probeSum += wn * pf; }
+                else probeNot++;
+                int g = clear != null ? GasSide(clear, (a + b + c) / 3f, wn) : 0;
+                if (g > 0) gasAlong++; else if (g < 0) gasAgainst++; else gasNone++;
             }
             Vector3 qb = ClosestOnTriangle(w, _liningCorners[3 * bt], _liningCorners[3 * bt + 1], _liningCorners[3 * bt + 2]);
             float sb = Vector3.Dot(w - qb, _liningFronts[bt]);
             float ss = Vector3.Dot(w - qb, sum);
             return "; over the lining field's " + n + " triangles the nearest is " + bt + " at " + (best * 1000f).ToString("0.0") + " mm, on its " + (sb >= 0f ? "front" : "back") +
-                   ", within 0.2 mm of that " + front + " put it in front and " + back + " behind (their summed fronts: " + (ss >= 0f ? "front" : "behind") + ")";
+                   ", within 0.2 mm of that " + front + " put it in front and " + back + " behind (their summed fronts: " + (ss >= 0f ? "front" : "behind") + "); the surgeon's fronts for them (the probe's): along their winding " + probeAlong + ", against " + probeAgainst + ", not asked " + probeNot +
+                   " (summed: " + (Vector3.Dot(w - qb, probeSum) >= 0f ? "front" : "behind") + "); the gas now along their winding " + gasAlong + ", against " + gasAgainst + ", on neither side " + gasNone;
         }
 
         float[] _explainDists = new float[0];
+        // Per lining field triangle, its index in the lining mesh's triangle list (the key LiningFront keeps it by).
+        readonly List<int> _liningTri = new List<int>(1 << 12);
 
         static Vector3 ClosestOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
         {
