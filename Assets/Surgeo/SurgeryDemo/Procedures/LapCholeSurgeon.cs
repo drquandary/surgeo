@@ -152,6 +152,8 @@ namespace Surgeo.Demo
                 // where it is (run m8, step 12: beds put up to 40 mm out drew their particles 13 mm off their neighbours as
                 // drawn). -surgeo-lap-bed-far metres (0: off).
                 guard.HoldWhereFar = 0.005f;
+                // -surgeo-lap-grasp-far (m; 0 off): a grasp target put out farther than this holds its particle where it is.
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-grasp-far"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float gf)) guard.GraspFar = gf;
                 if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-far"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bf)) guard.HoldWhereFar = bf;
                 // The sheet over Calot's triangle and the two tubes too: their anchors held particles deep in the anatomy the
                 // boundary put out once a frame, and the picture showed them 29 mm off their place and back on it in turns
@@ -165,6 +167,7 @@ namespace Surgeo.Demo
                     g.Body = () => t != null ? t.Body : null;
                     g.BodyName = name;
                     g.HoldWhereFar = guard.HoldWhereFar;
+                    g.GraspFar = guard.GraspFar;
                     g.StiffCompliance = guard.StiffCompliance;
                     // The two tubes' holds do not draw them through the wall (the cystic artery 6.2 mm behind the lining,
                     // run j33v, step 9); the sheet lies on the lining, its pins within a voxel of the wall.

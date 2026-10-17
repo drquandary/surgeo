@@ -38,6 +38,10 @@ namespace Surgeo.Demo
         public bool OneTarget;
         [Tooltip("A stiff hold that is not a grasp (a bed) whose target would have to go out farther than this (m) holds its particle where it is instead (0: never).")]
         public float HoldWhereFar = 0f;
+        [Tooltip("A grasp's target that would have to go out of the static fields farther than this (m) is not put out there: the grasp holds that particle where it is, put out (the tissue slips in the jaws; 0: never). Put out on their own, two neighbouring targets of the pouch grasp ended 29 mm apart, one put out 29.6 mm onto the lining, and the gall bladder wall between them tore (p39, step 9).")]
+        public float GraspFar = 0.004f;
+        int _graspFar;
+        float _mostGraspFar;
         [Tooltip("A target within this (m) of the one last looked at, its particle within 1 mm of where it was, takes the last answer moved with it (within CacheSteps steps, the anatomy near it not moved).")]
         public float SameTarget = 0.0002f;
         [Tooltip("Holds softer than this (m/N; the rest support) keep an answer within SoftSame (m) and for SoftCacheSteps steps.")]
@@ -320,8 +324,9 @@ namespace Surgeo.Demo
                         int k = _fk[i], q = items[k].Particle;
                         _fieldPlaces.Set(i, q, toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target)), toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[q])));
                     }
-                    _fieldPlaces.Place(body.StaticField, Extra, HoldWhereFar > 0f);
-                    _fieldPlaces.Place(body.StaticLiningField, Extra, HoldWhereFar > 0f);
+                    bool placeHere = HoldWhereFar > 0f || GraspFar > 0f;
+                    _fieldPlaces.Place(body.StaticField, Extra, placeHere);
+                    _fieldPlaces.Place(body.StaticLiningField, Extra, placeHere);
                     _placeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                     _places += m;
                     for (int i = 0; i < m; i++)
@@ -330,7 +335,19 @@ namespace Surgeo.Demo
                         bool grasp = _fGrasp[i];
                         if (_fieldPlaces.TargetMoved(i, out Vector3 w, out Vector3 was))
                         {
-                            if (HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
+                            if (GraspFar > 0f && grasp && (w - was).magnitude > GraspFar)
+                            {
+                                // The grasp holds its particle where it is, put out: the jaws drew this target into the
+                                // anatomy and the tissue there stays at its surface (slips) instead of being sent far along it.
+                                Vec3 here = pos[q];
+                                _how[k] = 3;
+                                if (_fieldPlaces.HereMoved(i, out Vector3 hw)) { here = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(hw)); _how[k] = 2; }
+                                items[k].Target = here;
+                                _graspFar++;
+                                float gd = (w - was).magnitude;
+                                if (gd > _mostGraspFar) _mostGraspFar = gd;
+                            }
+                            else if (HoldWhereFar > 0f && !grasp && (w - was).magnitude > HoldWhereFar)
                             {
                                 // As with the boundary: far from its place, the hold goes over to where its particle is, put out.
                                 float over = Mathf.Clamp01(((w - was).magnitude - HoldWhereFar) / HoldWhereFar);
@@ -440,11 +457,12 @@ namespace Surgeo.Demo
                     sb.Append(')');
                 }
                 if (HoldWhereFar > 0f) sb.Append("; beds holding their particle where it is, their place more than ").Append((HoldWhereFar * 1000f).ToString("0.0")).Append(" mm deep, ").Append(_far).Append(" times (the deepest ").Append((_mostFar * 1000f).ToString("0.0")).Append(" mm; where the particle is put out first ").Append(_hereOut).Append(")").Append("; holds whose way crossed the wall ").Append(_through);
+                if (GraspFar > 0f) sb.Append("; grasp targets more than ").Append((GraspFar * 1000f).ToString("0.0")).Append(" mm in held where their particle is, put out, ").Append(_graspFar).Append(" times (the deepest ").Append((_mostGraspFar * 1000f).ToString("0.0")).Append(" mm)");
                 if (OneTarget) sb.Append("; softer holds given their particle's stiffest hold's target ").Append(_copied).Append(" times");
                 if (Yield > 0f) sb.Append("; bed and other stiff holds given way ").Append(_yielded).Append(" times (the most ").Append((_mostYield * 1000f).ToString("0.0")).Append(" mm past ").Append((Yield * 1000f).ToString("0.0")).Append(" mm)");
                 Debug.Log(sb.Append('.').ToString());
             }
-            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _hereOut = 0; _through = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
+            _moved = 0; _yielded = 0; _frames = 0; _copied = 0; _stale = 0; _softKept = 0; _stiffKept = 0; _far = 0; _hereOut = 0; _through = 0; _placeTicks = 0; _places = 0; _placesSoft = 0; _whyNew = 0; _whyOld = 0; _whyTarget = 0; _whyParticle = 0; _mostFar = 0f; _graspFar = 0; _mostGraspFar = 0f; _most = 0f; _mostYield = 0f; _mostWhat = "";
             _byOwner.Clear();
         }
 
