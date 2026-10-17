@@ -956,9 +956,9 @@ namespace Surgeo.Runtime
 
             JobHandle handle = default;
             bool field = Field != null && Field.Active;
-            if (field) Field.Stats[0] = 0;
+            if (field) { Field.Stats[0] = 0; Field.Stats[1] = 0; }
             bool field2 = Field2 != null && Field2.Active;
-            if (field2) Field2.Stats[0] = 0;
+            if (field2) { Field2.Stats[0] = 0; Field2.Stats[1] = 0; }
             for (int s = 0; s < substeps; s++)
             {
                 bool last = s == substeps - 1;

@@ -285,14 +285,58 @@ namespace Surgeo.Runtime
 
         /// <summary>Value and gradient (central differences half a cube either side) at a world point; false outside the grid.</summary>
         public static bool SampleGradient(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float3 w, out float d, out float3 grad)
+            => SampleGradient(dist, origin, dims, cell, w, out d, out grad, out _);
+
+        /// <summary>
+        /// As above; where the gradient is over SeamGradient long the cubes round the point change sign with no surface
+        /// between them (a sign seam: two parts of a surface that disagree on its side, or the gas set beyond the lining's
+        /// band next to a cube behind it), and the value and the way out are taken from the unsigned distance instead, with
+        /// the sign of the nearest cube (seam true). At a seam the signed gradient pointed along it or deeper: the gall
+        /// bladder lay 12 to 14 mm behind the lining, the lining field's gradient 2.5 to 7.3 long there, and was not moved
+        /// out (p36, steps 9 to 12).
+        /// </summary>
+        public static bool SampleGradient(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float3 w, out float d, out float3 grad, out bool seam)
         {
             grad = 0f;
+            seam = false;
             if (!Sample(dist, origin, dims, cell, w, out d)) return false;
             float e = 0.5f * cell;
             Sample(dist, origin, dims, cell, w + new float3(e, 0f, 0f), out float xp); Sample(dist, origin, dims, cell, w - new float3(e, 0f, 0f), out float xm);
             Sample(dist, origin, dims, cell, w + new float3(0f, e, 0f), out float yp); Sample(dist, origin, dims, cell, w - new float3(0f, e, 0f), out float ym);
             Sample(dist, origin, dims, cell, w + new float3(0f, 0f, e), out float zp); Sample(dist, origin, dims, cell, w - new float3(0f, 0f, e), out float zm);
             grad = new float3(xp - xm, yp - ym, zp - zm) / (2f * e);
+            if (math.lengthsq(grad) <= SeamGradient * SeamGradient) return true;
+            // The sign of the cube nearest the point, the size from the unsigned distance (continuous across a seam).
+            float3 g = (w - origin) / cell;
+            int3 near = math.clamp((int3)math.round(g), 0, dims - 1);
+            float s = dist[near.x + near.y * dims.x + near.z * dims.x * dims.y] < 0f ? -1f : 1f;
+            if (!SampleUnsigned(dist, origin, dims, cell, w, out float u)) return true;
+            SampleUnsigned(dist, origin, dims, cell, w + new float3(e, 0f, 0f), out xp); SampleUnsigned(dist, origin, dims, cell, w - new float3(e, 0f, 0f), out xm);
+            SampleUnsigned(dist, origin, dims, cell, w + new float3(0f, e, 0f), out yp); SampleUnsigned(dist, origin, dims, cell, w - new float3(0f, e, 0f), out ym);
+            SampleUnsigned(dist, origin, dims, cell, w + new float3(0f, 0f, e), out zp); SampleUnsigned(dist, origin, dims, cell, w - new float3(0f, 0f, e), out zm);
+            d = s * u;
+            grad = s * new float3(xp - xm, yp - ym, zp - zm) / (2f * e);
+            seam = true;
+            return true;
+        }
+
+        /// <summary>A gradient longer than this (a distance field's is 1) is taken for a sign seam.</summary>
+        public const float SeamGradient = 1.5f;
+
+        /// <summary>Trilinear value of the cubes' unsigned distances at a world point; false outside the grid.</summary>
+        public static bool SampleUnsigned(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float3 w, out float d)
+        {
+            float3 g = (w - origin) / cell;
+            int3 i0 = (int3)math.floor(g);
+            d = 0f;
+            if (math.any(i0 < 0) || math.any(i0 >= dims - 1)) return false;
+            float3 f = g - i0;
+            int sx = 1, sy = dims.x, sz = dims.x * dims.y;
+            int b = i0.x + i0.y * sy + i0.z * sz;
+            float c000 = math.abs(dist[b]), c100 = math.abs(dist[b + sx]), c010 = math.abs(dist[b + sy]), c110 = math.abs(dist[b + sx + sy]);
+            float c001 = math.abs(dist[b + sz]), c101 = math.abs(dist[b + sx + sz]), c011 = math.abs(dist[b + sy + sz]), c111 = math.abs(dist[b + sx + sy + sz]);
+            float c00 = math.lerp(c000, c100, f.x), c10 = math.lerp(c010, c110, f.x), c01 = math.lerp(c001, c101, f.x), c11 = math.lerp(c011, c111, f.x);
+            d = math.lerp(math.lerp(c00, c10, f.y), math.lerp(c01, c11, f.y), f.z);
             return true;
         }
 
@@ -683,6 +727,36 @@ namespace Surgeo.Runtime
             return (deep, most, pinned);
         }
 
+        /// <summary>The particle deepest in the field past its as built depth (-1 when none) and by how much (m); from the main thread.</summary>
+        public int Deepest(SoftBodyState s, out float excess)
+        {
+            excess = 0f;
+            if (!Active || s == null) return -1;
+            int n = Math.Min(s.ParticleCount, _count), best = -1;
+            for (int i = 0; i < n; i++)
+            {
+                Vec3 p = s.Positions[i];
+                float3 w = math.transform((float4x4)SimToWorld, new float3(p.x, p.y, p.z));
+                if (!StaticDistanceField.Sample(Field.Dist, Field.Origin, Field.Dims, Field.Cell, w, out float d)) continue;
+                float e = -d - Base[i];
+                if (e > excess) { excess = e; best = i; }
+            }
+            return best;
+        }
+
+        /// <summary>The field's value (m, negative inside) and gradient at a world point; false outside its grid.</summary>
+        public bool At(Vector3 world, out float d, out Vector3 gradient)
+        {
+            d = 0f; gradient = Vector3.zero;
+            if (Field == null || !Field.Ready) return false;
+            if (!StaticDistanceField.SampleGradient(Field.Dist, Field.Origin, Field.Dims, Field.Cell, world, out d, out float3 g)) return false;
+            gradient = g;
+            return true;
+        }
+
+        /// <summary>Particle i's as built depth (m), 0 when it has none.</summary>
+        public float BaseOf(int i) => Base.IsCreated && i >= 0 && i < _count ? Base[i] : 0f;
+
         public void Dispose()
         {
             if (Base.IsCreated) Base.Dispose();
@@ -831,9 +905,10 @@ namespace Surgeo.Runtime
             if (InvMass[i] <= 0f || i >= Base.Length) return;
             Vec3 p = Positions[i];
             float3 w = math.transform(SimToWorld, new float3(p.x, p.y, p.z));
-            if (!StaticDistanceField.SampleGradient(Dist, Origin, Dims, Cell, w, out float d, out float3 g)) return;
+            if (!StaticDistanceField.SampleGradient(Dist, Origin, Dims, Cell, w, out float d, out float3 g, out bool seam)) return;
             float limit = -(Base[i] + Tolerance);
             if (d >= limit) return;
+            if (seam) Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(Stats.GetUnsafePtr(), 1));
             float gl = math.length(g);
             if (gl < 1e-4f) return;
             float move = math.min(limit - d, MaxStep);

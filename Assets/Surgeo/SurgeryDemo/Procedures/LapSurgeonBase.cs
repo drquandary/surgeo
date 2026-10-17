@@ -526,9 +526,14 @@ namespace Surgeo.Demo
             // The lining alone again as its drawn mesh is written (the wall dents and the pushes off the shafts): built by
             // the blends only, the field kept the lining as it lay before a dent, 15 mm from the gall bladder that the
             // drawn, dented lining covered by 6.4 mm (p25, step 12).
+            // Why the lining field was not built again, per frame (for the step's line in CountField).
+            if (_liningField == null || !_liningField.Ready) _liningWhy[0]++;
+            else if (_liningField.Busy) _liningWhy[1]++;
+            else if (Time.frameCount - _liningFrame < LiningFieldEvery) _liningWhy[2]++;
             if (_liningField != null && _liningField.Ready && !_liningField.Busy && Time.frameCount - _liningFrame >= LiningFieldEvery)
             {
                 int lv = LiningMeshVersion();
+                if (lv == _liningSeen) _liningWhy[3]++;
                 if (lv != _liningSeen)
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -541,8 +546,10 @@ namespace Surgeo.Demo
                             _liningBuilds++;
                             _liningCubes += _liningField.RegionCubes;
                         }
+                        else _liningWhy[5]++;
                         _liningSeen = lv; _liningFrame = Time.frameCount;
                     }
+                    else _liningWhy[4]++;
                     _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 }
             }
@@ -716,6 +723,8 @@ namespace Surgeo.Demo
         [Tooltip("The lining field is built again from the drawn lining (its dents and pushes) at most every this many frames, in the background.")]
         public int LiningFieldEvery = 3;
         int _liningSeen = int.MinValue, _liningFrame, _liningBuilds;
+        // Frames the lining field was not built again: not built yet, building, too soon, its mesh unchanged, a mesh gone or another vertex count, no triangle moved.
+        readonly int[] _liningWhy = new int[6];
         long _liningCubes;
         double _liningGatherMs;
         readonly List<Vector3> _liningPrev = new List<Vector3>(1 << 14);
@@ -747,6 +756,61 @@ namespace Surgeo.Demo
                 _liningPrev[k] = a; _liningPrev[k + 1] = b; _liningPrev[k + 2] = c;
             }
             return _liningMoved.Count > 0;
+        }
+
+        static string Mm(float m) => (m * 1000f).ToString("0.0");
+
+        /// <summary>
+        /// The particle deepest past its as built depth in the lining field (or the organs' field): both fields there (value,
+        /// gradient, and the angle between the two ways out), its mass, and every hold on it (owner, compliance, how far its
+        /// target lies and how deep that is in each field): what keeps a particle in that the field reads deep.
+        /// </summary>
+        string ExplainDeep(SoftBodyObject s, bool lining)
+        {
+            StaticFieldBinding fb = lining ? s.StaticLiningField : s.StaticField;
+            float ex = 0f;
+            int q = fb != null ? fb.Deepest(s.State, out ex) : -1;
+            if (q < 0) return "none";
+            var st = s.State;
+            Matrix4x4 toWorld = s.SimToWorld;
+            Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[q]));
+            var sb = new System.Text.StringBuilder();
+            sb.Append("particle ").Append(q).Append(lining ? " behind the lining " : " in the organs ").Append(Mm(ex)).Append(" mm past as built");
+            float od = 0f, ld = 0f;
+            Vector3 og = Vector3.zero, lg = Vector3.zero;
+            bool oi = s.StaticField != null && s.StaticField.At(w, out od, out og);
+            bool li = s.StaticLiningField != null && s.StaticLiningField.At(w, out ld, out lg);
+            sb.Append("; organs ").Append(oi ? Mm(od) + " mm (as built " + Mm(-s.StaticField.BaseOf(q)) + ", gradient " + og.magnitude.ToString("0.00") + ")" : "outside");
+            sb.Append(", lining ").Append(li ? Mm(ld) + " mm (as built " + Mm(-s.StaticLiningField.BaseOf(q)) + ", gradient " + lg.magnitude.ToString("0.00") + ")" : "outside");
+            if (oi && li && og.sqrMagnitude > 1e-12f && lg.sqrMagnitude > 1e-12f)
+                sb.Append(", ways out ").Append(Vector3.Angle(og, lg).ToString("0")).Append(" degrees apart");
+            sb.Append("; inverse mass ").Append(st.InvMass[q].ToString("0.###"));
+            var items = st.Attachments.Items;
+            int holds = 0;
+            for (int k = 0; k < st.Attachments.Count; k++)
+            {
+                if (items[k].Particle != q) continue;
+                holds++;
+                Vector3 t = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                sb.Append("; hold o").Append(items[k].Owner).Append(' ').Append(items[k].Mode).Append(' ').Append(items[k].Compliance.ToString("0e0"))
+                  .Append(" target ").Append(Mm((t - w).magnitude)).Append(" mm off");
+                if (s.StaticField != null && s.StaticField.At(t, out float tod, out _)) sb.Append(", organs ").Append(Mm(tod));
+                if (s.StaticLiningField != null && s.StaticLiningField.At(t, out float tld, out _)) sb.Append(", lining ").Append(Mm(tld));
+            }
+            if (holds == 0) sb.Append("; no holds");
+            return sb.ToString();
+        }
+
+        string LiningMeshName()
+        {
+            int n = 0;
+            string first = "none";
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (!fm.Lining) continue;
+                if (n++ == 0) first = fm.Filter != null ? fm.Filter.name + " (" + (fm.Filter.sharedMesh != null ? fm.Filter.sharedMesh.name : "no mesh") + ")" : "gone";
+            }
+            return first + (n > 1 ? " and " + (n - 1) + " more" : "");
         }
 
         /// <summary>The drawn lining's mesh and its write count, as one number (changes when a dent or a push writes it).</summary>
@@ -792,7 +856,7 @@ namespace Surgeo.Demo
             _liningField = null;
         }
 
-        int _fieldFrames, _fieldMoves, _liningMoves, _fieldPhase = -1;
+        int _fieldFrames, _fieldMoves, _liningMoves, _fieldSeams, _liningSeams, _fieldPhase = -1;
 
         /// <summary>The particles the field moved out (the last physics step of each frame, summed) and its builds, logged per surgeon step.</summary>
         void CountField()
@@ -800,11 +864,14 @@ namespace Surgeo.Demo
             if (PhaseIndex != _fieldPhase)
             {
                 if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " (of the organs) and " + _liningMoves + " (of the lining) over " + _fieldFrames +
-                                                " frames; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
+                                                " frames (of them at a sign seam, the way out from the unsigned distance: " + _fieldSeams + " and " + _liningSeams + ")" +
+                                                "; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
                                                 " ms a time on the main thread, last build " + (_field != null ? _field.BuildMilliseconds.ToString("0") : "0") + " ms in the background); the lining alone built again " + _liningBuilds +
                                                 " times as its drawn mesh changed (" + (_liningBuilds > 0 ? (_liningCubes / _liningBuilds).ToString() : "0") + " cubes a time; triangles " + (_liningBuilds > 0 ? (_liningGatherMs / _liningBuilds).ToString("0.0") : "0") + " ms a time on the main thread, last build " +
-                                                (_liningField != null ? _liningField.BuildMilliseconds.ToString("0") : "0") + " ms in the background).");
-                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldBuilds = 0; _fieldGatherMs = 0; _liningBuilds = 0; _liningGatherMs = 0; _liningCubes = 0;
+                                                (_liningField != null ? _liningField.BuildMilliseconds.ToString("0") : "0") + " ms in the background; frames not built: none yet " + _liningWhy[0] + ", building " + _liningWhy[1] + ", too soon " + _liningWhy[2] +
+                                                ", drawn mesh unchanged " + _liningWhy[3] + ", a mesh gone or changed " + _liningWhy[4] + ", no triangle moved " + _liningWhy[5] + "; lining mesh " + LiningMeshName() + ").");
+                System.Array.Clear(_liningWhy, 0, _liningWhy.Length);
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldSeams = 0; _liningSeams = 0; _fieldBuilds = 0; _fieldGatherMs = 0; _liningBuilds = 0; _liningGatherMs = 0; _liningCubes = 0;
             }
             _fieldFrames++;
             // Every 30 frames: how deep the bound particles lie in each field past their as built depth (what the field
@@ -820,11 +887,13 @@ namespace Surgeo.Demo
                         Debug.Log("[Surgeo] Static field look, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + s.name + ": past 3 mm deeper than as built in the organs " + o.Item1 +
                                   " (most " + (o.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + o.Item3 + "), behind the lining " + l.Item1 + " (most " + (l.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + l.Item3 + "); deepest whatever as built: organs " +
                                   (oRaw * 1000f).ToString("0.0") + " mm (as built " + (oBase * 1000f).ToString("0.0") + "), lining " + (lRaw * 1000f).ToString("0.0") + " mm (as built " + (lBase * 1000f).ToString("0.0") + ").");
+                    if (o.Item1 > 0 || l.Item1 > 0) Debug.Log("[Surgeo] Static field deepest, step " + (PhaseIndex + 1) + ", " + s.name + ": " + ExplainDeep(s, l.Item1 > 0) + ".");
                 }
             foreach (SoftBodyObject s in _fieldBodies)
             {
                 if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldMoves += s.StaticField.Stats[0];
-                if (s != null && s.StaticLiningField != null && s.StaticLiningField.Stats.IsCreated) _liningMoves += s.StaticLiningField.Stats[0];
+                if (s != null && s.StaticLiningField != null && s.StaticLiningField.Stats.IsCreated) { _liningMoves += s.StaticLiningField.Stats[0]; _liningSeams += s.StaticLiningField.Stats[1]; }
+                if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldSeams += s.StaticField.Stats[1];
             }
         }
 
