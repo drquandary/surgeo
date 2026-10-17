@@ -45,7 +45,9 @@ namespace Surgeo.Runtime
 
         NativeArray<float> _next;
         NativeArray<long> _best;
-        NativeArray<float3> _tri, _front;
+        NativeArray<float3> _tri, _front, _vertexNormal;
+        NativeArray<int> _ids;
+        int _nextVertices;
         float3 _nextOrigin;
         int3 _nextDims;
         Bounds _nextBox;
@@ -61,6 +63,8 @@ namespace Surgeo.Runtime
             if (_best.IsCreated) _best.Dispose();
             if (_tri.IsCreated) _tri.Dispose();
             if (_front.IsCreated) _front.Dispose();
+            if (_vertexNormal.IsCreated) _vertexNormal.Dispose();
+            if (_ids.IsCreated) _ids.Dispose();
         }
 
         static void Ensure<T>(ref NativeArray<T> a, int count) where T : struct
@@ -78,9 +82,9 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>Builds the field in box from world triangles (three corners a triangle, each one's unit front toward the gas), waiting for it.</summary>
-        public void Build(List<Vector3> corners, List<Vector3> fronts, Bounds box)
+        public void Build(List<Vector3> corners, List<Vector3> fronts, Bounds box, List<int> ids = null, int vertices = 0)
         {
-            Schedule(corners, fronts, box);
+            Schedule(corners, fronts, box, ids, vertices);
             Finish(true);
         }
 
@@ -88,7 +92,14 @@ namespace Surgeo.Runtime
         /// Starts a build in the background (any running one is finished first); the field read until <see cref="Finish"/>
         /// swaps it in is the last one built. The triangles are copied, so the lists may change after.
         /// </summary>
-        public void Schedule(List<Vector3> corners, List<Vector3> fronts, Bounds box)
+        /// <remarks>
+        /// With ids (each corner's vertex, numbered over the meshes, vertices of them in all), a cube whose nearest point is
+        /// on a triangle's edge or corner takes its sign from the normals there (each vertex's: its triangles' fronts by
+        /// their angles, as Baerentzen's pseudo normal): by the one triangle's front alone, a point beside a fold's edge
+        /// read on the wrong side (the lining field read 6.9 mm in front where the probe, which sums the normals there,
+        /// read 6.9 mm behind: the cystic artery, p19 and p20, step 8; suspected the cause).
+        /// </remarks>
+        public void Schedule(List<Vector3> corners, List<Vector3> fronts, Bounds box, List<int> ids = null, int vertices = 0)
         {
             if (Busy) Finish(true);
             _started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -105,11 +116,25 @@ namespace Surgeo.Runtime
                 _tri[3 * t] = corners[3 * t]; _tri[3 * t + 1] = corners[3 * t + 1]; _tri[3 * t + 2] = corners[3 * t + 2];
                 _front[t] = fronts[t];
             }
+            bool normals = ids != null && ids.Count >= 3 * tris && vertices > 0;
+            _nextVertices = normals ? vertices : 0;
+            if (normals)
+            {
+                Grow(ref _ids, Math.Max(3, tris * 3));
+                Grow(ref _vertexNormal, vertices);
+                for (int k = 0; k < 3 * tris; k++) _ids[k] = ids[k];
+            }
+            else
+            {
+                Grow(ref _ids, 3);
+                Grow(ref _vertexNormal, 1);
+            }
             Ensure(ref _best, count);
             Ensure(ref _next, count);
             JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
             h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band }.Schedule(tris, 8, h);
-            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell }.Schedule(count, 4096, h);
+            if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals }.Schedule(count, 4096, h);
             if (CarryInside) h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
             else h = new GasBeyondJob { Dist = _next, Band = Band }.Schedule(count, 4096, h);
             _job = h;
@@ -248,17 +273,52 @@ namespace Surgeo.Runtime
             }
         }
 
-        /// <summary>A banded cube: its distance signed by its nearest triangle's front; any other: NaN (filled by CarryJob).</summary>
+        /// <summary>Each vertex's normal: the fronts of its triangles, each by its angle there.</summary>
+        [BurstCompile]
+        struct NormalJob : IJob
+        {
+            [ReadOnly] public NativeArray<float3> Tri;
+            [ReadOnly] public NativeArray<float3> Front;
+            [ReadOnly] public NativeArray<int> Ids;
+            public NativeArray<float3> Normal;
+            public int Tris, Vertices;
+
+            public void Execute()
+            {
+                for (int v = 0; v < Vertices; v++) Normal[v] = 0f;
+                for (int t = 0; t < Tris; t++)
+                {
+                    float3 a = Tri[3 * t], b = Tri[3 * t + 1], c = Tri[3 * t + 2], f = Front[t];
+                    Normal[Ids[3 * t]] += f * Angle(b - a, c - a);
+                    Normal[Ids[3 * t + 1]] += f * Angle(a - b, c - b);
+                    Normal[Ids[3 * t + 2]] += f * Angle(a - c, b - c);
+                }
+            }
+
+            static float Angle(float3 u, float3 v)
+            {
+                float l = math.length(u) * math.length(v);
+                return l > 1e-20f ? math.acos(math.clamp(math.dot(u, v) / l, -1f, 1f)) : 0f;
+            }
+        }
+
+        /// <summary>
+        /// A banded cube: its distance signed by its nearest triangle's front, or where the nearest point is on an edge or a
+        /// corner (with normals) by the vertex normals there; any other: NaN (filled by CarryJob).
+        /// </summary>
         [BurstCompile]
         struct SignJob : IJobParallelFor
         {
             [ReadOnly] public NativeArray<float3> Tri;
             [ReadOnly] public NativeArray<float3> Front;
             [ReadOnly] public NativeArray<long> Best;
+            [ReadOnly] public NativeArray<int> Ids;
+            [ReadOnly] public NativeArray<float3> Normal;
             public NativeArray<float> Dist;
             public float3 Origin;
             public int3 Dims;
             public float Cell;
+            public bool Normals;
 
             public void Execute(int i)
             {
@@ -267,9 +327,28 @@ namespace Surgeo.Runtime
                 int t = (int)(packed & 0xFFFFFFFF);
                 int x = i % Dims.x, y = (i / Dims.x) % Dims.y, z = i / (Dims.x * Dims.y);
                 float3 p = Origin + new float3(x, y, z) * Cell;
-                float3 q = ClosestOnTriangle(p, Tri[3 * t], Tri[3 * t + 1], Tri[3 * t + 2]);
+                float3 a = Tri[3 * t], b = Tri[3 * t + 1], c = Tri[3 * t + 2];
+                float3 q = ClosestOnTriangle(p, a, b, c);
                 float d = math.length(p - q);
-                Dist[i] = math.dot(p - q, Front[t]) < 0f ? -d : d;
+                float3 n = Front[t];
+                if (Normals)
+                {
+                    // q's barycentric weights: on an edge or a corner (a weight about 0), the vertex normals there, weighted.
+                    float3 v0 = b - a, v1 = c - a, v2 = q - a;
+                    float d00 = math.dot(v0, v0), d01 = math.dot(v0, v1), d11 = math.dot(v1, v1), d20 = math.dot(v2, v0), d21 = math.dot(v2, v1);
+                    float den = d00 * d11 - d01 * d01;
+                    if (den > 1e-30f)
+                    {
+                        float wb = (d11 * d20 - d01 * d21) / den, wc = (d00 * d21 - d01 * d20) / den, wa = 1f - wb - wc;
+                        const float edge = 1e-3f;
+                        if (wa < edge || wb < edge || wc < edge)
+                        {
+                            float3 m = Normal[Ids[3 * t]] * math.max(wa, 0f) + Normal[Ids[3 * t + 1]] * math.max(wb, 0f) + Normal[Ids[3 * t + 2]] * math.max(wc, 0f);
+                            if (math.lengthsq(m) > 1e-20f) n = m;
+                        }
+                    }
+                }
+                Dist[i] = math.dot(p - q, n) < 0f ? -d : d;
             }
         }
 

@@ -437,6 +437,9 @@ namespace Surgeo.Demo
         Bounds _fieldBox;
         readonly List<Vector3> _fieldCorners = new List<Vector3>(1 << 16), _fieldFronts = new List<Vector3>(1 << 14);
         readonly List<Vector3> _liningCorners = new List<Vector3>(1 << 14), _liningFronts = new List<Vector3>(1 << 12);
+        // Each corner's vertex, numbered over the meshes of its field (for the normals at edges and corners), and how many.
+        readonly List<int> _fieldIds = new List<int>(1 << 16), _liningIds = new List<int>(1 << 14);
+        int _fieldVertices, _liningVertices;
         readonly List<Vector3> _fieldVerts = new List<Vector3>(1 << 16);
 
         /// <summary>A static mesh's triangles in the field: their corners (vertex indices, three a triangle) and the side the gas is on.</summary>
@@ -445,6 +448,7 @@ namespace Surgeo.Demo
             public MeshFilter Filter;
             public int VertexCount;
             public bool Lining;
+            public int Offset;
             public readonly List<int> Corners = new List<int>();
             public readonly List<sbyte> Sides = new List<sbyte>();
         }
@@ -490,12 +494,12 @@ namespace Surgeo.Demo
                 var (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center);
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
-                _field.Build(_fieldCorners, _fieldFronts, box);
+                _field.Build(_fieldCorners, _fieldFronts, box, _fieldIds, _fieldVertices);
                 // The lining's band reaches LiningBackReach behind it (the contact's reach), and past it is gas: at 8 mm,
                 // with the sign carried along the grid lines past it, the cystic artery 9.5 mm behind the lining lay in no
                 // part of the field deeper than 3 mm (p17; suspected: the carried sign came from the lining's gas side).
                 _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
-                _liningField.Build(_liningCorners, _liningFronts, box);
+                _liningField.Build(_liningCorners, _liningFronts, box, _liningIds, _liningVertices);
                 _fieldBox = box;
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
@@ -507,8 +511,8 @@ namespace Surgeo.Demo
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (FieldTrianglesNow())
                 {
-                    _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox);
-                    _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox);
+                    _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox, _fieldIds, _fieldVertices);
+                    _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox, _liningIds, _liningVertices);
                     _fieldBlend = blend; _fieldFrame = Time.frameCount; _fieldBuilds++;
                 }
                 else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
@@ -536,6 +540,7 @@ namespace Surgeo.Demo
         (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
+            _fieldIds.Clear(); _liningIds.Clear(); _fieldVertices = 0; _liningVertices = 0;
             int byWinding = 0, liningNoGas = 0;
             liningAgainst = 0;
             var verts = _fieldVerts;
@@ -551,8 +556,9 @@ namespace Surgeo.Demo
                 for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
                 float wind = vol >= 0 ? 1f : -1f;
                 Matrix4x4 toWorld = f.transform.localToWorldMatrix;
-                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = k == 0 };
+                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = k == 0, Offset = k == 0 ? _liningVertices : _fieldVertices };
                 List<Vector3> corners = k == 0 ? _liningCorners : _fieldCorners, fronts = k == 0 ? _liningFronts : _fieldFronts;
+                List<int> ids = k == 0 ? _liningIds : _fieldIds;
                 for (int j = 0; j + 2 < t.Length; j += 3)
                 {
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
@@ -578,8 +584,13 @@ namespace Surgeo.Demo
                     fm.Sides.Add((sbyte)side);
                     corners.Add(a); corners.Add(b); corners.Add(c);
                     fronts.Add(n * side);
+                    ids.Add(fm.Offset + t[j]); ids.Add(fm.Offset + t[j + 1]); ids.Add(fm.Offset + t[j + 2]);
                 }
-                if (fm.Sides.Count > 0) _fieldMeshes.Add(fm);
+                if (fm.Sides.Count > 0)
+                {
+                    _fieldMeshes.Add(fm);
+                    if (k == 0) _liningVertices += verts.Count; else _fieldVertices += verts.Count;
+                }
             }
             return (byWinding, liningNoGas);
         }
@@ -588,10 +599,12 @@ namespace Surgeo.Demo
         bool FieldTrianglesNow()
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear();
+            _fieldIds.Clear(); _liningIds.Clear();
             var verts = _fieldVerts;
             foreach (FieldMesh fm in _fieldMeshes)
             {
                 List<Vector3> corners = fm.Lining ? _liningCorners : _fieldCorners, fronts = fm.Lining ? _liningFronts : _fieldFronts;
+                List<int> ids = fm.Lining ? _liningIds : _fieldIds;
                 Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
                 if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
                 m.GetVertices(verts);
@@ -604,6 +617,7 @@ namespace Surgeo.Demo
                     n.Normalize();
                     corners.Add(a); corners.Add(b); corners.Add(c);
                     fronts.Add(n * fm.Sides[i]);
+                    ids.Add(fm.Offset + fm.Corners[3 * i]); ids.Add(fm.Offset + fm.Corners[3 * i + 1]); ids.Add(fm.Offset + fm.Corners[3 * i + 2]);
                 }
             }
             return true;
