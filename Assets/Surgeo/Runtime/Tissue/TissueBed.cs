@@ -156,7 +156,9 @@ namespace Surgeo.Runtime
                 if (m.vertexCount != s.World.Length) continue; // another mesh: the places stay where they were last
                 s.Key = key;
                 s.Mesh = m;
+                long cr = Surgeo.Runtime.FrameCost.Begin();
                 m.GetVertices(s.Local);
+                Surgeo.Runtime.FrameCost.End("TissueBed read", cr);
                 Matrix4x4 tw = s.Filter.transform.localToWorldMatrix;
                 // Placed again only when a vertex the bed uses moved (a push anywhere bumps OrganGive.Writes: placed again
                 // on every write, the beds took 13 ms a frame, p18, step 12).
@@ -169,7 +171,7 @@ namespace Surgeo.Runtime
                 }
                 if (moved2 > 1e-10f) changed = true;
             }
-            if (changed) Place();
+            if (changed) { long cp = Surgeo.Runtime.FrameCost.Begin(); Place(); Surgeo.Runtime.FrameCost.End("TissueBed place", cp); }
             return true;
         }
 

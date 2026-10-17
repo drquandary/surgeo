@@ -904,7 +904,60 @@ namespace Surgeo.Runtime
             return b;
         }
 
-        int[] _cellOf = new int[0], _easeList = new int[0], _offOut = new int[0];
+        int[] _cellOf = new int[0], _easeList = new int[0], _offOut = new int[0], _nearBuf = new int[0], _nearSBuf = new int[0];
+
+        /// <summary>Press's needs a way (the vertices and samples near the pressed stretch against each of the Ways) in Burst (in C# most of the press's 12 to 15 ms a frame, p25 and p28, step 10).</summary>
+        unsafe void NeedsBurst(Vector3[] world, Vector3[] sampled, int nv, int ns, Vector3 a, Vector3 ab, float l2, float lo, float hi, Vector3 axis, float lim, float r)
+        {
+            if (_nearBuf.Length < nv) _nearBuf = new int[Mathf.Max(nv, 1024)];
+            if (_nearSBuf.Length < ns) _nearSBuf = new int[Mathf.Max(ns, 1024)];
+            _near.CopyTo(0, _nearBuf, 0, nv);
+            if (ns > 0) _nearS.CopyTo(0, _nearSBuf, 0, ns);
+            Vector3[] none = sampled ?? world;
+            fixed (Vector3* w = world)
+            fixed (Vector3* sp = none)
+            fixed (int* ni = _nearBuf)
+            fixed (int* si = _nearSBuf)
+            fixed (Vector3* dirs = _dirs)
+            fixed (float* need = _need)
+            {
+                var job = new NeedJob { World = (float3*)w, Sampled = (float3*)sp, Near = ni, NearS = si, Nv = nv, Ns = ns, Dirs = (float3*)dirs, Need = need, Ways = Ways,
+                                        A = a, Ab = ab, L2 = l2, Lo = lo, Hi = hi, Axis = axis, Lim = lim, R = r };
+                job.Run();
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct NeedJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* World, Sampled, Dirs;
+            [NativeDisableUnsafePtrRestriction] public int* Near, NearS;
+            [NativeDisableUnsafePtrRestriction] public float* Need;
+            public int Nv, Ns, Ways;
+            public float3 A, Ab, Axis;
+            public float L2, Lo, Hi, Lim, R;
+
+            public void Execute()
+            {
+                float lim2 = Lim * Lim, r2 = R * R;
+                for (int j = 0; j < Nv + Ns; j++)
+                {
+                    float3 v = j < Nv ? World[Near[j]] : Sampled[NearS[j - Nv]];
+                    float t = math.dot(v - A, Ab) / L2;
+                    if (t < Lo || t > Hi) continue;
+                    float3 radial = v - (A + Ab * math.saturate(t));
+                    radial -= Axis * math.dot(radial, Axis);
+                    if (math.lengthsq(radial) > lim2) continue;
+                    for (int k = 0; k < Ways; k++)
+                    {
+                        float sk = math.dot(radial, Dirs[k]);
+                        if (sk >= R) continue;
+                        if (math.lengthsq(radial - Dirs[k] * sk) > r2) continue;
+                        Need[k] = math.max(Need[k], R - sk);
+                    }
+                }
+            }
+        }
 
         /// <summary>Ease's loop in Burst (the same steps; in C# 6.7 to 8.9 ms a frame, p22, steps 7 and 8).</summary>
         unsafe void EaseBurst(Pushed p, bool all, int total, Vector3[] local, float dt, float vmax, float amax)
@@ -1204,7 +1257,8 @@ namespace Surgeo.Runtime
             Vector3 side = Vector3.Cross(axis, back);
             for (int k = 0; k < Ways; k++) { float ang = k * Mathf.PI * 2f / Ways; _dirs[k] = back * Mathf.Cos(ang) + side * Mathf.Sin(ang); _need[k] = 0f; }
             int nv = _near.Count, ns = sampled != null ? _nearS.Count : 0;
-            for (int j = 0; j < nv + ns; j++)
+            if (BurstField) NeedsBurst(world, sampled, nv, ns, a, ab, l2, lo, hi, axis, lim, r);
+            else for (int j = 0; j < nv + ns; j++)
             {
                 Vector3 v = j < nv ? world[_near[j]] : sampled[_nearS[j - nv]];
                 float t = Vector3.Dot(v - a, ab) / l2;
@@ -1247,6 +1301,7 @@ namespace Surgeo.Runtime
             // shaft under it and over the held fundus: the gall bladder 13 to 15 mm behind it, c39); an organ is not
             // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
             // l40). The ways are looked at from the least score up, until none left can do better.
+            long costWays = FrameCost.Begin();
             WaysContext(lining, basis, world, a, ab, l2, lo, hi, tMin, tMax, r);
             // The wall's side as the field's votes give it turns at most LiningOutTurn degrees a frame from the one this
             // contact had (the votes of 24 points flip it by tens of degrees from one frame to the next, and with it which
@@ -1280,6 +1335,7 @@ namespace Surgeo.Runtime
                 float score = low + pen;
                 if (score < bestScore) { bestScore = score; best = pick; bestHits = hits; }
             }
+            FrameCost.End("OrganGive press: ways", costWays);
             if (best == -2) best = 0;
             if (best != plain) WaysTurned++;
             if (bestHits > 0) WaysNoneFree++;
@@ -1688,7 +1744,7 @@ namespace Surgeo.Runtime
 
         [Tooltip("The contacts' columns on a pushed mesh's vertices worked out in Burst (in C# they were 13 to 17 ms a frame, p18, steps 10 and 12).")]
         public bool BurstField = true;
-        // The mark array of the mesh Apply is writing (null elsewhere: WallDent's AddPush keeps the C# path).
+        // The mark array of the mesh Apply or AddPush is writing (null elsewhere).
         byte[] _mark;
         int[] _fieldOut = new int[0];
 
@@ -1776,8 +1832,22 @@ namespace Surgeo.Runtime
             Basis basis = _liningBasis;
             if (basis == null || basis.Local.Length != baseLocal.Length) return;
             Matrix4x4 toLocal = f.transform.worldToLocalMatrix;
+            // The Burst columns with a mark array of the touched vertices, cleared after.
+            if (BurstField)
+            {
+                if (_addMark.Length != v.Length) _addMark = new byte[v.Length];
+                foreach (int i in touched) if (i < _addMark.Length) _addMark[i] = 1;
+                _mark = _addMark;
+            }
             foreach (Contact c in _liningContacts.Values) Field(basis, c, toLocal, null, v, touched, touchedSet);
+            if (BurstField)
+            {
+                foreach (int i in touched) if (i < _addMark.Length) _addMark[i] = 0;
+                _mark = null;
+            }
         }
+
+        byte[] _addMark = new byte[0];
 
         /// <summary>
         /// The camera's line of sight from the lens to a point short of its target (the target's own surroundings left

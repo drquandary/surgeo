@@ -1,4 +1,8 @@
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Surgeo.Runtime
@@ -330,7 +334,8 @@ namespace Surgeo.Runtime
             if (extra) Extra.AddPush(f, w.BaseV, w.V, w.Touched, w.TouchedSet);
             if (MaxVertexSpeed > 0f && Application.isPlaying) EaseVertices(w, f);
             // Normals of the moved vertices from all their triangles.
-            foreach (int i in w.Touched)
+            if (UseBurst) NormalsBurst(w);
+            else foreach (int i in w.Touched)
             {
                 Vector3 sum = Vector3.zero;
                 for (int k = w.AdjStart[i]; k < w.AdjStart[i + 1]; k++)
@@ -354,8 +359,9 @@ namespace Surgeo.Runtime
         {
             w.DentIndex.Clear();
             w.DentMove.Clear();
-            var at = new Dictionary<int, int>();
             Matrix4x4 toLocal = f.transform.worldToLocalMatrix;
+            if (UseBurst) { DentsBurst(w, toLocal); w.DentValid = true; return; }
+            var at = new Dictionary<int, int>();
             foreach (Dent d in _dents.Values)
             {
                 Vector3 c = toLocal.MultiplyPoint3x4(d.Centre);
@@ -378,6 +384,134 @@ namespace Surgeo.Runtime
                 }
             }
             w.DentValid = true;
+        }
+
+        [Tooltip("The dents' moves and the moved vertices' normals worked out in Burst (in C# the wall dents were 12 ms a frame, p29, step 6, with the checks off).")]
+        public bool UseBurst = true;
+        float4[] _dentBuf = new float4[0];
+        int[] _idxBuf = new int[0], _touchBuf = new int[0];
+        Vector3[] _moveBuf = new Vector3[0];
+
+        /// <summary>Dents' moves of the base vertices in Burst: the same weights as the C# loop, summed over the dents (local).</summary>
+        unsafe void DentsBurst(Work w, Matrix4x4 toLocal)
+        {
+            int nd = 0;
+            if (_dentBuf.Length < 2 * _dents.Count) _dentBuf = new float4[2 * _dents.Count + 4];
+            foreach (Dent d in _dents.Values)
+            {
+                Vector3 c = toLocal.MultiplyPoint3x4(d.Centre);
+                Vector3 axis = toLocal.MultiplyVector(d.Axis);
+                float scale = axis.magnitude;
+                if (scale < 1e-8f) continue;
+                axis /= scale;
+                _dentBuf[2 * nd] = new float4(c.x, c.y, c.z, d.Radius * scale);
+                _dentBuf[2 * nd + 1] = new float4(axis.x, axis.y, axis.z, d.Reach * scale);
+                nd++;
+            }
+            if (nd == 0) return;
+            var depth = new float[nd];
+            int j = 0;
+            foreach (Dent d in _dents.Values)
+            {
+                Vector3 axis = toLocal.MultiplyVector(d.Axis);
+                float scale = axis.magnitude;
+                if (scale < 1e-8f) continue;
+                depth[j++] = d.Depth * scale;
+            }
+            int n = w.BaseV.Length;
+            if (_idxBuf.Length < n) { _idxBuf = new int[n]; _moveBuf = new Vector3[n]; }
+            int count = 0;
+            fixed (Vector3* bv = w.BaseV)
+            fixed (float4* dents = _dentBuf)
+            fixed (float* dp = depth)
+            fixed (int* idx = _idxBuf)
+            fixed (Vector3* mv = _moveBuf)
+            {
+                var job = new DentJob { Base = (float3*)bv, N = n, Dents = dents, Depth = dp, Count = nd, Index = idx, Move = (float3*)mv, Out = &count };
+                job.Run();
+            }
+            for (int k = 0; k < count; k++) { w.DentIndex.Add(_idxBuf[k]); w.DentMove.Add(_moveBuf[k]); }
+        }
+
+        [BurstCompile]
+        unsafe struct DentJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* Base, Move;
+            [NativeDisableUnsafePtrRestriction] public float4* Dents;
+            [NativeDisableUnsafePtrRestriction] public float* Depth;
+            [NativeDisableUnsafePtrRestriction] public int* Index, Out;
+            public int N, Count;
+
+            public void Execute()
+            {
+                int o = 0;
+                for (int i = 0; i < N; i++)
+                {
+                    float3 sum = 0f;
+                    bool any = false;
+                    for (int d = 0; d < Count; d++)
+                    {
+                        float4 cr = Dents[2 * d], ar = Dents[2 * d + 1];
+                        float3 rel = Base[i] - cr.xyz, axis = ar.xyz;
+                        float along = math.dot(rel, axis), reach = ar.w, radius = cr.w;
+                        if (along > reach || along < -reach) continue;
+                        float r2 = math.lengthsq(rel - axis * along);
+                        if (r2 >= radius * radius) continue;
+                        float q = 1f - r2 / (radius * radius);
+                        sum += axis * Depth[d] * (q * q);
+                        any = true;
+                    }
+                    if (!any) continue;
+                    Index[o] = i;
+                    Move[o] = sum;
+                    o++;
+                }
+                *Out = o;
+            }
+        }
+
+        /// <summary>The touched vertices' normals from all their triangles, in Burst (as the C# loop).</summary>
+        unsafe void NormalsBurst(Work w)
+        {
+            int t = w.Touched.Count;
+            if (t == 0) return;
+            if (_touchBuf.Length < t) _touchBuf = new int[t + t / 4];
+            w.Touched.CopyTo(0, _touchBuf, 0, t);
+            fixed (Vector3* v = w.V)
+            fixed (Vector3* nn = w.N)
+            fixed (int* tris = w.Tris)
+            fixed (int* adjStart = w.AdjStart)
+            fixed (int* adj = w.Adj)
+            fixed (int* touched = _touchBuf)
+            {
+                var job = new NormalJob { V = (float3*)v, N = (float3*)nn, Tris = tris, AdjStart = adjStart, Adj = adj, Touched = touched, Count = t };
+                job.Run();
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct NormalJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* V, N;
+            [NativeDisableUnsafePtrRestriction] public int* Tris, AdjStart, Adj, Touched;
+            public int Count;
+
+            public void Execute()
+            {
+                for (int k = 0; k < Count; k++)
+                {
+                    int i = Touched[k];
+                    float3 sum = 0f;
+                    for (int j = AdjStart[i]; j < AdjStart[i + 1]; j++)
+                    {
+                        int t = Adj[j] * 3;
+                        float3 a = V[Tris[t]], b = V[Tris[t + 1]], c = V[Tris[t + 2]];
+                        sum += math.cross(b - a, c - a);
+                    }
+                    float l2 = math.lengthsq(sum);
+                    if (l2 > 1e-20f) N[i] = sum / math.sqrt(l2);
+                }
+            }
         }
 
         void OnDestroy()
