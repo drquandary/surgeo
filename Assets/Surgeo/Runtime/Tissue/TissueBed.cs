@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using Surgeo.Core;
 using Surgeo.Core.Deformable;
 using Surgeo.Core.Tissue;
+using Unity.Burst;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace Surgeo.Runtime
@@ -190,6 +194,7 @@ namespace Surgeo.Runtime
         {
             int moved = 0;
             float most = 0f;
+            if (UseBurst) { PlaceBurst(out moved, out most); LogPlaced(moved, most); return; }
             foreach (var kv in _bind)
             {
                 Vector3 p = PlaceOf(kv.Value);
@@ -230,10 +235,155 @@ namespace Surgeo.Runtime
                 }
                 _placeOf[kv.Key] = p;
             }
+            LogPlaced(moved, most);
+        }
+
+        void LogPlaced(int moved, float most)
+        {
             if (moved > 0 && Time.time - _logAt > 5f)
             {
                 _logAt = Time.time;
                 Debug.Log("[Surgeo] Tissue bed of " + (B != null ? B.name : name) + ": " + moved + " held places lay behind another of its surfaces (at most " + (most * 1000f).ToString("0.0") + " mm short of " + (Gap * 1000f).ToString("0.0") + " mm in front of it): put in front.");
+            }
+        }
+
+        [Tooltip("The held places worked out in Burst (in C# the beds were 14 ms a frame, p29, step 10, with the checks off).")]
+        public bool UseBurst = true;
+        bool _flatValid;
+        int[] _flatKey = new int[0], _flatTri = new int[0], _flatStart = new int[0], _surfOffset = new int[0];
+        float[] _flatSign = new float[0];
+        // Per bind: A, B, C (over all surfaces), U, V, H, Sign.
+        int[] _bindCorner = new int[0];
+        float4[] _bindShare = new float4[0];
+        Vector3[] _allWorld = new Vector3[0], _placed = new Vector3[0];
+
+        /// <summary>The binds and their near triangles in flat arrays over all the surfaces' vertices (made once after BindAll).</summary>
+        void Flatten()
+        {
+            _flatValid = true;
+            int ns = _surfs.Length, total = 0;
+            _surfOffset = new int[ns + 1];
+            for (int k = 0; k < ns; k++) { _surfOffset[k] = total; total += _surfs[k] != null ? _surfs[k].World.Length : 0; }
+            _surfOffset[ns] = total;
+            _allWorld = new Vector3[total];
+            int nb = _bind.Count;
+            _flatKey = new int[nb]; _bindCorner = new int[3 * nb]; _bindShare = new float4[nb]; _flatStart = new int[nb + 1];
+            var tris = new List<int>();
+            var signs = new List<float>();
+            int i = 0;
+            foreach (var kv in _bind)
+            {
+                Bind bd = kv.Value;
+                int o = _surfOffset[bd.Surface];
+                _flatKey[i] = kv.Key;
+                _bindCorner[3 * i] = o + bd.A; _bindCorner[3 * i + 1] = o + bd.B; _bindCorner[3 * i + 2] = o + bd.C;
+                _bindShare[i] = new float4(bd.U, bd.V, bd.H, bd.Sign);
+                _flatStart[i] = signs.Count;
+                Vector3 at = bd.At;
+                long key = CellKey(Mathf.FloorToInt(at.x * _triInv), Mathf.FloorToInt(at.y * _triInv), Mathf.FloorToInt(at.z * _triInv));
+                if (_triCells.TryGetValue(key, out List<int> list))
+                    foreach (int ti in list)
+                    {
+                        var t = _nearTris[ti];
+                        int to = _surfOffset[t.s];
+                        tris.Add(to + t.a); tris.Add(to + t.b); tris.Add(to + t.c);
+                        signs.Add(t.sign);
+                    }
+                i++;
+            }
+            _flatStart[nb] = signs.Count;
+            _flatTri = tris.ToArray();
+            _flatSign = signs.ToArray();
+            _placed = new Vector3[nb];
+        }
+
+        /// <summary>Place's loop in Burst: the same steps over flat copies of the binds, their near triangles and the surfaces' vertices.</summary>
+        unsafe void PlaceBurst(out int moved, out float most)
+        {
+            moved = 0; most = 0f;
+            if (!_flatValid) Flatten();
+            for (int k = 0; k < _surfs.Length; k++)
+            {
+                Surf sf = _surfs[k];
+                if (sf == null) continue;
+                int n = Mathf.Min(sf.World.Length, _surfOffset[k + 1] - _surfOffset[k]);
+                System.Array.Copy(sf.World, 0, _allWorld, _surfOffset[k], n);
+            }
+            int nb = _flatKey.Length;
+            if (nb == 0) return;
+            int mv = 0;
+            float ms = 0f;
+            fixed (Vector3* w = _allWorld)
+            fixed (int* corner = _bindCorner)
+            fixed (float4* share = _bindShare)
+            fixed (int* start = _flatStart)
+            fixed (int* tri = _flatTri)
+            fixed (float* sign = _flatSign)
+            fixed (Vector3* outp = _placed)
+            {
+                var job = new PlaceJob { World = (float3*)w, Corner = corner, Share = share, Start = start, Tri = tri, Sign = sign, Out = (float3*)outp, Count = nb, Gap = Gap, Moved = &mv, Most = &ms };
+                job.Run();
+            }
+            for (int k = 0; k < nb; k++) _placeOf[_flatKey[k]] = _placed[k];
+            moved = mv; most = ms;
+        }
+
+        [BurstCompile]
+        unsafe struct PlaceJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* World, Out;
+            [NativeDisableUnsafePtrRestriction] public int* Corner, Start, Tri, Moved;
+            [NativeDisableUnsafePtrRestriction] public float4* Share;
+            [NativeDisableUnsafePtrRestriction] public float* Sign, Most;
+            public int Count;
+            public float Gap;
+
+            public void Execute()
+            {
+                int moved = 0;
+                float most = 0f;
+                for (int i = 0; i < Count; i++)
+                {
+                    float3 a0 = World[Corner[3 * i]], e1 = World[Corner[3 * i + 1]] - a0, e2 = World[Corner[3 * i + 2]] - a0;
+                    float4 sh = Share[i];
+                    float3 cr = math.cross(e1, e2);
+                    float len = math.length(cr);
+                    // The place as PlaceOf (normal zero under 1e-12), the facing normal as Unit (zero under 1e-20).
+                    float3 p = a0 + e1 * sh.x + e2 * sh.y + (len > 1e-12f ? cr * (sh.w / len) : float3.zero) * sh.z;
+                    float3 nb = len > 1e-20f ? cr * (sh.w / len) : float3.zero;
+                    for (int pass = 0; pass < 2 && Start[i + 1] > Start[i]; pass++)
+                    {
+                        float push = 0f;
+                        float3 dir = float3.zero;
+                        for (int k = Start[i]; k < Start[i + 1]; k++)
+                        {
+                            float3 a = World[Tri[3 * k]], b = World[Tri[3 * k + 1]], c = World[Tri[3 * k + 2]];
+                            float3 n = math.cross(b - a, c - a);
+                            float l = math.length(n);
+                            if (l < 1e-12f) continue;
+                            n *= Sign[k] / l;
+                            if (math.dot(n, nb) < 0.5f) continue;
+                            float h = math.dot(p - a, n);
+                            if (h >= Gap || h < -0.008f) continue;
+                            float3 f = p - n * h;
+                            if (!Inside(f, a, b, c, n)) continue;
+                            if (Gap - h > push) { push = Gap - h; dir = n; }
+                        }
+                        if (push <= 0f) break;
+                        p += dir * push;
+                        if (pass == 0) { moved++; most = math.max(most, push); }
+                    }
+                    Out[i] = p;
+                }
+                *Moved = moved;
+                *Most = most;
+            }
+
+            static bool Inside(float3 x, float3 a, float3 b, float3 c, float3 n)
+            {
+                return math.dot(math.cross(b - a, x - a), n) * math.dot(math.cross(b - a, c - a), n) >= 0f &&
+                       math.dot(math.cross(c - b, x - b), n) * math.dot(math.cross(c - b, a - b), n) >= 0f &&
+                       math.dot(math.cross(a - c, x - c), n) * math.dot(math.cross(a - c, b - c), n) >= 0f;
             }
         }
 
@@ -262,6 +412,7 @@ namespace Surgeo.Runtime
         /// </summary>
         void BindAll(SoftBodyObject body)
         {
+            _flatValid = false;
             _bind.Clear();
             BoundCount = 0;
             LargestLift = 0f;

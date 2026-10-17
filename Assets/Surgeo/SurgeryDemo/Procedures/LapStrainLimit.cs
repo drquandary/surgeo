@@ -46,6 +46,8 @@ namespace Surgeo.Demo
         public float BedVolumeCompliance = 1e-4f;
         [Tooltip("The volume correction again after the late rules (the static boundary), and the boundary once more for the body: at step 14 the boundary turned over 1,000 elements of the bed it let go (run s3i).")]
         public bool LateVolume = true;
+        /// <summary>No late pass (-surgeo-strain-late-off): to see what it still does with the static boundary off (it cost 6 to 9 ms a frame, p29).</summary>
+        [System.NonSerialized] public bool LateOff = SurgeoCommandLine.Has("-surgeo-strain-late-off");
         [Tooltip("In the late pass, particles held at BedVolumeCompliance or stiffer (the grasps and the bed) stay, as in the step: moved, their holds drew them back each step and they shimmered as drawn (run j8v).")]
         public bool LateHoldsStay = true;
 
@@ -267,7 +269,7 @@ namespace Surgeo.Demo
         /// </summary>
         public void Settle(string costLabel)
         {
-            if (!LateVolume || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
+            if (!LateVolume || LateOff || MinVolumeShare < 0f || Surgeon == null || Body == null) return;
             SoftBodyObject body = Body();
             if (body == null || body.State == null || body.ExternallyStepped || body.IsRigid) return;
             SoftBodyState s = body.State;
