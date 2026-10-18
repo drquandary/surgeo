@@ -473,6 +473,10 @@ namespace Surgeo.Demo
         /// again in the background when the blends moved the anatomy (at most every 10 frames; the triangles and their sides
         /// as first found, at the corners' places now), and binds the bodies to it.
         /// </summary>
+        /// <summary>"-surgeo-lap-field-cavity": the static field's box is the whole cavity from its first build (see RefreshField).</summary>
+        static readonly bool FieldWholeCavity = SurgeoCommandLine.Has("-surgeo-lap-field-cavity");
+        Bounds _cavityBox;
+
         void RefreshField(ScopeClearance clear)
         {
             if (Time.frameCount - _fieldBodiesFrame >= 60)
@@ -503,6 +507,7 @@ namespace Surgeo.Demo
                 Vector3 lo = Vector3.Max(bodies.min, cavity.min), hi = Vector3.Min(bodies.max, cavity.max);
                 if (lo.x > hi.x || lo.y > hi.y || lo.z > hi.z) return;
                 bodies.SetMinMax(lo, hi);
+                _cavityBox = cavity;
                 break;
             }
             if (_field != null) _field.Finish(false);
@@ -513,6 +518,17 @@ namespace Surgeo.Demo
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 Bounds box = bodies;
                 box.Expand(2f * 0.06f);
+                // With FieldWholeCavity the box is the cavity's (the lining's bounds and 2 cm, the most the bodies are given)
+                // and 6 cm: the bodies never leave it, so it is never made again, waiting, as they move (6 times in the run,
+                // 0.35 to 0.68 s each and 0.36 to 0.44 s for the triangles, five of them in step 15, p76).
+                if (FieldWholeCavity)
+                {
+                    // Before the first build the lining is the clearance's first static mesh (the field's meshes are found by it).
+                    Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+                    Bounds cav = _cavityBox.size.sqrMagnitude > 0f ? _cavityBox : lr != null ? lr.bounds : default;
+                    if (_cavityBox.size.sqrMagnitude <= 0f && lr != null) cav.Expand(2f * 0.02f);
+                    if (cav.size.sqrMagnitude > 0f) { box = cav; box.Expand(2f * 0.06f); box.Encapsulate(bodies); }
+                }
                 var (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center);
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
