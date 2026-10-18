@@ -47,8 +47,6 @@ namespace Surgeo.Runtime
         readonly List<Vector3> _v = new List<Vector3>(65536);
         CavityGrid _grid;
         readonly List<string> _organNames = new List<string>();
-        Vec3[] _p = new Vec3[0];
-        int[] _tri = new int[0];
         readonly List<int> _all = new List<int>(131072);
         bool _gasStale = true, _hasSeed;
         Vector3 _seed;
@@ -70,11 +68,54 @@ namespace Surgeo.Runtime
         /// <summary>Goes up by one every time the field is made again (the static surfaces moved) or the gas found again: what it says of a point may have changed.</summary>
         public int Version { get; private set; }
 
+        /// <summary>
+        /// "-surgeo-clearance-async": after the first, the field is made on a worker thread (the meshes are read on the
+        /// main thread, the voxels and the distance transform made off it, the lining's side found from the seed there
+        /// too) and put in use when done; until then the old field answers. Made on the main thread, each made again
+        /// froze a frame for 690 to 770 ms, 13 times in the run (p72).
+        /// </summary>
+        public static readonly bool Async = SurgeoCommandLine.Has("-surgeo-clearance-async");
+
+        /// <summary>What the field is made from (copied off the meshes) and, once made, the field.</summary>
+        sealed class Build
+        {
+            public Vector3 Origin;
+            public float Voxel;
+            public int Nx, Ny, Nz;
+            public readonly List<(Vec3[] p, int[] tri, bool lining)> Parts = new List<(Vec3[], int[], bool)>();
+            public readonly List<string> Names = new List<string>();
+            public bool Orient;
+            public Vec3 Seed;
+            // A grid, field and mesh copies no longer used whose arrays are used again (main thread builds only).
+            public CavityGrid Recycle;
+            public float[] RecycleField;
+            public CavityGrid Grid;
+            public float[] Field;
+            public bool Oriented;
+            public int Gas;
+            public double GatherMs, MakeMs, GridMs, DistanceMs, OrientMs;
+        }
+
+        System.Threading.Tasks.Task<Build> _pending;
+
+        Build _lastBuild;
+
         void BuildStatic()
+        {
+            Build b = Gather(false, _lastBuild);
+            if (b == null) { Version++; _field = null; return; }
+            // Made here, on the main thread, nothing reads the old grid until the new one is in: its arrays are used again.
+            b.Recycle = _grid; b.RecycleField = _field;
+            Install(Make(b));
+            b.Recycle = null; b.RecycleField = null;
+            _lastBuild = b;
+        }
+
+        /// <summary>The box, the voxel and the static meshes' triangles in the world, copied (main thread).</summary>
+        Build Gather(bool orient, Build reuse = null)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             _stale = false;
-            Version++;
             _builtAt = Time.realtimeSinceStartup;
             // The box: the first static mesh (the lining of the cavity) grown by Margin; else all of them.
             Bounds box = default;
@@ -86,18 +127,17 @@ namespace Surgeo.Runtime
                 any = true;
                 break;
             }
-            if (!any) { _field = null; return; }
+            if (!any) return null;
             box.Expand(2f * Margin);
             float v = Mathf.Max(0.0015f, Voxel);
             // At most about 8 million voxels.
             while (box.size.x / v * box.size.y / v * box.size.z / v > 8e6f) v *= 1.15f;
-            _origin = box.min;
-            _nx = Mathf.Max(1, Mathf.CeilToInt(box.size.x / v));
-            _ny = Mathf.Max(1, Mathf.CeilToInt(box.size.y / v));
-            _nz = Mathf.Max(1, Mathf.CeilToInt(box.size.z / v));
-            Voxel = v;
-            var grid = new CavityGrid(CoreConvert.ToVec3(_origin), v, _nx, _ny, _nz);
-            _organNames.Clear();
+            var b = new Build
+            {
+                Origin = box.min, Voxel = v,
+                Nx = Mathf.Max(1, Mathf.CeilToInt(box.size.x / v)), Ny = Mathf.Max(1, Mathf.CeilToInt(box.size.y / v)), Nz = Mathf.Max(1, Mathf.CeilToInt(box.size.z / v)),
+                Orient = orient && _hasSeed, Seed = CoreConvert.ToVec3(_seed)
+            };
             bool first = true;
             foreach (MeshFilter f in Static)
             {
@@ -106,26 +146,76 @@ namespace Surgeo.Runtime
                 if (!m.isReadable || !WorldBounds(f).Intersects(box)) { first = false; continue; }
                 m.GetVertices(_v);
                 Matrix4x4 w = f.transform.localToWorldMatrix;
-                if (_p.Length < _v.Count) _p = new Vec3[_v.Count * 2];
-                for (int i = 0; i < _v.Count; i++) _p[i] = CoreConvert.ToVec3(w.MultiplyPoint3x4(_v[i]));
+                // The last build's copies of this part used again when they have its sizes.
+                int k = b.Parts.Count;
+                (Vec3[] p, int[] tri, bool lining) old = reuse != null && k < reuse.Parts.Count ? reuse.Parts[k] : default;
+                var pts = old.p != null && old.p.Length == _v.Count ? old.p : new Vec3[_v.Count];
+                for (int i = 0; i < _v.Count; i++) pts[i] = CoreConvert.ToVec3(w.MultiplyPoint3x4(_v[i]));
                 _all.Clear();
                 for (int sub = 0; sub < m.subMeshCount; sub++) { m.GetTriangles(_t, sub); _all.AddRange(_t); }
-                if (_tri.Length < _all.Count) _tri = new int[_all.Count * 2];
-                _all.CopyTo(_tri);
+                int[] tris = old.tri != null && old.tri.Length == _all.Count ? old.tri : new int[_all.Count];
+                _all.CopyTo(tris);
                 // The first static mesh is the lining of the cavity (it faces into it); the others are the organs.
-                if (first) grid.AddLining(_p, _tri, _all.Count);
-                else { grid.AddOrgan(_p, _tri, _all.Count); _organNames.Add(f.name); }
+                b.Parts.Add((pts, tris, first));
+                if (!first) b.Names.Add(f.name);
                 first = false;
             }
+            b.GatherMs = clock.Elapsed.TotalMilliseconds;
+            return b;
+        }
+
+        /// <summary>The voxels, the distance transform and (when asked) the lining's side from the seed: no Unity calls, any thread.</summary>
+        static Build Make(Build b)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var grid = new CavityGrid(CoreConvert.ToVec3(b.Origin), b.Voxel, b.Nx, b.Ny, b.Nz, b.Recycle);
+            // The lining, then the organs (in parallel, put in the grid in their order: the same grid as one by one).
+            var organs = new List<(Vec3[], int[])>();
+            foreach (var (p, tri, lining) in b.Parts)
+            {
+                if (lining) grid.AddLining(p, tri, tri.Length);
+                else organs.Add((p, tri));
+            }
+            grid.AddOrgans(organs);
             grid.Finish();
-            StaticSamples = grid.Samples;
-            bool[] set = grid.Surface;
-            _grid = grid;
-            _field = GapFill.DistanceSquared(set, _nx, _ny, _nz);
+            b.GridMs = clock.Elapsed.TotalMilliseconds;
+            b.Grid = grid;
+            b.Field = GapFill.DistanceSquared(grid.Surface, b.Nx, b.Ny, b.Nz, b.RecycleField);
+            b.DistanceMs = clock.Elapsed.TotalMilliseconds - b.GridMs;
+            if (b.Orient)
+            {
+                b.Oriented = grid.Orient(b.Seed);
+                if (b.Oriented) b.Gas = grid.Count(CavityGrid.Gas);
+                b.OrientMs = clock.Elapsed.TotalMilliseconds - b.GridMs - b.DistanceMs;
+            }
+            b.MakeMs = clock.Elapsed.TotalMilliseconds;
+            return b;
+        }
+
+        /// <summary>The field made put in use (main thread).</summary>
+        void Install(Build b)
+        {
+            Version++;
+            _origin = b.Origin;
+            _nx = b.Nx; _ny = b.Ny; _nz = b.Nz;
+            Voxel = b.Voxel;
+            _organNames.Clear();
+            _organNames.AddRange(b.Names);
+            StaticSamples = b.Grid.Samples;
+            _grid = b.Grid;
+            _field = b.Field;
             _gasStale = true;
             GasVoxels = 0;
-            LastBuildMilliseconds = (float)clock.Elapsed.TotalMilliseconds;
-            Debug.Log("[Surgeo] Scope clearance: field " + _nx + " x " + _ny + " x " + _nz + " voxels of " + (v * 1000f).ToString("0.0") + " mm from " + StaticSamples + " surface samples in " + LastBuildMilliseconds.ToString("0") + " ms.");
+            LastBuildMilliseconds = (float)(b.GatherMs + b.MakeMs);
+            Debug.Log("[Surgeo] Scope clearance: field " + _nx + " x " + _ny + " x " + _nz + " voxels of " + (Voxel * 1000f).ToString("0.0") + " mm from " + StaticSamples + " surface samples in " + LastBuildMilliseconds.ToString("0") + " ms (meshes read " + b.GatherMs.ToString("0") + ", voxels " + b.GridMs.ToString("0") + ", distances " + b.DistanceMs.ToString("0") + (b.Orient ? ", the lining's side " + b.OrientMs.ToString("0") : "") + ")" + (b.Orient ? ", all but the meshes read on a worker" : "") + ".");
+            if (b.Orient && b.Oriented && _hasSeed)
+            {
+                _gasStale = false;
+                GasVoxels = b.Gas;
+                Version++;
+                float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
+                Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue).");
+            }
         }
 
         Mesh MeshFor(MeshFilter f) => MeshOf != null ? (MeshOf(f) ?? f.sharedMesh) : f.sharedMesh;
@@ -175,11 +265,32 @@ namespace Surgeo.Runtime
 
         void Ensure()
         {
-            if (_field == null || (_stale && Time.realtimeSinceStartup - _builtAt >= RebuildInterval))
+            if (_pending != null && _pending.IsCompleted)
+            {
+                var done = _pending;
+                _pending = null;
+                if (done.IsFaulted || done.IsCanceled) { Debug.LogWarning("[Surgeo] Scope clearance: making the field on a worker failed (" + done.Exception?.GetBaseException().Message + "); it is made again."); _stale = true; }
+                else
+                {
+                    long cost = FrameCost.Begin();
+                    Install(done.Result);
+                    FrameCost.End("ScopeClearance field install", cost);
+                }
+            }
+            if (_field == null || (_stale && Time.realtimeSinceStartup - _builtAt >= RebuildInterval && _pending == null))
             {
                 long cost = FrameCost.Begin();
-                BuildStatic();
-                FrameCost.End("ScopeClearance field", cost);
+                if (_field != null && Async)
+                {
+                    Build b = Gather(true);
+                    if (b != null) _pending = System.Threading.Tasks.Task.Run(() => Make(b));
+                    FrameCost.End("ScopeClearance field gather", cost);
+                }
+                else
+                {
+                    BuildStatic();
+                    FrameCost.End("ScopeClearance field", cost);
+                }
             }
             if (_softFrame != Time.frameCount)
             {
@@ -238,6 +349,7 @@ namespace Surgeo.Runtime
             if (!_gasStale || !_hasSeed || _grid == null) return;
             _gasStale = false;
             long cost = FrameCost.Begin();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             if (!_grid.Orient(CoreConvert.ToVec3(_seed)))
             {
                 Debug.LogWarning("[Surgeo] Scope clearance: the lining's side could not be found from the lens; instruments are checked by distance only.");
@@ -247,7 +359,7 @@ namespace Surgeo.Runtime
             GasVoxels = _grid.Count(CavityGrid.Gas);
             Version++;
             float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
-            Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue).");
+            Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue); found on the main thread in " + clock.Elapsed.TotalMilliseconds.ToString("0") + " ms.");
             FrameCost.End("ScopeClearance cavity", cost);
         }
 
