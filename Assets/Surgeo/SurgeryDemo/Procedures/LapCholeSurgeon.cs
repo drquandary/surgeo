@@ -103,6 +103,14 @@ namespace Surgeo.Demo
         protected override void Awake()
         {
             base.Awake();
+            // One physics step a frame at 30 fps: the 20 ms project step ran the step and every fix-up layer 1.67 times a
+            // frame (one 33 ms step was 7 to 17 ms a frame faster, runs p43 and p45; checks as at 20 ms, p53).
+            // -surgeo-lap-fixed-step-ms N sets another (0 keeps the project's).
+            {
+                float stepMs = 1000f / 30f;
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-fixed-step-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ms)) stepMs = ms;
+                if (stepMs > 0f) FixedStepSubsteps.Apply(gameObject, stepMs * 0.001f, "lap chole, -surgeo-lap-fixed-step-ms");
+            }
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();

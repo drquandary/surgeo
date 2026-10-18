@@ -227,6 +227,12 @@ namespace Surgeo.Runtime
         readonly float[] _score = new float[Ways];
         readonly bool[] _looked = new bool[Ways];
         readonly List<Vector3> _softPts = new List<Vector3>(8192);
+        // Per soft point of the contact being looked at, the same for every way: its offset from the pressed stretch, and
+        // (worked out the first time a way needs it) the organ it lies in and the side of the wall it is on.
+        readonly List<Vector3> _softOff = new List<Vector3>(8192);
+        string[] _softNow = new string[0];
+        float[] _softSide = new float[0];
+        bool[] _softSideKnown = new bool[0];
         Vector3 _liningOut;
         bool _liningOutKnown;
 
@@ -1408,6 +1414,7 @@ namespace Surgeo.Runtime
                     sbox.Encapsulate(st);
                     sbox.Expand(2f * (Core + Reach + LiningMaxPush));
                     Clearance.SoftIn(sbox, _softPts);
+                    SoftOffsets(sf, st);
                 }
                 Vector3 sum = Vector3.zero, nsum = Vector3.zero;
                 int n = 0;
@@ -1450,6 +1457,25 @@ namespace Surgeo.Runtime
             box.Encapsulate(to);
             box.Expand(2f * (Core + Reach + MaxPush));
             Clearance.SoftIn(box, _softPts);
+            SoftOffsets(from, to);
+        }
+
+        /// <summary>Each soft point's offset from the stretch from..to (as WayHits works it out), and the per point caches emptied.</summary>
+        void SoftOffsets(Vector3 from, Vector3 to)
+        {
+            Vector3 s = to - from;
+            float s2 = s.sqrMagnitude;
+            int n = _softPts.Count;
+            _softOff.Clear();
+            for (int k = 0; k < n; k++)
+            {
+                Vector3 q = _softPts[k];
+                float t = s2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(q - from, s) / s2) : 0f;
+                _softOff.Add(q - (from + s * t));
+            }
+            if (_softNow.Length < n) { _softNow = new string[n + n / 4]; _softSide = new float[n + n / 4]; _softSideKnown = new bool[n + n / 4]; }
+            System.Array.Clear(_softNow, 0, n);
+            System.Array.Clear(_softSideKnown, 0, n);
         }
 
         /// <summary>The lining mesh's normals in world space (cached on its basis), null when it has none.</summary>
@@ -1501,13 +1527,10 @@ namespace Surgeo.Runtime
                     // And not over a soft body: a soft particle in the push's column that the moved lining would leave on
                     // the wall's side (the lining pushed 15 to 19 mm off the L hook left the gall bladder 6.3 mm behind it,
                     // run j29v, step 10).
-                    Vector3 lf = a + ab * Mathf.Clamp01(tMin), lt = a + ab * Mathf.Clamp01(tMax);
-                    Vector3 ls = lt - lf;
-                    float ls2 = ls.sqrMagnitude, lfar = Core + Reach, lcol = push + Core;
-                    foreach (Vector3 q in _softPts)
+                    float lfar = Core + Reach, lcol = push + Core;
+                    for (int k = 0; k < _softPts.Count; k++)
                     {
-                        float t = ls2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(q - lf, ls) / ls2) : 0f;
-                        Vector3 off = q - (lf + ls * t);
+                        Vector3 q = _softPts[k], off = _softOff[k];
                         float sm = Vector3.Dot(off, dir);
                         if (sm <= 0f) continue;
                         float d = (off - dir * sm).magnitude;
@@ -1519,21 +1542,18 @@ namespace Surgeo.Runtime
                         if (dm > 0f) { float w2 = 1f - dm / Reach; w *= w2 * w2 * (3f - 2f * w2); }
                         float move = w * push;
                         if (move < 0.002f) continue;
-                        if (WallSide(q) <= 0f && WallSide(q - dir * move) > 0f) _liningSoftHits++;
+                        if (!_softSideKnown[k]) { _softSide[k] = WallSide(q); _softSideKnown[k] = true; }
+                        if (_softSide[k] <= 0f && WallSide(q - dir * move) > 0f) _liningSoftHits++;
                     }
                 }
                 return (Vector3.Dot(dir, _liningOut) >= 0.8f ? 0 : 1) + _liningSoftHits;
             }
             if (_softPts.Count == 0 || push < 0.001f) return 0;
-            Vector3 from = a + ab * Mathf.Clamp01(tMin), to = a + ab * Mathf.Clamp01(tMax);
-            Vector3 s = to - from;
-            float s2 = s.sqrMagnitude;
             float far = Core + Reach, column = push + Core;
             int hits = 0;
-            foreach (Vector3 q in _softPts)
+            for (int k = 0; k < _softPts.Count; k++)
             {
-                float t = s2 > 1e-10f ? Mathf.Clamp01(Vector3.Dot(q - from, s) / s2) : 0f;
-                Vector3 off = q - (from + s * t);
+                Vector3 q = _softPts[k], off = _softOff[k];
                 float sm = Vector3.Dot(off, dir);
                 // Behind the push the organ goes away from it.
                 if (sm <= 0f) continue;
@@ -1548,7 +1568,7 @@ namespace Surgeo.Runtime
                 if (move < 0.002f) continue;
                 // The organs that touch it go with it (its seams: segment V with segment IV, which the clip applier
                 // pushed over the gall bladder, c45): a particle the push would cover with any organ counts.
-                string now = Clearance.OrganAt(q);
+                string now = _softNow[k] ??= Clearance.OrganAt(q);
                 string from1 = Clearance.OrganAt(q - dir * move), from2 = Clearance.OrganAt(q - dir * (0.5f * move));
                 if ((from1.Length > 0 && from1 != now) || (from2.Length > 0 && from2 != now)) hits++;
             }
