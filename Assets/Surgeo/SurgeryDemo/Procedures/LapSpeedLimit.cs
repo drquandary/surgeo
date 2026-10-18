@@ -23,6 +23,11 @@ namespace Surgeo.Demo
         public float MaxStepMove = 0f;
         [Tooltip("Nor does its move in a step differ from its move in the step before by more than this (m); 0: off. A point going out and back (a hold's target flipping) changed its drawn motion by twice the move cap (run j17v, step 4: 3.4 mm under a 1 mm cap); held to 0.5 mm, its drawn motion changes by at most about 1.4 mm between two frames at 30 fps.")]
         public float MaxStepChange = 0f;
+        [Tooltip("The fixed step (s) MaxStepMove and MaxStepChange are given for: a longer step scales the move cap by the ratio and the change cap by its square (the same speed and the same change of speed), so a 33 ms step does not slow the tissue to 30 mm/s under a 1 mm cap.")]
+        public float ReferenceStep = 0.02f;
+
+        /// <summary>The fixed step over ReferenceStep.</summary>
+        float StepRatio => ReferenceStep > 0f ? Mathf.Max(1e-6f, Time.fixedDeltaTime) / ReferenceStep : 1f;
         [Tooltip("Nor do the passes before drawing (the static boundary's and the strain limit's late passes) move it more than this (m) from where the step left it; 0: off. Run j17v, step 6: under the step caps the static boundary's late pass still put a gall bladder particle out 4.6 mm before it was drawn, and the step after drew it back in.")]
         public float MaxLateMove = 0f;
         [Tooltip("The surgeon whose grasps' particles are left free (they go with the jaws) when FreeGrasps is set.")]
@@ -121,7 +126,7 @@ namespace Surgeo.Demo
                             if (_grasps.Contains(items[k].Owner) && items[k].Particle >= 0 && items[k].Particle < n) _free[items[k].Particle] = false;
                     }
                 }
-                float limit = MaxStepMove * b.WorldToSimScale, limit2 = limit * limit;
+                float limit = MaxStepMove * StepRatio * b.WorldToSimScale, limit2 = limit * limit;
                 // The stiff holds' targets now and a step ago: what the particle is asked to move with.
                 while (_tNow.Count <= i) { _tNow.Add(new Vec3[0]); _tLast.Add(new Vec3[0]); _refLast.Add(new Vec3[0]); _tAt.Add(new int[0]); _tLastAt.Add(new int[0]); }
                 if (_tNow[i].Length < n)
@@ -147,7 +152,7 @@ namespace Surgeo.Demo
                 Vec3[] pos = s.Positions, vel = s.Velocities, was = _before[i], last = _beforeLast[i];
                 float[] inv = s.InvMass;
                 bool lastKnown = _countLast[i] == s.ParticleCount && last.Length >= n;
-                float change = MaxStepChange * b.WorldToSimScale, change2 = change * change;
+                float change = MaxStepChange * StepRatio * StepRatio * b.WorldToSimScale, change2 = change * change;
                 float dt = Mathf.Max(1e-6f, Time.fixedDeltaTime);
                 for (int p = 0; p < n; p++)
                 {
@@ -257,7 +262,7 @@ namespace Surgeo.Demo
         void Flush()
         {
             if (_phase >= 0 && _steps > 0)
-                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * 1000f).ToString("0.0") + " mm or to " + (MaxStepChange * 1000f).ToString("0.0") + " mm from the step before's, " + _changed + " of them by the change; particle steps capped against a stiff hold's target " + _followed + ")" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + (MaxLateMove > 0f ? "; before drawing " + _lateFrames + " frames cut " + _late + " late moves to " + (MaxLateMove * 1000f).ToString("0.0") + " mm (the largest asked " + (_lateMost * 1000f).ToString("0.0") + " mm)" : "") + ".");
+                Debug.Log("[Surgeo] Step move cap, step " + _phase + ": " + _stepsCaught + " of " + _steps + " physics steps caught a particle (" + _caught + " particle moves cut to " + (MaxStepMove * StepRatio * 1000f).ToString("0.0") + " mm or to " + (MaxStepChange * StepRatio * StepRatio * 1000f).ToString("0.0") + " mm from the step before's, " + _changed + " of them by the change; particle steps capped against a stiff hold's target " + _followed + ")" + (_caught > 0 ? "; the largest asked " + (_most * 1000f).ToString("0.0") + " mm (" + _mostWhat + ")" : "") + (MaxLateMove > 0f ? "; before drawing " + _lateFrames + " frames cut " + _late + " late moves to " + (MaxLateMove * 1000f).ToString("0.0") + " mm (the largest asked " + (_lateMost * 1000f).ToString("0.0") + " mm)" : "") + ".");
             _late = 0; _lateFrames = 0; _lateMost = 0f;
             _caught = 0; _changed = 0; _followed = 0; _steps = 0; _stepsCaught = 0; _most = 0f; _mostWhat = "";
         }

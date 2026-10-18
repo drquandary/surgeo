@@ -699,6 +699,63 @@ namespace Surgeo.Runtime
         }
     }
 
+    /// <summary>
+    /// ParallelConstraints: a run of consecutive small colours of distance constraints [Start, End) in one serial job, in
+    /// the stored order. Within a colour no two constraints share a particle and the colours run one after the other
+    /// either way, so the result is the same as one parallel job per colour, without a job (and a wait) per colour.
+    /// </summary>
+    [BurstCompile]
+    public struct SolveDistanceRangeJob : IJob
+    {
+        public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> SolveInvMass;
+        [ReadOnly] public NativeArray<DistanceConstraintData> Distance;
+        public NativeArray<float> LambdaDistance;
+        public int Start, End;
+        public float InvH2;
+
+        public void Execute()
+        {
+            for (int i = Start; i < End; i++)
+            {
+                DistanceConstraintData c = Distance[i];
+                Vec3 pa = Positions[c.A], pb = Positions[c.B];
+                float lam = LambdaDistance[i];
+                if (BurstKernels.SolveDistance(ref pa, ref pb, SolveInvMass[c.A], SolveInvMass[c.B], c.RestLength, c.Compliance, InvH2, ref lam, out _))
+                {
+                    Positions[c.A] = pa;
+                    Positions[c.B] = pb;
+                    LambdaDistance[i] = lam;
+                }
+            }
+        }
+    }
+
+    /// <summary>ParallelConstraints: a run of consecutive small colours of volume constraints in one serial job.</summary>
+    [BurstCompile]
+    public struct SolveVolumeRangeJob : IJob
+    {
+        public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> SolveInvMass;
+        [ReadOnly] public NativeArray<VolumeConstraintData> Volume;
+        public NativeArray<float> LambdaVolume;
+        public int Start, End;
+        public float InvH2;
+
+        public void Execute()
+        {
+            for (int i = Start; i < End; i++)
+            {
+                VolumeConstraintData c = Volume[i];
+                Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
+                float lam = LambdaVolume[i];
+                ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+                Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
+                LambdaVolume[i] = lam;
+            }
+        }
+    }
+
     /// <summary>ParallelConstraints: zeroes the distance and volume multipliers at the start of a substep.</summary>
     [BurstCompile]
     public struct ClearLambdasJob : IJobParallelFor
@@ -862,6 +919,22 @@ namespace Surgeo.Runtime
     {
         public const int BatchSize = 64;
 
+        /// <summary>
+        /// A colour with fewer constraints than this is solved with its small neighbours in one serial job
+        /// (SolveDistanceRangeJob, SolveVolumeRangeJob); 0: every colour its own parallel job. Solving every colour
+        /// serially cost more (lap chole run p44: 6.1 to 10.2 ms a step), so only the small colours, where a job's wait
+        /// is suspected to cost more than its work. "-surgeo-small-colors N" sets it.
+        /// </summary>
+        public static int SmallColor = ReadSmallColor();
+
+        private static int ReadSmallColor()
+        {
+            string v = SurgeoCommandLine.Value("-surgeo-small-colors");
+            return v != null && int.TryParse(v, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) ? n : 384;
+        }
+
+        private static readonly HashSet<int> s_ColorsLogged = new HashSet<int>();
+
         private readonly NativeSoftBodyBuffers _buffers = new NativeSoftBodyBuffers();
         private readonly ManagedSolverBackend _fallback = new ManagedSolverBackend();
         private readonly SleepTracker _sleep = new SleepTracker();
@@ -986,25 +1059,61 @@ namespace Surgeo.Runtime
                     if (clear > 0)
                         handle = new ClearLambdasJob { LambdaDistance = b.LambdaDistance, LambdaVolume = b.LambdaVolume, DistanceCount = b.DistanceCount, VolumeCount = b.VolumeCount }
                             .Schedule(clear, 256, handle);
+                    if (s == 0 && s_ColorsLogged.Count < 64 && s_ColorsLogged.Add(n * 7919 + b.DistanceCount * 31 + b.VolumeCount))
+                    {
+                        var colorText = new System.Text.StringBuilder();
+                        int parallelColors = 0;
+                        for (int c = 0; c + 1 < b.DistanceColorStart.Count; c++) { int size = b.DistanceColorStart[c + 1] - b.DistanceColorStart[c]; if (size > 0) { colorText.Append(size).Append(' '); if (c != 64 && size >= SmallColor) parallelColors++; } }
+                        colorText.Append("| ");
+                        for (int c = 0; c + 1 < b.VolumeColorStart.Count; c++) { int size = b.VolumeColorStart[c + 1] - b.VolumeColorStart[c]; if (size > 0) { colorText.Append(size).Append(' '); if (c != 64 && size >= SmallColor) parallelColors++; } }
+                        UnityEngine.Debug.Log("[Surgeo] Solver colours, " + n + " particles, " + b.DistanceCount + " distance and " + b.VolumeCount + " volume constraints, " + substeps + " substeps x " + iterations + " iterations; sizes (distance | volume): " + colorText + "; colours in parallel " + parallelColors + " (small colours under " + SmallColor + " in serial runs).");
+                    }
                     for (int it = 0; it < iterations; it++)
                     {
+                        int runStart = -1, runEnd = -1;
                         for (int c = 0; c + 1 < b.DistanceColorStart.Count; c++)
                         {
                             int start = b.DistanceColorStart[c], count = b.DistanceColorStart[c + 1] - start;
                             if (count <= 0) continue;
-                            // The overflow group (colour 64) may share particles: one batch, one thread.
-                            int batch = c == 64 ? count : BatchSize;
+                            // Small colours (and the overflow group 64, which may share particles and so always ran on
+                            // one thread) join a serial run; a large colour first ends the run, then runs in parallel.
+                            if (c == 64 || count < SmallColor)
+                            {
+                                if (runStart < 0) runStart = start;
+                                runEnd = start + count;
+                                continue;
+                            }
+                            if (runStart >= 0)
+                            {
+                                handle = new SolveDistanceRangeJob { Positions = b.Positions, SolveInvMass = solveInvMass, Distance = b.Distance, LambdaDistance = b.LambdaDistance, Start = runStart, End = runEnd, InvH2 = invH2 }.Schedule(handle);
+                                runStart = -1;
+                            }
                             handle = new SolveDistanceColorJob { Positions = b.Positions, SolveInvMass = solveInvMass, Distance = b.Distance, LambdaDistance = b.LambdaDistance, Start = start, InvH2 = invH2 }
-                                .Schedule(count, batch, handle);
+                                .Schedule(count, BatchSize, handle);
                         }
+                        if (runStart >= 0)
+                            handle = new SolveDistanceRangeJob { Positions = b.Positions, SolveInvMass = solveInvMass, Distance = b.Distance, LambdaDistance = b.LambdaDistance, Start = runStart, End = runEnd, InvH2 = invH2 }.Schedule(handle);
+                        runStart = -1;
                         for (int c = 0; c + 1 < b.VolumeColorStart.Count; c++)
                         {
                             int start = b.VolumeColorStart[c], count = b.VolumeColorStart[c + 1] - start;
                             if (count <= 0) continue;
-                            int batch = c == 64 ? count : BatchSize;
+                            if (c == 64 || count < SmallColor)
+                            {
+                                if (runStart < 0) runStart = start;
+                                runEnd = start + count;
+                                continue;
+                            }
+                            if (runStart >= 0)
+                            {
+                                handle = new SolveVolumeRangeJob { Positions = b.Positions, SolveInvMass = solveInvMass, Volume = b.Volume, LambdaVolume = b.LambdaVolume, Start = runStart, End = runEnd, InvH2 = invH2 }.Schedule(handle);
+                                runStart = -1;
+                            }
                             handle = new SolveVolumeColorJob { Positions = b.Positions, SolveInvMass = solveInvMass, Volume = b.Volume, LambdaVolume = b.LambdaVolume, Start = start, InvH2 = invH2 }
-                                .Schedule(count, batch, handle);
+                                .Schedule(count, BatchSize, handle);
                         }
+                        if (runStart >= 0)
+                            handle = new SolveVolumeRangeJob { Positions = b.Positions, SolveInvMass = solveInvMass, Volume = b.Volume, LambdaVolume = b.LambdaVolume, Start = runStart, End = runEnd, InvH2 = invH2 }.Schedule(handle);
                     }
                 }
 

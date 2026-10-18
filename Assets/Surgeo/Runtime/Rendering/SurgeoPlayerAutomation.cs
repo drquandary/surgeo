@@ -288,6 +288,28 @@ namespace Surgeo.Runtime
                     if (offLogged.Add(mb.GetType().Name + " " + mb.name)) Debug.Log("Surgeo: switched off " + mb.GetType().Name + " on " + mb.name + " (-surgeo-perf-off).");
                 }
             }
+            // A longer fixed step (-surgeo-fixed-step-ms N): fewer fixed updates a frame, each soft body's substeps raised by
+            // the same ratio (rounded up) so the substep is no longer than before. The fix-up layers run once a fixed
+            // update, so this trades their cost per frame for more solver substeps.
+            float stepRatio = 1f;
+            var scaledBodies = new HashSet<int>();
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-fixed-step-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float stepMs) && stepMs > 1f)
+            {
+                stepRatio = stepMs * 0.001f / Time.fixedDeltaTime;
+                Debug.Log("Surgeo: fixed step " + (Time.fixedDeltaTime * 1000f).ToString("0.0") + " to " + stepMs.ToString("0.0") + " ms, soft body substeps times " + stepRatio.ToString("0.00") + " rounded up (-surgeo-fixed-step-ms).");
+                Time.fixedDeltaTime = stepMs * 0.001f;
+            }
+            void ScaleSubsteps()
+            {
+                foreach (var body in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                {
+                    if (!scaledBodies.Add(body.GetInstanceID())) continue;
+                    int before = body.Substeps;
+                    body.Substeps = Mathf.Max(1, Mathf.CeilToInt(before * stepRatio - 1e-3f));
+                    Debug.Log("Surgeo: " + body.name + " substeps " + before + " to " + body.Substeps + " (-surgeo-fixed-step-ms).");
+                }
+            }
+            if (stepRatio != 1f) ScaleSubsteps();
             // The soft body step's phases (CutProfiling) as frame costs (-surgeo-perf-phases 1): where the solver's main
             // thread time goes. "Solver phase PhysicsStep" encloses the other solver phases.
             if (!string.IsNullOrEmpty(SurgeoCommandLine.RawValue("-surgeo-perf-phases")))
@@ -370,6 +392,7 @@ namespace Surgeo.Runtime
                     }
                     if (key != stepNow) { StepReport(stepNow); stepNow = key; }
                     if (offNames != null && frames % 30 == 0) SwitchOff();
+                    if (stepRatio != 1f && frames % 30 == 0) ScaleSubsteps();
                     if (frames > 1) { stepDeltas.Add(dt); allFrames++; }
                     FrameCost.AddTo(stepCosts);
                     FrameCost.AddTo(allCosts);
