@@ -116,8 +116,9 @@ namespace Surgeo.Runtime
             _overlapInstalled = true;
             PlayerLoopSystem root = PlayerLoop.GetCurrentPlayerLoop();
             if (root.subSystemList == null) return;
-            PlayerLoopSystem scripts = default;
+            PlayerLoopSystem scripts = default, delayed = default;
             int fixedPhase = -1, scriptsAt = -1;
+            bool hasDelayed = false;
             for (int p = 0; p < root.subSystemList.Length && fixedPhase < 0; p++)
             {
                 PlayerLoopSystem phase = root.subSystemList[p];
@@ -131,6 +132,12 @@ namespace Surgeo.Runtime
                 var list = new List<PlayerLoopSystem>(phase.subSystemList);
                 scripts = list[scriptsAt];
                 list.RemoveAt(scriptsAt);
+                // The coroutines that wait for the fixed step (WaitForFixedUpdate: the lap surgeon's cuts, SealCut) resume
+                // after the step's finish and its after-step scripts, as they did after the step in the fixed loop; left in
+                // the fixed loop they cut the bodies while the overlapped step ran (p62: Calot's peritoneum 32 mm behind
+                // the lining from step 10).
+                int d = list.FindIndex(x => x.type == typeof(UnityEngine.PlayerLoop.FixedUpdate.ScriptRunDelayedFixedFrameRate));
+                if (d >= 0) { delayed = list[d]; list.RemoveAt(d); hasDelayed = true; }
                 phase.subSystemList = list.ToArray();
                 root.subSystemList[fixedPhase] = phase;
             }
@@ -143,6 +150,7 @@ namespace Surgeo.Runtime
                 if (phase.type == typeof(UnityEngine.PlayerLoop.PreUpdate))
                 {
                     list.Insert(0, new PlayerLoopSystem { type = typeof(StepOverlapFinish), updateDelegate = FinishOverlapped });
+                    if (hasDelayed) list.Insert(1, delayed);
                     hooked = true;
                 }
                 else if (phase.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate))
@@ -160,7 +168,7 @@ namespace Surgeo.Runtime
                 root.subSystemList[p] = phase;
             }
             PlayerLoop.SetPlayerLoop(root);
-            UnityEngine.Debug.Log("[Surgeo] Step overlap: on (-surgeo-step-overlap): FixedUpdate scripts after LateUpdate " + placed + ", the step finished before Update " + hooked + "; one step a frame, the solver runs while the frame is drawn.");
+            UnityEngine.Debug.Log("[Surgeo] Step overlap: on (-surgeo-step-overlap): FixedUpdate scripts after LateUpdate " + placed + ", the step finished before Update " + hooked + ", WaitForFixedUpdate coroutines after the finish " + hasDelayed + "; one step a frame, the solver runs while the frame is drawn.");
         }
 
         private static bool _overlapOff;

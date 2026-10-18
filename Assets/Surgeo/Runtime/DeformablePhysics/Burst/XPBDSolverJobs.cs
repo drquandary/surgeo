@@ -1072,6 +1072,32 @@ namespace Surgeo.Runtime
         private NativeArray<int> _counters;
         private readonly List<int4> _phaseList = new List<int4>(128);
         private bool _verified;
+        /// <summary>"-surgeo-solver-timeline": per body, how long its step's jobs took from scheduling to the last one done, and how long the main thread waited for them (logged every 300 steps).</summary>
+        public static readonly bool Timeline = SurgeoCommandLine.Has("-surgeo-solver-timeline");
+        private NativeArray<long> _stamp;
+        private long _tScheduled;
+        private int _tParticles, _tSteps;
+        private double _tChain, _tWait, _tLate;
+
+        /// <summary>Writes the time it runs (not Burst compiled: the stopwatch).</summary>
+        private struct StampJob : IJob
+        {
+            public NativeArray<long> Out;
+            public void Execute() { Out[0] = System.Diagnostics.Stopwatch.GetTimestamp(); }
+        }
+
+        private void TimelineAdd(long waitStart, long waitEnd)
+        {
+            double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            long done = _stamp[0];
+            _tChain += (done - _tScheduled) * f;
+            _tWait += (waitEnd - waitStart) * f;
+            _tLate += Math.Max(0, done - waitStart) * f;
+            if (++_tSteps < 300) return;
+            UnityEngine.Debug.Log("[Surgeo] Solver timeline, " + _tParticles + " particles, mean of 300 steps: jobs scheduled to the last done " + (_tChain / 300).ToString("0.00") + " ms, the main thread waited " + (_tWait / 300).ToString("0.00") + " ms, the last job done after the wait began " + (_tLate / 300).ToString("0.00") + " ms.");
+            _tSteps = 0; _tChain = _tWait = _tLate = 0;
+        }
+
         public static readonly bool SolverProfile = SurgeoCommandLine.Has("-surgeo-solver-profile");
         private int _profSteps, _profCount;
         private readonly long[] _prof = new long[13];
@@ -1359,6 +1385,13 @@ namespace Surgeo.Runtime
             }
             return handle;
             }
+            if (Timeline)
+            {
+                if (!_stamp.IsCreated) _stamp = new NativeArray<long>(1, Allocator.Persistent);
+                stepHandle = new StampJob { Out = _stamp }.Schedule(stepHandle);
+                _tScheduled = System.Diagnostics.Stopwatch.GetTimestamp();
+                _tParticles = n;
+            }
             _handle = stepHandle;
             _scheduled = true;
             JobHandle.ScheduleBatchedJobs();
@@ -1458,7 +1491,11 @@ namespace Surgeo.Runtime
             if (_usedFallback) { _fallback.Finish(state); return; }
             if (_skipped || !_scheduled) return;
             using (CutProfiling.Measure(CutPhase.SolverComplete))
+            {
+                long tWait = Timeline ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 _handle.Complete();
+                if (Timeline && _stamp.IsCreated) TimelineAdd(tWait, System.Diagnostics.Stopwatch.GetTimestamp());
+            }
             _scheduled = false;
             var b = _buffers;
 
@@ -1507,6 +1544,7 @@ namespace Surgeo.Runtime
             if (_scheduled) { _handle.Complete(); _scheduled = false; }
             if (_phases.IsCreated) _phases.Dispose();
             if (_counters.IsCreated) _counters.Dispose();
+            if (_stamp.IsCreated) _stamp.Dispose();
             _buffers.Dispose();
             _fallback.Dispose();
         }
