@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using Unity.Jobs;
 using UnityEngine;
+using UnityEngine.LowLevel;
 using Surgeo.Core;
 
 namespace Surgeo.Runtime
@@ -68,6 +69,145 @@ namespace Surgeo.Runtime
         {
             if (_instance != null && _instance != this) { Destroy(gameObject); return; }
             _instance = this;
+            if (Overlap && !_overlapInstalled) InstallOverlap();
+        }
+
+        /// <summary>
+        /// The step overlapped with the frame's drawing ("-surgeo-step-overlap"): the engine's FixedUpdate scripts system
+        /// is moved to just after LateUpdate, so every script's FixedUpdate runs there once a frame and this manager begins
+        /// the step there and returns; the step is finished at the start of the next frame's Update (before any script
+        /// reads it), and then the scripts that act on the step's result (AddAfterStep, in their execution order) run.
+        /// Between the begin and the finish only the drawing, the input and the engine's physics run, so the solver's
+        /// workers run while the frame is drawn (the main thread waited 10 ms a frame for them, p56, step 12). The order
+        /// of the scripts' work on the bodies is the same as with the step in FixedUpdate; the differences: one step a
+        /// frame whatever the frame time (the fixed step's time accumulator is not used), and in FixedUpdate Time.time
+        /// and Time.deltaTime are the frame's, not the fixed step's.
+        /// </summary>
+        public static readonly bool Overlap = SurgeoCommandLine.Has("-surgeo-step-overlap");
+        private static bool _overlapInstalled;
+        private bool _inFlight;
+        private float _inFlightDt;
+        private double _beginMs;
+        private static readonly List<(int order, Action act)> s_AfterStep = new List<(int, Action)>(16);
+        private static Action[] s_AfterStepRun = new Action[0];
+        private static bool s_AfterStepDirty;
+
+        /// <summary>With the step overlapped: act runs after each step is finished, ordered by order (then by when it was added).</summary>
+        public static void AddAfterStep(int order, Action act)
+        {
+            if (act == null) return;
+            RemoveAfterStep(act);
+            int at = s_AfterStep.Count;
+            while (at > 0 && s_AfterStep[at - 1].order > order) at--;
+            s_AfterStep.Insert(at, (order, act));
+            s_AfterStepDirty = true;
+        }
+
+        public static void RemoveAfterStep(Action act)
+        {
+            if (act != null && s_AfterStep.RemoveAll(e => e.act == act) > 0) s_AfterStepDirty = true;
+        }
+
+        private struct StepOverlapFinish { }
+        private struct StepOverlapScripts { }
+
+        private static void InstallOverlap()
+        {
+            _overlapInstalled = true;
+            PlayerLoopSystem root = PlayerLoop.GetCurrentPlayerLoop();
+            if (root.subSystemList == null) return;
+            PlayerLoopSystem scripts = default;
+            int fixedPhase = -1, scriptsAt = -1;
+            for (int p = 0; p < root.subSystemList.Length && fixedPhase < 0; p++)
+            {
+                PlayerLoopSystem phase = root.subSystemList[p];
+                if (phase.type != typeof(UnityEngine.PlayerLoop.FixedUpdate) || phase.subSystemList == null) continue;
+                for (int i = 0; i < phase.subSystemList.Length; i++)
+                    if (phase.subSystemList[i].type == typeof(UnityEngine.PlayerLoop.FixedUpdate.ScriptRunBehaviourFixedUpdate)) { fixedPhase = p; scriptsAt = i; break; }
+            }
+            if (fixedPhase < 0) { UnityEngine.Debug.LogWarning("[Surgeo] Step overlap: the FixedUpdate scripts system was not found; the step stays in FixedUpdate."); _overlapOff = true; return; }
+            {
+                PlayerLoopSystem phase = root.subSystemList[fixedPhase];
+                var list = new List<PlayerLoopSystem>(phase.subSystemList);
+                scripts = list[scriptsAt];
+                list.RemoveAt(scriptsAt);
+                phase.subSystemList = list.ToArray();
+                root.subSystemList[fixedPhase] = phase;
+            }
+            bool placed = false, hooked = false;
+            for (int p = 0; p < root.subSystemList.Length; p++)
+            {
+                PlayerLoopSystem phase = root.subSystemList[p];
+                if (phase.subSystemList == null) continue;
+                var list = new List<PlayerLoopSystem>(phase.subSystemList);
+                if (phase.type == typeof(UnityEngine.PlayerLoop.PreUpdate))
+                {
+                    list.Insert(0, new PlayerLoopSystem { type = typeof(StepOverlapFinish), updateDelegate = FinishOverlapped });
+                    hooked = true;
+                }
+                else if (phase.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate))
+                {
+                    int i = list.FindIndex(x => x.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate.ScriptRunBehaviourLateUpdate));
+                    i = i < 0 ? list.Count : i + 1;
+                    long start = 0;
+                    list.Insert(i, new PlayerLoopSystem { type = typeof(StepOverlapScripts), updateDelegate = () => start = Stopwatch.GetTimestamp() });
+                    list.Insert(i + 1, scripts);
+                    list.Insert(i + 2, new PlayerLoopSystem { type = typeof(StepOverlapScripts), updateDelegate = () => { if (start != 0) FrameCost.Add("Loop: FixedUpdate scripts after LateUpdate", (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency); } });
+                    placed = true;
+                }
+                else continue;
+                phase.subSystemList = list.ToArray();
+                root.subSystemList[p] = phase;
+            }
+            PlayerLoop.SetPlayerLoop(root);
+            UnityEngine.Debug.Log("[Surgeo] Step overlap: on (-surgeo-step-overlap): FixedUpdate scripts after LateUpdate " + placed + ", the step finished before Update " + hooked + "; one step a frame, the solver runs while the frame is drawn.");
+        }
+
+        private static bool _overlapOff;
+        private static bool Overlapped => Overlap && !_overlapOff;
+
+        /// <summary>The step begun after the last LateUpdate finished, then the scripts that act on its result.</summary>
+        private static void FinishOverlapped()
+        {
+            SoftBodyManager m = _instance;
+            if (m == null || !m._inFlight) return;
+            m.FinishInFlight(true);
+        }
+
+        private void FinishInFlight(bool afterStep)
+        {
+            _inFlight = false;
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            _stopwatch.Restart();
+            var finishProfile = CutProfiling.Measure(CutPhase.PhysicsFinish);
+            FinishAll(_inFlightDt);
+            finishProfile.Dispose();
+            _stopwatch.Stop();
+            LastStepMilliseconds = (float)(_beginMs + _stopwatch.Elapsed.TotalMilliseconds);
+            FrameCost.Add("Soft body physics (all bodies)", LastStepMilliseconds);
+            Surgeo.Runtime.FrameCost.End("Soft body finish (overlapped)", fcStart);
+            if (!afterStep) return;
+            if (s_AfterStepDirty) { s_AfterStepRun = new Action[s_AfterStep.Count]; for (int i = 0; i < s_AfterStep.Count; i++) s_AfterStepRun[i] = s_AfterStep[i].act; s_AfterStepDirty = false; }
+            Action[] run = s_AfterStepRun;
+            for (int i = 0; i < run.Length; i++)
+            {
+                try { run[i](); }
+                catch (Exception e) { UnityEngine.Debug.LogException(e); }
+            }
+        }
+
+        private void FinishAll(float dt)
+        {
+            s_Finish.Begin();
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                SoftBodyObject body = _bodies[i];
+                if (body == null || !body.SteppedThisFrame) continue;
+                body.FinishStep(dt);
+            }
+            s_Finish.End();
+            for (int i = _bodies.Count - 1; i >= 0; i--) if (_bodies[i] == null) _bodies.RemoveAt(i);
+            if (ActiveBodyCount > 0) LastSimulationFrame = Time.frameCount;
         }
 
         private void OnApplicationQuit()
@@ -77,6 +217,7 @@ namespace Surgeo.Runtime
 
         private void OnDestroy()
         {
+            if (_inFlight) FinishInFlight(false);
             if (_instance == this) _instance = null;
             _bodies.Clear();
         }
@@ -92,6 +233,7 @@ namespace Surgeo.Runtime
         public void Unregister(SoftBodyObject body)
         {
             if (body == null) return;
+            if (_inFlight) FinishInFlight(false);
             _bodies.Remove(body);
         }
 
@@ -107,6 +249,31 @@ namespace Surgeo.Runtime
             try
             {
                 if (Paused || _bodies.Count == 0) { ActiveBodyCount = 0; return; }
+                if (Overlapped)
+                {
+                    if (_inFlight) FinishInFlight(true);
+                    using var overlapProfile = CutProfiling.Measure(CutPhase.PhysicsStep);
+                    CutProfiling.Count(CutCounter.FixedSteps);
+                    _stopwatch.Restart();
+                    float stepDt = Time.fixedDeltaTime;
+                    int begun = 0;
+                    s_Begin.Begin();
+                    for (int i = 0; i < _bodies.Count; i++)
+                    {
+                        SoftBodyObject body = _bodies[i];
+                        if (body == null) continue;
+                        body.BeginStep(stepDt, _colliderScratch);
+                        if (body.SteppedThisFrame) begun++;
+                    }
+                    JobHandle.ScheduleBatchedJobs();
+                    s_Begin.End();
+                    _stopwatch.Stop();
+                    _beginMs = _stopwatch.Elapsed.TotalMilliseconds;
+                    ActiveBodyCount = begun;
+                    _inFlightDt = stepDt;
+                    _inFlight = true;
+                    return;
+                }
                 using var profile = CutProfiling.Measure(CutPhase.PhysicsStep);
                 CutProfiling.Count(CutCounter.FixedSteps);
                 float dt = Time.fixedDeltaTime;

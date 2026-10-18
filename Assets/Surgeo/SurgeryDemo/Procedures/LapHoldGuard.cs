@@ -170,6 +170,7 @@ namespace Surgeo.Demo
                 System.Array.Clear(_how, 0, s.Attachments.Count);
                 LastWritten.Clear();
             _fk.Clear(); _fWanted.Clear(); _fKey.Clear(); _fGrasp.Clear();
+                long cg = FrameCost.Begin();
                 for (int k = 0; k < s.Attachments.Count; k++)
                 {
                     if (items[k].Compliance > StiffCompliance || items[k].Mode != AttachmentMode.Point) continue;
@@ -313,9 +314,11 @@ namespace Surgeo.Demo
                         }
                     }
                 }
+                FrameCost.End("Hold guard: gather", cg);
                 if (fieldGuard && _fk.Count > 0)
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long cp = FrameCost.Begin();
                     int m = _fk.Count;
                     _fieldPlaces ??= new StaticFieldPlaces();
                     _fieldPlaces.Begin(m);
@@ -329,6 +332,8 @@ namespace Surgeo.Demo
                     _fieldPlaces.Place(body.StaticLiningField, Extra, placeHere);
                     _placeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
                     _places += m;
+                    FrameCost.End("Hold guard: places", cp);
+                    cp = FrameCost.Begin();
                     for (int i = 0; i < m; i++)
                     {
                         int k = _fk[i], q = items[k].Particle;
@@ -385,7 +390,9 @@ namespace Surgeo.Demo
                             }
                         }
                     }
+                    FrameCost.End("Hold guard: targets", cp);
                 }
+                long co = FrameCost.Begin();
                 if (OneTarget)
                 {
                     // The stiffest point hold of each particle is its boss; every softer one takes its target.
@@ -411,6 +418,8 @@ namespace Surgeo.Demo
                         _copied++;
                     }
                 }
+                FrameCost.End("Hold guard: one target", co);
+                co = FrameCost.Begin();
                 if (Restoring)
                     for (int k = 0; k < s.Attachments.Count; k++)
                     {
@@ -418,6 +427,7 @@ namespace Surgeo.Demo
                         _restore.Add((k, items[k].Owner, items[k].Particle, _asked[k], items[k].Target));
                         LastWritten[k] = (items[k].Target, _how[k]);
                     }
+                FrameCost.End("Hold guard: restore list", co);
                 _moved += moved;
                 _frames++;
                 FrameCost.End(_costName ??= "Hold guard (" + BodyName + ")", cost);
@@ -473,7 +483,11 @@ namespace Surgeo.Demo
     [DefaultExecutionOrder(1007)]
     public sealed class LapHoldGuardRestore : MonoBehaviour
     {
-        void FixedUpdate()
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1007, OnSoftBodyStep); }
+        void OnDisable() => SoftBodyManager.RemoveAfterStep(OnSoftBodyStep);
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
             try

@@ -265,9 +265,15 @@ namespace Surgeo.Demo
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
             try
             {
+                long c0 = FrameCost.Begin();
                 FitCannulaDepths(Time.deltaTime);
+                FrameCost.End("Lap surgeon: cannula depths", c0);
+                c0 = FrameCost.Begin();
                 RefreshStaticContacts();
+                FrameCost.End("Lap surgeon: static contacts", c0);
+                c0 = FrameCost.Begin();
                 if (FieldOn) CountField();
+                FrameCost.End("Lap surgeon: field counts", c0);
                 // The port marks ride on the wall as it rises and falls.
                 float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
                 for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
@@ -484,6 +490,21 @@ namespace Surgeo.Demo
                 if (!any) { bodies = s.WorldBounds; any = true; } else bodies.Encapsulate(s.WorldBounds);
             }
             if (!any) return;
+            // Only the part in the cavity (the lining's bounds and 2 cm): the gall bladder drawn out in its bag grew the bodies'
+            // bounds past the wall, and the field was made again 11 times in step 15, each 1.1 to 1.3 s on the main thread
+            // (and 0.4 s for its triangles), run p56.
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (!fm.Lining || fm.Filter == null) continue;
+                Renderer lr = fm.Filter.GetComponent<Renderer>();
+                if (lr == null) break;
+                Bounds cavity = lr.bounds;
+                cavity.Expand(2f * 0.02f);
+                Vector3 lo = Vector3.Max(bodies.min, cavity.min), hi = Vector3.Min(bodies.max, cavity.max);
+                if (lo.x > hi.x || lo.y > hi.y || lo.z > hi.z) return;
+                bodies.SetMinMax(lo, hi);
+                break;
+            }
             if (_field != null) _field.Finish(false);
             if (_liningField != null) _liningField.Finish(false);
             int blend = BlendVersion();
@@ -925,8 +946,12 @@ namespace Surgeo.Demo
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
+            long cf0 = FrameCost.Begin();
             if (FieldOn) RefreshField(clear);
+            FrameCost.End("Lap surgeon: field refresh", cf0);
+            cf0 = FrameCost.Begin();
             int v = BlendVersion();
+            FrameCost.End("Lap surgeon: blend version", cf0);
             bool blends = v != _contactVersion;
             // The drawn organs and lining changed shape (the shafts push them): the soft bodies meet them as drawn, read
             // again at most 10 times a second (against the shapes as built, a pushed liver went 7 mm into the gall

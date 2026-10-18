@@ -62,7 +62,10 @@ namespace Surgeo.Demo
         float _mostBefore, _mostAfter, _mostMove;
         bool _logged;
 
-        void FixedUpdate()
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1001, OnSoftBodyStep); }
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
             try
@@ -359,6 +362,6 @@ namespace Surgeo.Demo
             _steps = 0; _moved = 0; _turned = 0; _left = 0; _lateTurned = 0; _lateLeft = 0; _mostBefore = 0f; _mostAfter = 0f; _mostMove = 0f;
         }
 
-        void OnDisable() => Flush();
+        void OnDisable() { SoftBodyManager.RemoveAfterStep(OnSoftBodyStep); Flush(); }
     }
 }

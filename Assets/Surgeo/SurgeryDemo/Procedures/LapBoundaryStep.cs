@@ -21,7 +21,11 @@ namespace Surgeo.Demo
         /// <summary>Strain limits settled after the boundary (LapStrainLimit.Settle), as the late pass does.</summary>
         public readonly List<LapStrainLimit> Then = new List<LapStrainLimit>();
 
-        void FixedUpdate()
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1004, OnSoftBodyStep); }
+        void OnDisable() => SoftBodyManager.RemoveAfterStep(OnSoftBodyStep);
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
             try
