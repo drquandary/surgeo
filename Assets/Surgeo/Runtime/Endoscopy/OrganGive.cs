@@ -1319,7 +1319,9 @@ namespace Surgeo.Runtime
             // pushed onto a soft body (the ascending colon went 10 mm over the mesoappendix and 6 mm over the appendix,
             // l40). The ways are looked at from the least score up, until none left can do better.
             long costWays = FrameCost.Begin();
+            long costCtx = FrameCost.Begin();
             WaysContext(lining, basis, world, a, ab, l2, lo, hi, tMin, tMax, r);
+            FrameCost.End("OrganGive press: ways context", costCtx);
             // The wall's side as the field's votes give it turns at most LiningOutTurn degrees a frame from the one this
             // contact had (the votes of 24 points flip it by tens of degrees from one frame to the next, and with it which
             // ways are free: suspected for the lining's sudden needs off the L hook, run j29v, step 10).
@@ -1543,14 +1545,14 @@ namespace Surgeo.Runtime
                         float move = w * push;
                         if (move < 0.002f) continue;
                         if (!_softSideKnown[k]) { _softSide[k] = WallSide(q); _softSideKnown[k] = true; }
-                        if (_softSide[k] <= 0f && WallSide(q - dir * move) > 0f) _liningSoftHits++;
+                        // Only whether any is hit is used (the penalty), so the first one ends the look.
+                        if (_softSide[k] <= 0f && WallSide(q - dir * move) > 0f) { _liningSoftHits++; break; }
                     }
                 }
                 return (Vector3.Dot(dir, _liningOut) >= 0.8f ? 0 : 1) + _liningSoftHits;
             }
             if (_softPts.Count == 0 || push < 0.001f) return 0;
             float far = Core + Reach, column = push + Core;
-            int hits = 0;
             for (int k = 0; k < _softPts.Count; k++)
             {
                 Vector3 q = _softPts[k], off = _softOff[k];
@@ -1570,9 +1572,10 @@ namespace Surgeo.Runtime
                 // pushed over the gall bladder, c45): a particle the push would cover with any organ counts.
                 string now = _softNow[k] ??= Clearance.OrganAt(q);
                 string from1 = Clearance.OrganAt(q - dir * move), from2 = Clearance.OrganAt(q - dir * (0.5f * move));
-                if ((from1.Length > 0 && from1 != now) || (from2.Length > 0 && from2 != now)) hits++;
+                // Only whether any is hit is used (the penalty and the count of contacts with no free way), so the first ends it.
+                if ((from1.Length > 0 && from1 != now) || (from2.Length > 0 && from2 != now)) return 1;
             }
-            return hits;
+            return 0;
         }
 
         void NoPress(MeshFilter f, LapInstrument tool, Contact c, Vector3 a, Vector3 b, bool lining)
