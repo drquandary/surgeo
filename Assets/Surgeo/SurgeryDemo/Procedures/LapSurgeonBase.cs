@@ -458,6 +458,10 @@ namespace Surgeo.Demo
             public readonly List<int> Corners = new List<int>();
             public readonly List<int> Tri = new List<int>();
             public readonly List<sbyte> Sides = new List<sbyte>();
+            /// <summary>With FieldAhead: the triangles in the field's box (null: all), chosen when the box is chosen.</summary>
+            public bool[] InBox;
+            /// <summary>With FieldAhead: the selection for the box being gathered (StepPending), swapped for InBox when done.</summary>
+            public bool[] InBoxNext;
         }
 
         readonly List<FieldMesh> _fieldMeshes = new List<FieldMesh>();
@@ -475,6 +479,46 @@ namespace Surgeo.Demo
         /// </summary>
         /// <summary>"-surgeo-lap-field-cavity": the static field's box is the whole cavity from its first build (see RefreshField).</summary>
         static readonly bool FieldWholeCavity = SurgeoCommandLine.Has("-surgeo-lap-field-cavity");
+        /// <summary>
+        /// "-surgeo-lap-field-ahead": after the first field, the static triangles of the whole cavity and their sides are
+        /// found a little each frame (GatherMaster, MasterBudgetMs); once found, a field for a new box round the bodies is
+        /// gathered from them a little each frame (StepPending, PendingBudgetMs) when the bodies come within FieldAheadReach
+        /// of the box's edge, and built in the background; a box the bodies left takes its triangles from them too. Until
+        /// then the field is made as without the flag (gathering the cavity's triangles at the first build, with each box
+        /// reselected from them at the blend rebuilds, put the gall bladder 0.5 mm deeper into segment V from step 8, and
+        /// over 3 mm in steps 9 to 14, p81; cause not found).
+        /// </summary>
+        static readonly bool FieldAhead = SurgeoCommandLine.Has("-surgeo-lap-field-ahead");
+        const float FieldAheadReach = 0.04f;
+        const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0;
+        // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
+        // drawn out in its bag) the bodies outran the fields gathered ahead, and 5 boxes were made waiting, each 3 to 7 cm
+        // wider than the last (p82).
+        const float FieldAheadGrow = 0.10f;
+        // True when _fieldMeshes are the whole cavity's (_master): each box chosen is then selected from them by InBox.
+        bool _fieldWhole;
+        int _fieldAheadBuilds;
+        // The whole cavity's triangles, found a little each frame: the next static mesh (-1: not begun), the triangle in it.
+        readonly List<FieldMesh> _master = new List<FieldMesh>();
+        readonly List<Vector3> _masterVerts = new List<Vector3>(1 << 16);
+        int _masterK = -1, _masterJ, _masterField, _masterLining, _masterFrames, _masterByWinding, _masterNoGas;
+        FieldMesh _masterMesh;
+        int[] _masterTris;
+        Matrix4x4 _masterToWorld;
+        float _masterWind;
+        Bounds _masterBox;
+        Vector3 _masterMiddle;
+        bool _masterReady;
+        double _masterMs;
+        // A new box's triangles from _master, gathered a little each frame: the next mesh and triangle, and the lists.
+        bool _pendingOn;
+        Bounds _pendingBox;
+        int _pendingMesh, _pendingTri, _pendingBlend, _pendingFrames;
+        double _pendingMs;
+        Matrix4x4 _pendingToWorld;
+        readonly List<Vector3> _pendingVerts = new List<Vector3>(1 << 16);
+        readonly List<Vector3> _pFieldCorners = new List<Vector3>(1 << 16), _pFieldFronts = new List<Vector3>(1 << 14), _pLiningCorners = new List<Vector3>(1 << 14), _pLiningFronts = new List<Vector3>(1 << 12);
+        readonly List<int> _pFieldIds = new List<int>(1 << 16), _pLiningIds = new List<int>(1 << 14), _pLiningTri = new List<int>(1 << 12);
         Bounds _cavityBox;
 
         void RefreshField(ScopeClearance clear)
@@ -512,6 +556,8 @@ namespace Surgeo.Demo
             }
             if (_field != null) _field.Finish(false);
             if (_liningField != null) _liningField.Finish(false);
+            // A field built ahead for a new box is in use once done: its box is the one the bodies are checked against.
+            if (FieldAhead && _field != null && _field.Ready && !_field.Busy) _fieldBox = _field.Box;
             int blend = BlendVersion();
             if (_field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
             {
@@ -529,7 +575,18 @@ namespace Surgeo.Demo
                     if (_cavityBox.size.sqrMagnitude <= 0f && lr != null) cav.Expand(2f * 0.02f);
                     if (cav.size.sqrMagnitude > 0f) { box = cav; box.Expand(2f * 0.06f); box.Encapsulate(bodies); }
                 }
-                var (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center);
+                int byWinding = 0, liningNoGas = 0;
+                // With FieldAhead and the whole cavity's triangles found: this box's from them (no search for the gas sides).
+                _pendingOn = false;
+                bool fromMaster = false;
+                if (FieldAhead && _masterReady)
+                {
+                    box = AheadBox(bodies, _fieldBox);
+                    UseMaster();
+                    fromMaster = FieldTrianglesNow(false, box);
+                    if (!fromMaster) RestartMaster();
+                }
+                if (!fromMaster) { (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center); _fieldWhole = false; }
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 _field ??= new StaticDistanceField();
                 _field.Build(_fieldCorners, _fieldFronts, box, _fieldIds, _fieldVertices);
@@ -544,12 +601,20 @@ namespace Surgeo.Demo
                 _fieldBlend = blend; _fieldFrame = Time.frameCount;
                 Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
                           " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", with the gas against their winding " + liningAgainst + ", organ faces by winding " + byWinding + "), built in " +
-                          (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
+                          (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms" + (fromMaster ? " (from the whole cavity's)" : "") + ".");
+            }
+            else if (FieldAhead && _masterReady && !_pendingOn && !Inside(_fieldBox, bodies, FieldAheadReach))
+            {
+                // Near the edge: a field round the bodies as they are now, its triangles gathered a little each frame
+                // (StepPending) and built in the background.
+                _pendingBox = AheadBox(bodies, _fieldBox);
+                _pendingOn = true; _pendingMesh = 0; _pendingTri = 0; _pendingBlend = blend; _pendingMs = 0; _pendingFrames = 0;
+                _pFieldCorners.Clear(); _pFieldFronts.Clear(); _pFieldIds.Clear(); _pLiningCorners.Clear(); _pLiningFronts.Clear(); _pLiningIds.Clear(); _pLiningTri.Clear();
             }
             else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (FieldTrianglesNow())
+                if (FieldTrianglesNow(false, FieldAhead && _fieldWhole ? _fieldBox : (Bounds?)null))
                 {
                     _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox, _fieldIds, _fieldVertices);
                     _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox, _liningIds, _liningVertices);
@@ -560,6 +625,8 @@ namespace Surgeo.Demo
                 else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
                 _fieldGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
+            if (FieldAhead && _pendingOn) StepPending();
+            else if (FieldAhead && _field != null && _field.Ready && !_masterReady) GatherMaster(clear);
             // The lining alone again as its drawn mesh is written (the wall dents and the pushes off the shafts): built by
             // the blends only, the field kept the lining as it lay before a dent, 15 mm from the gall bladder that the
             // drawn, dented lining covered by 6.4 mm (p25, step 12).
@@ -669,8 +736,187 @@ namespace Surgeo.Demo
             return (byWinding, liningNoGas);
         }
 
+        static double MsSince(long t0) => (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>
+        /// A new box round the bodies (6 cm more), reaching FieldAheadGrow further on each side where they came within
+        /// FieldAheadReach of the old box's edge or left it (but not past the whole cavity's triangles' box), and the old box.
+        /// </summary>
+        Bounds AheadBox(Bounds bodies, Bounds old)
+        {
+            Bounds box = bodies;
+            box.Expand(2f * 0.06f);
+            Vector3 lo = box.min, hi = box.max;
+            Vector3 olo = old.min + Vector3.one * FieldAheadReach, ohi = old.max - Vector3.one * FieldAheadReach;
+            for (int a = 0; a < 3; a++)
+            {
+                if (bodies.min[a] < olo[a]) lo[a] = Mathf.Min(lo[a], Mathf.Max(lo[a] - FieldAheadGrow, _masterBox.min[a]));
+                if (bodies.max[a] > ohi[a]) hi[a] = Mathf.Max(hi[a], Mathf.Min(hi[a] + FieldAheadGrow, _masterBox.max[a]));
+            }
+            box.SetMinMax(lo, hi);
+            // And the old box: grown, never drawn back (in p83 the boxes grew on one side and shrank on another, and 4 were
+            // still made waiting in step 15).
+            if (old.size.sqrMagnitude > 0f) box.Encapsulate(old);
+            return box;
+        }
+
+        /// <summary>The field's meshes become the whole cavity's (each box then selected from them by InBox).</summary>
+        void UseMaster()
+        {
+            _fieldMeshes.Clear();
+            _fieldMeshes.AddRange(_master);
+            _fieldVertices = _masterField; _liningVertices = _masterLining;
+            _fieldWhole = true;
+        }
+
+        /// <summary>A mesh changed: the whole cavity's triangles are found again.</summary>
+        void RestartMaster()
+        {
+            _masterReady = false; _masterK = -1; _masterMesh = null; _pendingOn = false;
+        }
+
+        /// <summary>
+        /// Finds the whole cavity's static triangles (the lining's bounds and 2 cm, the most the bodies are given, and 6 cm)
+        /// and their sides, as FieldTriangles does, for at most MasterBudgetMs a frame.
+        /// </summary>
+        void GatherMaster(ScopeClearance clear)
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long limit = t0 + (long)(MasterBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            if (_masterK < 0)
+            {
+                Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+                if (lr == null) return;
+                _masterBox = lr.bounds;
+                _masterBox.Expand(2f * (0.02f + 0.06f));
+                _masterBox.Encapsulate(_fieldBox);
+                _masterMiddle = _fieldBox.center;
+                _master.Clear(); _masterField = 0; _masterLining = 0; _masterK = 0; _masterMesh = null; _masterMs = 0; _masterFrames = 0; _masterByWinding = 0; _masterNoGas = 0;
+            }
+            _masterFrames++;
+            var verts = _masterVerts;
+            while (_masterK < clear.Static.Count)
+            {
+                if (_masterMesh == null)
+                {
+                    MeshFilter f = clear.Static[_masterK];
+                    Mesh m = f != null ? f.sharedMesh : null;
+                    if (m == null || !m.isReadable) { _masterK++; continue; }
+                    m.GetVertices(verts);
+                    _masterTris = m.triangles;
+                    double vol = 0;
+                    int[] tv = _masterTris;
+                    for (int j = 0; j + 2 < tv.Length; j += 3) vol += Vector3.Dot(verts[tv[j]], Vector3.Cross(verts[tv[j + 1]], verts[tv[j + 2]]));
+                    _masterWind = vol >= 0 ? 1f : -1f;
+                    _masterToWorld = f.transform.localToWorldMatrix;
+                    _masterMesh = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = _masterK == 0, Offset = _masterK == 0 ? _masterLining : _masterField };
+                    _masterJ = 0;
+                }
+                FieldMesh fm = _masterMesh;
+                int[] t = _masterTris;
+                Matrix4x4 toWorld = _masterToWorld;
+                Bounds box = _masterBox;
+                int seen = 0;
+                for (; _masterJ + 2 < t.Length; _masterJ += 3)
+                {
+                    if ((++seen & 255) == 0 && System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _masterMs += MsSince(t0); return; }
+                    int j = _masterJ;
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude;
+                    int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
+                    if (fm.Lining)
+                    {
+                        int wound = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, _masterMiddle - a) >= 0f ? 1 : -1);
+                        if (side == 0) _masterNoGas++;
+                        side = wound;
+                    }
+                    else if (side == 0) { side = (int)_masterWind; _masterByWinding++; }
+                    fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
+                    fm.Sides.Add((sbyte)side);
+                    fm.Tri.Add(j);
+                }
+                if (fm.Sides.Count > 0)
+                {
+                    _master.Add(fm);
+                    if (fm.Lining) _masterLining += fm.VertexCount; else _masterField += fm.VertexCount;
+                }
+                _masterMesh = null; _masterK++;
+                if (System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _masterMs += MsSince(t0); return; }
+            }
+            _masterMs += MsSince(t0);
+            _masterReady = true;
+            int tris = 0;
+            foreach (FieldMesh fm in _master) tris += fm.Sides.Count;
+            Debug.Log("[Surgeo] Lap surgeon: the whole cavity's static triangles found for the fields ahead: " + tris + " in " + _master.Count + " meshes (organ faces by winding " + _masterByWinding + ", lining faces with no gas near " + _masterNoGas + "), " + _masterMs.ToString("0") + " ms over " + _masterFrames + " frames.");
+        }
+
+        /// <summary>
+        /// Gathers the pending box's triangles from the whole cavity's, at their corners' places now, for at most
+        /// PendingBudgetMs a frame; when done (and the fields are not building), the fields are built from them in the background.
+        /// </summary>
+        void StepPending()
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long limit = t0 + (long)(PendingBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            _pendingFrames++;
+            var verts = _pendingVerts;
+            Bounds sb = _pendingBox;
+            while (_pendingMesh < _master.Count)
+            {
+                FieldMesh fm = _master[_pendingMesh];
+                if (_pendingTri == 0)
+                {
+                    Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                    if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) { RestartMaster(); return; }
+                    m.GetVertices(verts);
+                    _pendingToWorld = fm.Filter.transform.localToWorldMatrix;
+                    if (fm.InBoxNext == null || fm.InBoxNext.Length != fm.Sides.Count) fm.InBoxNext = new bool[fm.Sides.Count];
+                }
+                Matrix4x4 toWorld = _pendingToWorld;
+                List<Vector3> corners = fm.Lining ? _pLiningCorners : _pFieldCorners, fronts = fm.Lining ? _pLiningFronts : _pFieldFronts;
+                List<int> ids = fm.Lining ? _pLiningIds : _pFieldIds;
+                for (; _pendingTri < fm.Sides.Count; _pendingTri++)
+                {
+                    if ((_pendingTri & 1023) == 1023 && System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _pendingMs += MsSince(t0); return; }
+                    int i = _pendingTri;
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    bool inBox = !(hi.x < sb.min.x || lo.x > sb.max.x || hi.y < sb.min.y || lo.y > sb.max.y || hi.z < sb.min.z || lo.z > sb.max.z);
+                    fm.InBoxNext[i] = inBox;
+                    if (!inBox) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude;
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * fm.Sides[i]);
+                    if (fm.Lining) _pLiningTri.Add(fm.Tri[i]);
+                    ids.Add(fm.Offset + fm.Corners[3 * i]); ids.Add(fm.Offset + fm.Corners[3 * i + 1]); ids.Add(fm.Offset + fm.Corners[3 * i + 2]);
+                }
+                _pendingMesh++; _pendingTri = 0;
+            }
+            if (_field.Busy || _liningField.Busy) { _pendingMs += MsSince(t0); return; }
+            _fieldCorners.Clear(); _fieldCorners.AddRange(_pFieldCorners); _fieldFronts.Clear(); _fieldFronts.AddRange(_pFieldFronts); _fieldIds.Clear(); _fieldIds.AddRange(_pFieldIds);
+            _liningCorners.Clear(); _liningCorners.AddRange(_pLiningCorners); _liningFronts.Clear(); _liningFronts.AddRange(_pLiningFronts); _liningIds.Clear(); _liningIds.AddRange(_pLiningIds);
+            _liningTri.Clear(); _liningTri.AddRange(_pLiningTri);
+            UseMaster();
+            foreach (FieldMesh fm in _master) { bool[] keep = fm.InBox; fm.InBox = fm.InBoxNext; fm.InBoxNext = keep; }
+            _field.Schedule(_fieldCorners, _fieldFronts, _pendingBox, _fieldIds, _fieldVertices);
+            _liningField.Schedule(_liningCorners, _liningFronts, _pendingBox, _liningIds, _liningVertices);
+            _liningSeen = LiningMeshVersion();
+            KeepLining();
+            // The blends as the gather began: a change since builds the field again.
+            _fieldBlend = _pendingBlend; _fieldFrame = Time.frameCount; _fieldBuilds++; _fieldAheadBuilds++;
+            _pendingOn = false;
+            _pendingMs += MsSince(t0);
+            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
+        }
+
         /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
-        bool FieldTrianglesNow(bool liningOnly = false)
+        bool FieldTrianglesNow(bool liningOnly = false, Bounds? select = null)
         {
             if (!liningOnly) { _fieldCorners.Clear(); _fieldFronts.Clear(); _fieldIds.Clear(); }
             _liningCorners.Clear(); _liningFronts.Clear(); _liningIds.Clear(); _liningTri.Clear();
@@ -684,9 +930,18 @@ namespace Surgeo.Demo
                 if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
                 m.GetVertices(verts);
                 Matrix4x4 toWorld = fm.Filter.transform.localToWorldMatrix;
+                // A new selection (the box chosen now) is kept per triangle, so the lining's own rebuilds take the same ones.
+                if (select.HasValue && (fm.InBox == null || fm.InBox.Length != fm.Sides.Count)) fm.InBox = new bool[fm.Sides.Count];
                 for (int i = 0; i < fm.Sides.Count; i++)
                 {
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
+                    if (select.HasValue)
+                    {
+                        Bounds sb = select.Value;
+                        Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                        fm.InBox[i] = !(hi.x < sb.min.x || lo.x > sb.max.x || hi.y < sb.min.y || lo.y > sb.max.y || hi.z < sb.min.z || lo.z > sb.max.z);
+                    }
+                    if (fm.InBox != null && !fm.InBox[i]) continue;
                     Vector3 n = Vector3.Cross(b - a, c - a);
                     if (n.sqrMagnitude < 1e-20f) continue;
                     n /= n.magnitude;
@@ -767,6 +1022,13 @@ namespace Surgeo.Demo
         readonly List<Vector3> _liningPrev = new List<Vector3>(1 << 14);
 
         void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); }
+
+        /// <summary>True when inner lies inside box by at least reach on every side.</summary>
+        static bool Inside(Bounds box, Bounds inner, float reach)
+        {
+            Vector3 lo = box.min + Vector3.one * reach, hi = box.max - Vector3.one * reach;
+            return inner.min.x >= lo.x && inner.min.y >= lo.y && inner.min.z >= lo.z && inner.max.x <= hi.x && inner.max.y <= hi.y && inner.max.z <= hi.z;
+        }
 
         readonly List<Bounds> _liningMoved = new List<Bounds>();
 
