@@ -198,6 +198,8 @@ namespace Surgeo.Runtime
             // the touched and the off ones can be off their place).
             public Basis EasedAll;
             public readonly List<int> EaseList = new List<int>();
+            // The frame Apply last wrote it (the trace).
+            public int AppliedFrame = -1;
             /// <summary>The lining's push reaches it now (its vertices behind the lining move with it); the lining itself when no wall dent writes it.</summary>
             public bool Lined, IsLining, IsWall;
         }
@@ -421,6 +423,7 @@ namespace Surgeo.Runtime
                 }
                 FrameCost.End("OrganGive write", cost2);
                 Warm();
+                if (_trace != null) Trace();
             }
             finally { Surgeo.Runtime.FrameCost.End("Script OrganGive LateUpdate", fcStart); }
         }
@@ -803,6 +806,7 @@ namespace Surgeo.Runtime
                 if (shown != null && shown.isReadable && shown.vertexCount == p.Basis.Local.Length)
                 {
                     Basis nb = MakeBasis(shown, f.transform);
+                    TraceWhy(f, "new basis from " + shown.name);
                     _bases[f] = nb;
                     p.Basis = nb;
                     System.Array.Copy(nb.Local, p.Current, Mathf.Min(nb.Local.Length, p.Current.Length));
@@ -1009,8 +1013,15 @@ namespace Surgeo.Runtime
                     int i = List == null ? j : List[j];
                     if (i >= Count) continue;
                     float3 v0 = Vel[i];
-                    // As Vector3's == (within 1e-5 m), so a vertex a float's noise off its place is let go as in C#.
-                    if (math.lengthsq(Current[i] - Shown[i]) < Same && math.lengthsq(v0) < Same) continue;
+                    // As Vector3's == (within 1e-5 m), so a vertex a float's noise off its place is let go as in C#. Still where
+                    // it was drawn and still, it stays listed (Off) while it is off its basis: let go there, the next write
+                    // put it on its basis in one frame when its push ended (liver segment V 1.9 mm back in a frame, then the
+                    // push again: jump probe, runs p47 to p52, step 12).
+                    if (math.lengthsq(Current[i] - Shown[i]) < Same && math.lengthsq(v0) < Same)
+                    {
+                        if (math.lengthsq(Current[i] - Local[i]) >= Same) Off[nOff++] = i;
+                        continue;
+                    }
                     float3 d = Current[i] - Shown[i];
                     float dist = math.length(d);
                     float want = math.min(Vmax, math.min(math.sqrt(2f * Amax * dist), dist / Dt));
@@ -1580,8 +1591,10 @@ namespace Surgeo.Runtime
         void Apply(Pushed p)
         {
             Basis basis = p.Basis;
+            p.AppliedFrame = Time.frameCount;
             long cf = FrameCost.Begin();
             if (p.Mark == null || p.Mark.Length != p.Current.Length) p.Mark = new byte[p.Current.Length];
+            if (_trace != null) TraceVertex(p, "start");
             foreach (int i in p.Touched) { p.Current[i] = basis.Local[i]; if (i < p.Mark.Length) p.Mark[i] = 0; }
             p.Touched.Clear();
             p.TouchedSet.Clear();
@@ -1602,9 +1615,11 @@ namespace Surgeo.Runtime
             }
             _mark = null;
             FrameCost.End("OrganGive write: fields", cf);
+            if (_trace != null) TraceVertex(p, "fields");
             cf = FrameCost.Begin();
             Ease(p);
             FrameCost.End("OrganGive write: ease", cf);
+            if (_trace != null) TraceVertex(p, "eased");
             cf = FrameCost.Begin();
             p.Work.SetVertices(p.Current);
             FrameCost.End("OrganGive write: set vertices", cf);
@@ -1652,7 +1667,12 @@ namespace Surgeo.Runtime
             {
                 int i = all ? j : list[j];
                 if (i >= count) continue;
-                if (p.Current[i] == p.Shown[i] && p.ShownVel[i] == Vector3.zero) continue;
+                if (p.Current[i] == p.Shown[i] && p.ShownVel[i] == Vector3.zero)
+                {
+                    // Still where it was drawn: it stays listed while off its basis (as EaseJob).
+                    if (p.Current[i] != local[i]) p.Off.Add(i);
+                    continue;
+                }
                 Vector3 d = p.Current[i] - p.Shown[i];
                 float dist = d.magnitude;
                 Vector3 v0 = p.ShownVel[i];
@@ -1873,8 +1893,157 @@ namespace Surgeo.Runtime
         [Tooltip("How far (m) back from the tip of jaws that hold tissue the organs and the lining stop giving way to the shaft.")]
         public float HeldFree = 0.04f;
 
+        // ------------------------------------------------------------------ trace (-surgeo-organ-trace name,name)
+
+        // The organs whose drawn vertices are followed each frame (their names contain one of these), else null.
+        readonly string[] _trace = ReadTrace();
+        readonly Dictionary<MeshFilter, (Vector3[] last, Vector3[] move)> _traced = new Dictionary<MeshFilter, (Vector3[], Vector3[])>();
+        readonly Dictionary<MeshFilter, (Matrix4x4 m, Vector3[] local)> _tracedLocal = new Dictionary<MeshFilter, (Matrix4x4, Vector3[])>();
+        readonly Dictionary<MeshFilter, string> _traceWhy = new Dictionary<MeshFilter, string>();
+        int _traceLogged, _desyncLogged;
+
+        static string[] ReadTrace()
+        {
+            string v = SurgeoCommandLine.RawValue("-surgeo-organ-trace");
+            return string.IsNullOrEmpty(v) ? null : v.Split(',');
+        }
+
+        bool Traced(MeshFilter f)
+        {
+            if (f == null) return false;
+            foreach (string t in _trace) if (t.Length > 0 && f.name.Contains(t)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Each traced organ's drawn vertices in the world after this frame's writes: when a vertex's move differs from its
+        /// move the frame before by more than 2 mm, logs what OrganGive did to the organ this frame (pushed or given back,
+        /// its contacts, seams, the lining's push, easing, a new basis, the mesh drawn), to find what makes a drawn jump.
+        /// </summary>
+        void Trace()
+        {
+            foreach (MeshFilter f in Organs)
+            {
+                if (!Traced(f) || _desyncLogged >= 60 || !_pushed.TryGetValue(f, out Pushed dp) || dp.Shown == null || dp.Shown.Length != dp.Current.Length) continue;
+                int desync = 0, first = -1; float worst = 0f;
+                for (int i = 0; i < dp.Current.Length; i++)
+                {
+                    float e = (dp.Current[i] - dp.Shown[i]).sqrMagnitude;
+                    if (e > 1e-8f) { desync++; if (e > worst) { worst = e; first = i; } }
+                }
+                if (desync == 0) continue;
+                _desyncLogged++;
+                Debug.Log("[Surgeo] Organ trace desync: " + f.name + " at " + Time.timeAsDouble.ToString("0.000") + " s, " + desync + " vertices written off where the ease left them (most " +
+                          (Mathf.Sqrt(worst) * 1000f).ToString("0.0") + " mm, vertex " + first + ", touched " + dp.TouchedSet.Contains(first) + ", mark " + (dp.Mark != null && first < dp.Mark.Length ? dp.Mark[first] : -1) +
+                          ", off " + dp.Off.Contains(first) + ", on its basis " + ((dp.Current[first] - dp.Basis.Local[first]).sqrMagnitude < 1e-10f) + "); written this frame " + (dp.AppliedFrame == Time.frameCount) + ".");
+            }
+            foreach (MeshFilter f in Organs)
+            {
+                if (!Traced(f) || _traceLogged >= 200) continue;
+                Mesh m = f.sharedMesh;
+                if (m == null) continue;
+                Vector3[] v = m.vertices;
+                Matrix4x4 w = f.transform.localToWorldMatrix;
+                if (!_traced.TryGetValue(f, out var st) || st.last.Length != v.Length)
+                {
+                    st = (new Vector3[v.Length], new Vector3[v.Length]);
+                    for (int i = 0; i < v.Length; i++) st.last[i] = w.MultiplyPoint3x4(v[i]);
+                    _traced[f] = st;
+                    continue;
+                }
+                float most = 0f; int at = -1;
+                for (int i = 0; i < v.Length; i++)
+                {
+                    Vector3 now = w.MultiplyPoint3x4(v[i]);
+                    Vector3 move = now - st.last[i];
+                    float change = (move - st.move[i]).magnitude;
+                    if (change > most) { most = change; at = i; }
+                    st.move[i] = move;
+                    st.last[i] = now;
+                }
+                // The world move of that vertex split: by the organ's transform (its local place last frame) and by its local place.
+                Vector3 byTransform = Vector3.zero, byLocal = Vector3.zero;
+                if (_tracedLocal.TryGetValue(f, out var lt) && lt.local.Length == v.Length && at >= 0)
+                {
+                    byTransform = w.MultiplyPoint3x4(lt.local[at]) - lt.m.MultiplyPoint3x4(lt.local[at]);
+                    byLocal = w.MultiplyVector(v[at] - lt.local[at]);
+                }
+                _tracedLocal[f] = (w, v);
+                string why = "";
+                _traceWhy.TryGetValue(f, out why);
+                _traceWhy.Remove(f);
+                if (most <= 0.002f) continue;
+                _traceLogged++;
+                var sb = new System.Text.StringBuilder();
+                sb.Append("[Surgeo] Organ trace: ").Append(f.name).Append(" at ").Append(Time.timeAsDouble.ToString("0.000")).Append(" s, a drawn vertex's move changed ")
+                  .Append((most * 1000f).ToString("0.0")).Append(" mm (vertex ").Append(at).Append(", moved ").Append((st.move[at].magnitude * 1000f).ToString("0.0"))
+                  .Append(" mm: by the transform ").Append((byTransform.magnitude * 1000f).ToString("0.0")).Append(", by its local place ").Append((byLocal.magnitude * 1000f).ToString("0.0"))
+                  .Append(" mm); drawn mesh ").Append(m.name);
+                if (_pushed.TryGetValue(f, out Pushed p))
+                {
+                    sb.Append(", pushed (work mesh drawn ").Append(f.sharedMesh == p.Work).Append(", basis mesh ").Append(p.Basis != null && p.Basis.Mesh != null ? p.Basis.Mesh.name : "none")
+                      .Append("), easing ").Append(p.Easing).Append(", off ").Append(p.Off.Count).Append(", lined ").Append(p.Lined).Append(", seams ").Append(p.Seams.Count);
+                    foreach (var kv in p.Contacts)
+                        sb.Append("; contact ").Append(kv.Key != null ? kv.Key.name : "?").Append(" push ").Append((kv.Value.Push.magnitude * 1000f).ToString("0.0")).Append(" mm need ").Append((kv.Value.Need * 1000f).ToString("0.0")).Append(" pressing ").Append(kv.Value.Pressing);
+                    foreach (var (owner, c) in p.Seams)
+                        sb.Append("; seam of ").Append(owner.Filter != null ? owner.Filter.name : "?").Append(" push ").Append((c.Push.magnitude * 1000f).ToString("0.0")).Append(" mm");
+                    // Vertices drawn somewhere other than where the ease last left them (Shown): moved without the ease.
+                    if (p.Shown != null && p.Shown.Length == p.Current.Length)
+                    {
+                        int desync = 0, first = -1; float worst = 0f;
+                        for (int i = 0; i < p.Current.Length; i++)
+                        {
+                            float e = (p.Current[i] - p.Shown[i]).sqrMagnitude;
+                            if (e > 1e-8f) { desync++; if (e > worst) { worst = e; first = i; } }
+                        }
+                        sb.Append("; drawn off the eased place ").Append(desync);
+                        if (first >= 0)
+                            sb.Append(" (most ").Append((Mathf.Sqrt(worst) * 1000f).ToString("0.0")).Append(" mm, vertex ").Append(first).Append(", touched ").Append(p.TouchedSet.Contains(first))
+                              .Append(", mark ").Append(p.Mark != null && first < p.Mark.Length ? p.Mark[first] : -1).Append(", off ").Append(p.Off.Contains(first))
+                              .Append(", on its basis ").Append((p.Current[first] - p.Basis.Local[first]).sqrMagnitude < 1e-10f).Append(")");
+                    }
+                    if (at >= 0 && p.Current != null && at < p.Current.Length && p.Basis != null && at < p.Basis.Local.Length)
+                    {
+                        sb.Append("; that vertex mark ").Append(p.Mark != null && at < p.Mark.Length ? p.Mark[at] : -1).Append(", off ").Append(p.Off.Contains(at));
+                        sb.Append("; that vertex ").Append(((p.Current[at] - p.Basis.Local[at]).magnitude * 1000f).ToString("0.0")).Append(" mm off its basis (local), drawn ")
+                          .Append(((v[at] - p.Current[at]).magnitude * 1000f).ToString("0.0")).Append(" mm from what was written, touched ").Append(p.TouchedSet.Contains(at));
+                        if (p.ShownVel != null && at < p.ShownVel.Length) sb.Append(", eased speed ").Append((p.ShownVel[at].magnitude * 1000f).ToString("0")).Append(" mm/s local");
+                    }
+                }
+                else sb.Append(", not pushed");
+                if (!string.IsNullOrEmpty(why)) sb.Append("; this frame: ").Append(why);
+                Debug.Log(sb.ToString());
+            }
+        }
+
+        // One vertex of the traced organs followed through each write from a game time on (-surgeo-organ-trace-vertex N,
+        // -surgeo-organ-trace-from S): where it is against its basis, its eased place and speed, and the lists it is in.
+        readonly int _traceVertex = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-organ-trace-vertex"), out int tv) ? tv : -1;
+        readonly float _traceFrom = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-organ-trace-from"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float tf) ? tf : 0f;
+        int _vertexLogged;
+
+        void TraceVertex(Pushed p, string at)
+        {
+            int i = _traceVertex;
+            if (i < 0 || _vertexLogged >= 600 || Time.timeAsDouble < _traceFrom || !Traced(p.Filter) || p.Current == null || i >= p.Current.Length || p.Basis == null || i >= p.Basis.Local.Length) return;
+            _vertexLogged++;
+            Vector3 l = p.Basis.Local[i];
+            string shown = p.Shown != null && i < p.Shown.Length ? ((p.Shown[i] - l) * 1000f).ToString("0.00") : "none";
+            string vel = p.ShownVel != null && i < p.ShownVel.Length ? (p.ShownVel[i] * 1000f).ToString("0.0") : "none";
+            Debug.Log("[Surgeo] Organ trace vertex: " + p.Filter.name + " " + i + " at " + Time.timeAsDouble.ToString("0.000") + " s, " + at + ": written " + ((p.Current[i] - l) * 1000f).ToString("0.00") +
+                      " mm off its basis, eased place " + shown + " mm, speed " + vel + " mm/s; touched " + p.TouchedSet.Contains(i) + ", off " + p.Off.Contains(i) +
+                      ", mark " + (p.Mark != null && i < p.Mark.Length ? p.Mark[i] : -1) + ", easing " + p.Easing + ", eased all " + (p.EasedAll != p.Basis) + ", seams " + p.Seams.Count + ", lined " + p.Lined + ", frame " + Time.frameCount + ".");
+        }
+
+        void TraceWhy(MeshFilter f, string what)
+        {
+            if (_trace == null || !Traced(f)) return;
+            _traceWhy[f] = _traceWhy.TryGetValue(f, out string had) && had.Length > 0 ? had + ", " + what : what;
+        }
+
         void Release(MeshFilter f, bool restore)
         {
+            TraceWhy(f, restore ? "given back" : "dropped");
             if (!_pushed.TryGetValue(f, out Pushed p)) return;
             if (restore && f != null && f.sharedMesh == p.Work) { f.sharedMesh = p.Basis.Mesh; Writes++; }
             if (p.Renderer != null) p.Renderer.rayTracingMode = p.Mode;

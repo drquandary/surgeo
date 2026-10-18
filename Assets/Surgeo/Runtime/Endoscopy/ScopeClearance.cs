@@ -146,7 +146,10 @@ namespace Surgeo.Runtime
 
         void BuildSoft()
         {
-            _soft.Clear();
+            // The cells' lists are kept and emptied (made new every frame they were garbage, and the grid 3.2 ms a frame,
+            // lap chole run p50, step 12); the cells are dropped only when many more have been kept than are in use.
+            if (_soft.Count > 4 * SoftPoints + 4096) _soft.Clear();
+            else foreach (List<Vector3> l in _soft.Values) l.Clear();
             SoftPoints = 0;
             foreach (SoftBodyObject b in Soft) AddBody(b);
             foreach (LayeredTissueBody l in Layered) if (l != null) AddBody(l.Body);
@@ -157,9 +160,12 @@ namespace Surgeo.Runtime
         {
             if (b == null || b.State == null || !b.isActiveAndEnabled) return;
             int n = b.State.ParticleCount;
+            // The body's matrix once (GetParticleWorldPosition reads the transform for every particle); the same product.
+            Matrix4x4 m = b.SimToWorld;
+            var positions = b.State.Positions;
             for (int i = 0; i < n; i++)
             {
-                Vector3 p = b.GetParticleWorldPosition(i);
+                Vector3 p = m.MultiplyPoint3x4(CoreConvert.ToVector3(positions[i]));
                 long k = Key(Mathf.FloorToInt(p.x / Cell), Mathf.FloorToInt(p.y / Cell), Mathf.FloorToInt(p.z / Cell));
                 if (!_soft.TryGetValue(k, out List<Vector3> list)) _soft[k] = list = new List<Vector3>(16);
                 list.Add(p);
