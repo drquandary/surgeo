@@ -501,9 +501,10 @@ namespace Surgeo.Demo
         /// Test runs: the fields built in the background are swapped in a fixed number of frames after they began (the organs'
         /// 120, the lining's 15) and the whole cavity's triangles are found a fixed number a frame, not by the clock, so the
         /// frame each field is used from is the same run to run. With field ahead it takes BurstGather (the pending box's
-        /// gather is otherwise sliced by the clock). Two outcomes for the gall bladder in segment V came run to run with the
-        /// same build and flags (static organ over 3 mm 0, or 5, 101 to 105, 18, 227 to 229, 282, 90 to 92 in steps 9 to 14;
-        /// 5 of 13 field ahead runs, p81 to p95; suspected the frame a field came into use).
+        /// gather is otherwise sliced by the clock). Runs with the same build and flags gave two counts for the gall bladder
+        /// in segment V (static organ over 3 mm 0, or 5, 101 to 105, 18, 227 to 229, 282, 90 to 92 in steps 9 to 14): one
+        /// penetration either side of the 3 mm gate, the drawn gall bladder at most 2.5 to 2.9 mm in segment V in steps 8 to
+        /// 14 or 2.8 to 3.6 mm (p89 to p97).
         /// </summary>
         static readonly bool FieldDeterministic = SurgeoCommandLine.Has("-surgeo-lap-field-deterministic");
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
