@@ -489,6 +489,15 @@ namespace Surgeo.Demo
         /// over 3 mm in steps 9 to 14, p81; cause not found).
         /// </summary>
         static readonly bool FieldAhead = SurgeoCommandLine.Has("-surgeo-lap-field-ahead");
+        /// <summary>
+        /// With FieldAhead: the first fields too from the whole cavity's triangles (found from when the gas is known, before
+        /// the scope is in, PendingBudgetMs a frame), gathered in slices and built in the background; till then the bodies have
+        /// none, as before the scope was in. Built waiting, the first took 0.9 s in one frame at step 4 (p89, p90).
+        /// </summary>
+        /// <summary>The fields' triangles gathered (and the lining's moved ones found) by Burst jobs, not C# loops (TriangleGather).</summary>
+        static readonly bool BurstGather = SurgeoCommandLine.Has("-surgeo-lap-burst-gather");
+        readonly TriangleGather _gather = new TriangleGather();
+        static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
         static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
         const float FieldAheadReach = 0.04f;
@@ -558,6 +567,22 @@ namespace Surgeo.Demo
             }
             if (_field != null) _field.Finish(false);
             if (_liningField != null) _liningField.Finish(false);
+            if (FieldFirstAhead && FieldAhead && (_field == null || !_field.Ready))
+            {
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
+                if (!_masterReady) GatherMaster(clear, PendingBudgetMs);
+                else if (!_pendingOn && !_field.Busy && !_liningField.Busy)
+                {
+                    Bounds first = bodies;
+                    first.Expand(2f * 0.06f);
+                    StartPending(first, BlendVersion());
+                    _pendingLeft = true;
+                }
+                if (_pendingOn) StepPending();
+                BindFields();
+                return;
+            }
             // A field built ahead for a new box is in use once done: its box is the one the bodies are checked against.
             if (FieldAhead && _field != null && _field.Ready && !_field.Busy) _fieldBox = _field.Box;
             int blend = BlendVersion();
@@ -622,11 +647,13 @@ namespace Surgeo.Demo
                 // (StepPending) and built in the background.
                 StartPending(AheadBox(bodies, _fieldBox), blend);
             }
-            else if (FieldAhead && _masterReady && _fieldWhole && blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
+            else if (FieldAhead && _masterReady && _fieldWhole && !BurstGather && blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
             {
                 // The blends changed (the abdomen let down in step 17): the same box's triangles gathered a little each frame
                 // (StepPending) and built in the background; gathered at once they took 166 ms on the main thread, 9 times
-                // in step 17 (p89).
+                // in step 17 (p89). (Also before the first box from the whole cavity's triangles, the fields then from them:
+                // the gall bladder's inverted elements in step 9 went from about 630 to 1161, p91.) With BurstGather they are
+                // gathered at once below.
                 if (!_pendingOn) { StartPending(_fieldBox, blend); _fieldBlendSliced++; }
             }
             else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
@@ -659,12 +686,20 @@ namespace Surgeo.Demo
                 if (lv != _liningSeen)
                 {
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (FieldTrianglesNow(true))
+                    long costTris = FrameCost.Begin();
+                    bool got = FieldTrianglesNow(true);
+                    FrameCost.End("Lap surgeon: lining triangles", costTris);
+                    if (got)
                     {
                         // Only the blocks near the triangles that moved (their old and new places).
-                        if (MovedLining())
+                        long costMoved = FrameCost.Begin();
+                        bool moved = MovedLining();
+                        FrameCost.End("Lap surgeon: lining moved", costMoved);
+                        if (moved)
                         {
+                            long costBlocks = FrameCost.Begin();
                             _liningField.ScheduleBlocks(_liningCorners, _liningFronts, _liningMoved, _liningIds, _liningVertices);
+                            FrameCost.End("Lap surgeon: lining blocks", costBlocks);
                             _liningBuilds++;
                             _liningCubes += _liningField.RegionCubes;
                         }
@@ -675,6 +710,11 @@ namespace Surgeo.Demo
                     _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 }
             }
+            BindFields();
+        }
+
+        void BindFields()
+        {
             foreach (SoftBodyObject s in _fieldBodies)
             {
                 if (s == null) continue;
@@ -697,6 +737,7 @@ namespace Surgeo.Demo
         (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
         {
             _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
+            if (BurstGather) _gather.Forget();
             _fieldIds.Clear(); _liningIds.Clear(); _liningTri.Clear(); _fieldVertices = 0; _liningVertices = 0;
             int byWinding = 0, liningNoGas = 0;
             liningAgainst = 0;
@@ -797,18 +838,19 @@ namespace Surgeo.Demo
         /// Finds the whole cavity's static triangles (the lining's bounds and 2 cm, the most the bodies are given, and 6 cm)
         /// and their sides, as FieldTriangles does, for at most MasterBudgetMs a frame.
         /// </summary>
-        void GatherMaster(ScopeClearance clear)
+        void GatherMaster(ScopeClearance clear, double budgetMs = MasterBudgetMs)
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            long limit = t0 + (long)(MasterBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            long limit = t0 + (long)(budgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
             if (_masterK < 0)
             {
                 Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
                 if (lr == null) return;
                 _masterBox = lr.bounds;
                 _masterBox.Expand(2f * (0.02f + 0.06f));
-                _masterBox.Encapsulate(_fieldBox);
+                if (_fieldBox.size.sqrMagnitude > 0f) _masterBox.Encapsulate(_fieldBox);
                 _masterMiddle = _fieldBox.center;
+                if (BurstGather) _gather.Forget();
                 _master.Clear(); _masterField = 0; _masterLining = 0; _masterK = 0; _masterMesh = null; _masterMs = 0; _masterFrames = 0; _masterByWinding = 0; _masterNoGas = 0;
             }
             _masterFrames++;
@@ -896,6 +938,18 @@ namespace Surgeo.Demo
             _pendingFrames++;
             var verts = _pendingVerts;
             Bounds sb = _pendingBox;
+            // With BurstGather all at once (no slices).
+            if (BurstGather)
+                for (; _pendingMesh < _master.Count; _pendingMesh++)
+                {
+                    FieldMesh fm = _master[_pendingMesh];
+                    Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                    if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) { RestartMaster(); return; }
+                    if (fm.InBoxNext == null || fm.InBoxNext.Length != fm.Sides.Count) fm.InBoxNext = new bool[fm.Sides.Count];
+                    _gather.Gather(m, fm.Filter.transform.localToWorldMatrix, fm.Corners, fm.Sides, fm.Tri, fm.Offset, null, sb, fm.InBoxNext,
+                                   fm.Lining ? _pLiningCorners : _pFieldCorners, fm.Lining ? _pLiningFronts : _pFieldFronts, fm.Lining ? _pLiningIds : _pFieldIds, fm.Lining ? _pLiningTri : null);
+                    _pendingTri = 0;
+                }
             while (_pendingMesh < _master.Count)
             {
                 FieldMesh fm = _master[_pendingMesh];
@@ -961,12 +1015,21 @@ namespace Surgeo.Demo
                 List<int> ids = fm.Lining ? _liningIds : _fieldIds;
                 Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
                 if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
-                m.GetVertices(verts);
+                if (!BurstGather) m.GetVertices(verts);
                 Matrix4x4 toWorld = fm.Filter.transform.localToWorldMatrix;
                 // A new selection (the box chosen now) is kept per triangle, so the lining's own rebuilds take the same ones.
                 if (select.HasValue && (fm.InBox == null || fm.InBox.Length != fm.Sides.Count)) fm.InBox = new bool[fm.Sides.Count];
+                if (BurstGather)
+                {
+                    _gather.Gather(m, toWorld, fm.Corners, fm.Sides, fm.Tri, fm.Offset, fm.InBox, select, select.HasValue ? fm.InBox : null, corners, fronts, ids, fm.Lining ? _liningTri : null);
+                    continue;
+                }
+                bool[] inBox = select.HasValue ? null : fm.InBox;
                 for (int i = 0; i < fm.Sides.Count; i++)
                 {
+                    // Out of the box (kept selection): skipped before its corners are worked out (the lining's own rebuilds
+                    // went over every triangle of the whole cavity's lining, 37.6 ms a time, p90 step 17).
+                    if (inBox != null && !inBox[i]) continue;
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
                     if (select.HasValue)
                     {
@@ -1054,7 +1117,7 @@ namespace Surgeo.Demo
         double _liningGatherMs;
         readonly List<Vector3> _liningPrev = new List<Vector3>(1 << 14);
 
-        void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); }
+        void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); if (BurstGather) _gather.Keep(_liningCorners); }
 
         /// <summary>True when inner lies inside box by at least reach on every side.</summary>
         static bool Inside(Bounds box, Bounds inner, float reach)
@@ -1075,6 +1138,11 @@ namespace Surgeo.Demo
         bool MovedLining()
         {
             _liningMoved.Clear();
+            if (BurstGather)
+            {
+                if (_gather.Moved(_liningCorners, LiningMoveStep, _liningMoved, out bool changed)) return true;
+                if (!changed) return false;
+            }
             if (_liningPrev.Count != _liningCorners.Count) { _liningMoved.Add(_fieldBox); KeepLining(); return true; }
             float step2 = LiningMoveStep * LiningMoveStep;
             for (int k = 0; k < _liningCorners.Count; k += 3)
@@ -1183,6 +1251,7 @@ namespace Surgeo.Demo
         protected virtual void OnDestroy()
         {
             _field?.Dispose();
+            _gather.Dispose();
             _field = null;
             _liningField?.Dispose();
             _liningField = null;
@@ -1254,6 +1323,9 @@ namespace Surgeo.Demo
                             if (!follow.Ready) follow.enabled = false;
                         }
                     }
+            // The whole cavity's triangles for the first fields, from when the gas is known (FieldFirstAhead).
+            if (FieldOn && FieldFirstAhead && FieldAhead && !_masterReady && (_field == null || !_field.Ready) && Director.Clearance.GasKnown && (CameraPort == null || CameraPort.Insertion < 0.999f))
+                GatherMaster(Director.Clearance, PendingBudgetMs);
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
