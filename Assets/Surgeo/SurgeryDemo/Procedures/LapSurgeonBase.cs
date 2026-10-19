@@ -794,25 +794,43 @@ namespace Surgeo.Demo
             if (_baked.Count == 0) return;
             _field.Finish(false);
             _liningField.Finish(false);
-            // One box for the run: the cavity (the lining's bounds and 2 cm) and 6 cm, with the bodies in it.
-            if (_fieldBox.size.sqrMagnitude <= 0f || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
+            // The box: the bodies (their part in the cavity, the lining's bounds and 2 cm) and 6 cm, in the cavity. A new
+            // one when the bodies come within 2 cm of its edge (composed in the background) or leave it (waited for).
+            Renderer lr = clear != null && clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+            Bounds cav = default;
+            if (lr != null)
             {
-                Renderer lr = clear != null && clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
-                Bounds box = bodies;
-                if (lr != null) { box = lr.bounds; box.Expand(2f * 0.02f); box.Encapsulate(bodies); }
-                box.Expand(2f * 0.06f);
-                if (_fieldBox.size.sqrMagnitude > 0f) box.Encapsulate(_fieldBox);
-                _fieldBox = box;
+                cav = lr.bounds;
+                cav.Expand(2f * 0.02f);
+                Vector3 blo = Vector3.Max(bodies.min, cav.min), bhi = Vector3.Min(bodies.max, cav.max);
+                if (blo.x > bhi.x || blo.y > bhi.y || blo.z > bhi.z) { BindFields(); return; }
+                bodies.SetMinMax(blo, bhi);
             }
-            bool first = !_field.Ready || !_liningField.Ready || _field.Box != _fieldBox;
-            if (_field.Busy || _liningField.Busy || (!first && Time.frameCount - _fieldFrame < LiningFieldEvery)) { BindFields(); return; }
+            bool outside = !_field.Ready || !_liningField.Ready || !_field.Box.Contains(bodies.min) || !_field.Box.Contains(bodies.max);
+            bool near = !outside && !Inside(_field.Box, bodies, 0.02f);
+            if (outside || near)
+            {
+                Bounds want = bodies;
+                want.Expand(2f * 0.06f);
+                if (lr != null)
+                {
+                    Vector3 lo = Vector3.Max(want.min, cav.min), hi = Vector3.Min(want.max, cav.max);
+                    if (lo.x < hi.x && lo.y < hi.y && lo.z < hi.z) want.SetMinMax(lo, hi);
+                }
+                // Near the cavity's edge a new box may not help: kept unless it puts the bodies 2 cm in.
+                if (outside || Inside(want, bodies, 0.02f)) _fieldBox = want;
+            }
+            bool first = outside;
+            bool newBox = _field.Box != _fieldBox;
+            if (_field.Busy || _liningField.Busy) { BindFields(); return; }
+            if (!first && !newBox && Time.frameCount - _fieldFrame < LiningFieldEvery) { BindFields(); return; }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long cost = FrameCost.Begin();
-            var (organs, lining) = _baked.Refit(first);
+            var (organs, lining) = _baked.Refit(!_field.Ready);
             FrameCost.End("Lap surgeon: baked refit", cost);
             _bakedRefitMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            if (first || organs) { _baked.ScheduleInto(_field, _fieldBox, false); _bakedComposes++; }
-            if (first || lining) { _baked.ScheduleInto(_liningField, _fieldBox, true); _bakedComposes++; }
+            if (first || newBox || organs) { _baked.ScheduleInto(_field, _fieldBox, false); _bakedComposes++; }
+            if (first || newBox || lining) { _baked.ScheduleInto(_liningField, _fieldBox, true); _bakedComposes++; }
             if (first)
             {
                 _field.Finish(true);

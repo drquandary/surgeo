@@ -10,7 +10,10 @@ $scene = if ($case -eq "appendectomy") { "Assets/Surgeo/Scenes/FullBodyLapAppend
 $out = if ($case -eq "appendectomy") { "D:\SurgeoBuilds\SurgeoLapAppendectomy" } else { "D:\SurgeoBuilds\SurgeoLapChole2" }
 $done = "$t\clip_$($tag)_done.txt"
 Remove-Item $done -ErrorAction SilentlyContinue
-if (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$out\*" }) { "failed: a player from $out is still running" | Out-File $done; exit 1 }
+# A player from the folder still running (the crash handler that outlives each run does not count): waited for a minute.
+function Players { Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$out\*" -and $_.Name -ne "UnityCrashHandler64.exe" } }
+for ($i = 0; $i -lt 30 -and (Players); $i++) { Start-Sleep -Seconds 2 }
+if (Players) { "failed: a player from $out is still running" | Out-File $done; exit 1 }
 if ($args[2] -ne "nobuild") {
   & "$t\unity_run.ps1" "cb$tag" Surgeo.Editor.Rendering.SurgeoDesktopBuild.BuildFromCommandLine -surgeo-build-path $out -surgeo-scene $scene -surgeo-profile-build
   $d = Get-Content "$t\run_cb$($tag)_done.txt"
@@ -22,4 +25,5 @@ if ($args[3] -eq "fuzz") { $a += @("-surgeo-fuzz",$args[4]); $rest = 5 } else { 
 if ($args[$rest]) { $a += ($args[$rest] -split " ") }
 $r = Start-Process -FilePath "$out\Surgeo.exe" -ArgumentList $a -PassThru
 if (-not $r.WaitForExit(18000000)) { Stop-Process -Id $r.Id -Force; "timeout" | Out-File -Append $done }
+Get-CimInstance Win32_Process -Filter "Name='UnityCrashHandler64.exe'" | Where-Object { $_.ExecutablePath -like "$out\*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 "run done $(Get-Date)" | Out-File -Append $done
