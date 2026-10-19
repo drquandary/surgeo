@@ -489,6 +489,8 @@ namespace Surgeo.Demo
         /// over 3 mm in steps 9 to 14, p81; cause not found).
         /// </summary>
         static readonly bool FieldAhead = SurgeoCommandLine.Has("-surgeo-lap-field-ahead");
+        /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
+        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
         const float FieldAheadReach = 0.04f;
         const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0, LeftBudgetMs = 12.0;
         // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
@@ -599,7 +601,7 @@ namespace Surgeo.Demo
                 }
                 if (!fromMaster) { (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center); _fieldWhole = false; }
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-                _field ??= new StaticDistanceField();
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
                 _field.Build(_fieldCorners, _fieldFronts, box, _fieldIds, _fieldVertices);
                 // The lining's band reaches LiningBackReach behind it (the contact's reach), and past it is gas: at 8 mm,
                 // with the sign carried along the grid lines past it, the cystic artery 9.5 mm behind the lining lay in no

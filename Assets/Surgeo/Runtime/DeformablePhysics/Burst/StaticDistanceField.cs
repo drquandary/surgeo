@@ -29,6 +29,15 @@ namespace Surgeo.Runtime
         /// gas, Band out (false: the lining's field, where the band reaches as far behind it as a particle is put out).
         /// </summary>
         public bool CarryInside = true;
+        /// <summary>
+        /// A build in the background splits its parallel jobs into at most this many parts (0: as many as the work allows),
+        /// so it keeps at most this many job workers (with all of them, the rigid physics waited 80 to 680 ms a frame and
+        /// the soft body chains 30 to 45 ms, p87 and p88, steps 15 and 17; suspected: their jobs queued behind the build's).
+        /// A build waited for (Build) uses them all.
+        /// </summary>
+        public int BackgroundWorkers;
+        int _limit;
+        int Batch(int n, int batch) => _limit > 0 ? Math.Max(batch, (n + _limit - 1) / _limit) : batch;
         public float3 Origin;
         public int3 Dims;
         /// <summary>The field the solver reads; a build in the background fills another and they are swapped when it is done.</summary>
@@ -89,7 +98,10 @@ namespace Surgeo.Runtime
         /// <summary>Builds the field in box from world triangles (three corners a triangle, each one's unit front toward the gas), waiting for it.</summary>
         public void Build(List<Vector3> corners, List<Vector3> fronts, Bounds box, List<int> ids = null, int vertices = 0)
         {
-            Schedule(corners, fronts, box, ids, vertices);
+            int keep = BackgroundWorkers;
+            BackgroundWorkers = 0;
+            try { Schedule(corners, fronts, box, ids, vertices); }
+            finally { BackgroundWorkers = keep; }
             Finish(true);
         }
 
@@ -115,15 +127,16 @@ namespace Surgeo.Runtime
             bool normals = LoadTriangles(corners, fronts, ids, vertices, out int tris);
             Ensure(ref _best, count);
             Ensure(ref _next, count);
-            JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, 4096);
+            _limit = BackgroundWorkers;
+            JobHandle h = new FillLongJob { Values = _best, Value = long.MaxValue }.Schedule(count, Batch(count, 4096));
             if (!_blocks.IsCreated) Grow(ref _blocks, 1);
             if (!_mask.IsCreated) Ensure(ref _mask, 1);
             var all = new Cells { Dims = _nextDims, Blocks = _blocks, UseBlocks = false };
-            h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band, RLo = 0, RHi = _nextDims - 1, Mask = _mask, UseMask = false }.Schedule(tris, 8, h);
+            h = new SplatJob { Tri = _tri, Best = _best, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Band = Band, RLo = 0, RHi = _nextDims - 1, Mask = _mask, UseMask = false }.Schedule(tris, Batch(tris, 8), h);
             if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
-            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = all }.Schedule(count, 4096, h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = _nextOrigin, Dims = _nextDims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = all }.Schedule(count, Batch(count, 4096), h);
             if (CarryInside) h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
-            else h = new GasBeyondJob { Dist = _next, Band = Band, At = all }.Schedule(count, 4096, h);
+            else h = new GasBeyondJob { Dist = _next, Band = Band, At = all }.Schedule(count, Batch(count, 4096), h);
             _job = h;
             Busy = true;
             JobHandle.ScheduleBatchedJobs();
@@ -175,12 +188,13 @@ namespace Surgeo.Runtime
             Ensure(ref _best, count);
             Ensure(ref _next, count);
             var cells = new Cells { Dims = Dims, Blocks = _blocks, UseBlocks = true };
-            JobHandle h = new CopyJob { From = Dist, To = _next }.Schedule(count, 16384);
-            h = JobHandle.CombineDependencies(h, new FillRegionJob { Values = _best, Value = long.MaxValue, At = cells }.Schedule(rcount, 4096));
-            h = new SplatJob { Tri = _tri, Best = _best, Origin = Origin, Dims = Dims, Cell = Cell, Band = Band, RLo = 0, RHi = Dims - 1, Mask = _mask, BDims = bd, UseMask = true }.Schedule(tris, 64, h);
+            _limit = BackgroundWorkers;
+            JobHandle h = new CopyJob { From = Dist, To = _next }.Schedule(count, Batch(count, 16384));
+            h = JobHandle.CombineDependencies(h, new FillRegionJob { Values = _best, Value = long.MaxValue, At = cells }.Schedule(rcount, Batch(rcount, 4096)));
+            h = new SplatJob { Tri = _tri, Best = _best, Origin = Origin, Dims = Dims, Cell = Cell, Band = Band, RLo = 0, RHi = Dims - 1, Mask = _mask, BDims = bd, UseMask = true }.Schedule(tris, Batch(tris, 64), h);
             if (normals) h = new NormalJob { Tri = _tri, Front = _front, Ids = _ids, Normal = _vertexNormal, Tris = tris, Vertices = vertices }.Schedule(h);
-            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = Origin, Dims = Dims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = cells }.Schedule(rcount, 4096, h);
-            h = new GasBeyondJob { Dist = _next, Band = Band, At = cells }.Schedule(rcount, 4096, h);
+            h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = Origin, Dims = Dims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = cells }.Schedule(rcount, Batch(rcount, 4096), h);
+            h = new GasBeyondJob { Dist = _next, Band = Band, At = cells }.Schedule(rcount, Batch(rcount, 4096), h);
             _job = h;
             Busy = true;
             RegionCubes = rcount;
