@@ -85,34 +85,47 @@ namespace Surgeo.Core.Geometry
             return f;
         }
 
-        /// <summary>Beyond the band (infinite): the chamfer distance on from the band, a forward and a backward sweep over the six neighbours, the sign kept.</summary>
+        /// <summary>
+        /// Beyond the band (infinite): the chamfer distance on from the band, a forward and a backward sweep over the 26
+        /// neighbours (steps of a cube, a cube times root 2 and root 3, so the size grows at most 8 % faster than the true
+        /// distance and its gradient stays under the solver's seam test), the sign kept.
+        /// </summary>
         static void Chamfer(float[] d, int nx, int ny, int nz, float cell, float band)
         {
-            int sx = 1, sy = nx, sz = nx * ny;
             var size = new float[d.Length];
             for (int i = 0; i < d.Length; i++) size[i] = MathF.Abs(d[i]);
-            for (int z = 0; z < nz; z++)
-                for (int y = 0; y < ny; y++)
-                    for (int x = 0; x < nx; x++)
+            float c1 = cell, c2 = cell * 1.41421356f, c3 = cell * 1.7320508f;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int s = pass == 0 ? 1 : -1;
+                for (int zi = 0; zi < nz; zi++)
+                {
+                    int z = pass == 0 ? zi : nz - 1 - zi;
+                    for (int yi = 0; yi < ny; yi++)
                     {
-                        int i = x + y * sy + z * sz;
-                        float m = size[i];
-                        if (x > 0) m = MathF.Min(m, size[i - sx] + cell);
-                        if (y > 0) m = MathF.Min(m, size[i - sy] + cell);
-                        if (z > 0) m = MathF.Min(m, size[i - sz] + cell);
-                        size[i] = m;
+                        int y = pass == 0 ? yi : ny - 1 - yi;
+                        for (int xi = 0; xi < nx; xi++)
+                        {
+                            int x = pass == 0 ? xi : nx - 1 - xi;
+                            int i = x + nx * (y + ny * z);
+                            float m = size[i];
+                            // The 13 neighbours already swept: the row before (dx), the plane row before (dy) and the plane before (dz).
+                            for (int dz = -1; dz <= 0; dz++)
+                                for (int dy = -1; dy <= 1; dy++)
+                                    for (int dx = -1; dx <= 1; dx++)
+                                    {
+                                        if (dz == 0 && (dy > 0 || (dy == 0 && dx >= 0))) continue;
+                                        int qx = x + s * dx, qy = y + s * dy, qz = z + s * dz;
+                                        if (qx < 0 || qy < 0 || qz < 0 || qx >= nx || qy >= ny || qz >= nz) continue;
+                                        int k = Math.Abs(dx) + Math.Abs(dy) + Math.Abs(dz);
+                                        float v = size[qx + nx * (qy + ny * qz)] + (k == 1 ? c1 : k == 2 ? c2 : c3);
+                                        if (v < m) m = v;
+                                    }
+                            size[i] = m;
+                        }
                     }
-            for (int z = nz - 1; z >= 0; z--)
-                for (int y = ny - 1; y >= 0; y--)
-                    for (int x = nx - 1; x >= 0; x--)
-                    {
-                        int i = x + y * sy + z * sz;
-                        float m = size[i];
-                        if (x < nx - 1) m = MathF.Min(m, size[i + sx] + cell);
-                        if (y < ny - 1) m = MathF.Min(m, size[i + sy] + cell);
-                        if (z < nz - 1) m = MathF.Min(m, size[i + sz] + cell);
-                        size[i] = m;
-                    }
+                }
+            }
             for (int i = 0; i < d.Length; i++)
             {
                 float s = float.IsInfinity(size[i]) ? 0.3f : size[i];

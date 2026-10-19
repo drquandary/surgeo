@@ -596,6 +596,7 @@ namespace Surgeo.Demo
                 if (!any) { bodies = s.WorldBounds; any = true; } else bodies.Encapsulate(s.WorldBounds);
             }
             if (!any) return;
+            if (FieldBaked) { RefreshBaked(clear, bodies); return; }
             // Only the part in the cavity (the lining's bounds and 2 cm): the gall bladder drawn out in its bag grew the bodies'
             // bounds past the wall, and the field was made again 11 times in step 15, each 1.1 to 1.3 s on the main thread
             // (and 0.4 s for its triangles), run p56.
@@ -757,6 +758,69 @@ namespace Surgeo.Demo
                     _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 }
             }
+            BindFields();
+        }
+
+        /// <summary>
+        /// "-surgeo-lap-field-baked [folder]": the static fields are composed from the anatomy's baked fields (signed by
+        /// winding number, made by -surgeo-anatomy-bake; default folder anatomy_fields/scene beside the player) moved as
+        /// each mesh is drawn now (<see cref="BakedAnatomy"/>), in place of built from the triangles near the bodies: no
+        /// triangles gathered, no boxes ahead, no lining blocks. Made again in the background when a mesh is written.
+        /// </summary>
+        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked");
+        BakedAnatomy _baked;
+        int _bakedComposes;
+        double _bakedRefitMs;
+
+        static string BakedFolder()
+        {
+            string f = SurgeoCommandLine.RawValue("-surgeo-lap-field-baked");
+            if (string.IsNullOrEmpty(f) || f.StartsWith("-")) f = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath) ?? ".", "anatomy_fields");
+            return System.IO.Path.Combine(f, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+        }
+
+        void RefreshBaked(ScopeClearance clear, Bounds bodies)
+        {
+            if (_baked == null)
+            {
+                _baked = new BakedAnatomy();
+                string folder = BakedFolder();
+                int n = _baked.Load(folder, ClipAudit.AnatomyMeshes(out string source), clear != null ? clear.MeshOf : null);
+                Debug.Log("[Surgeo] Lap surgeon: baked anatomy, " + n + " fields from " + folder + " (" + source + "), " + _baked.Missing + " meshes with none, " + _baked.Stale + " of other meshes, " +
+                          (_baked.Bytes / 1048576.0).ToString("0") + " MB" + (_baked.HasLining ? "" : "; no lining field") + ".");
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+                _liningField ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+            }
+            if (_baked.Count == 0) return;
+            _field.Finish(false);
+            _liningField.Finish(false);
+            // One box for the run: the cavity (the lining's bounds and 2 cm) and 6 cm, with the bodies in it.
+            if (_fieldBox.size.sqrMagnitude <= 0f || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
+            {
+                Renderer lr = clear != null && clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+                Bounds box = bodies;
+                if (lr != null) { box = lr.bounds; box.Expand(2f * 0.02f); box.Encapsulate(bodies); }
+                box.Expand(2f * 0.06f);
+                if (_fieldBox.size.sqrMagnitude > 0f) box.Encapsulate(_fieldBox);
+                _fieldBox = box;
+            }
+            bool first = !_field.Ready || !_liningField.Ready || _field.Box != _fieldBox;
+            if (_field.Busy || _liningField.Busy || (!first && Time.frameCount - _fieldFrame < LiningFieldEvery)) { BindFields(); return; }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long cost = FrameCost.Begin();
+            var (organs, lining) = _baked.Refit(first);
+            FrameCost.End("Lap surgeon: baked refit", cost);
+            _bakedRefitMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (first || organs) { _baked.ScheduleInto(_field, _fieldBox, false); _bakedComposes++; }
+            if (first || lining) { _baked.ScheduleInto(_liningField, _fieldBox, true); _bakedComposes++; }
+            if (first)
+            {
+                _field.Finish(true);
+                _liningField.Finish(true);
+                Debug.Log("[Surgeo] Lap surgeon: baked static fields " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm, composed in " + _field.BuildMilliseconds.ToString("0") + " and " +
+                          _liningField.BuildMilliseconds.ToString("0") + " ms; most drawn off its rigid move " + (_baked.MostLeftover * 1000f).ToString("0.0") + " mm (" + _baked.MostLeftoverName + ").");
+            }
+            _fieldFrame = Time.frameCount;
             BindFields();
         }
 
@@ -1312,6 +1376,7 @@ namespace Surgeo.Demo
             _gather.Dispose();
             _field = null;
             _liningField?.Dispose();
+            _baked?.Dispose();
             _liningField = null;
         }
 

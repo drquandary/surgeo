@@ -6,6 +6,8 @@
         "Surgeo.Tests.Core",
         "Surgeo.Runtime",
         "Surgeo.SurgeryDemo",
+        "Unity.Mathematics",
+        "Unity.Collections",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

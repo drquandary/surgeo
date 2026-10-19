@@ -144,6 +144,26 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>
+        /// Starts a build in the background of the grid round box whose cubes another job fills (schedule gets the array
+        /// to fill, the grid's origin, size and cube, and the most job workers to use, and returns its job): the baked
+        /// anatomy's (<see cref="BakedAnatomy.Compose"/>), in place of the triangles'. Swapped in by <see cref="Finish"/>.
+        /// </summary>
+        public void ScheduleWith(Bounds box, Func<NativeArray<float>, float3, int3, float, int, JobHandle> schedule)
+        {
+            if (Busy) Finish(true);
+            _started = System.Diagnostics.Stopwatch.GetTimestamp();
+            _nextBox = box;
+            _nextOrigin = (float3)box.min;
+            _nextDims = (int3)math.ceil((float3)box.size / Cell) + 1;
+            Ensure(ref _next, _nextDims.x * _nextDims.y * _nextDims.z);
+            _nextTris = 0;
+            _job = schedule(_next, _nextOrigin, _nextDims, Cell, BackgroundWorkers);
+            _scheduledFrame = Time.frameCount;
+            Busy = true;
+            JobHandle.ScheduleBatchedJobs();
+        }
+
+        /// <summary>
         /// Builds again only the blocks of Block cubes within Band of the boxes (world: the moved triangles' old and new
         /// places), on the same grid, from the triangles as they are now; the rest is copied from the field read now. For
         /// a mesh whose changes are small and few (the lining's dents). A whole build when the grid is not made yet, or for
