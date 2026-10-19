@@ -123,6 +123,15 @@ namespace Surgeo.Demo
 #pragma warning restore CS0618
                 Debug.Log("[Surgeo] Lap chole: rigid physics not stepped (-surgeo-lap-no-physx), transforms synced on each query.");
             }
+            // "-surgeo-lap-fixed-frame-time" (test runs): each frame is one fixed step of game time (Time.captureDeltaTime), so
+            // the blends, the eases and the clocks the scripted run reads move the same every run however long frames take.
+            // The script's steps are counted in frames, but the blends moved by real time (MeshBlend), so a run's anatomy
+            // differed with its frame times (suspected cause of the two gall bladder outcomes, p81 to p95).
+            if (SurgeoCommandLine.Has("-surgeo-lap-fixed-frame-time"))
+            {
+                Time.captureDeltaTime = Time.fixedDeltaTime;
+                Debug.Log("[Surgeo] Lap chole: game time " + (Time.captureDeltaTime * 1000f).ToString("0.00") + " ms a frame (-surgeo-lap-fixed-frame-time).");
+            }
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();

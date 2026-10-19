@@ -37,6 +37,9 @@ namespace Surgeo.Runtime
         public float Margin = 0.03f;
         public float RebuildInterval = 1f;
 
+        /// <summary>Real time, or game time with a fixed time a frame (Time.captureDeltaTime: test runs, the same run to run).</summary>
+        static float Clock => Time.captureDeltaTime > 0f ? Time.time : Time.realtimeSinceStartup;
+
         float[] _field;
         int _nx, _ny, _nz;
         Vector3 _origin;
@@ -116,7 +119,7 @@ namespace Surgeo.Runtime
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             _stale = false;
-            _builtAt = Time.realtimeSinceStartup;
+            _builtAt = Clock;
             // The box: the first static mesh (the lining of the cavity) grown by Margin; else all of them.
             Bounds box = default;
             bool any = false;
@@ -277,7 +280,7 @@ namespace Surgeo.Runtime
                     FrameCost.End("ScopeClearance field install", cost);
                 }
             }
-            if (_field == null || (_stale && Time.realtimeSinceStartup - _builtAt >= RebuildInterval && _pending == null))
+            if (_field == null || (_stale && Clock - _builtAt >= RebuildInterval && _pending == null))
             {
                 long cost = FrameCost.Begin();
                 if (_field != null && Async)

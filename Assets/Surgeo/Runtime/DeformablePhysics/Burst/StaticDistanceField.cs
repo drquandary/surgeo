@@ -138,6 +138,7 @@ namespace Surgeo.Runtime
             if (CarryInside) h = new CarryJob { Dist = _next, Dims = _nextDims, Band = Band, Cell = Cell }.Schedule(h);
             else h = new GasBeyondJob { Dist = _next, Band = Band, At = all }.Schedule(count, Batch(count, 4096), h);
             _job = h;
+            _scheduledFrame = Time.frameCount;
             Busy = true;
             JobHandle.ScheduleBatchedJobs();
         }
@@ -196,6 +197,7 @@ namespace Surgeo.Runtime
             h = new SignJob { Tri = _tri, Front = _front, Best = _best, Dist = _next, Origin = Origin, Dims = Dims, Cell = Cell, Ids = _ids, Normal = _vertexNormal, Normals = normals, At = cells }.Schedule(rcount, Batch(rcount, 4096), h);
             h = new GasBeyondJob { Dist = _next, Band = Band, At = cells }.Schedule(rcount, Batch(rcount, 4096), h);
             _job = h;
+            _scheduledFrame = Time.frameCount;
             Busy = true;
             RegionCubes = rcount;
             JobHandle.ScheduleBatchedJobs();
@@ -259,6 +261,10 @@ namespace Surgeo.Runtime
         /// <summary>The cubes the last region build looked at.</summary>
         public int RegionCubes { get; private set; }
 
+        /// <summary>Frames after it began that a build in the background is swapped in (0: as soon as it is done).</summary>
+        public int FinishFrames;
+        int _scheduledFrame;
+
         /// <summary>
         /// Swaps in a build done in the background (waiting for it when wait); true when one was swapped in. Call it only
         /// while no solver job reads <see cref="Dist"/> (they are all done by LateUpdate).
@@ -266,6 +272,13 @@ namespace Surgeo.Runtime
         public bool Finish(bool wait)
         {
             if (!Busy) return false;
+            // With FinishFrames a build in the background is swapped in that many frames after it began, waited for then
+            // if not done, and not before (the frame it is used from no longer depends on the job threads' timing).
+            if (!wait && FinishFrames > 0)
+            {
+                if (Time.frameCount - _scheduledFrame < FinishFrames) return false;
+                wait = true;
+            }
             if (!wait && !_job.IsCompleted) return false;
             _job.Complete();
             Busy = false;

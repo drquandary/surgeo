@@ -497,6 +497,15 @@ namespace Surgeo.Demo
         /// <summary>The fields' triangles gathered (and the lining's moved ones found) by Burst jobs, not C# loops (TriangleGather).</summary>
         static readonly bool BurstGather = SurgeoCommandLine.Has("-surgeo-lap-burst-gather");
         readonly TriangleGather _gather = new TriangleGather();
+        /// <summary>
+        /// Test runs: the fields built in the background are swapped in a fixed number of frames after they began (the organs'
+        /// 120, the lining's 15) and the whole cavity's triangles are found a fixed number a frame, not by the clock, so the
+        /// frame each field is used from is the same run to run. With field ahead it takes BurstGather (the pending box's
+        /// gather is otherwise sliced by the clock). Two outcomes for the gall bladder in segment V came run to run with the
+        /// same build and flags (static organ over 3 mm 0, or 5, 101 to 105, 18, 227 to 229, 282, 90 to 92 in steps 9 to 14;
+        /// 5 of 13 field ahead runs, p81 to p95; suspected the frame a field came into use).
+        /// </summary>
+        static readonly bool FieldDeterministic = SurgeoCommandLine.Has("-surgeo-lap-field-deterministic");
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
         static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
@@ -569,8 +578,8 @@ namespace Surgeo.Demo
             if (_liningField != null) _liningField.Finish(false);
             if (FieldFirstAhead && FieldAhead && (_field == null || !_field.Ready))
             {
-                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
-                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers, FinishFrames = FieldDeterministic ? 120 : 0 };
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false, FinishFrames = FieldDeterministic ? 15 : 0 };
                 if (!_masterReady) GatherMaster(clear, PendingBudgetMs);
                 else if (!_pendingOn && !_field.Busy && !_liningField.Busy)
                 {
@@ -626,12 +635,12 @@ namespace Surgeo.Demo
                 }
                 if (!fromMaster) { (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center); _fieldWhole = false; }
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers, FinishFrames = FieldDeterministic ? 120 : 0 };
                 _field.Build(_fieldCorners, _fieldFronts, box, _fieldIds, _fieldVertices);
                 // The lining's band reaches LiningBackReach behind it (the contact's reach), and past it is gas: at 8 mm,
                 // with the sign carried along the grid lines past it, the cystic artery 9.5 mm behind the lining lay in no
                 // part of the field deeper than 3 mm (p17; suspected: the carried sign came from the lining's gas side).
-                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false };
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false, FinishFrames = FieldDeterministic ? 15 : 0 };
                 _liningField.Build(_liningCorners, _liningFronts, box, _liningIds, _liningVertices);
                 _liningSeen = LiningMeshVersion();
                 KeepLining();
@@ -842,6 +851,9 @@ namespace Surgeo.Demo
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long limit = t0 + (long)(budgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            // FieldDeterministic: a fixed number of triangles looked at a frame (about as many as a millisecond took, p92, p95).
+            int seen = 0, maxSeen = (int)(700 * budgetMs);
+            bool Over() => FieldDeterministic ? seen >= maxSeen : System.Diagnostics.Stopwatch.GetTimestamp() > limit;
             if (_masterK < 0)
             {
                 Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
@@ -876,10 +888,9 @@ namespace Surgeo.Demo
                 int[] t = _masterTris;
                 Matrix4x4 toWorld = _masterToWorld;
                 Bounds box = _masterBox;
-                int seen = 0;
                 for (; _masterJ + 2 < t.Length; _masterJ += 3)
                 {
-                    if ((++seen & 255) == 0 && System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _masterMs += MsSince(t0); return; }
+                    if ((++seen & 255) == 0 && Over()) { _masterMs += MsSince(t0); return; }
                     int j = _masterJ;
                     Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
                     Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
@@ -905,7 +916,7 @@ namespace Surgeo.Demo
                     if (fm.Lining) _masterLining += fm.VertexCount; else _masterField += fm.VertexCount;
                 }
                 _masterMesh = null; _masterK++;
-                if (System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _masterMs += MsSince(t0); return; }
+                if (Over()) { _masterMs += MsSince(t0); return; }
             }
             _masterMs += MsSince(t0);
             _masterReady = true;
