@@ -337,7 +337,7 @@ namespace Surgeo.Runtime
                 float dt = Time.unscaledDeltaTime;
                 worst = Mathf.Max(worst, dt);
                 if (frames > 1) deltas.Add(dt);
-                // Long frames, with when they happened (the first 20, then each new worst and every 25th).
+                // Long frames, with when they happened (the first 200, then each new worst and every 25th).
                 if (timings && frames > 1)
                 {
                     FrameTimingManager.CaptureFrameTimings();
@@ -349,7 +349,7 @@ namespace Surgeo.Runtime
                     }
                 }
                 int gcNow = System.GC.CollectionCount(0);
-                if (frames > 1 && dt > 0.25f && (hitches++ < 20 || dt > 1.2f * worstLogged || hitches % 25 == 0))
+                if (frames > 1 && dt > 0.25f && (hitches++ < 200 || dt > 1.2f * worstLogged || hitches % 25 == 0))
                 {
                     worstLogged = Mathf.Max(worstLogged, dt);
                     // The soft bodies with the slowest last step (step, collision gather, shapes).
@@ -360,7 +360,8 @@ namespace Surgeo.Runtime
                     var top = new List<string>();
                     for (int k = 0; k < Mathf.Min(3, bodies.Count); k++) top.Add(bodies[k].line);
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + " (garbage collections since the last frame " +
-                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report() + ".");
+                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report(10) + "; loop phases (ms): " + FrameCost.LoopReport(out double loopSum) + ", in all " + loopSum.ToString("0") + " ms of the frame's " + (dt * 1000f).ToString("0") +
+                              (timings ? "; engine timings of the last frame read: CPU main thread " + timing[0].cpuMainThreadFrameTime.ToString("0.0") + " ms, render thread " + timing[0].cpuRenderThreadFrameTime.ToString("0.0") + " ms, GPU " + timing[0].gpuFrameTime.ToString("0.0") + " ms, main thread waiting for present " + timing[0].cpuMainThreadPresentWaitTime.ToString("0.0") + " ms" : "") + ".");
                 }
                 {
                     string st = run.StatusLine ?? "";
@@ -434,10 +435,11 @@ namespace Surgeo.Runtime
             var d = new List<float>(deltas);
             d.Sort();
             float P(float q) => d[Mathf.Clamp(Mathf.CeilToInt(q * d.Count) - 1, 0, d.Count - 1)] * 1000f;
-            int over = 0;
-            foreach (float x in d) if (x > 1f / 30f) over++;
+            int over = 0, over100 = 0, over250 = 0;
+            foreach (float x in d) { if (x > 1f / 30f) over++; if (x > 0.1f) over100++; if (x > 0.25f) over250++; }
+            // The freezes counted apart: a p99 of a few hundred frames is past the worst five (p78, step 15).
             return d.Count + " frames, median " + P(0.5f).ToString("0.0") + " ms, p95 " + P(0.95f).ToString("0.0") + " ms, p99 " + P(0.99f).ToString("0.0") +
-                   " ms, " + (100f * over / d.Count).ToString("0.0") + " % over 33.3 ms";
+                   " ms, " + (100f * over / d.Count).ToString("0.0") + " % over 33.3 ms, " + over100 + " over 100 ms, " + over250 + " over 250 ms, the longest " + (d[d.Count - 1] * 1000f).ToString("0") + " ms";
         }
 
         /// <summary>The scripted incision (see -surgeo-demo-incision). Logs what it did.</summary>

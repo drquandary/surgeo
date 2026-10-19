@@ -39,6 +39,26 @@ namespace Surgeo.Runtime
             return sb.Length > 0 ? sb.ToString() : "none";
         }
 
+        /// <summary>
+        /// The player loop's phases alone ("Loop: X", not their systems), largest first, and their sum: the rest of a long
+        /// frame was spent outside them (between frames, or in phases not timed).
+        /// </summary>
+        public static string LoopReport(out double sum)
+        {
+            sum = 0.0;
+            var list = new List<KeyValuePair<string, double>>();
+            foreach (var kv in _sums)
+                if (kv.Key.StartsWith("Loop: ") && kv.Key.IndexOf('.', 6) < 0) { list.Add(kv); sum += kv.Value; }
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var sb = new StringBuilder();
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(list[i].Key.Substring(6)).Append(' ').Append(list[i].Value.ToString("0.0"));
+            }
+            return sb.Length > 0 ? sb.ToString() : "none";
+        }
+
         public static void Clear() { _sums.Clear(); _counts.Clear(); }
 
         /// <summary>Adds ms measured elsewhere under the name.</summary>

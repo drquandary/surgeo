@@ -490,14 +490,14 @@ namespace Surgeo.Demo
         /// </summary>
         static readonly bool FieldAhead = SurgeoCommandLine.Has("-surgeo-lap-field-ahead");
         const float FieldAheadReach = 0.04f;
-        const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0;
+        const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0, LeftBudgetMs = 12.0;
         // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
         // drawn out in its bag) the bodies outran the fields gathered ahead, and 5 boxes were made waiting, each 3 to 7 cm
         // wider than the last (p82).
         const float FieldAheadGrow = 0.10f;
         // True when _fieldMeshes are the whole cavity's (_master): each box chosen is then selected from them by InBox.
         bool _fieldWhole;
-        int _fieldAheadBuilds;
+        int _fieldAheadBuilds, _fieldLeftBuilds;
         // The whole cavity's triangles, found a little each frame: the next static mesh (-1: not begun), the triangle in it.
         readonly List<FieldMesh> _master = new List<FieldMesh>();
         readonly List<Vector3> _masterVerts = new List<Vector3>(1 << 16);
@@ -511,7 +511,7 @@ namespace Surgeo.Demo
         bool _masterReady;
         double _masterMs;
         // A new box's triangles from _master, gathered a little each frame: the next mesh and triangle, and the lists.
-        bool _pendingOn;
+        bool _pendingOn, _pendingLeft;
         Bounds _pendingBox;
         int _pendingMesh, _pendingTri, _pendingBlend, _pendingFrames;
         double _pendingMs;
@@ -559,7 +559,18 @@ namespace Surgeo.Demo
             // A field built ahead for a new box is in use once done: its box is the one the bodies are checked against.
             if (FieldAhead && _field != null && _field.Ready && !_field.Busy) _fieldBox = _field.Box;
             int blend = BlendVersion();
-            if (_field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max))
+            bool outside = _field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max);
+            // With FieldAhead and the cavity's triangles found, a box the bodies left is built in the background too, the old
+            // fields kept till it is done (in step 15 two boxes were still made waiting, 0.9 s each, p84).
+            bool background = outside && FieldAhead && _masterReady && _field != null && _field.Ready && _liningField != null && _liningField.Ready;
+            if (background)
+            {
+                // Gathered in slices of LeftBudgetMs (all at once it took 0.16 to 0.21 s, p85), from the box the bodies left
+                // (a gather already begun goes on, faster).
+                if (!_pendingOn && !BuildingRound(bodies)) StartPending(AheadBox(bodies, _fieldBox), blend);
+                if (_pendingOn) _pendingLeft = true;
+            }
+            else if (outside)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 Bounds box = bodies;
@@ -603,13 +614,11 @@ namespace Surgeo.Demo
                           " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", with the gas against their winding " + liningAgainst + ", organ faces by winding " + byWinding + "), built in " +
                           (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms" + (fromMaster ? " (from the whole cavity's)" : "") + ".");
             }
-            else if (FieldAhead && _masterReady && !_pendingOn && !Inside(_fieldBox, bodies, FieldAheadReach))
+            else if (FieldAhead && _masterReady && !_pendingOn && !Inside(_fieldBox, bodies, FieldAheadReach) && !BuildingRound(bodies))
             {
                 // Near the edge: a field round the bodies as they are now, its triangles gathered a little each frame
                 // (StepPending) and built in the background.
-                _pendingBox = AheadBox(bodies, _fieldBox);
-                _pendingOn = true; _pendingMesh = 0; _pendingTri = 0; _pendingBlend = blend; _pendingMs = 0; _pendingFrames = 0;
-                _pFieldCorners.Clear(); _pFieldFronts.Clear(); _pFieldIds.Clear(); _pLiningCorners.Clear(); _pLiningFronts.Clear(); _pLiningIds.Clear(); _pLiningTri.Clear();
+                StartPending(AheadBox(bodies, _fieldBox), blend);
             }
             else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
             {
@@ -858,10 +867,22 @@ namespace Surgeo.Demo
         /// Gathers the pending box's triangles from the whole cavity's, at their corners' places now, for at most
         /// PendingBudgetMs a frame; when done (and the fields are not building), the fields are built from them in the background.
         /// </summary>
+        Bounds _buildingBox;
+
+        /// <summary>True while the fields build in the background for a box the bodies are well inside (nothing more to start).</summary>
+        bool BuildingRound(Bounds bodies) => (_field.Busy || _liningField.Busy) && Inside(_buildingBox, bodies, FieldAheadReach);
+
+        void StartPending(Bounds box, int blend)
+        {
+            _pendingBox = box;
+            _pendingOn = true; _pendingLeft = false; _pendingMesh = 0; _pendingTri = 0; _pendingBlend = blend; _pendingMs = 0; _pendingFrames = 0;
+            _pFieldCorners.Clear(); _pFieldFronts.Clear(); _pFieldIds.Clear(); _pLiningCorners.Clear(); _pLiningFronts.Clear(); _pLiningIds.Clear(); _pLiningTri.Clear();
+        }
+
         void StepPending()
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            long limit = t0 + (long)(PendingBudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            long limit = t0 + (long)((_pendingLeft ? LeftBudgetMs : PendingBudgetMs) * System.Diagnostics.Stopwatch.Frequency / 1000.0);
             _pendingFrames++;
             var verts = _pendingVerts;
             Bounds sb = _pendingBox;
@@ -905,14 +926,16 @@ namespace Surgeo.Demo
             UseMaster();
             foreach (FieldMesh fm in _master) { bool[] keep = fm.InBox; fm.InBox = fm.InBoxNext; fm.InBoxNext = keep; }
             _field.Schedule(_fieldCorners, _fieldFronts, _pendingBox, _fieldIds, _fieldVertices);
+            _buildingBox = _pendingBox;
             _liningField.Schedule(_liningCorners, _liningFronts, _pendingBox, _liningIds, _liningVertices);
             _liningSeen = LiningMeshVersion();
             KeepLining();
             // The blends as the gather began: a change since builds the field again.
             _fieldBlend = _pendingBlend; _fieldFrame = Time.frameCount; _fieldBuilds++; _fieldAheadBuilds++;
             _pendingOn = false;
+            if (_pendingLeft) _fieldLeftBuilds++;
             _pendingMs += MsSince(t0);
-            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
+            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far, " + _fieldLeftBuilds + " after the bodies left the box), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
         }
 
         /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
