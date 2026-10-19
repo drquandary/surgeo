@@ -15,7 +15,7 @@ namespace Surgeo.Core.Geometry
     public sealed class AnatomyField
     {
         public const int Magic = 0x46414753; // "SGAF"
-        public const int FormatVersion = 1;
+        public const int FormatVersion = 2;
         public const float Unit = 1e-5f;
 
         public Vec3 Origin;
@@ -25,6 +25,10 @@ namespace Surgeo.Core.Geometry
         public string Name = "";
         /// <summary>A hash of the mesh it was baked from (vertex count, triangle count, a sample of positions): a changed mesh needs a new bake.</summary>
         public long MeshHash;
+        /// <summary>The mesh's vertex count and triangles, hashed: the drawn mesh must have these for its vertices to be the rest ones moved.</summary>
+        public long TopologyHash;
+        /// <summary>The rest vertices it was baked from (its own space): what a fit of the drawn mesh starts from.</summary>
+        public Vec3[] Rest = Array.Empty<Vec3>();
         /// <summary>The lining: the gas (the cavity it faces) counts as outside.</summary>
         public bool Lining;
         /// <summary>From the bake, not stored: the points in the band, and how many of them the old sign (the nearest triangle's front) puts on the wrong side.</summary>
@@ -41,7 +45,7 @@ namespace Surgeo.Core.Geometry
         {
             var test = new MeshInsideTest { Cell = Math.Max(0.004f, 4f * cell) };
             test.Build(vertices, vertices.Length, triangles, triangles.Length);
-            var f = new AnatomyField { Name = name, Cell = cell, Lining = gasSign != 0f, MeshHash = Hash(vertices, triangles) };
+            var f = new AnatomyField { Name = name, Cell = cell, Lining = gasSign != 0f, MeshHash = Hash(vertices, triangles), TopologyHash = Topology(vertices.Length, triangles), Rest = (Vec3[])vertices.Clone() };
             f.Origin = test.Min - new Vec3(pad);
             Vec3 extent = test.Max - test.Min + new Vec3(2f * pad);
             f.Nx = Math.Max(2, (int)MathF.Ceiling(extent.x / cell) + 1);
@@ -167,6 +171,17 @@ namespace Surgeo.Core.Geometry
             }
         }
 
+        public static long Topology(int vertexCount, int[] t)
+        {
+            unchecked
+            {
+                long h = 1469598103934665603L;
+                h = (h ^ vertexCount) * 1099511628211L;
+                for (int i = 0; i < t.Length; i++) h = (h ^ t[i]) * 1099511628211L;
+                return h;
+            }
+        }
+
         public byte[] ToBytes()
         {
             using var ms = new MemoryStream(32 + Values.Length * 2);
@@ -176,6 +191,9 @@ namespace Surgeo.Core.Geometry
             var raw = new byte[Values.Length * 2];
             Buffer.BlockCopy(Values, 0, raw, 0, raw.Length);
             w.Write(raw);
+            w.Write(TopologyHash);
+            w.Write(Rest.Length);
+            foreach (Vec3 v in Rest) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
             return ms.ToArray();
         }
 
@@ -192,6 +210,9 @@ namespace Surgeo.Core.Geometry
             f.Values = new short[f.Count];
             byte[] raw = r.ReadBytes(f.Count * 2);
             Buffer.BlockCopy(raw, 0, f.Values, 0, raw.Length);
+            f.TopologyHash = r.ReadInt64();
+            f.Rest = new Vec3[r.ReadInt32()];
+            for (int i = 0; i < f.Rest.Length; i++) f.Rest[i] = new Vec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
             return f;
         }
     }

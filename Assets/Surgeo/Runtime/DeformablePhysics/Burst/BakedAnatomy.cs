@@ -100,15 +100,14 @@ namespace Surgeo.Runtime
         static string Safe(string s) { foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_'); return s; }
 
         /// <summary>
-        /// Loads folder/name.bytes for each mesh (names as the bake gave them: a repeated name gets _2, _3...). restOf
-        /// gives a mesh as built (null: what it shows now). A field whose mesh hash differs is left out (Stale), as is a
-        /// mesh with none (Missing). Returns how many were loaded.
+        /// Loads folder/name.bytes for each mesh (names as the bake gave them: a repeated name gets _2, _3...), the rest
+        /// shape the one stored with it. A field whose topology differs from the drawn mesh's is left out (Stale), as is a
+        /// mesh with none (Missing). restOf is not used (kept for callers). Returns how many were loaded.
         /// </summary>
         public int Load(string folder, List<(MeshFilter filter, bool lining)> meshes, Func<MeshFilter, Mesh> restOf)
         {
             var fields = new List<AnatomyField>();
             var names = new HashSet<string>();
-            var points = new List<Vector3>();
             foreach (var (filter, lining) in meshes)
             {
                 if (filter == null) continue;
@@ -116,14 +115,12 @@ namespace Surgeo.Runtime
                 for (int k = 2; !names.Add(name); k++) name = filter.name + "_" + k;
                 string path = Path.Combine(folder, Safe(name) + ".bytes");
                 if (!File.Exists(path)) { Missing++; continue; }
-                Mesh mesh = restOf != null ? restOf(filter) : null;
-                if (mesh == null) mesh = filter.sharedMesh;
+                Mesh mesh = filter.sharedMesh;
                 if (mesh == null || !mesh.isReadable) { Missing++; continue; }
-                mesh.GetVertices(points);
-                var rest = new Vec3[points.Count];
-                for (int i = 0; i < rest.Length; i++) rest[i] = new Vec3(points[i].x, points[i].y, points[i].z);
                 AnatomyField f = AnatomyField.FromBytes(File.ReadAllBytes(path));
-                if (f.MeshHash != AnatomyField.Hash(rest, mesh.triangles)) { Stale++; Debug.LogWarning("[Surgeo] Baked anatomy: " + name + "'s field is of another mesh; bake again."); continue; }
+                // The rest shape is the one baked (the drawn mesh may be bent by now); the drawn mesh must be of its topology.
+                if (f.TopologyHash != AnatomyField.Topology(mesh.vertexCount, mesh.triangles)) { Stale++; Debug.LogWarning("[Surgeo] Baked anatomy: " + name + "'s field is of another mesh; bake again."); continue; }
+                Vec3[] rest = f.Rest;
                 int step = Math.Max(1, rest.Length / Math.Max(3, FitVertices));
                 var fit = new List<int>();
                 for (int i = 0; i < rest.Length; i += step) fit.Add(i);
