@@ -622,6 +622,13 @@ namespace Surgeo.Demo
                 // (StepPending) and built in the background.
                 StartPending(AheadBox(bodies, _fieldBox), blend);
             }
+            else if (FieldAhead && _masterReady && _fieldWhole && blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
+            {
+                // The blends changed (the abdomen let down in step 17): the same box's triangles gathered a little each frame
+                // (StepPending) and built in the background; gathered at once they took 166 ms on the main thread, 9 times
+                // in step 17 (p89).
+                if (!_pendingOn) { StartPending(_fieldBox, blend); _fieldBlendSliced++; }
+            }
             else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
             {
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -870,6 +877,7 @@ namespace Surgeo.Demo
         /// PendingBudgetMs a frame; when done (and the fields are not building), the fields are built from them in the background.
         /// </summary>
         Bounds _buildingBox;
+        int _fieldBlendSliced;
 
         /// <summary>True while the fields build in the background for a box the bodies are well inside (nothing more to start).</summary>
         bool BuildingRound(Bounds bodies) => (_field.Busy || _liningField.Busy) && Inside(_buildingBox, bodies, FieldAheadReach);
@@ -937,7 +945,7 @@ namespace Surgeo.Demo
             _pendingOn = false;
             if (_pendingLeft) _fieldLeftBuilds++;
             _pendingMs += MsSince(t0);
-            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far, " + _fieldLeftBuilds + " after the bodies left the box), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
+            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far, " + _fieldLeftBuilds + " after the bodies left the box, " + _fieldBlendSliced + " started as the blends changed), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
         }
 
         /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
