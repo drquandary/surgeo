@@ -507,6 +507,9 @@ namespace Surgeo.Demo
         /// 14 or 2.8 to 3.6 mm (p89 to p97).
         /// </summary>
         static readonly bool FieldDeterministic = SurgeoCommandLine.Has("-surgeo-lap-field-deterministic");
+        static readonly string TraceSpec = SurgeoCommandLine.RawValue("-surgeo-lap-particle-trace");
+        static readonly string TraceBody = TraceSpec != null && TraceSpec.LastIndexOf(':') > 0 ? TraceSpec.Substring(0, TraceSpec.LastIndexOf(':')).Replace('_', ' ') : null; // '_' for a space
+        static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
         static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
@@ -1183,11 +1186,17 @@ namespace Surgeo.Demo
             float ex = 0f;
             int q = fb != null ? fb.Deepest(s.State, out ex) : -1;
             if (q < 0) return "none";
+            return ExplainParticle(s, q, "particle " + q + (lining ? " behind the lining " : " in the organs ") + Mm(ex) + " mm past as built");
+        }
+
+        /// <summary>A particle in both fields (value, as built, gradient), its mass and every hold on it, after head.</summary>
+        string ExplainParticle(SoftBodyObject s, int q, string head)
+        {
             var st = s.State;
             Matrix4x4 toWorld = s.SimToWorld;
             Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[q]));
             var sb = new System.Text.StringBuilder();
-            sb.Append("particle ").Append(q).Append(lining ? " behind the lining " : " in the organs ").Append(Mm(ex)).Append(" mm past as built");
+            sb.Append(head).Append(" at (").Append(w.x.ToString("0.0000")).Append(", ").Append(w.y.ToString("0.0000")).Append(", ").Append(w.z.ToString("0.0000")).Append(')');
             float od = 0f, ld = 0f;
             Vector3 og = Vector3.zero, lg = Vector3.zero;
             bool oi = s.StaticField != null && s.StaticField.At(w, out od, out og);
@@ -1289,6 +1298,11 @@ namespace Surgeo.Demo
             _fieldFrames++;
             // Every 30 frames: how deep the bound particles lie in each field past their as built depth (what the field
             // sees, against what the surface probe sees).
+            // -surgeo-lap-particle-trace "Body name start:particle": that particle every 10 frames.
+            if (TraceBody != null && _fieldFrames % 10 == 1)
+                foreach (SoftBodyObject s in _fieldBodies)
+                    if (s != null && s.State != null && s.name.StartsWith(TraceBody, StringComparison.Ordinal) && TraceParticle >= 0 && TraceParticle < s.State.ParticleCount)
+                        Debug.Log("[Surgeo] Particle trace, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.00") + " s, " + s.name + ": " + ExplainParticle(s, TraceParticle, "particle " + TraceParticle) + ".");
             if (_fieldFrames % 30 == 1)
                 foreach (SoftBodyObject s in _fieldBodies)
                 {
