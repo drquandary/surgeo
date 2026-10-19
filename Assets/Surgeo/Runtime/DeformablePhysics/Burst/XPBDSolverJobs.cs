@@ -1061,6 +1061,8 @@ namespace Surgeo.Runtime
         public static readonly bool SweepVerify = SurgeoCommandLine.Has("-surgeo-sweep-verify");
         public static int SweepThreads = ReadInt("-surgeo-sweep-threads", 4);
         public static int SweepMinParticles = ReadInt("-surgeo-sweep-min-particles", 2000);
+        /// <summary>Rounds of FieldPairJob where both static fields moved a particle (-surgeo-lap-field-pair N; 0: the two field jobs one after the other).</summary>
+        public static int FieldPairRounds = ReadInt("-surgeo-lap-field-pair", 0);
 
         private static int ReadInt(string flag, int fallback)
         {
@@ -1350,23 +1352,35 @@ namespace Surgeo.Runtime
                     }.Schedule(n, BatchSize, handle); Lap(9);
                 }
 
-                if (field)
+                if (field && field2 && FieldPairRounds > 0)
                 {
-                    handle = new FieldConstraintJob
+                    handle = new FieldPairJob
                     {
-                        Positions = b.Positions, InvMass = b.InvMass, Base = Field.Base, Dist = Field.Field.Dist, Stats = Field.Stats,
-                        Origin = Field.Field.Origin, Dims = Field.Field.Dims, Cell = Field.Field.Cell, Tolerance = Field.Tolerance, MaxStep = Field.MaxStep,
-                        SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim
+                        Positions = b.Positions, InvMass = b.InvMass, Rounds = FieldPairRounds, SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim,
+                        BaseA = Field.Base, DistA = Field.Field.Dist, StatsA = Field.Stats, OriginA = Field.Field.Origin, DimsA = Field.Field.Dims, CellA = Field.Field.Cell, ToleranceA = Field.Tolerance, MaxStepA = Field.MaxStep,
+                        BaseB = Field2.Base, DistB = Field2.Field.Dist, StatsB = Field2.Stats, OriginB = Field2.Field.Origin, DimsB = Field2.Field.Dims, CellB = Field2.Field.Cell, ToleranceB = Field2.Tolerance, MaxStepB = Field2.MaxStep
                     }.Schedule(n, BatchSize, handle); Lap(10);
                 }
-                if (field2)
+                else
                 {
-                    handle = new FieldConstraintJob
+                    if (field)
                     {
-                        Positions = b.Positions, InvMass = b.InvMass, Base = Field2.Base, Dist = Field2.Field.Dist, Stats = Field2.Stats,
-                        Origin = Field2.Field.Origin, Dims = Field2.Field.Dims, Cell = Field2.Field.Cell, Tolerance = Field2.Tolerance, MaxStep = Field2.MaxStep,
-                        SimToWorld = Field2.SimToWorld, WorldToSim = Field2.WorldToSim
-                    }.Schedule(n, BatchSize, handle); Lap(11);
+                        handle = new FieldConstraintJob
+                        {
+                            Positions = b.Positions, InvMass = b.InvMass, Base = Field.Base, Dist = Field.Field.Dist, Stats = Field.Stats,
+                            Origin = Field.Field.Origin, Dims = Field.Field.Dims, Cell = Field.Field.Cell, Tolerance = Field.Tolerance, MaxStep = Field.MaxStep,
+                            SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim
+                        }.Schedule(n, BatchSize, handle); Lap(10);
+                    }
+                    if (field2)
+                    {
+                        handle = new FieldConstraintJob
+                        {
+                            Positions = b.Positions, InvMass = b.InvMass, Base = Field2.Base, Dist = Field2.Field.Dist, Stats = Field2.Stats,
+                            Origin = Field2.Field.Origin, Dims = Field2.Field.Dims, Cell = Field2.Field.Cell, Tolerance = Field2.Tolerance, MaxStep = Field2.MaxStep,
+                            SimToWorld = Field2.SimToWorld, WorldToSim = Field2.WorldToSim
+                        }.Schedule(n, BatchSize, handle); Lap(11);
+                    }
                 }
 
                 handle = new UpdateVelocitiesJob

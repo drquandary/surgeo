@@ -948,4 +948,120 @@ namespace Surgeo.Runtime
             Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(Stats.GetUnsafePtr(), 0));
         }
     }
+
+    /// <summary>
+    /// The two field jobs in one (-surgeo-lap-field-pair): where a particle is past its as built depth in both fields
+    /// (the gall bladder's bed particles held between the liver and the lining, their ways out 105 to 114 degrees apart,
+    /// p99 steps 9 to 13), the separate jobs each moved it at most MaxStep and the second undid much of the first, so it
+    /// stayed 2.4 mm in the liver and 4.2 mm behind the lining; suspected to be why the gall bladder showed in segment V.
+    /// Here it is moved out of one and then the other again, up to Rounds times, each move at most MaxStep. Both
+    /// bindings are of the same body, so A's transforms serve both.
+    /// </summary>
+    [BurstCompile]
+    public struct FieldPairJob : IJobParallelFor
+    {
+        public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> InvMass;
+        [ReadOnly] public NativeArray<float> BaseA, DistA, BaseB, DistB;
+        [NativeDisableParallelForRestriction] public NativeArray<int> StatsA, StatsB;
+        public float3 OriginA, OriginB;
+        public int3 DimsA, DimsB;
+        public float CellA, CellB, ToleranceA, ToleranceB, MaxStepA, MaxStepB;
+        public int Rounds;
+        public float4x4 SimToWorld, WorldToSim;
+
+        public unsafe void Execute(int i)
+        {
+            if (InvMass[i] <= 0f) return;
+            bool inA = i < BaseA.Length, inB = i < BaseB.Length;
+            if (!inA && !inB) return;
+            Vec3 p = Positions[i];
+            float3 w = math.transform(SimToWorld, new float3(p.x, p.y, p.z));
+            bool moved = false, seamA = false, seamB = false, movedA = false, movedB = false;
+            for (int round = 0; round < Rounds; round++)
+            {
+                bool any = false;
+                if (inA && Push(DistA, OriginA, DimsA, CellA, -(BaseA[i] + ToleranceA), MaxStepA, ref w, ref seamA)) { any = true; movedA = true; }
+                if (inB && Push(DistB, OriginB, DimsB, CellB, -(BaseB[i] + ToleranceB), MaxStepB, ref w, ref seamB)) { any = true; movedB = true; }
+                if (!any) break;
+                moved = true;
+                // One field alone gets one round (as the separate jobs, MaxStep a substep); more only once both have moved it.
+                if (!(movedA && movedB)) break;
+                if (!(inA && Past(DistA, OriginA, DimsA, CellA, -(BaseA[i] + ToleranceA), w)) && !(inB && Past(DistB, OriginB, DimsB, CellB, -(BaseB[i] + ToleranceB), w))) break;
+            }
+            if (!moved) return;
+            float3 s = math.transform(WorldToSim, w);
+            Positions[i] = new Vec3(s.x, s.y, s.z);
+            if (movedA) Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(StatsA.GetUnsafePtr(), 0));
+            if (movedB) Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(StatsB.GetUnsafePtr(), 0));
+            if (seamA) Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(StatsA.GetUnsafePtr(), 1));
+            if (seamB) Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(StatsB.GetUnsafePtr(), 1));
+        }
+
+        static bool Push(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float limit, float maxStep, ref float3 w, ref bool seamOut)
+        {
+            if (!StaticDistanceField.SampleGradient(dist, origin, dims, cell, w, out float d, out float3 g, out bool seam)) return false;
+            if (d >= limit) return false;
+            if (seam) seamOut = true;
+            float gl = math.length(g);
+            if (gl < 1e-4f) return false;
+            w += g / gl * math.min(limit - d, maxStep);
+            return true;
+        }
+
+        static bool Past(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float limit, float3 w)
+            => StaticDistanceField.Sample(dist, origin, dims, cell, w, out float d) && d < limit;
+    }
+    /// <summary>
+    /// A last push out of both static fields after the soft body step and its strain limit (-surgeo-lap-field-last): the
+    /// strain limit runs after the solver's field jobs and moved gall bladder particles 1.75 million times in step 10
+    /// (p101), and nothing after it keeps the bodies out of the anatomy with the static boundary off; suspected to be what
+    /// held bed particles 2.8 mm in the liver and 3.7 mm behind the lining from step 10 on. FieldPairJob on a copy of the
+    /// body's positions, written back only when it moved one. From the main thread, no solver job running.
+    /// </summary>
+    public sealed class FieldLastWord : IDisposable
+    {
+        NativeArray<Vec3> _pos;
+        NativeArray<float> _inv;
+        NativeArray<int> _statsA, _statsB;
+        public int Rounds = 4;
+        public float MaxStep = 0.002f;
+        /// <summary>Particle moves out of each field and passes run since the caller last cleared them.</summary>
+        public int MovedA, MovedB, SeamsA, SeamsB, Passes;
+
+        public void Apply(SoftBodyState s, StaticFieldBinding a, StaticFieldBinding b)
+        {
+            if (s == null || a == null || b == null || !a.Active || !b.Active) return;
+            int n = Math.Min(s.ParticleCount, Math.Min(a.Count, b.Count));
+            if (n <= 0) return;
+            if (!_pos.IsCreated || _pos.Length < n)
+            {
+                Dispose();
+                _pos = new NativeArray<Vec3>(n + n / 4, Allocator.Persistent);
+                _inv = new NativeArray<float>(n + n / 4, Allocator.Persistent);
+                _statsA = new NativeArray<int>(2, Allocator.Persistent);
+                _statsB = new NativeArray<int>(2, Allocator.Persistent);
+            }
+            NativeArray<Vec3>.Copy(s.Positions, 0, _pos, 0, n);
+            NativeArray<float>.Copy(s.InvMass, 0, _inv, 0, n);
+            _statsA[0] = 0; _statsA[1] = 0; _statsB[0] = 0; _statsB[1] = 0;
+            new FieldPairJob
+            {
+                Positions = _pos.GetSubArray(0, n), InvMass = _inv.GetSubArray(0, n), Rounds = Rounds, SimToWorld = a.SimToWorld, WorldToSim = a.WorldToSim,
+                BaseA = a.Base, DistA = a.Field.Dist, StatsA = _statsA, OriginA = a.Field.Origin, DimsA = a.Field.Dims, CellA = a.Field.Cell, ToleranceA = a.Tolerance, MaxStepA = MaxStep,
+                BaseB = b.Base, DistB = b.Field.Dist, StatsB = _statsB, OriginB = b.Field.Origin, DimsB = b.Field.Dims, CellB = b.Field.Cell, ToleranceB = b.Tolerance, MaxStepB = MaxStep
+            }.Schedule(n, 256).Complete();
+            Passes++;
+            MovedA += _statsA[0]; MovedB += _statsB[0]; SeamsA += _statsA[1]; SeamsB += _statsB[1];
+            if (_statsA[0] + _statsB[0] > 0) NativeArray<Vec3>.Copy(_pos, 0, s.Positions, 0, n);
+        }
+
+        public void Dispose()
+        {
+            if (_pos.IsCreated) _pos.Dispose();
+            if (_inv.IsCreated) _inv.Dispose();
+            if (_statsA.IsCreated) _statsA.Dispose();
+            if (_statsB.IsCreated) _statsB.Dispose();
+        }
+    }
 }

@@ -133,6 +133,11 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
+            if (FieldLast)
+            {
+                if (SoftBodyManager.Overlap) { SoftBodyManager.AddAfterStep(1001, FieldLastStep); Debug.Log("[Surgeo] Lap surgeon: field last word on (-surgeo-lap-field-last): after the strain limit, every step, the field bodies are pushed out of both static fields again."); }
+                else Debug.LogWarning("[Surgeo] Lap surgeon: -surgeo-lap-field-last needs -surgeo-step-overlap; off.");
+            }
             if (Give != null)
             {
                 if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
@@ -511,6 +516,34 @@ namespace Surgeo.Demo
         static readonly string TraceBody = TraceSpec != null && TraceSpec.LastIndexOf(':') > 0 ? TraceSpec.Substring(0, TraceSpec.LastIndexOf(':')).Replace('_', ' ') : null; // '_' for a space
         static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
+        /// <summary>A last push out of both static fields after the strain limit, every step (-surgeo-lap-field-last; StaticDistanceField.FieldLastWord).</summary>
+        static readonly bool FieldLast = SurgeoCommandLine.Has("-surgeo-lap-field-last");
+        readonly Dictionary<SoftBodyObject, FieldLastWord> _last = new Dictionary<SoftBodyObject, FieldLastWord>();
+        int _lastPhase = -1, _lastMovedA, _lastMovedB, _lastSeamsA, _lastSeamsB, _lastPasses;
+        double _lastMs;
+
+        /// <summary>After the soft bodies' step and the strain limit (order 1001, added after it): FieldLastWord on each field body; counts logged per surgeon step.</summary>
+        void FieldLastStep()
+        {
+            long c0 = FrameCost.Begin();
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (PhaseIndex != _lastPhase)
+            {
+                if (_lastPasses > 0) Debug.Log("[Surgeo] Field last word, step " + (_lastPhase + 1) + ": particle moves out after the strain limit " + _lastMovedA + " (of the organs) and " + _lastMovedB + " (of the lining) over " + _lastPasses +
+                                               " body steps (at a sign seam " + _lastSeamsA + " and " + _lastSeamsB + "); " + (_lastMs / _lastPasses).ToString("0.000") + " ms a body step on the main thread.");
+                _lastPhase = PhaseIndex; _lastMovedA = 0; _lastMovedB = 0; _lastSeamsA = 0; _lastSeamsB = 0; _lastPasses = 0; _lastMs = 0;
+            }
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || s.StaticField == null || s.StaticLiningField == null) continue;
+                if (!_last.TryGetValue(s, out FieldLastWord w)) _last[s] = w = new FieldLastWord();
+                w.MovedA = 0; w.MovedB = 0; w.SeamsA = 0; w.SeamsB = 0; w.Passes = 0;
+                w.Apply(s.State, s.StaticField, s.StaticLiningField);
+                _lastMovedA += w.MovedA; _lastMovedB += w.MovedB; _lastSeamsA += w.SeamsA; _lastSeamsB += w.SeamsB; _lastPasses += w.Passes;
+            }
+            _lastMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            FrameCost.End("Lap surgeon: field last word", c0);
+        }
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
         static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
         const float FieldAheadReach = 0.04f;
@@ -1271,6 +1304,9 @@ namespace Surgeo.Demo
 
         protected virtual void OnDestroy()
         {
+            SoftBodyManager.RemoveAfterStep(FieldLastStep);
+            foreach (FieldLastWord w in _last.Values) w.Dispose();
+            _last.Clear();
             _field?.Dispose();
             _gather.Dispose();
             _field = null;
