@@ -360,7 +360,7 @@ namespace Surgeo.Runtime
                     var top = new List<string>();
                     for (int k = 0; k < Mathf.Min(3, bodies.Count); k++) top.Add(bodies[k].line);
                     Debug.Log("Surgeo: long frame " + (dt * 1000f).ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + " (garbage collections since the last frame " +
-                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report(10) + "; loop phases (ms): " + FrameCost.LoopReport(out double loopSum) + ", in all " + loopSum.ToString("0") + " ms of the frame's " + (dt * 1000f).ToString("0") +
+                              (gcNow - gcLast) + ", managed heap " + (System.GC.GetTotalMemory(false) / 1048576.0).ToString("0") + " MB, static fields building in the background " + StaticDistanceField.Building + "); slowest soft body steps: " + string.Join("; ", top) + "; measured costs: " + FrameCost.Report(10) + "; loop phases (ms): " + FrameCost.LoopReport(out double loopSum) + ", in all " + loopSum.ToString("0") + " ms of the frame's " + (dt * 1000f).ToString("0") +
                               (timings ? "; engine timings of the last frame read: CPU main thread " + timing[0].cpuMainThreadFrameTime.ToString("0.0") + " ms, render thread " + timing[0].cpuRenderThreadFrameTime.ToString("0.0") + " ms, GPU " + timing[0].gpuFrameTime.ToString("0.0") + " ms, main thread waiting for present " + timing[0].cpuMainThreadPresentWaitTime.ToString("0.0") + " ms" : "") + ".");
                 }
                 {

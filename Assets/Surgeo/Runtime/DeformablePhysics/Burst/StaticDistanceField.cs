@@ -41,7 +41,10 @@ namespace Surgeo.Runtime
         /// <summary>Goes up with every finished build.</summary>
         public int Version { get; private set; }
         /// <summary>A build is running in the background (see <see cref="Finish"/>).</summary>
-        public bool Busy { get; private set; }
+        public bool Busy { get => _busy; private set { if (value != _busy) Building += value ? 1 : -1; _busy = value; } }
+        bool _busy;
+        /// <summary>How many fields are building in the background now (for the long frame log: suspected to keep the job workers from PhysX).</summary>
+        public static int Building { get; private set; }
 
         NativeArray<float> _next;
         NativeArray<long> _best;

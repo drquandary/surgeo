@@ -111,6 +111,18 @@ namespace Surgeo.Demo
                 if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-fixed-step-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ms)) stepMs = ms;
                 if (stepMs > 0f) FixedStepSubsteps.Apply(gameObject, stepMs * 0.001f, "lap chole, -surgeo-lap-fixed-step-ms");
             }
+            // "-surgeo-lap-no-physx": the engine's rigid physics not stepped (its bodies are all kinematic: the shafts and the
+            // cannulas, read by the soft bodies' contacts through queries, kept in place by syncing on each query). Its
+            // fixed update took 150 to 680 ms in frames where the static fields built in the background (p87, steps 15 and
+            // 17; suspected: its tasks wait behind the field's jobs on the job workers).
+            if (SurgeoCommandLine.Has("-surgeo-lap-no-physx"))
+            {
+                Physics.simulationMode = UnityEngine.SimulationMode.Script;
+#pragma warning disable CS0618
+                Physics.autoSyncTransforms = true;
+#pragma warning restore CS0618
+                Debug.Log("[Surgeo] Lap chole: rigid physics not stepped (-surgeo-lap-no-physx), transforms synced on each query.");
+            }
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();
