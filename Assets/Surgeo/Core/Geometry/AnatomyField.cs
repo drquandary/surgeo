@@ -1,0 +1,185 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+
+namespace Surgeo.Core.Geometry
+{
+    /// <summary>
+    /// One anatomy part's signed distance field, baked once in the part's own mesh space (its rest shape), never built
+    /// at run time: negative inside, positive outside, on a grid of Cell. The sign is the generalized winding number
+    /// (<see cref="MeshInsideTest"/>: |winding| over 0.5 is inside, so it holds for meshes with holes and slivers and
+    /// whichever way the triangles face; for the lining, Gas says which side is the gas, which then counts as outside).
+    /// The size is the exact distance to the nearest triangle within Band, and beyond it a chamfer distance from the
+    /// band (a true gradient out from any depth). Values are kept as shorts of 0.01 mm (to 327 mm).
+    /// </summary>
+    public sealed class AnatomyField
+    {
+        public const int Magic = 0x46414753; // "SGAF"
+        public const int FormatVersion = 1;
+        public const float Unit = 1e-5f;
+
+        public Vec3 Origin;
+        public float Cell;
+        public int Nx, Ny, Nz;
+        public short[] Values = Array.Empty<short>();
+        public string Name = "";
+        /// <summary>A hash of the mesh it was baked from (vertex count, triangle count, a sample of positions): a changed mesh needs a new bake.</summary>
+        public long MeshHash;
+        /// <summary>The lining: the gas (the cavity it faces) counts as outside.</summary>
+        public bool Lining;
+        /// <summary>From the bake, not stored: the points in the band, and how many of them the old sign (the nearest triangle's front) puts on the wrong side.</summary>
+        public int BandCount, FrontDisagree;
+
+        public int Count => Nx * Ny * Nz;
+        public float At(int x, int y, int z) => Values[x + Nx * (y + Ny * z)] * Unit;
+
+        /// <summary>
+        /// Bakes the field round the mesh (vertices in its own space) with pad beyond its bounds. gasSign: for the lining,
+        /// the sign of the winding number in the gas (+1 or -1); 0 for an organ (inside is |winding| over 0.5).
+        /// </summary>
+        public static AnatomyField Bake(string name, Vec3[] vertices, int[] triangles, float cell, float pad, float band, float gasSign, int threads = 0)
+        {
+            var test = new MeshInsideTest { Cell = Math.Max(0.004f, 4f * cell) };
+            test.Build(vertices, vertices.Length, triangles, triangles.Length);
+            var f = new AnatomyField { Name = name, Cell = cell, Lining = gasSign != 0f, MeshHash = Hash(vertices, triangles) };
+            f.Origin = test.Min - new Vec3(pad);
+            Vec3 extent = test.Max - test.Min + new Vec3(2f * pad);
+            f.Nx = Math.Max(2, (int)MathF.Ceiling(extent.x / cell) + 1);
+            f.Ny = Math.Max(2, (int)MathF.Ceiling(extent.y / cell) + 1);
+            f.Nz = Math.Max(2, (int)MathF.Ceiling(extent.z / cell) + 1);
+            int n = f.Count;
+            var dist = new float[n];
+            var options = new ParallelOptions { MaxDegreeOfParallelism = threads > 0 ? threads : Environment.ProcessorCount };
+            int bandCount = 0, frontDisagree = 0;
+            // Everywhere: the sign from the winding number; in the band: the exact distance (beyond it, the chamfer below).
+            // In the band it also counts how often the old sign (the nearest triangle's front) says otherwise.
+            Parallel.For(0, f.Nz, options, z =>
+            {
+                int band0 = 0, disagree0 = 0;
+                for (int y = 0; y < f.Ny; y++)
+                    for (int x = 0; x < f.Nx; x++)
+                    {
+                        Vec3 p = f.Origin + new Vec3(x, y, z) * cell;
+                        float w = test.Winding(p);
+                        bool inside = gasSign != 0f ? !(w * gasSign > 0.5f) : MathF.Abs(w) > 0.5f;
+                        float d = test.Nearest(p, band, out Vec3 near, out int tri);
+                        if (d != float.MaxValue && tri >= 0 && d > 1e-5f)
+                        {
+                            Vec3 a = vertices[triangles[3 * tri]], b = vertices[triangles[3 * tri + 1]], c = vertices[triangles[3 * tri + 2]];
+                            bool behindFront = Vec3.Dot(p - near, Vec3.Cross(b - a, c - a)) < 0f;
+                            band0++;
+                            if (behindFront != inside) disagree0++;
+                        }
+                        float size = d == float.MaxValue ? float.PositiveInfinity : d;
+                        dist[x + f.Nx * (y + f.Ny * z)] = inside ? -size : size;
+                    }
+                System.Threading.Interlocked.Add(ref bandCount, band0);
+                System.Threading.Interlocked.Add(ref frontDisagree, disagree0);
+            });
+            Chamfer(dist, f.Nx, f.Ny, f.Nz, cell, band);
+            f.Values = new short[n];
+            for (int i = 0; i < n; i++) f.Values[i] = (short)Math.Clamp((int)MathF.Round(dist[i] / Unit), short.MinValue + 1, short.MaxValue);
+            f.BandCount = bandCount;
+            // Which way the triangles face does not matter to the winding number; for the old sign, the better facing.
+            f.FrontDisagree = Math.Min(frontDisagree, bandCount - frontDisagree);
+            return f;
+        }
+
+        /// <summary>Beyond the band (infinite): the chamfer distance on from the band, a forward and a backward sweep over the six neighbours, the sign kept.</summary>
+        static void Chamfer(float[] d, int nx, int ny, int nz, float cell, float band)
+        {
+            int sx = 1, sy = nx, sz = nx * ny;
+            var size = new float[d.Length];
+            for (int i = 0; i < d.Length; i++) size[i] = MathF.Abs(d[i]);
+            for (int z = 0; z < nz; z++)
+                for (int y = 0; y < ny; y++)
+                    for (int x = 0; x < nx; x++)
+                    {
+                        int i = x + y * sy + z * sz;
+                        float m = size[i];
+                        if (x > 0) m = MathF.Min(m, size[i - sx] + cell);
+                        if (y > 0) m = MathF.Min(m, size[i - sy] + cell);
+                        if (z > 0) m = MathF.Min(m, size[i - sz] + cell);
+                        size[i] = m;
+                    }
+            for (int z = nz - 1; z >= 0; z--)
+                for (int y = ny - 1; y >= 0; y--)
+                    for (int x = nx - 1; x >= 0; x--)
+                    {
+                        int i = x + y * sy + z * sz;
+                        float m = size[i];
+                        if (x < nx - 1) m = MathF.Min(m, size[i + sx] + cell);
+                        if (y < ny - 1) m = MathF.Min(m, size[i + sy] + cell);
+                        if (z < nz - 1) m = MathF.Min(m, size[i + sz] + cell);
+                        size[i] = m;
+                    }
+            for (int i = 0; i < d.Length; i++)
+            {
+                float s = float.IsInfinity(size[i]) ? 0.3f : size[i];
+                d[i] = d[i] < 0f ? -s : s;
+            }
+        }
+
+        /// <summary>Trilinear value at a point in the part's own space; false outside the grid.</summary>
+        public bool Sample(Vec3 p, out float value)
+        {
+            value = 0f;
+            float fx = (p.x - Origin.x) / Cell, fy = (p.y - Origin.y) / Cell, fz = (p.z - Origin.z) / Cell;
+            if (fx < 0f || fy < 0f || fz < 0f || fx > Nx - 1 || fy > Ny - 1 || fz > Nz - 1) return false;
+            int x = Math.Min((int)fx, Nx - 2), y = Math.Min((int)fy, Ny - 2), z = Math.Min((int)fz, Nz - 2);
+            float tx = fx - x, ty = fy - y, tz = fz - z;
+            float c00 = Lerp(At(x, y, z), At(x + 1, y, z), tx), c10 = Lerp(At(x, y + 1, z), At(x + 1, y + 1, z), tx);
+            float c01 = Lerp(At(x, y, z + 1), At(x + 1, y, z + 1), tx), c11 = Lerp(At(x, y + 1, z + 1), At(x + 1, y + 1, z + 1), tx);
+            value = Lerp(Lerp(c00, c10, ty), Lerp(c01, c11, ty), tz);
+            return true;
+        }
+
+        static float Lerp(float a, float b, float t) => a + (b - a) * t;
+
+        public static long Hash(Vec3[] v, int[] t)
+        {
+            unchecked
+            {
+                long h = 1469598103934665603L;
+                h = (h ^ v.Length) * 1099511628211L;
+                h = (h ^ t.Length) * 1099511628211L;
+                int step = Math.Max(1, v.Length / 64);
+                for (int i = 0; i < v.Length; i += step)
+                {
+                    h = (h ^ BitConverter.SingleToInt32Bits(v[i].x)) * 1099511628211L;
+                    h = (h ^ BitConverter.SingleToInt32Bits(v[i].y)) * 1099511628211L;
+                    h = (h ^ BitConverter.SingleToInt32Bits(v[i].z)) * 1099511628211L;
+                }
+                return h;
+            }
+        }
+
+        public byte[] ToBytes()
+        {
+            using var ms = new MemoryStream(32 + Values.Length * 2);
+            using var w = new BinaryWriter(ms);
+            w.Write(Magic); w.Write(FormatVersion); w.Write(Name ?? ""); w.Write(MeshHash); w.Write(Lining);
+            w.Write(Origin.x); w.Write(Origin.y); w.Write(Origin.z); w.Write(Cell); w.Write(Nx); w.Write(Ny); w.Write(Nz);
+            var raw = new byte[Values.Length * 2];
+            Buffer.BlockCopy(Values, 0, raw, 0, raw.Length);
+            w.Write(raw);
+            return ms.ToArray();
+        }
+
+        public static AnatomyField FromBytes(byte[] bytes)
+        {
+            using var ms = new MemoryStream(bytes);
+            using var r = new BinaryReader(ms);
+            if (r.ReadInt32() != Magic) throw new InvalidDataException("not an anatomy field");
+            int version = r.ReadInt32();
+            if (version != FormatVersion) throw new InvalidDataException("anatomy field format " + version + ", expected " + FormatVersion);
+            var f = new AnatomyField { Name = r.ReadString(), MeshHash = r.ReadInt64(), Lining = r.ReadBoolean() };
+            f.Origin = new Vec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            f.Cell = r.ReadSingle(); f.Nx = r.ReadInt32(); f.Ny = r.ReadInt32(); f.Nz = r.ReadInt32();
+            f.Values = new short[f.Count];
+            byte[] raw = r.ReadBytes(f.Count * 2);
+            Buffer.BlockCopy(raw, 0, f.Values, 0, raw.Length);
+            return f;
+        }
+    }
+}

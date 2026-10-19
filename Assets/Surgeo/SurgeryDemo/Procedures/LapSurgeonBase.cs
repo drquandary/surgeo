@@ -23,7 +23,7 @@ namespace Surgeo.Demo
     /// index 0 is "ready", 1 to 4 the opening). P starts and pauses, Backspace resets.
     /// </summary>
     [DefaultExecutionOrder(100)]
-    public abstract class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
+    public abstract partial class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
     {
         public LapDirector Director;
         public DesktopViewController Room;
@@ -133,6 +133,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
+            HookAudit();
             if (FieldLast)
             {
                 if (SoftBodyManager.Overlap) { SoftBodyManager.AddAfterStep(1001, FieldLastStep); Debug.Log("[Surgeo] Lap surgeon: field last word on (-surgeo-lap-field-last): after the strain limit, every step, the field bodies are pushed out of both static fields again."); }
@@ -335,7 +336,7 @@ namespace Surgeo.Demo
         IEnumerator Play()
         {
             _running = true;
-            yield return Run();
+            yield return RunOrFuzz();
             ScriptedRunFinished = true;
             _running = false;
         }
