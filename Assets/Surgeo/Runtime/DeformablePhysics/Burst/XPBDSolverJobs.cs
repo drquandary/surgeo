@@ -1093,7 +1093,7 @@ namespace Surgeo.Runtime
         /// <summary>"-surgeo-hold-project": before the substeps, every point hold's target is put out of the bound static fields (HoldTargetJob), in place of LapHoldGuard.</summary>
         public static readonly bool HoldProject = SurgeoCommandLine.Has("-surgeo-hold-project");
         /// <summary>A hold's target put out farther than this (m) goes over to its particle, put out (HoldTargetJob.Far).</summary>
-        public static float HoldFar = 0.004f;
+        public static float HoldFar = ReadFloat("-surgeo-hold-far", 0.004f);
         /// <summary>A hold's target goes this far (m) past the field's limit (HoldTargetJob.Extra; the hold guard's Extra).</summary>
         public static float HoldExtra = 0.0015f;
         /// <summary>Only holds at this compliance (m/N) or stiffer have their targets put out ("-surgeo-hold-stiff"; softer ones, the rest supports, lose to the field jobs in the substep without a fight).</summary>
@@ -1108,8 +1108,11 @@ namespace Surgeo.Runtime
         /// <summary>The strain and inversion limit in the last substep (none: not used); StrainScale is the body's world to sim scale.</summary>
         public SolverStrainLimit Strain;
         public float StrainScale = 1f;
-        /// <summary>Holds of this owner tie particles into the anatomy on purpose; HoldTargetJob leaves them (-1: none).</summary>
-        public int TieOwner = -1;
+        /// <summary>Owners of holds that tie particles into the anatomy on purpose; HoldTargetJob leaves them (the first 8).</summary>
+        public List<int> TieOwners;
+        /// <summary>This body's hold targets are put out of its static fields before the substeps (HoldTargetJob), with or without -surgeo-hold-project.</summary>
+        public bool ProjectHolds;
+        private NativeArray<int> _tieOwners;
         private NativeArray<float> _strainW, _strainVolW, _strainLambda;
         private NativeArray<StrainLimitJobs.StretchEdge> _strainEdges;
         private NativeArray<int> _strainMoved, _strainLooked, _strainOut;
@@ -1145,7 +1148,7 @@ namespace Surgeo.Runtime
                 }
             }
         }
-        private int _holdSteps, _holdMoved, _holdFar;
+        private int _holdSteps, _holdMoved, _holdFar, _holdSqueezed;
 
         private static int ReadInt(string flag, int fallback)
         {
@@ -1303,14 +1306,17 @@ namespace Surgeo.Runtime
                 Grow(ref _strainLooked, b.VolumeCount); Grow(ref _strainState, b.VolumeCount); Grow(ref _strainOut, 2 * _strainRounds);
                 for (int i = 0; i < 2 * _strainRounds; i++) _strainOut[i] = 0;
             }
-            if (HoldProject && (field || field2) && b.AttachmentCount > 0)
+            if ((HoldProject || ProjectHolds) && (field || field2) && b.AttachmentCount > 0)
             {
-                if (!_holdStats.IsCreated) _holdStats = new NativeArray<int>(2, Allocator.Persistent);
+                if (!_holdStats.IsCreated) _holdStats = new NativeArray<int>(3, Allocator.Persistent);
+                if (!_tieOwners.IsCreated) _tieOwners = new NativeArray<int>(8, Allocator.Persistent);
+                int ties = TieOwners != null ? Math.Min(8, TieOwners.Count) : 0;
+                for (int i = 0; i < ties; i++) _tieOwners[i] = TieOwners[i];
                 StaticFieldBinding fa = field ? Field : Field2, fb = field2 ? Field2 : Field;
                 handle = new HoldTargetJob
                 {
                     Attachments = b.Attachments, Positions = b.Positions, InvMass = b.InvMass, Stats = _holdStats, Count = n,
-                    HasA = field, HasB = field2, Extra = HoldExtra, Far = HoldFar, SkipOwner = TieOwner, StiffCompliance = HoldStiff,
+                    HasA = field, HasB = field2, Extra = HoldExtra, Far = HoldFar, SkipOwners = _tieOwners, SkipCount = ties, StiffCompliance = HoldStiff,
                     SimToWorld = fa.SimToWorld, WorldToSim = fa.WorldToSim,
                     BaseA = fa.Base, DistA = fa.Field.Dist, OriginA = fa.Field.Origin, DimsA = fa.Field.Dims, CellA = fa.Field.Cell, ToleranceA = fa.Tolerance,
                     BaseB = fb.Base, DistB = fb.Field.Dist, OriginB = fb.Field.Origin, DimsB = fb.Field.Dims, CellB = fb.Field.Cell, ToleranceB = fb.Tolerance
@@ -1682,11 +1688,11 @@ namespace Surgeo.Runtime
 
             if (_holdStats.IsCreated)
             {
-                _holdMoved += _holdStats[0]; _holdFar += _holdStats[1]; _holdStats[0] = 0; _holdStats[1] = 0;
+                _holdMoved += _holdStats[0]; _holdFar += _holdStats[1]; _holdSqueezed += _holdStats[2]; _holdStats[0] = 0; _holdStats[1] = 0; _holdStats[2] = 0;
                 if (++_holdSteps >= 300)
                 {
-                    if (_holdMoved > 0) UnityEngine.Debug.Log("[Surgeo] Hold targets, " + state.ParticleCount + " particles, last 300 steps: put out of the static fields " + _holdMoved + " times, gone over to their particle (more than " + (HoldFar * 1000f).ToString("0.0") + " mm out) " + _holdFar + ".");
-                    _holdSteps = 0; _holdMoved = 0; _holdFar = 0;
+                    if (_holdMoved > 0) UnityEngine.Debug.Log("[Surgeo] Hold targets, " + state.ParticleCount + " particles, last 300 steps: put out of the static fields " + _holdMoved + " times, gone over to their particle (more than " + (HoldFar * 1000f).ToString("0.0") + " mm out) " + _holdFar + "; left as asked, squeezed between the fields, " + _holdSqueezed + ".");
+                    _holdSteps = 0; _holdMoved = 0; _holdFar = 0; _holdSqueezed = 0;
                 }
             }
 
@@ -1712,6 +1718,7 @@ namespace Surgeo.Runtime
             if (_counters.IsCreated) _counters.Dispose();
             if (_stamp.IsCreated) _stamp.Dispose();
             if (_holdStats.IsCreated) _holdStats.Dispose();
+            if (_tieOwners.IsCreated) _tieOwners.Dispose();
             if (_strainW.IsCreated) _strainW.Dispose();
             if (_strainVolW.IsCreated) _strainVolW.Dispose();
             if (_strainLambda.IsCreated) _strainLambda.Dispose();

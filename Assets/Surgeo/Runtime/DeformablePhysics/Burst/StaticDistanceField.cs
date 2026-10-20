@@ -940,8 +940,8 @@ namespace Surgeo.Runtime
     /// bed, jaws closed into the liver) goes over to where its particle is, put out, fully at twice Far: the tissue slips
     /// instead of being sent far along the surface. Works on the solver's copy of the attachments, so the holds' owners
     /// keep the targets they set. In place of LapHoldGuard and its Restore, for every body bound to the fields. Holds of
-    /// SkipOwner (a joined end's ties into its organ) are left.
-    /// Stats: [0] targets put out, [1] of them gone over to their particle.
+    /// SkipOwners (a joined end's ties into its organ, a loop or clip) are left.
+    /// Stats: [0] targets put out, [1] of them gone over to their particle, [2] left as asked, squeezed between the fields.
     /// </summary>
     [BurstCompile]
     public struct HoldTargetJob : IJobParallelFor
@@ -956,8 +956,9 @@ namespace Surgeo.Runtime
         public int3 DimsA, DimsB;
         public float CellA, CellB, ToleranceA, ToleranceB, Extra, Far;
         public int Count;
-        /// <summary>Holds of this owner are left (they tie particles into the anatomy on purpose; -1: none).</summary>
-        public int SkipOwner;
+        /// <summary>Holds of these owners (the first SkipCount) are left: they tie particles into the anatomy on purpose.</summary>
+        [ReadOnly] public NativeArray<int> SkipOwners;
+        public int SkipCount;
         /// <summary>Only holds at this compliance or stiffer are put out.</summary>
         public float StiffCompliance;
         public float4x4 SimToWorld, WorldToSim;
@@ -965,11 +966,20 @@ namespace Surgeo.Runtime
         public unsafe void Execute(int k)
         {
             AttachmentConstraintData a = Attachments[k];
-            if (a.Mode != AttachmentMode.Point || a.Owner == SkipOwner || a.Compliance > StiffCompliance) return;
+            if (a.Mode != AttachmentMode.Point || a.Compliance > StiffCompliance) return;
+            for (int t = 0; t < SkipCount; t++) if (SkipOwners[t] == a.Owner) return;
             int q = a.Particle;
             if (q < 0 || q >= Count || InvMass[q] <= 0f) return;
             float3 w = math.transform(SimToWorld, new float3(a.Target.x, a.Target.y, a.Target.z)), was = w;
             if (!Out(q, Extra, ref w)) return;
+            // Still in one field after the rounds: squeezed between two whose ways out disagree (the ileocecal junction
+            // between the colon and the lining). Put out of one, the target lands in the other and where it ends changes
+            // from step to step; it is left as asked, and the field jobs keep the particle out.
+            if (Inside(q, w))
+            {
+                Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(Stats.GetUnsafePtr(), 2));
+                return;
+            }
             float d = math.distance(w, was);
             if (Far > 0f && d > Far)
             {
@@ -997,6 +1007,14 @@ namespace Surgeo.Runtime
                 moved = true;
             }
             return moved;
+        }
+
+        bool Inside(int q, float3 w)
+        {
+            float d;
+            if (HasA && q < BaseA.Length && StaticDistanceField.Sample(DistA, OriginA, DimsA, CellA, w, out d) && d < -(BaseA[q] + ToleranceA) - 0.0005f) return true;
+            if (HasB && q < BaseB.Length && StaticDistanceField.Sample(DistB, OriginB, DimsB, CellB, w, out d) && d < -(BaseB[q] + ToleranceB) - 0.0005f) return true;
+            return false;
         }
 
         static bool Push(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float limit, float extra, ref float3 w)

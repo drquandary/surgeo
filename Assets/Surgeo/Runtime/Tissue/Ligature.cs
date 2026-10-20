@@ -83,6 +83,8 @@ namespace Surgeo.Runtime
             l.StartRadius = max;
             l.Radius = radius > 0f ? radius : l.StartRadius;
             foreach (int i in l._band) body.AddAttachment(i, body.GetParticleWorldPosition(i), l.Compliance, 1f, l._owner, 0f);
+            // The band ties the tissue on purpose, against the organ it sits on: the solver does not put its targets out.
+            if (!body.AnatomyTieOwners.Contains(l._owner)) body.AnatomyTieOwners.Add(l._owner);
             l.Step();
             return l;
         }
@@ -133,6 +135,8 @@ namespace Surgeo.Runtime
             l.StartRadius = Mathf.Max(1e-4f, max);
             l.Radius = l.StartRadius;
             foreach (int i in l._band) body.AddAttachment(i, body.GetParticleWorldPosition(i), l.Compliance, 1f, l._owner, 0f);
+            // The band ties the tissue on purpose, against the organ it sits on: the solver does not put its targets out.
+            if (!body.AnatomyTieOwners.Contains(l._owner)) body.AnatomyTieOwners.Add(l._owner);
             l.Step();
             return l;
         }

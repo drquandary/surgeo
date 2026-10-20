@@ -164,6 +164,8 @@ namespace Surgeo.Runtime
                     PinnedCount++;
                 }
             }
+            // The root pins hold the sheet where it is fixed to the anatomy, on purpose: the solver does not put their targets out.
+            if (!Sheet.AnatomyTieOwners.Contains(_ownerPin)) Sheet.AnatomyTieOwners.Add(_ownerPin);
             LinkedCount = 0;
             if (Follow != null && Follow.State != null)
             {

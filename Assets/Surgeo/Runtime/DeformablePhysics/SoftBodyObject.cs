@@ -142,8 +142,10 @@ namespace Surgeo.Runtime
         [System.NonSerialized] public StaticFieldBinding StaticLiningField;
         /// <summary>The strain and inversion limit in the solver's last substep (Burst backend only; none: not used).</summary>
         [System.NonSerialized] public SolverStrainLimit StrainLimit;
-        /// <summary>The owner of holds that tie particles into the anatomy on purpose (a tube's joined end in the organ it goes on into): their targets are not put out of the static fields (-1: none).</summary>
-        [System.NonSerialized] public int AnatomyTieOwner = -1;
+        /// <summary>Owners of holds that tie particles into or against the anatomy on purpose (a tube's joined end in the organ it goes on into, a loop or clip): their targets are not put out of the static fields (the first 8).</summary>
+        [System.NonSerialized] public readonly List<int> AnatomyTieOwners = new List<int>();
+        /// <summary>Before the substeps the solver puts this body's hold targets out of its static fields (HoldTargetJob; -surgeo-hold-project does it for every body).</summary>
+        [System.NonSerialized] public bool ProjectHoldTargets;
         /// <summary>Time of the last step's collision gather (colliders and shape providers) and the shapes it gave.</summary>
         public float LastGatherMilliseconds { get; private set; }
         public int LastShapeCount { get; private set; }
@@ -421,7 +423,8 @@ namespace Surgeo.Runtime
                 if (StaticLiningField != null) StaticLiningField.Refresh(State, SimToWorld, WorldToSim);
                 burst.Field2 = StaticLiningField;
                 burst.Strain = StrainLimit;
-                burst.TieOwner = AnatomyTieOwner;
+                burst.TieOwners = AnatomyTieOwners;
+                burst.ProjectHolds = ProjectHoldTargets;
                 burst.StrainScale = WorldToSimScale;
             }
             using (CutProfiling.Measure(CutPhase.SolverBegin))
