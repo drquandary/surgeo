@@ -41,6 +41,7 @@ namespace Surgeo.Runtime
         public static float Beta = ReadFloat("-surgeo-lsm-beta", 0.5f);
         public static float AC = ReadFloat("-surgeo-lsm-ac", 0.001f);
         public static float GhostMass = ReadFloat("-surgeo-lsm-ghost", 0.1f);
+        public static readonly bool RestFromState = SurgeoCommandLine.Value("-surgeo-lsm-rest") == "rest";
         const int BatchSize = 64;
 
         /// <summary>True when -surgeo-lsm names this body ("all", or a comma separated list of parts of names).</summary>
@@ -262,7 +263,20 @@ namespace Surgeo.Runtime
             int n = state.ParticleCount;
             _points = n;
             if (n == 0) { _nodes = 0; return; }
-            Vec3[] rest = state.RestPositions;
+            // The lattice's rest shape: the body as it is at the first step (default), or its RestPositions
+            // (-surgeo-lsm-rest rest). The lap chole gall bladder is conformed to its bed after it is made, so its
+            // RestPositions are not the shape its own constraints hold (logged below).
+            Vec3[] rest = new Vec3[n];
+            if (RestFromState) Array.Copy(state.RestPositions, rest, n); else Array.Copy(state.Positions, rest, n);
+            double moved = 0; float movedMost = 0f;
+            for (int p = 0; p < n; p++) { float d = (state.Positions[p] - state.RestPositions[p]).Length; moved += d; movedMost = Math.Max(movedMost, d); }
+            double restRatio = 0; int restCount = 0;
+            for (int i = 0; i < state.Distance.Count; i++)
+            {
+                var c = state.Distance.Items[i];
+                if (c.RestLength <= 1e-9f || c.A >= n || c.B >= n) continue;
+                restRatio += Math.Abs((state.RestPositions[c.A] - state.RestPositions[c.B]).Length / c.RestLength - 1f); restCount++;
+            }
 
             // The closed surface and its volume.
             var tris = new List<int>(state.Surface.AliveTriangleCount * 3);
@@ -472,7 +486,7 @@ namespace Surgeo.Runtime
 
             UnityEngine.Debug.Log("[Surgeo] LSM: " + BodyName + ", " + n + " state particles (" + unembedded + " outside the lattice), surface " + (triArr.Length / 3) + " triangles, rest volume " +
                 (vol * WorldScale * WorldScale * WorldScale * 1e6).ToString("0.0") + " cm3; lattice spacing " + (h * WorldScale * 1000f).ToString("0.00") + " mm, " + count + " nodes (" + ghosts + " ghosts, " + orphans +
-                " in no region), " + _regions + " regions of 4x4x4 at stride 2; built in " + sw.ElapsedMilliseconds + " ms. Iterations " + Iterations + ", rounds " + Rounds + ", ae " + AE + ", beta " + Beta + ", ac " + AC + ".");
+                " in no region), " + _regions + " regions of 4x4x4 at stride 2; built in " + sw.ElapsedMilliseconds + " ms; rest shape " + (RestFromState ? "RestPositions" : "the state now") + " (state now off RestPositions: mean " + (moved / n * WorldScale * 1000).ToString("0.0") + " mm, most " + (movedMost * WorldScale * 1000).ToString("0.0") + " mm; RestPositions edge length off the constraints' rest length: mean " + (restCount > 0 ? restRatio / restCount * 100 : 0).ToString("0.0") + " %). Iterations " + Iterations + ", rounds " + Rounds + ", ae " + AE + ", beta " + Beta + ", ac " + AC + ".");
         }
 
         /// <summary>Marks the lattice nodes: inside the surface, or a corner of a cell a state particle rests in (a ghost when outside).</summary>
