@@ -17,7 +17,7 @@ namespace Surgeo.Runtime
     /// Vec3.Normalized, Vec3.Min/Max/Abs all use MathF, so every kernel that touches them is duplicated here with
     /// Unity.Mathematics (math.sqrt, math.abs, math.acos, math.max) and the same operation order, which keeps the
     /// results identical to the managed backend up to the last ulp of acos. Core methods that only use Vec3 operators,
-    /// Dot, Cross and LengthSq (ConstraintKernels.SolveVolume, AccumulateGlobalVolume, GlobalVolumeDeltaLambda,
+    /// Dot, Cross and LengthSq (AccumulateGlobalVolume, GlobalVolumeDeltaLambda,
     /// MathUtil.ClosestPointOnSegment, Quat.Rotate, Bounds3.Contains, CollisionShape.VelocityAt) are called directly.
     /// Static readonly fields (Vec3.Zero, Vec3.UnitY) are avoided on purpose; literals are used instead. The methods
     /// are plain static callees of the [BurstCompile] jobs below (no function pointers, no direct call attribute needed).
@@ -30,6 +30,33 @@ namespace Surgeo.Runtime
         private const float Tiny = 1e-9f;
 
         // ------------------------------------------------------------------ constraints
+
+        /// <summary>Copy of ConstraintKernels.SolveVolume (its move cap takes a root).</summary>
+        public static void SolveVolume(ref Vec3 p0, ref Vec3 p1, ref Vec3 p2, ref Vec3 p3, float w0, float w1, float w2, float w3,
+            float restVolume, float compliance, float invH2, ref float lambda)
+        {
+            float wsum = w0 + w1 + w2 + w3;
+            if (wsum < MinDenominator) return;
+            Vec3 e1 = p1 - p0, e2 = p2 - p0, e3 = p3 - p0;
+            Vec3 g1 = Vec3.Cross(e2, e3);
+            Vec3 g2 = Vec3.Cross(e3, e1);
+            Vec3 g3 = Vec3.Cross(e1, e2);
+            Vec3 g0 = -(g1 + g2 + g3);
+            float c = Vec3.Dot(e1, g1) - 6f * restVolume;
+            float gradSum = w0 * g0.LengthSq + w1 * g1.LengthSq + w2 * g2.LengthSq + w3 * g3.LengthSq;
+            if (gradSum < MinDenominator) return;
+            float alpha = compliance * invH2;
+            float dLambda = (-c - alpha * lambda) / (gradSum + alpha);
+            float moveSq = dLambda * dLambda * math.max(math.max(w0 * w0 * g0.LengthSq, w1 * w1 * g1.LengthSq), math.max(w2 * w2 * g2.LengthSq, w3 * w3 * g3.LengthSq));
+            float capCubed = ConstraintKernels.MaxVolumeMove * ConstraintKernels.MaxVolumeMove * ConstraintKernels.MaxVolumeMove * 8.485281f * math.abs(restVolume);
+            if (moveSq * math.sqrt(moveSq) > capCubed && capCubed > 0f)
+                dLambda *= math.pow(capCubed, 1f / 3f) / math.sqrt(moveSq);
+            lambda += dLambda;
+            p0 += g0 * (dLambda * w0);
+            p1 += g1 * (dLambda * w1);
+            p2 += g2 * (dLambda * w2);
+            p3 += g3 * (dLambda * w3);
+        }
 
         /// <summary>Copy of ConstraintKernels.SolveDistance.</summary>
         public static bool SolveDistance(ref Vec3 p0, ref Vec3 p1, float w0, float w1, float rest, float compliance, float invH2, ref float lambda, out float strain)
@@ -572,7 +599,7 @@ namespace Surgeo.Runtime
                 VolumeConstraintData c = Volume[i];
                 Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
                 float lam = LambdaVolume[i];
-                ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+                BurstKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
                 Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
                 LambdaVolume[i] = lam;
             }
@@ -693,7 +720,7 @@ namespace Surgeo.Runtime
             VolumeConstraintData c = Volume[i];
             Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
             float lam = LambdaVolume[i];
-            ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+            BurstKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
             Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
             LambdaVolume[i] = lam;
         }
@@ -749,7 +776,7 @@ namespace Surgeo.Runtime
                 VolumeConstraintData c = Volume[i];
                 Vec3 pa = Positions[c.A], pb = Positions[c.B], pc = Positions[c.C], pd = Positions[c.D];
                 float lam = LambdaVolume[i];
-                ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
+                BurstKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, SolveInvMass[c.A], SolveInvMass[c.B], SolveInvMass[c.C], SolveInvMass[c.D], c.RestVolume, c.Compliance, InvH2, ref lam);
                 Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
                 LambdaVolume[i] = lam;
             }
@@ -1012,7 +1039,7 @@ namespace Surgeo.Runtime
                         float wa, wb, wc, wd;
                         if (UseSolveInvMass) { wa = SolveInvMass[c.A]; wb = SolveInvMass[c.B]; wc = SolveInvMass[c.C]; wd = SolveInvMass[c.D]; }
                         else { wa = InvMass[c.A]; wb = InvMass[c.B]; wc = InvMass[c.C]; wd = InvMass[c.D]; }
-                        ConstraintKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, wa, wb, wc, wd, c.RestVolume, c.Compliance, InvH2, ref lam);
+                        BurstKernels.SolveVolume(ref pa, ref pb, ref pc, ref pd, wa, wb, wc, wd, c.RestVolume, c.Compliance, InvH2, ref lam);
                         Positions[c.A] = pa; Positions[c.B] = pb; Positions[c.C] = pc; Positions[c.D] = pd;
                         LambdaVolume[i] = lam;
                     }
