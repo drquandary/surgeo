@@ -127,6 +127,28 @@ namespace Surgeo.Tests
         }
 
         [Test]
+        public void VolumeKernelMovesACrushedTetAtMostATenthOfItsEdge()
+        {
+            Vec3 p0 = new Vec3(0f, 0f, 0f), p1 = new Vec3(0.01f, 0f, 0f), p2 = new Vec3(0f, 0.01f, 0f), p3 = new Vec3(0f, 0f, 0.01f);
+            float rest = MathUtil.TetVolume(p0, p1, p2, p3);
+            float edge = MathF.Pow(8.485281f * rest, 1f / 3f);
+            // Crushed to 1 % of its height, then inverted to -50 %: each solve moves no corner more than a tenth of the edge.
+            foreach (float h in new[] { 0.0001f, -0.005f })
+            {
+                Vec3 a = p0, b = p1, c = p2, d = new Vec3(0f, 0f, h);
+                Vec3[] before = { a, b, c, d };
+                float lambda = 0f;
+                ConstraintKernels.SolveVolume(ref a, ref b, ref c, ref d, 1f, 1f, 1f, 1f, rest, 0f, InvH2, ref lambda);
+                Vec3[] after = { a, b, c, d };
+                for (int i = 0; i < 4; i++) Assert.LessOrEqual((after[i] - before[i]).Length, ConstraintKernels.MaxVolumeMove * edge * 1.001f);
+                Assert.Greater(MathUtil.TetVolume(a, b, c, d), MathUtil.TetVolume(before[0], before[1], before[2], before[3]));
+                // And back to its rest volume over solves.
+                for (int i = 0; i < 60; i++) ConstraintKernels.SolveVolume(ref a, ref b, ref c, ref d, 1f, 1f, 1f, 1f, rest, 0f, InvH2, ref lambda);
+                Assert.AreEqual(rest, MathUtil.TetVolume(a, b, c, d), rest * 0.02f);
+            }
+        }
+
+        [Test]
         public void AttachmentPullsOntoTheTargetInOneSolve()
         {
             Vec3 p = new Vec3(1f, 2f, 3f);

@@ -18,6 +18,9 @@ namespace Surgeo.Core.Deformable
     {
         /// <summary>Gradient sums below this are treated as degenerate and skipped.</summary>
         public const float MinDenominator = 1e-12f;
+
+        /// <summary>The most a volume solve moves a particle, as a share of the element's rest edge.</summary>
+        public const float MaxVolumeMove = 0.1f;
         /// <summary>Distances below this are treated as coincident.</summary>
         public const float MinLength = 1e-9f;
 
@@ -124,6 +127,15 @@ namespace Surgeo.Core.Deformable
             if (gradSum < MinDenominator) return;
             float alpha = compliance * invH2;
             float dLambda = (-c - alpha * lambda) / (gradSum + alpha);
+            // A crushed or inverted element (faces small for its rest volume) asks for a move of the order of its edge in
+            // one solve: capped at MaxVolumeMove of its rest edge a particle (the rest edge of a regular tet of that
+            // volume), so it does not throw its corners mm a substep against the distances holding them (the divided
+            // appendix's free piece, 3344 elements inverted, shook 3 to 10 mm a frame for 16 s, run sh2). Compared cubed,
+            // so the root is taken only when the cap bites.
+            float moveSq = dLambda * dLambda * MathF.Max(MathF.Max(w0 * w0 * g0.LengthSq, w1 * w1 * g1.LengthSq), MathF.Max(w2 * w2 * g2.LengthSq, w3 * w3 * g3.LengthSq));
+            float capCubed = MaxVolumeMove * MaxVolumeMove * MaxVolumeMove * 8.485281f * MathF.Abs(restVolume);
+            if (moveSq * MathF.Sqrt(moveSq) > capCubed && capCubed > 0f)
+                dLambda *= MathF.Pow(capCubed, 1f / 3f) / MathF.Sqrt(moveSq);
             lambda += dLambda;
             p0 += g0 * (dLambda * w0);
             p1 += g1 * (dLambda * w1);
