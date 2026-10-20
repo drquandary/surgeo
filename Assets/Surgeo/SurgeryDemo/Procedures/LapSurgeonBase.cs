@@ -889,6 +889,57 @@ namespace Surgeo.Demo
         }
 
         bool[] _leavingMask;
+        readonly HashSet<SoftBodyObject> _overlapLogged = new HashSet<SoftBodyObject>();
+
+        /// <summary>
+        /// Once per field body, when its bindings have their as built depths: how many particles lie deeper than 0.5 mm in the
+        /// organs and behind the lining as built, how many of them are joined (held in the organ they go on into), and the
+        /// deepest (design Rule 3: these are the overlaps to settle at import). Logs start with "[Surgeo] As built overlaps".
+        /// </summary>
+        void OverlapCensus()
+        {
+            if (_fieldBodies == null) return;
+            foreach (SoftBodyObject b in _fieldBodies)
+            {
+                if (b == null || b.State == null || _overlapLogged.Contains(b)) continue;
+                StaticFieldBinding o = b.StaticField, l = b.StaticLiningField;
+                int n = b.State.ParticleCount;
+                if (o == null || l == null || !o.Base.IsCreated || !l.Base.IsCreated || o.Count < n || l.Count < n) continue;
+                _overlapLogged.Add(b);
+                bool[] joined = _staticContacts.TryGetValue(b, out var c) && c != null ? c.Joined : null;
+                var sb = new System.Text.StringBuilder("[Surgeo] As built overlaps, ").Append(b.name).Append(", ").Append(n).Append(" particles: ");
+                foreach (var (name, f) in new[] { ("in the organs", o), ("behind the lining", l) })
+                {
+                    int deep = 0, deepJoined = 0, over3 = 0, over8 = 0, fixedOnes = 0;
+                    float most = 0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float d = f.Base[i];
+                        if (d <= 0.0005f || d >= 9f) continue;
+                        deep++;
+                        if (joined != null && i < joined.Length && joined[i]) deepJoined++;
+                        if (b.State.InvMass[i] <= 0f) fixedOnes++;
+                        if (d > 0.003f) over3++;
+                        if (d > 0.008f) over8++;
+                        most = Mathf.Max(most, d);
+                    }
+                    sb.Append(name).Append(' ').Append(deep).Append(" (joined ").Append(deepJoined).Append(", fixed ").Append(fixedOnes).Append(", past 3 mm ").Append(over3).Append(", past 8 mm ").Append(over8).Append(", the deepest ").Append((most * 1000f).ToString("0.0")).Append(" mm); ");
+                }
+                // Which fields the two bindings read (the counts above came out the same for both, run oc1).
+                int deepest = -1; float dmax = 0f;
+                for (int i = 0; i < n; i++) if (o.Base[i] < 9f && o.Base[i] > dmax) { dmax = o.Base[i]; deepest = i; }
+                sb.Append("fields the same ").Append(ReferenceEquals(o.Field, l.Field)).Append(", Dist the same ").Append(o.Field != null && l.Field != null && o.Field.Dist.IsCreated && l.Field.Dist.IsCreated && o.Field.Dist.Equals(l.Field.Dist));
+                if (deepest >= 0)
+                {
+                    Vector3 w = b.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(b.State.RestPositions[deepest]));
+                    bool ho = o.Field.SampleAt(w, out float dov);
+                    bool hl = l.Field.SampleAt(w, out float dlv);
+                    sb.Append("; the deepest in the organs, particle ").Append(deepest).Append(", base organs ").Append((o.Base[deepest] * 1000f).ToString("0.0")).Append(" lining ").Append((l.Base[deepest] * 1000f).ToString("0.0"))
+                      .Append(" mm; at its rest place now organs ").Append(ho ? (dov * 1000f).ToString("0.0") : "none").Append(", lining ").Append(hl ? (dlv * 1000f).ToString("0.0") : "none").Append(" mm");
+                }
+                Debug.Log(sb.ToString());
+            }
+        }
 
         void ExemptLeaving(StaticFieldBinding b)
         {
@@ -3113,7 +3164,7 @@ namespace Surgeo.Demo
         protected virtual void FixedUpdate()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
-            try { FollowHolds(); StepEases(); }
+            try { FollowHolds(); StepEases(); OverlapCensus(); }
             finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase FixedUpdate", fcStart); }
         }
 

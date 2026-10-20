@@ -77,9 +77,17 @@ namespace Surgeo.Runtime
         JobHandle _refit;
         Mesh.MeshDataArray _meshData;
         bool _meshDataHeld;
-        // The parts near each brick of the world grid (the organs' compose looks only at those).
-        NativeArray<int> _brickStart, _brickParts;
-        int3 _brickDims; float3 _brickOrigin; float _brickCell;
+        // The parts near each brick of the world grid (a compose looks only at those), one set for the organs and one for
+        // the lining: with one set, the lining's compose, scheduled right after the organs', rewrote the lists the
+        // organs' job then read, so the organ field was the lining's (run oc3: every body's as built depths the same in both).
+        sealed class BrickSet
+        {
+            public NativeArray<int> Start, Parts;
+            public int3 Dims; public float3 Origin; public float Cell;
+            public JobHandle Compose;
+            public void Dispose() { Compose.Complete(); if (Start.IsCreated) Start.Dispose(); if (Parts.IsCreated) Parts.Dispose(); }
+        }
+        readonly BrickSet[] _bricks = { new BrickSet(), new BrickSet() };
         public int Count => _parts.Count;
         public int Missing { get; private set; }
         public int Stale { get; private set; }
@@ -106,8 +114,7 @@ namespace Surgeo.Runtime
             if (_residual.IsCreated) _residual.Dispose();
             if (_weight.IsCreated) _weight.Dispose();
             if (_info.IsCreated) _info.Dispose();
-            if (_brickStart.IsCreated) _brickStart.Dispose();
-            if (_brickParts.IsCreated) _brickParts.Dispose();
+            foreach (BrickSet set in _bricks) set.Dispose();
         }
 
         static string Safe(string s) { foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_'); return s; }
@@ -310,14 +317,18 @@ namespace Surgeo.Runtime
         public JobHandle Compose(bool lining, NativeArray<float> dist, float3 origin, int3 dims, float cell, int workers, JobHandle after = default)
         {
             after = JobHandle.CombineDependencies(after, _refit);
-            Bricks(origin, dims, cell, lining);
+            BrickSet set = _bricks[lining ? 1 : 0];
+            set.Compose.Complete();
+            Bricks(set, origin, dims, cell, lining);
             int n = dims.x * dims.y * dims.z;
             int batch = workers > 0 ? Math.Max(2048, (n + workers - 1) / workers) : 2048;
-            return new ComposeJob
+            after = new ComposeJob
             {
                 Dist = dist, Origin = origin, Dims = dims, Cell = cell, Values = _values, Residual = _residual, Weight = _weight, Parts = _info,
-                BrickStart = _brickStart, BrickParts = _brickParts, BrickDims = _brickDims, BrickOrigin = _brickOrigin, BrickCell = _brickCell,
+                BrickStart = set.Start, BrickParts = set.Parts, BrickDims = set.Dims, BrickOrigin = set.Origin, BrickCell = set.Cell,
             }.Schedule(n, batch, after);
+            set.Compose = after;
+            return after;
         }
 
         /// <summary>Starts field's build in the background round box, composed from the organs (lining false) or the lining.</summary>
@@ -325,40 +336,40 @@ namespace Surgeo.Runtime
             => field.ScheduleWith(box, (d, o, dims, c, w) => Compose(lining, d, o, dims, c, w));
 
         /// <summary>Which parts (organs, or the lining) are near each brick of 16 cubes of the grid.</summary>
-        void Bricks(float3 origin, int3 dims, float cell, bool lining)
+        void Bricks(BrickSet set, float3 origin, int3 dims, float cell, bool lining)
         {
-            _brickCell = cell * 16f;
-            _brickOrigin = origin;
-            _brickDims = (int3)math.ceil((float3)dims / 16f);
-            int bricks = _brickDims.x * _brickDims.y * _brickDims.z;
+            set.Cell = cell * 16f;
+            set.Origin = origin;
+            set.Dims = (int3)math.ceil((float3)dims / 16f);
+            int bricks = set.Dims.x * set.Dims.y * set.Dims.z;
             var lists = new List<int>[bricks];
             int total = 0;
             for (int k = 0; k < _parts.Count; k++)
             {
                 Part p = _parts[k];
                 if (p.Lining != lining || p.Filter == null || p.Seen == int.MinValue) continue;
-                int3 lo = math.max((int3)math.floor(((float3)p.Box.min - origin) / _brickCell), 0);
-                int3 hi = math.min((int3)math.floor(((float3)p.Box.max - origin) / _brickCell), _brickDims - 1);
+                int3 lo = math.max((int3)math.floor(((float3)p.Box.min - origin) / set.Cell), 0);
+                int3 hi = math.min((int3)math.floor(((float3)p.Box.max - origin) / set.Cell), set.Dims - 1);
                 for (int z = lo.z; z <= hi.z; z++)
                     for (int y = lo.y; y <= hi.y; y++)
                         for (int x = lo.x; x <= hi.x; x++)
                         {
-                            int b = x + _brickDims.x * (y + _brickDims.y * z);
+                            int b = x + set.Dims.x * (y + set.Dims.y * z);
                             (lists[b] ??= new List<int>(4)).Add(k);
                             total++;
                         }
             }
-            if (_brickStart.IsCreated && _brickStart.Length != bricks + 1) _brickStart.Dispose();
-            if (!_brickStart.IsCreated) _brickStart = new NativeArray<int>(bricks + 1, Allocator.Persistent);
-            if (_brickParts.IsCreated && _brickParts.Length < total) _brickParts.Dispose();
-            if (!_brickParts.IsCreated) _brickParts = new NativeArray<int>(Math.Max(16, total + total / 4), Allocator.Persistent);
+            if (set.Start.IsCreated && set.Start.Length != bricks + 1) set.Start.Dispose();
+            if (!set.Start.IsCreated) set.Start = new NativeArray<int>(bricks + 1, Allocator.Persistent);
+            if (set.Parts.IsCreated && set.Parts.Length < total) set.Parts.Dispose();
+            if (!set.Parts.IsCreated) set.Parts = new NativeArray<int>(Math.Max(16, total + total / 4), Allocator.Persistent);
             int at = 0;
             for (int b = 0; b < bricks; b++)
             {
-                _brickStart[b] = at;
-                if (lists[b] != null) foreach (int k in lists[b]) _brickParts[at++] = k;
+                set.Start[b] = at;
+                if (lists[b] != null) foreach (int k in lists[b]) set.Parts[at++] = k;
             }
-            _brickStart[bricks] = at;
+            set.Start[bricks] = at;
         }
 
         /// <summary>The value at a world point from the parts (organs or lining), from the main thread; false where none is.</summary>
