@@ -55,13 +55,26 @@ namespace Surgeo.Demo
             if (_ready < 0f) { _ready = Time.unscaledTime + 2f; return; }
             if (Time.unscaledTime < _ready) return;
 
+            string folder = Path.Combine(OutputFolder, SceneManager.GetActiveScene().name);
+            var jobs = Gather(out string what);
+            Debug.Log("[Surgeo] Anatomy field bake: " + jobs.Count + " meshes (" + what + ") in " + SceneManager.GetActiveScene().name + ".");
+            float cell = Cell, pad = Pad, band = Band;
+            _bake = Task.Run(() => Bake(folder, jobs, cell, pad, band));
+        }
+
+        /// <summary>
+        /// What to bake, from the main thread: every anatomy mesh as built (the clearance's MeshOf when it has one), in its
+        /// own space, named as BakedAnatomy.Load looks for it, and for the lining the soft bodies' vertices in its space
+        /// (its gas is the side they lie on).
+        /// </summary>
+        public static List<(string name, Vec3[] v, int[] t, bool lining, Vec3[] probe)> Gather(out string source)
+        {
+            var meshes = ClipAudit.AnatomyMeshes(out source);
             ScopeClearance clear = FindAnyObjectByType<ScopeClearance>();
-            string scene = SceneManager.GetActiveScene().name;
-            string folder = Path.Combine(OutputFolder, scene);
             var jobs = new List<(string name, Vec3[] v, int[] t, bool lining, Vec3[] probe)>();
             var softWorld = new List<Vector3>();
             var points = new List<Vector3>();
-            foreach (SoftBodyObject b in soft)
+            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
             {
                 MeshFilter f = b.GetComponent<MeshFilter>();
                 if (f == null || f.sharedMesh == null || !f.sharedMesh.isReadable) continue;
@@ -72,6 +85,9 @@ namespace Surgeo.Demo
             var names = new HashSet<string>();
             foreach (var (filter, lining) in meshes)
             {
+                if (filter == null) continue;
+                string name = filter.name;
+                for (int k = 2; !names.Add(name); k++) name = filter.name + "_" + k;
                 Mesh mesh = clear != null && clear.MeshOf != null ? clear.MeshOf(filter) : null;
                 if (mesh == null) mesh = filter.sharedMesh;
                 if (mesh == null || !mesh.isReadable) { Debug.LogWarning("[Surgeo] Anatomy field bake: " + filter.name + " has no readable mesh."); continue; }
@@ -85,22 +101,30 @@ namespace Surgeo.Demo
                     probe = new Vec3[softWorld.Count];
                     for (int i = 0; i < probe.Length; i++) { Vector3 l = toLocal.MultiplyPoint3x4(softWorld[i]); probe[i] = new Vec3(l.x, l.y, l.z); }
                 }
-                string name = filter.name;
-                for (int k = 2; !names.Add(name); k++) name = filter.name + "_" + k;
                 jobs.Add((name, v, mesh.triangles, lining, probe));
             }
-            Debug.Log("[Surgeo] Anatomy field bake: " + jobs.Count + " meshes (" + source + ") in " + scene + ".");
-            float cell = Cell, pad = Pad, band = Band;
-            _bake = Task.Run(() => Bake(folder, jobs, cell, pad, band));
+            return jobs;
         }
 
-        static void Bake(string folder, List<(string name, Vec3[] v, int[] t, bool lining, Vec3[] probe)> jobs, float cell, float pad, float band)
+        /// <summary>
+        /// Bakes the jobs into folder/name.bytes and folder/bake_report.json (off the main thread). threads: each field's
+        /// (0: all cores). skipBaked: a mesh whose file is there and of its topology is left (and left out of the report).
+        /// </summary>
+        public static void Bake(string folder, List<(string name, Vec3[] v, int[] t, bool lining, Vec3[] probe)> jobs, float cell = 0.002f, float pad = 0.03f, float band = 0.01f, int threads = 0, bool skipBaked = false)
         {
             Directory.CreateDirectory(folder);
             var report = new StringBuilder("{\"cell_mm\":").Append(F(cell * 1000f)).Append(",\"band_mm\":").Append(F(band * 1000f)).Append(",\"meshes\":[");
+            int written = 0;
             for (int j = 0; j < jobs.Count; j++)
             {
                 var (name, v, t, lining, probe) = jobs[j];
+                // One baked already for this mesh (a bake cut short by the run's end goes on from where it stopped).
+                string path = Path.Combine(folder, Safe(name) + ".bytes");
+                if (skipBaked && File.Exists(path))
+                {
+                    try { if (AnatomyField.FromBytes(File.ReadAllBytes(path)).TopologyHash == AnatomyField.Topology(v.Length, t)) continue; }
+                    catch (Exception) { }
+                }
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 float gas = 0f, mean = 0f;
                 if (lining)
@@ -112,15 +136,15 @@ namespace Surgeo.Demo
                     mean = probe.Length > 0 ? (float)(sum / probe.Length) : -1f;
                     gas = mean >= 0f ? 1f : -1f;
                 }
-                AnatomyField f = AnatomyField.Bake(name, v, t, lining ? Math.Max(cell, 0.003f) : cell, pad, band, gas);
+                AnatomyField f = AnatomyField.Bake(name, v, t, lining ? Math.Max(cell, 0.003f) : cell, pad, band, gas, threads);
                 byte[] bytes = f.ToBytes();
-                File.WriteAllBytes(Path.Combine(folder, Safe(name) + ".bytes"), bytes);
+                File.WriteAllBytes(path, bytes);
                 double ms = watch.Elapsed.TotalMilliseconds;
                 float wrong = f.BandCount > 0 ? 100f * f.FrontDisagree / f.BandCount : 0f;
                 Debug.Log("[Surgeo] Anatomy field bake: " + name + (lining ? " (the lining, gas mean winding " + F(mean) + ")" : f.Sheet ? " (an open sheet, open edges " + F(f.OpenEdges) + " the root of its area)" : "") + ": " + f.Nx + " x " + f.Ny + " x " + f.Nz + " at " + F(f.Cell * 1000f) + " mm, " +
                           (bytes.Length / 1048576f).ToString("0.0", CultureInfo.InvariantCulture) + " MB, " + (ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s; the old sign is wrong at " +
                           f.FrontDisagree + " of " + f.BandCount + " band points (" + wrong.ToString("0.00", CultureInfo.InvariantCulture) + " %).");
-                if (j > 0) report.Append(',');
+                if (written++ > 0) report.Append(',');
                 report.Append("{\"name\":\"").Append(name.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\",\"lining\":").Append(lining ? "true" : "false")
                       .Append(",\"vertices\":").Append(v.Length).Append(",\"triangles\":").Append(t.Length / 3)
                       .Append(",\"nx\":").Append(f.Nx).Append(",\"ny\":").Append(f.Ny).Append(",\"nz\":").Append(f.Nz).Append(",\"cell_mm\":").Append(F(f.Cell * 1000f))

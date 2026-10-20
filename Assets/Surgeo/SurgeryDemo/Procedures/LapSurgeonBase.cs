@@ -596,7 +596,7 @@ namespace Surgeo.Demo
                 if (!any) { bodies = s.WorldBounds; any = true; } else bodies.Encapsulate(s.WorldBounds);
             }
             if (!any) return;
-            if (FieldBaked) { RefreshBaked(clear, bodies); return; }
+            if (FieldBaked && RefreshBaked(clear, bodies)) return;
             // Only the part in the cavity (the lining's bounds and 2 cm): the gall bladder drawn out in its bag grew the bodies'
             // bounds past the wall, and the field was made again 11 times in step 15, each 1.1 to 1.3 s on the main thread
             // (and 0.4 s for its triangles), run p56.
@@ -766,9 +766,14 @@ namespace Surgeo.Demo
         /// winding number, made by -surgeo-anatomy-bake; default folder anatomy_fields/scene beside the player) moved as
         /// each mesh is drawn now (<see cref="BakedAnatomy"/>), in place of built from the triangles near the bodies: no
         /// triangles gathered, no boxes ahead, no lining blocks. Made again in the background when a mesh is written.
+        /// On with -surgeo-lap-field too (-surgeo-lap-field-rebuilt: the fields built from the triangles, as before). A
+        /// scene whose fields are missing or of other meshes is baked in the background on its first run (written to the
+        /// folder for the next) and runs on the fields built from the triangles meanwhile.
         /// </summary>
-        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked");
+        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || (SurgeoCommandLine.Has("-surgeo-lap-field") && !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt"));
         BakedAnatomy _baked;
+        bool _bakedUsable;
+        System.Threading.Tasks.Task _bakeTask;
         int _bakedComposes;
         double _bakedRefitMs;
 
@@ -779,19 +784,35 @@ namespace Surgeo.Demo
             return System.IO.Path.Combine(f, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
         }
 
-        void RefreshBaked(ScopeClearance clear, Bounds bodies)
+        /// <summary>The fields from the baked ones; false when there are none to use (the caller builds them from the triangles).</summary>
+        bool RefreshBaked(ScopeClearance clear, Bounds bodies)
         {
             if (_baked == null)
             {
                 _baked = new BakedAnatomy();
                 string folder = BakedFolder();
                 int n = _baked.Load(folder, ClipAudit.AnatomyMeshes(out string source), clear != null ? clear.MeshOf : null);
+                _bakedUsable = n > 0 && _baked.Missing == 0 && _baked.Stale == 0 && _baked.HasLining;
                 Debug.Log("[Surgeo] Lap surgeon: baked anatomy, " + n + " fields from " + folder + " (" + source + "), " + _baked.Missing + " meshes with none, " + _baked.Stale + " of other meshes, " +
-                          (_baked.Bytes / 1048576.0).ToString("0") + " MB" + (_baked.HasLining ? "" : "; no lining field") + ".");
+                          (_baked.Bytes / 1048576.0).ToString("0") + " MB" + (_baked.HasLining ? "" : "; no lining field") + (_bakedUsable ? "." : "; baking them in the background for the next run, the fields built from the triangles meanwhile."));
+                if (!_bakedUsable)
+                {
+                    // As built: the clearance's rest meshes now, before the run bends them. Half the cores a field, so
+                    // the solver keeps the rest; meshes baked by an earlier run cut short are left (at 2 threads the
+                    // appendectomy's run ended with 117 of 169 baked, run ab1).
+                    var jobs = AnatomyFieldBaker.Gather(out _);
+                    int threads = Math.Max(2, Environment.ProcessorCount / 2);
+                    _bakeTask = System.Threading.Tasks.Task.Run(() => AnatomyFieldBaker.Bake(folder, jobs, threads: threads, skipBaked: true));
+                }
                 _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
                 _liningField ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
             }
-            if (_baked.Count == 0) return;
+            if (_bakeTask != null && _bakeTask.IsCompleted)
+            {
+                Debug.Log(_bakeTask.IsFaulted ? "[Surgeo] Lap surgeon: the anatomy bake failed: " + _bakeTask.Exception : "[Surgeo] Lap surgeon: the anatomy is baked (" + BakedFolder() + "), for the next run.");
+                _bakeTask = null;
+            }
+            if (!_bakedUsable) return false;
             _field.Finish(false);
             _liningField.Finish(false);
             // The box: the bodies (their part in the cavity, the lining's bounds and 2 cm) and 6 cm, in the cavity. A new
@@ -803,7 +824,7 @@ namespace Surgeo.Demo
                 cav = lr.bounds;
                 cav.Expand(2f * 0.02f);
                 Vector3 blo = Vector3.Max(bodies.min, cav.min), bhi = Vector3.Min(bodies.max, cav.max);
-                if (blo.x > bhi.x || blo.y > bhi.y || blo.z > bhi.z) { BindFields(); return; }
+                if (blo.x > bhi.x || blo.y > bhi.y || blo.z > bhi.z) { BindFields(); return true; }
                 bodies.SetMinMax(blo, bhi);
             }
             bool outside = !_field.Ready || !_liningField.Ready || !_field.Box.Contains(bodies.min) || !_field.Box.Contains(bodies.max);
@@ -824,8 +845,8 @@ namespace Surgeo.Demo
             }
             bool first = outside;
             bool newBox = _field.Box != _fieldBox;
-            if (_field.Busy || _liningField.Busy) { BindFields(); return; }
-            if (!first && !newBox && Time.frameCount - _fieldFrame < LiningFieldEvery) { BindFields(); return; }
+            if (_field.Busy || _liningField.Busy) { BindFields(); return true; }
+            if (!first && !newBox && Time.frameCount - _fieldFrame < LiningFieldEvery) { BindFields(); return true; }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long cost = FrameCost.Begin();
             var (organs, lining) = _baked.Refit(!_field.Ready);
@@ -842,6 +863,7 @@ namespace Surgeo.Demo
             }
             _fieldFrame = Time.frameCount;
             BindFields();
+            return true;
         }
 
         void BindFields()
@@ -858,7 +880,7 @@ namespace Surgeo.Demo
                 // With the baked fields, a particle held by an owner on its way out (a specimen in its bag) is let go by them:
                 // their lining is behind it as it goes through the wall (the old lining field counted that as gas), and the
                 // appendix in its bag, pushed back in every substep, was drawn jumping 391,147 times in step 13 (run bk2).
-                if (FieldBaked && LeavingParticles(s, ref _leavingMask))
+                if (FieldBaked && _bakedUsable && LeavingParticles(s, ref _leavingMask))
                 {
                     ExemptLeaving(s.StaticField);
                     ExemptLeaving(s.StaticLiningField);
