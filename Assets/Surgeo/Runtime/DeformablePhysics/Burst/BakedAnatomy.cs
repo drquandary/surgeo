@@ -27,11 +27,11 @@ namespace Surgeo.Runtime
     public sealed class BakedAnatomy : IDisposable
     {
         /// <summary>The leftover displacement grid's cube (m), for the organs and for the lining.</summary>
-        public float ResidualCell = 0.004f, LiningResidualCell = 0.006f;
+        public float ResidualCell = 0.006f, LiningResidualCell = 0.008f;
         /// <summary>How far round the rest shape the leftover grid reaches (m): the most a mesh is bent off its rigid move.</summary>
-        public float ResidualReach = 0.03f, LiningResidualReach = 0.1f;
+        public float ResidualReach = 0.06f, LiningResidualReach = 0.12f;
         /// <summary>Passes that carry the leftover displacement from the cubes the vertices fall in to their neighbours.</summary>
-        public int FillPasses = 6;
+        public int FillPasses = 12;
         /// <summary>Vertices a fit uses (spread evenly over the mesh).</summary>
         public int FitVertices = 1500;
         /// <summary>How far round the drawn mesh a part's field is read (m): the bake's pad.</summary>
@@ -315,7 +315,7 @@ namespace Surgeo.Runtime
             int batch = workers > 0 ? Math.Max(2048, (n + workers - 1) / workers) : 2048;
             return new ComposeJob
             {
-                Dist = dist, Origin = origin, Dims = dims, Cell = cell, Values = _values, Residual = _residual, Parts = _info,
+                Dist = dist, Origin = origin, Dims = dims, Cell = cell, Values = _values, Residual = _residual, Weight = _weight, Parts = _info,
                 BrickStart = _brickStart, BrickParts = _brickParts, BrickDims = _brickDims, BrickOrigin = _brickOrigin, BrickCell = _brickCell,
             }.Schedule(n, batch, after);
         }
@@ -370,7 +370,7 @@ namespace Surgeo.Runtime
             for (int k = 0; k < _parts.Count; k++)
             {
                 if (_parts[k].Lining != lining || _parts[k].Seen == int.MinValue) continue;
-                if (ComposeJob.PartValue(_info[k], _values, _residual, world, out float v)) { d = math.min(d, v); any = true; }
+                if (ComposeJob.PartValue(_info[k], _values, _residual, _weight, world, out float v)) { d = math.min(d, v); any = true; }
             }
             return any;
         }
@@ -451,6 +451,7 @@ namespace Surgeo.Runtime
             public float Cell;
             [ReadOnly] public NativeArray<short> Values;
             [ReadOnly] public NativeArray<float3> Residual;
+            [ReadOnly] public NativeArray<float> Weight;
             [ReadOnly] public NativeArray<Info> Parts;
             [ReadOnly] public NativeArray<int> BrickStart, BrickParts;
             public int3 BrickDims;
@@ -467,20 +468,27 @@ namespace Surgeo.Runtime
                 {
                     Info p = Parts[BrickParts[k]];
                     if (math.any(w < p.BoxLo) || math.any(w > p.BoxHi)) continue;
-                    if (PartValue(p, Values, Residual, w, out float v)) d = math.min(d, v);
+                    if (PartValue(p, Values, Residual, Weight, w, out float v)) d = math.min(d, v);
                 }
                 Dist[i] = d;
             }
 
             /// <summary>A part's value at a world point: back through its fit and leftover to its rest shape, read there.</summary>
-            public static bool PartValue(in Info p, in NativeArray<short> values, in NativeArray<float3> residual, float3 w, out float v)
+            public static bool PartValue(in Info p, in NativeArray<short> values, in NativeArray<float3> residual, in NativeArray<float> weight, float3 w, out float v)
             {
                 v = 0f;
                 float3 local = math.transform(p.WorldToLocal, w);
                 float3 y = p.RestCentre + math.mul(p.Back, local - p.Centre);
                 float3 rest = y;
                 // The leftover is kept where it is drawn (in the fitted frame), so it is read at the point itself.
-                if (p.Bent != 0 && Trilinear3(residual, p.ResOffset, p.ResOrigin, p.ResDims, p.ResCell, y, out float3 r)) rest = y - r;
+                // Where the leftover is not known (off its grid, or no drawn vertex near enough to carry it there) a bent part
+                // says nothing: read at the rest shape it put a ghost of the organ where it lay before it was moved (the
+                // mesentery is drawn 40 mm off its rigid move, the leftover grid had reached 30 mm, run bk3).
+                if (p.Bent != 0)
+                {
+                    if (!Trilinear3(residual, weight, p.ResOffset, p.ResOrigin, p.ResDims, p.ResCell, y, out float3 r)) return false;
+                    rest = y - r;
+                }
                 if (!Trilinear(values, p.FieldOffset, p.FieldOrigin, p.FieldDims, p.FieldCell, rest, out float f)) return false;
                 v = f * AnatomyField.Unit * p.Scale;
                 return true;
@@ -500,7 +508,7 @@ namespace Surgeo.Runtime
                 return true;
             }
 
-            static bool Trilinear3(in NativeArray<float3> a, int o, float3 origin, int3 d, float cell, float3 p, out float3 v)
+            static bool Trilinear3(in NativeArray<float3> a, in NativeArray<float> known, int o, float3 origin, int3 d, float cell, float3 p, out float3 v)
             {
                 v = 0f;
                 float3 g = (p - origin) / cell;
@@ -508,6 +516,7 @@ namespace Surgeo.Runtime
                 if (math.any(i0 < 0) || math.any(i0 >= d - 1)) return false;
                 float3 f = g - i0;
                 int sy = d.x, sz = d.x * d.y, b = o + i0.x + i0.y * sy + i0.z * sz;
+                if (known[b] == 0f || known[b + 1] == 0f || known[b + sy] == 0f || known[b + 1 + sy] == 0f || known[b + sz] == 0f || known[b + 1 + sz] == 0f || known[b + sy + sz] == 0f || known[b + 1 + sy + sz] == 0f) return false;
                 float3 c00 = math.lerp(a[b], a[b + 1], f.x), c10 = math.lerp(a[b + sy], a[b + 1 + sy], f.x);
                 float3 c01 = math.lerp(a[b + sz], a[b + 1 + sz], f.x), c11 = math.lerp(a[b + sy + sz], a[b + 1 + sy + sz], f.x);
                 v = math.lerp(math.lerp(c00, c10, f.y), math.lerp(c01, c11, f.y), f.z);
