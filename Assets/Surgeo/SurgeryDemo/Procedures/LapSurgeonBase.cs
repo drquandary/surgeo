@@ -3013,6 +3013,64 @@ namespace Surgeo.Demo
             foreach (Hold h in _holds) if (h.Body == body && h.Body != null) into.Add((h.Owner, h.Point));
         }
 
+        /// <summary>A hold easing in: each attachment's offset from its particle, and the share of it applied now.</summary>
+        sealed class HoldEase
+        {
+            public SoftBodyObject Body;
+            public int Owner;
+            public float Start, Seconds;
+            public readonly List<int> Index = new List<int>(), Particle = new List<int>();
+            public readonly List<Vec3> Offset = new List<Vec3>(), Applied = new List<Vec3>();
+        }
+
+        readonly List<HoldEase> _eases = new List<HoldEase>();
+
+        /// <summary>
+        /// The owner's holds on the body start where their particles are and reach their targets over seconds
+        /// (smoothstep), still following their transform: a hold set far from its particle pulled it there in one step
+        /// (the appendix packed into its bag went 104 mm in one frame, run bk8, step 13).
+        /// </summary>
+        protected void EaseHolds(SoftBodyObject body, int owner, float seconds)
+        {
+            if (body == null || body.State == null || seconds <= 0f) return;
+            SoftBodyState st = body.State;
+            var items = st.Attachments.Items;
+            var e = new HoldEase { Body = body, Owner = owner, Start = Time.time, Seconds = seconds };
+            for (int i = 0; i < st.Attachments.Count; i++)
+            {
+                if (items[i].Owner != owner) continue;
+                e.Index.Add(i); e.Particle.Add(items[i].Particle);
+                e.Offset.Add(st.Positions[items[i].Particle] - items[i].Target);
+                e.Applied.Add(new Vec3(0f, 0f, 0f));
+            }
+            if (e.Index.Count == 0) return;
+            _eases.Add(e);
+            StepEases();
+        }
+
+        void StepEases()
+        {
+            for (int k = _eases.Count - 1; k >= 0; k--)
+            {
+                HoldEase e = _eases[k];
+                SoftBodyState st = e.Body != null ? e.Body.State : null;
+                if (st == null) { _eases.RemoveAt(k); continue; }
+                float s = Mathf.Clamp01((Time.time - e.Start) / e.Seconds);
+                float left = 1f - s * s * (3f - 2f * s);
+                var items = st.Attachments.Items;
+                for (int j = 0; j < e.Index.Count; j++)
+                {
+                    int i = e.Index[j];
+                    // Gone or moved in the list (let go of, or another owner's removed): left as it is.
+                    if (i >= st.Attachments.Count || items[i].Owner != e.Owner || items[i].Particle != e.Particle[j]) continue;
+                    Vec3 off = e.Offset[j] * left;
+                    items[i].Target = items[i].Target - e.Applied[j] + off;
+                    e.Applied[j] = off;
+                }
+                if (s >= 1f) _eases.RemoveAt(k);
+            }
+        }
+
         protected void FollowHolds()
         {
             for (int i = 0; i < _holds.Count; i++)
@@ -3031,7 +3089,7 @@ namespace Surgeo.Demo
         protected virtual void FixedUpdate()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
-            try { FollowHolds(); }
+            try { FollowHolds(); StepEases(); }
             finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase FixedUpdate", fcStart); }
         }
 

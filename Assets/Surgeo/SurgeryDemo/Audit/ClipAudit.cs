@@ -24,7 +24,7 @@ namespace Surgeo.Demo
     ///   2. the same behind the lining (the lining's gas side is the side most soft vertices lie on at the first look);
     ///   3. a soft body's drawn surface inside an instrument's shaft or cannula;
     ///   4. an anatomy mesh inside an instrument's shaft past its cannula (the give failed);
-    ///   5. drawn jumps (every frame, on the main thread): a vertex whose motion changes by more than JumpMm from one
+    ///   5. drawn jumps (every frame, on the main thread, in the cavity): a vertex whose motion changes by more than JumpMm from one
     ///      frame to the next, or drawn faster than JumpSpeed;
     ///   6. tissue health (once a second): volume elements inverted (not slivers) and the longest edge extension;
     ///   7. frame time: median, p99, frames over 33.3 and 100 ms, the longest (and the audit's own main thread cost).
@@ -497,6 +497,13 @@ namespace Surgeo.Demo
         {
             float dt = Mathf.Max(1e-4f, Time.deltaTime);
             float fast = JumpSpeed * dt, sudden = JumpMm * 0.001f;
+            // In the cavity only (the lining's bounds and 1 cm): a specimen carried out through a port and away is moved
+            // by the script, fast, outside the patient (the appendix in its bag, 2058 vertices a frame, run bk8, step 13).
+            Bounds cavity = default;
+            bool hasCavity = false;
+            foreach (Anatomy a in _anatomy)
+                if (a.Lining && a.Filter != null && a.Filter.TryGetComponent(out Renderer lr)) { if (!hasCavity) cavity = lr.bounds; else cavity.Encapsulate(lr.bounds); hasCavity = true; }
+            if (hasCavity) cavity.Expand(0.02f);
             foreach (SoftDrawn d in _soft)
             {
                 if (!Visible(d)) { d.History = 0; continue; }
@@ -510,7 +517,7 @@ namespace Surgeo.Demo
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = toWorld.MultiplyPoint3x4(d.Local[i]);
-                    if (d.History >= 2)
+                    if (d.History >= 2 && (!hasCavity || cavity.Contains(w) || cavity.Contains(d.Prev[i])))
                     {
                         Vector3 move = w - d.Prev[i], before = d.Prev[i] - d.Prev2[i];
                         float change = (move - before).magnitude, speed = move.magnitude;

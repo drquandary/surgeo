@@ -414,6 +414,8 @@ namespace Surgeo.Demo
                 body.AddAttachment(p, centre + (rest - c) * 0.45f, 1e-5f, 1f, _ownerBag, 0f);
             }
             AddHold(body, _ownerBag, BagPouch);
+            // Packed in over the bag's closing (0.8 s), not at once.
+            EaseHolds(body, _ownerBag, 0.8f);
             // On its way out through the wall in the bag (the stump stays): the surface probe and the static boundary
             // leave these particles out, as the gall bladder in its bag.
             LeavingHolds.Add((body, _ownerBag));
