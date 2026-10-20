@@ -15,7 +15,7 @@ namespace Surgeo.Core.Geometry
     public sealed class AnatomyField
     {
         public const int Magic = 0x46414753; // "SGAF"
-        public const int FormatVersion = 2;
+        public const int FormatVersion = 3;
         public const float Unit = 1e-5f;
 
         public Vec3 Origin;
@@ -31,6 +31,21 @@ namespace Surgeo.Core.Geometry
         public Vec3[] Rest = Array.Empty<Vec3>();
         /// <summary>The lining: the gas (the cavity it faces) counts as outside.</summary>
         public bool Lining;
+        /// <summary>
+        /// An open sheet (a mesentery, a fold: many of its edges have one triangle), not a closed volume: its field is the
+        /// distance from it less Shell, unsigned (it has no inside; the winding number round an open sheet is about a half
+        /// and flips across it, so read as a solid it put wrong insides about it).
+        /// </summary>
+        public bool Sheet;
+        /// <summary>The length of the mesh's open edges (one triangle) over the root of its area (bake only, not stored).</summary>
+        public float OpenEdges;
+        /// <summary>A sheet's half thickness (m).</summary>
+        public const float Shell = 0.0015f;
+        /// <summary>
+        /// A mesh whose open edges are this long over the root of its area is baked as a sheet: a disc is 3.5, a half
+        /// sphere 2.5, a sphere with a tenth of it cut away 1.1 (an organ with a hole stays a volume).
+        /// </summary>
+        public const float SheetOpenEdges = 2f;
         /// <summary>From the bake, not stored: the points in the band, and how many of them the old sign (the nearest triangle's front) puts on the wrong side.</summary>
         public int BandCount, FrontDisagree;
 
@@ -45,7 +60,9 @@ namespace Surgeo.Core.Geometry
         {
             var test = new MeshInsideTest { Cell = Math.Max(0.004f, 4f * cell) };
             test.Build(vertices, vertices.Length, triangles, triangles.Length);
-            var f = new AnatomyField { Name = name, Cell = cell, Lining = gasSign != 0f, MeshHash = Hash(vertices, triangles), TopologyHash = Topology(vertices.Length, triangles), Rest = (Vec3[])vertices.Clone() };
+            float open = OpenEdgeLength(vertices, triangles);
+            bool sheet = gasSign == 0f && open > SheetOpenEdges;
+            var f = new AnatomyField { Sheet = sheet, OpenEdges = open, Name = name, Cell = cell, Lining = gasSign != 0f, MeshHash = Hash(vertices, triangles), TopologyHash = Topology(vertices.Length, triangles), Rest = (Vec3[])vertices.Clone() };
             f.Origin = test.Min - new Vec3(pad);
             Vec3 extent = test.Max - test.Min + new Vec3(2f * pad);
             f.Nx = Math.Max(2, (int)MathF.Ceiling(extent.x / cell) + 1);
@@ -64,17 +81,18 @@ namespace Surgeo.Core.Geometry
                     for (int x = 0; x < f.Nx; x++)
                     {
                         Vec3 p = f.Origin + new Vec3(x, y, z) * cell;
-                        float w = test.Winding(p);
+                        float w = sheet ? 0f : test.Winding(p);
                         bool inside = gasSign != 0f ? !(w * gasSign > 0.5f) : MathF.Abs(w) > 0.5f;
                         float d = test.Nearest(p, band, out Vec3 near, out int tri);
-                        if (d != float.MaxValue && tri >= 0 && d > 1e-5f)
+                        if (sheet) inside = d != float.MaxValue && d < Shell;
+                        if (!sheet && d != float.MaxValue && tri >= 0 && d > 1e-5f)
                         {
                             Vec3 a = vertices[triangles[3 * tri]], b = vertices[triangles[3 * tri + 1]], c = vertices[triangles[3 * tri + 2]];
                             bool behindFront = Vec3.Dot(p - near, Vec3.Cross(b - a, c - a)) < 0f;
                             band0++;
                             if (behindFront != inside) disagree0++;
                         }
-                        float size = d == float.MaxValue ? float.PositiveInfinity : d;
+                        float size = d == float.MaxValue ? float.PositiveInfinity : sheet ? MathF.Abs(d - Shell) : d;
                         dist[x + f.Nx * (y + f.Ny * z)] = inside ? -size : size;
                     }
                 System.Threading.Interlocked.Add(ref bandCount, band0);
@@ -171,6 +189,36 @@ namespace Surgeo.Core.Geometry
             }
         }
 
+        /// <summary>The length of the mesh's edges that have only one triangle, over the root of its area.</summary>
+        public static float OpenEdgeLength(Vec3[] v, int[] t)
+        {
+            double area = 0;
+            for (int i = 0; i + 2 < t.Length; i += 3) area += 0.5 * Vec3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]).Length;
+            // Vertices at one place (split at a seam of the texture or the normals) are one: welded at 0.01 mm.
+            var weld = new int[v.Length];
+            var at = new System.Collections.Generic.Dictionary<(int, int, int), int>(v.Length);
+            for (int i = 0; i < v.Length; i++)
+            {
+                var k = ((int)MathF.Round(v[i].x * 1e5f), (int)MathF.Round(v[i].y * 1e5f), (int)MathF.Round(v[i].z * 1e5f));
+                if (!at.TryGetValue(k, out int w)) at[k] = w = i;
+                weld[i] = w;
+            }
+            var count = new System.Collections.Generic.Dictionary<long, int>(t.Length);
+            for (int i = 0; i + 2 < t.Length; i += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = weld[t[i + e]], b = weld[t[i + (e + 1) % 3]];
+                    if (a == b) continue;
+                    long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                    count.TryGetValue(key, out int c);
+                    count[key] = c + 1;
+                }
+            double open = 0;
+            foreach (var kv in count)
+                if (kv.Value == 1) open += (v[(int)(kv.Key >> 32)] - v[(int)(kv.Key & 0xFFFFFFFF)]).Length;
+            return area > 1e-12 ? (float)(open / Math.Sqrt(area)) : 0f;
+        }
+
         public static long Topology(int vertexCount, int[] t)
         {
             unchecked
@@ -192,6 +240,7 @@ namespace Surgeo.Core.Geometry
             Buffer.BlockCopy(Values, 0, raw, 0, raw.Length);
             w.Write(raw);
             w.Write(TopologyHash);
+            w.Write(Sheet);
             w.Write(Rest.Length);
             foreach (Vec3 v in Rest) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
             return ms.ToArray();
@@ -211,6 +260,7 @@ namespace Surgeo.Core.Geometry
             byte[] raw = r.ReadBytes(f.Count * 2);
             Buffer.BlockCopy(raw, 0, f.Values, 0, raw.Length);
             f.TopologyHash = r.ReadInt64();
+            f.Sheet = r.ReadBoolean();
             f.Rest = new Vec3[r.ReadInt32()];
             for (int i = 0; i < f.Rest.Length; i++) f.Rest[i] = new Vec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
             return f;

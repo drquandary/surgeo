@@ -117,7 +117,7 @@ namespace Surgeo.Demo
                 File.WriteAllBytes(Path.Combine(folder, Safe(name) + ".bytes"), bytes);
                 double ms = watch.Elapsed.TotalMilliseconds;
                 float wrong = f.BandCount > 0 ? 100f * f.FrontDisagree / f.BandCount : 0f;
-                Debug.Log("[Surgeo] Anatomy field bake: " + name + (lining ? " (the lining, gas mean winding " + F(mean) + ")" : "") + ": " + f.Nx + " x " + f.Ny + " x " + f.Nz + " at " + F(f.Cell * 1000f) + " mm, " +
+                Debug.Log("[Surgeo] Anatomy field bake: " + name + (lining ? " (the lining, gas mean winding " + F(mean) + ")" : f.Sheet ? " (an open sheet, open edges " + F(f.OpenEdges) + " the root of its area)" : "") + ": " + f.Nx + " x " + f.Ny + " x " + f.Nz + " at " + F(f.Cell * 1000f) + " mm, " +
                           (bytes.Length / 1048576f).ToString("0.0", CultureInfo.InvariantCulture) + " MB, " + (ms / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " s; the old sign is wrong at " +
                           f.FrontDisagree + " of " + f.BandCount + " band points (" + wrong.ToString("0.00", CultureInfo.InvariantCulture) + " %).");
                 if (j > 0) report.Append(',');
@@ -126,7 +126,7 @@ namespace Surgeo.Demo
                       .Append(",\"nx\":").Append(f.Nx).Append(",\"ny\":").Append(f.Ny).Append(",\"nz\":").Append(f.Nz).Append(",\"cell_mm\":").Append(F(f.Cell * 1000f))
                       .Append(",\"bytes\":").Append(bytes.Length).Append(",\"bake_ms\":").Append(F((float)ms))
                       .Append(",\"band_points\":").Append(f.BandCount).Append(",\"old_sign_wrong\":").Append(f.FrontDisagree).Append(",\"old_sign_wrong_pct\":").Append(F(wrong))
-                      .Append(",\"gas_mean_winding\":").Append(F(mean)).Append('}');
+                      .Append(",\"gas_mean_winding\":").Append(F(mean)).Append(",\"sheet\":").Append(f.Sheet ? "true" : "false").Append(",\"open_edges\":").Append(F(f.OpenEdges)).Append('}');
             }
             report.Append("]}");
             File.WriteAllText(Path.Combine(folder, "bake_report.json"), report.ToString());

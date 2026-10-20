@@ -2,10 +2,13 @@
 """Gate a clip audit (clip_audit.json from -surgeo-clip-audit) against a baseline audit, or against zero.
 
   clip_gate.py RUN.json                 the goal: nothing passes through anything (every count 0) and real time
-  clip_gate.py RUN.json BASELINE.json   no worse than the baseline: per step, each count at most the baseline's
+  clip_gate.py RUN.json BASE.json [BASE2.json ...]   no worse than the baseline(s): per step, each count at most the baseline's
                                         plus the noise allowance, frame median and frames over 100 ms no higher
 
 Runs are not deterministic, so "no worse" allows max(--noise-abs, --noise-rel x baseline) more per count.
+Frame times are noisy per step: two runs of the same code differed by up to 37 % in a step's median (lap chole
+step 2, 53.6 and 73.8 ms, runs cb1), so a step's median may be --frame-slack (1.25) times the baseline's, and the
+whole run's median and p99 must be no higher than the baseline's by --total-slack (1.05).
 Steps are matched by index; a step in the run missing from the baseline is checked against zero.
 Exit code 0 pass, 1 fail. Prints one line per failure and a table of the totals.
 """
@@ -34,15 +37,33 @@ def load(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
-    ap.add_argument("baseline", nargs="?")
+    ap.add_argument("baseline", nargs="*", help="one or more baseline runs of the same case: per step, each value the most of theirs (the spread of runs of the same code)")
     ap.add_argument("--noise-abs", type=float, default=10)
     ap.add_argument("--noise-rel", type=float, default=0.25)
     ap.add_argument("--frame-ms", type=float, default=33.3, help="real-time budget for a step's median frame (11.1 for VR)")
-    ap.add_argument("--frame-slack", type=float, default=1.1, help="a step's median may be this times the baseline's")
+    ap.add_argument("--frame-slack", type=float, default=1.25, help="a step's median may be this times the baseline's")
+    ap.add_argument("--total-slack", type=float, default=1.05, help="the run's median and p99 may be this times the baseline's")
     args = ap.parse_args()
 
     run = load(args.run)
-    base = load(args.baseline) if args.baseline else None
+    base = None
+    for path in args.baseline:
+        b = load(path)
+        if base is None:
+            base = b
+            continue
+        steps = {x["step"]: x for x in base["steps"]}
+        for x in b["steps"]:
+            if x["step"] not in steps:
+                base["steps"].append(x)
+                continue
+            y = steps[x["step"]]
+            for k, v in x.items():
+                if isinstance(v, (int, float)) and k != "step":
+                    y[k] = max(y.get(k, 0), v)
+        for k, v in b["total"].items():
+            if isinstance(v, (int, float)):
+                base["total"][k] = max(base["total"].get(k, 0), v)
     base_steps = {s["step"]: s for s in base["steps"]} if base else {}
     fails = []
     for s in run["steps"]:
@@ -66,9 +87,15 @@ def main():
             fails.append("%s: frame median %.1f ms over %.1f ms" % (tag, med, args.frame_ms))
 
     t = run["total"]
+    if base:
+        bt = base["total"]
+        for key in ("frame_median_ms", "frame_p99_ms"):
+            if t.get(key, 0) > bt.get(key, 0) * args.total_slack:
+                fails.append("whole run: %s %.1f, baseline %.1f" % (key, t.get(key, 0), bt.get(key, 0)))
     print("totals: " + ", ".join("%s %d" % (k, t.get(k, 0)) for k, _ in COUNTS + GOAL_ONLY)
           + ", inverted most %d, longest extension %.1f mm, frames over 100 ms %d, longest frame %.0f ms"
-          % (t.get("inverted_most", 0), t.get("extension_most_mm", 0), t.get("frames_over_100ms", 0), t.get("frame_longest_ms", 0)))
+          % (t.get("inverted_most", 0), t.get("extension_most_mm", 0), t.get("frames_over_100ms", 0), t.get("frame_longest_ms", 0))
+          + ", frame median %.1f ms, p99 %.1f ms" % (t.get("frame_median_ms", 0), t.get("frame_p99_ms", 0)))
     if base:
         bt = base["total"]
         print("baseline: " + ", ".join("%s %d" % (k, bt.get(k, 0)) for k, _ in COUNTS + GOAL_ONLY))

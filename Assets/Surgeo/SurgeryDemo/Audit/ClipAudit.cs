@@ -47,7 +47,8 @@ namespace Surgeo.Demo
         public float Tolerance = 0.001f;
         public float JumpMm = 2f;
         public float JumpSpeed = 0.25f;
-        public int MaxRows = 50000;
+        /// <summary>The most csv rows for one step and kind (the first steps had filled a cap over the whole run).</summary>
+        public int MaxRows = 3000;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Boot()
@@ -181,7 +182,17 @@ namespace Surgeo.Demo
         float _liningSign;
         bool _liningSignKnown;
         StreamWriter _csv;
-        int _rows;
+        readonly Dictionary<(int, string), int> _rows = new Dictionary<(int, string), int>();
+
+        /// <summary>Writes a row unless its step and kind have MaxRows already (under _lock).</summary>
+        void Write(int step, string kind, string row)
+        {
+            if (_csv == null) return;
+            _rows.TryGetValue((step, kind), out int n);
+            if (n >= MaxRows) return;
+            _rows[(step, kind)] = n + 1;
+            _csv.WriteLine(row);
+        }
         readonly object _lock = new object();
         long _lastStamp;
         bool _done;
@@ -470,7 +481,7 @@ namespace Surgeo.Demo
                 lock (_lock)
                 {
                     StepTally(s.Step, s.StepName).Add(local);
-                    if (_csv != null) foreach (string row in rows) { if (_rows++ >= MaxRows) break; _csv.WriteLine(row); }
+                    foreach (string row in rows) Write(s.Step, row.Split(',')[2], row);
                 }
             }
             catch (Exception e) { Debug.LogWarning("[Surgeo] Clip audit: a check failed (" + e.GetType().Name + ": " + e.Message + ")."); }
@@ -517,6 +528,10 @@ namespace Surgeo.Demo
                         Tally t = StepTally(index, name);
                         t.Jumps += jumps;
                         Tally.Max(ref t.WJump, ref t.NJump, most, d.Body.name + " vertex " + at);
+                        // One row a body a frame: how many of its vertices jumped (in the "in" column) and the worst.
+                        Vector3 w = d.Prev[at];
+                        Write(index, "jump", Time.time.ToString("0.00", CultureInfo.InvariantCulture) + "," + index + ",jump," + d.Body.name.Replace(',', ' ') + "," + jumps + " vertices (worst " + at + ")," +
+                              (most * 1000f).ToString("0.00", CultureInfo.InvariantCulture) + "," + w.x.ToString("0.0000", CultureInfo.InvariantCulture) + "," + w.y.ToString("0.0000", CultureInfo.InvariantCulture) + "," + w.z.ToString("0.0000", CultureInfo.InvariantCulture));
                     }
                 }
             }

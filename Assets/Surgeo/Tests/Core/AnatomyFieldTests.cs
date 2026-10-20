@@ -13,7 +13,7 @@ namespace Surgeo.Tests
     /// </summary>
     public class AnatomyFieldTests
     {
-        static (Vec3[] v, int[] t) Sphere(float r, int rings, int segments, bool flip = false)
+        static (Vec3[] v, int[] t) Sphere(float r, int rings, int segments, bool flip = false, int keepRings = -1)
         {
             var v = new List<Vec3>();
             for (int i = 0; i <= rings; i++)
@@ -26,7 +26,7 @@ namespace Surgeo.Tests
                 }
             }
             var t = new List<int>();
-            for (int i = 0; i < rings; i++)
+            for (int i = 0; i < (keepRings < 0 ? rings : keepRings); i++)
                 for (int j = 0; j < segments; j++)
                 {
                     int a = i * segments + j, b = i * segments + (j + 1) % segments, c = (i + 1) * segments + j, d = (i + 1) * segments + (j + 1) % segments;
@@ -54,6 +54,23 @@ namespace Surgeo.Tests
                 Assert.IsFalse(f.Sample(new Vec3(0.2f, 0f, 0f), out _));
                 Assert.That(f.FrontDisagree, Is.LessThan(f.BandCount / 100 + 1), "a clean sphere's fronts agree with its winding");
             }
+        }
+
+        [Test]
+        public void OpenSheetHasNoInside()
+        {
+            // The top half of a sphere: an open sheet, not a volume. Its field is the distance from it less the shell.
+            var half = Sphere(0.04f, 24, 32, false, 12);
+            AnatomyField f = AnatomyField.Bake("sheet", half.v, half.t, 0.002f, 0.02f, 0.008f, 0f);
+            Assert.IsTrue(f.Sheet, "open edges over root area " + f.OpenEdges);
+            Assert.IsTrue(f.Sample(new Vec3(0f, 0.02f, 0f), out float under));
+            Assert.That(under, Is.EqualTo(0.02f - AnatomyField.Shell).Within(0.002f), "20 mm under the dome is not inside it");
+            Assert.IsTrue(f.Sample(new Vec3(0f, 0.04f, 0f), out float on));
+            Assert.That(on, Is.LessThan(0f), "on the sheet is in its shell");
+            // A sphere with a small cap cut away stays a volume.
+            var holed = Sphere(0.04f, 24, 32, false, 22);
+            AnatomyField g = AnatomyField.Bake("holed", holed.v, holed.t, 0.003f, 0.01f, 0.008f, 0f);
+            Assert.IsFalse(g.Sheet, "open edges over root area " + g.OpenEdges);
         }
 
         [Test]
