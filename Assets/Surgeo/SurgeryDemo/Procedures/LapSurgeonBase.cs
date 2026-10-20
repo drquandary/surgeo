@@ -810,8 +810,10 @@ namespace Surgeo.Demo
             bool near = !outside && !Inside(_field.Box, bodies, 0.02f);
             if (outside || near)
             {
+                // A box the bodies came near the edge of grows FieldAheadGrow more on every side, as the boxes ahead do (in
+                // step 4 the bodies outran a box 6 cm round them four times, 46 to 109 ms of composing each, run bk2).
                 Bounds want = bodies;
-                want.Expand(2f * 0.06f);
+                want.Expand(2f * (near || _field.Ready ? FieldAheadGrow : 0.06f));
                 if (lr != null)
                 {
                     Vector3 lo = Vector3.Max(want.min, cav.min), hi = Vector3.Min(want.max, cav.max);
@@ -853,7 +855,24 @@ namespace Surgeo.Demo
                 s.StaticLiningField ??= new StaticFieldBinding();
                 s.StaticLiningField.Field = _liningField;
                 s.StaticLiningField.Enabled = !Leaving.Contains(s);
+                // With the baked fields, a particle held by an owner on its way out (a specimen in its bag) is let go by them:
+                // their lining is behind it as it goes through the wall (the old lining field counted that as gas), and the
+                // appendix in its bag, pushed back in every substep, was drawn jumping 391,147 times in step 13 (run bk2).
+                if (FieldBaked && LeavingParticles(s, ref _leavingMask))
+                {
+                    ExemptLeaving(s.StaticField);
+                    ExemptLeaving(s.StaticLiningField);
+                }
             }
+        }
+
+        bool[] _leavingMask;
+
+        void ExemptLeaving(StaticFieldBinding b)
+        {
+            if (b == null || !b.Base.IsCreated) return;
+            int n = Mathf.Min(b.Count, _leavingMask.Length);
+            for (int i = 0; i < n; i++) if (_leavingMask[i]) b.Base[i] = 10f;
         }
 
         /// <summary>

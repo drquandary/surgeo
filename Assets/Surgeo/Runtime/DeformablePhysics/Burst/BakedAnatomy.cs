@@ -44,17 +44,13 @@ namespace Surgeo.Runtime
             public bool Lining;
             public string Name;
             public Vec3[] Rest;
-            public int[] Fit;
-            public Vec3[] Drawn = Array.Empty<Vec3>();
-            public readonly List<Vector3> Local = new List<Vector3>(4096);
-            public Quat Turn = Quat.Identity;
-            public Vec3 Centre, RestCentre;
+            public NativeArray<float3> RestN, Points;
+            public NativeArray<int> Fit;
             public int Seen = int.MinValue;
             public Matrix4x4 SeenMatrix;
-            public float Leftover;
+            /// <summary>Its box in the world at the last fit done (read on the main thread for the bricks).</summary>
+            public Bounds Box;
             public Info Info;
-            public NativeArray<float3> Points;
-            public bool Moved;
         }
 
         /// <summary>What the compose job knows of a part.</summary>
@@ -68,6 +64,7 @@ namespace Surgeo.Runtime
             public int FieldOffset; public float3 FieldOrigin; public int3 FieldDims; public float FieldCell;
             public int ResOffset; public float3 ResOrigin; public int3 ResDims; public float ResCell;
             public int Bent; // the leftover grid is used
+            public float Leftover; // the most a drawn vertex is off the rigid move (m)
         }
 
         readonly List<Part> _parts = new List<Part>();
@@ -75,6 +72,11 @@ namespace Surgeo.Runtime
         NativeArray<float3> _residual;
         NativeArray<float> _weight;
         NativeArray<Info> _info;
+        NativeArray<quaternion> _turns;
+        // The fits and leftover grids running (the composes come after them), and the meshes they read.
+        JobHandle _refit;
+        Mesh.MeshDataArray _meshData;
+        bool _meshDataHeld;
         // The parts near each brick of the world grid (the organs' compose looks only at those).
         NativeArray<int> _brickStart, _brickParts;
         int3 _brickDims; float3 _brickOrigin; float _brickCell;
@@ -82,13 +84,24 @@ namespace Surgeo.Runtime
         public int Missing { get; private set; }
         public int Stale { get; private set; }
         public long Bytes => (long)_values.Length * 2 + (long)_residual.Length * 12;
-        public float MostLeftover { get; private set; }
-        public string MostLeftoverName { get; private set; } = "";
+        /// <summary>The most a drawn vertex is off its part's rigid move, at the last fits (waits for them).</summary>
+        public float MostLeftover { get { Leftovers(); return _most; } }
+        public string MostLeftoverName { get { Leftovers(); return _mostName; } }
+        float _most; string _mostName = "";
+        void Leftovers()
+        {
+            _refit.Complete();
+            _most = 0f;
+            for (int k = 0; k < _parts.Count; k++) if (_parts[k].Seen != int.MinValue && _info[k].Leftover > _most) { _most = _info[k].Leftover; _mostName = _parts[k].Name; }
+        }
         public bool HasLining { get { foreach (Part p in _parts) if (p.Lining) return true; return false; } }
 
         public void Dispose()
         {
-            foreach (Part p in _parts) if (p.Points.IsCreated) p.Points.Dispose();
+            _refit.Complete();
+            if (_meshDataHeld) { _meshData.Dispose(); _meshDataHeld = false; }
+            foreach (Part p in _parts) { if (p.Points.IsCreated) p.Points.Dispose(); if (p.RestN.IsCreated) p.RestN.Dispose(); if (p.Fit.IsCreated) p.Fit.Dispose(); }
+            if (_turns.IsCreated) _turns.Dispose();
             if (_values.IsCreated) _values.Dispose();
             if (_residual.IsCreated) _residual.Dispose();
             if (_weight.IsCreated) _weight.Dispose();
@@ -124,8 +137,10 @@ namespace Surgeo.Runtime
                 int step = Math.Max(1, rest.Length / Math.Max(3, FitVertices));
                 var fit = new List<int>();
                 for (int i = 0; i < rest.Length; i += step) fit.Add(i);
-                var part = new Part { Filter = filter, Lining = lining, Name = name, Rest = rest, Fit = fit.ToArray() };
+                var part = new Part { Filter = filter, Lining = lining, Name = name, Rest = rest, Fit = new NativeArray<int>(fit.ToArray(), Allocator.Persistent) };
                 part.Points = new NativeArray<float3>(rest.Length, Allocator.Persistent);
+                part.RestN = new NativeArray<float3>(rest.Length, Allocator.Persistent);
+                for (int i = 0; i < rest.Length; i++) part.RestN[i] = new float3(rest[i].x, rest[i].y, rest[i].z);
                 _parts.Add(part);
                 fields.Add(f);
             }
@@ -154,83 +169,139 @@ namespace Surgeo.Runtime
             _residual = new NativeArray<float3>((int)Math.Max(1, cubes), Allocator.Persistent);
             _weight = new NativeArray<float>((int)Math.Max(1, cubes), Allocator.Persistent);
             _info = new NativeArray<Info>(Math.Max(1, _parts.Count), Allocator.Persistent);
-            for (int i = 0; i < _parts.Count; i++) _parts[i].Info = info[i];
+            _turns = new NativeArray<quaternion>(Math.Max(1, _parts.Count), Allocator.Persistent);
+            for (int i = 0; i < _parts.Count; i++) { _parts[i].Info = info[i]; _info[i] = info[i]; _turns[i] = quaternion.identity; }
             return _parts.Count;
         }
 
         /// <summary>
-        /// Fits the parts whose drawn mesh was written (MeshBlend's count) or moved since the last fit, and makes their
-        /// leftover grids again (waited for, on the job workers). Call it only when no compose job is running. Returns
-        /// whether an organ and whether the lining changed.
+        /// Starts the fits of the parts whose drawn mesh was written (MeshBlend's count) or moved since the last fit, and
+        /// their leftover grids, on the job workers (the composes scheduled after wait for them; nothing waits on the main
+        /// thread: all at once, the fits took up to 144 ms of it, run bk2). Call it only when no compose job is running.
+        /// Returns whether an organ and whether the lining changed.
         /// </summary>
         public (bool organs, bool lining) Refit(bool all = false)
         {
+            _refit.Complete();
+            if (_meshDataHeld) { _meshData.Dispose(); _meshDataHeld = false; }
             bool organs = false, lining = false;
-            var jobs = new NativeList<JobHandle>(_parts.Count, Allocator.Temp);
-            MostLeftover = 0f;
+            var changed = new List<int>();
+            var meshes = new List<Mesh>();
             for (int k = 0; k < _parts.Count; k++)
             {
                 Part p = _parts[k];
-                p.Moved = false;
+                Info last = _info[k];
+                p.Info = last;
+                if (p.Seen != int.MinValue) p.Box.SetMinMax(last.BoxLo, last.BoxHi);
                 if (p.Filter == null) continue;
                 Mesh m = p.Filter.sharedMesh;
-                if (m == null || !m.isReadable) continue;
+                if (m == null || !m.isReadable || m.vertexCount != p.Rest.Length) continue;
                 int version = m.GetInstanceID() * 7919 + MeshBlend.VersionOf(m);
                 Matrix4x4 toWorld = p.Filter.transform.localToWorldMatrix;
-                if (!all && version == p.Seen && toWorld == p.SeenMatrix) { if (p.Leftover > MostLeftover) { MostLeftover = p.Leftover; MostLeftoverName = p.Name; } continue; }
+                if (!all && version == p.Seen && toWorld == p.SeenMatrix) continue;
+                // Its box till the fit is done: the last one and where the renderer says it is drawn, the bake's pad round.
+                Renderer r = p.Filter.GetComponent<Renderer>();
+                Bounds now = r != null ? r.bounds : p.Box;
+                now.Expand(2f * FieldPad);
+                if (p.Seen != int.MinValue) now.Encapsulate(p.Box);
+                p.Box = now;
                 p.Seen = version; p.SeenMatrix = toWorld;
-                m.GetVertices(p.Local);
-                if (p.Local.Count != p.Rest.Length) continue;
-                if (p.Drawn.Length != p.Rest.Length) p.Drawn = new Vec3[p.Rest.Length];
-                for (int i = 0; i < p.Drawn.Length; i++) p.Drawn[i] = new Vec3(p.Local[i].x, p.Local[i].y, p.Local[i].z);
-                RigidFit.Fit(p.Drawn, p.Rest, p.Fit, p.Drawn.Length, ref p.Turn, out p.Centre, out p.RestCentre);
-                // The drawn vertices in the fitted frame (the rest shape's place): where the leftover is splatted.
-                Quat back = p.Turn.Conjugate;
-                float most = 0f;
-                for (int i = 0; i < p.Drawn.Length; i++)
-                {
-                    Vec3 y = p.RestCentre + back.Rotate(p.Drawn[i] - p.Centre);
-                    p.Points[i] = new float3(y.x, y.y, y.z);
-                    float l = (y - p.Rest[i]).Length;
-                    if (l > most) most = l;
-                }
-                p.Leftover = most;
-                if (most > MostLeftover) { MostLeftover = most; MostLeftoverName = p.Name; }
-                Vec3 ax = back.Rotate(new Vec3(1, 0, 0)), ay = back.Rotate(new Vec3(0, 1, 0)), az = back.Rotate(new Vec3(0, 0, 1));
-                Info info = p.Info;
-                info.Back = new float3x3(new float3(ax.x, ax.y, ax.z), new float3(ay.x, ay.y, ay.z), new float3(az.x, az.y, az.z));
-                info.Centre = new float3(p.Centre.x, p.Centre.y, p.Centre.z);
-                info.RestCentre = new float3(p.RestCentre.x, p.RestCentre.y, p.RestCentre.z);
-                info.WorldToLocal = toWorld.inverse;
-                info.Scale = toWorld.lossyScale.x;
-                info.Bent = most > 0.0002f ? 1 : 0;
-                // Its box in the world: the field's grid round the drawn mesh.
-                Bounds b = m.bounds;
-                b.Expand(2f * FieldPad);
-                Bounds w = GeometryUtility.CalculateBounds(new[] { b.min, b.max, new Vector3(b.min.x, b.min.y, b.max.z), new Vector3(b.min.x, b.max.y, b.min.z), new Vector3(b.max.x, b.min.y, b.min.z), new Vector3(b.max.x, b.max.y, b.min.z), new Vector3(b.max.x, b.min.y, b.max.z), new Vector3(b.min.x, b.max.y, b.max.z) }, toWorld);
-                info.BoxLo = w.min; info.BoxHi = w.max;
-                p.Info = info;
-                p.Moved = true;
+                changed.Add(k);
+                meshes.Add(m);
                 if (p.Lining) lining = true; else organs = true;
-                if (info.Bent != 0)
-                    jobs.Add(new LeftoverJob { Points = p.Points, Rest = RestOf(p), Residual = _residual, Weight = _weight, P = info, Passes = FillPasses }.Schedule());
             }
-            for (int k = 0; k < _parts.Count; k++) _info[k] = _parts[k].Info;
-            JobHandle.CompleteAll(jobs.AsArray());
+            if (changed.Count == 0) return (false, false);
+            _meshData = Mesh.AcquireReadOnlyMeshData(meshes);
+            _meshDataHeld = true;
+            var jobs = new NativeArray<JobHandle>(changed.Count, Allocator.Temp);
+            for (int j = 0; j < changed.Count; j++)
+            {
+                int k = changed[j];
+                Part p = _parts[k];
+                Matrix4x4 toWorld = p.SeenMatrix;
+                JobHandle h = new FitJob
+                {
+                    Data = _meshData, MeshIndex = j, Rest = p.RestN, Fit = p.Fit, Points = p.Points, Infos = _info, Turns = _turns, Part = k,
+                    LocalToWorld = toWorld, WorldToLocal = toWorld.inverse, Scale = toWorld.lossyScale.x, Pad = FieldPad,
+                }.Schedule();
+                jobs[j] = new LeftoverJob { Points = p.Points, Rest = p.RestN, Residual = _residual, Weight = _weight, Infos = _info, Part = k, Passes = FillPasses }.Schedule(h);
+            }
+            _refit = JobHandle.CombineDependencies(jobs);
             jobs.Dispose();
-            DisposeRests();
+            JobHandle.ScheduleBatchedJobs();
             return (organs, lining);
         }
 
-        readonly List<NativeArray<float3>> _rests = new List<NativeArray<float3>>();
-        NativeArray<float3> RestOf(Part p)
+        /// <summary>
+        /// A part's rigid fit (the rotation by Mueller et al.'s iteration from the last one, as <see cref="RigidFit"/>),
+        /// its drawn vertices taken back to the fitted frame (Points, for the leftover grid), and its box in the world.
+        /// </summary>
+        [BurstCompile]
+        struct FitJob : IJob
         {
-            var a = new NativeArray<float3>(p.Rest.Length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-            for (int i = 0; i < p.Rest.Length; i++) a[i] = new float3(p.Rest[i].x, p.Rest[i].y, p.Rest[i].z);
-            _rests.Add(a);
-            return a;
+            [ReadOnly] public UnityEngine.Mesh.MeshDataArray Data;
+            public int MeshIndex;
+            [ReadOnly] public NativeArray<float3> Rest;
+            [ReadOnly] public NativeArray<int> Fit;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<float3> Points;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<Info> Infos;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<quaternion> Turns;
+            public int Part;
+            public float4x4 LocalToWorld, WorldToLocal;
+            public float Scale, Pad;
+
+            public void Execute()
+            {
+                UnityEngine.Mesh.MeshData md = Data[MeshIndex];
+                var v = new NativeArray<Vector3>(md.vertexCount, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+                md.GetVertices(v);
+                if (v.Length != Rest.Length || Fit.Length < 3) { v.Dispose(); return; }
+                float3 c = 0f, c0 = 0f;
+                for (int i = 0; i < Fit.Length; i++) { c += (float3)v[Fit[i]]; c0 += Rest[Fit[i]]; }
+                c /= Fit.Length; c0 /= Fit.Length;
+                float3x3 a = float3x3.zero;
+                for (int i = 0; i < Fit.Length; i++)
+                {
+                    float3 x = (float3)v[Fit[i]] - c, r = Rest[Fit[i]] - c0;
+                    a.c0 += x * r.x; a.c1 += x * r.y; a.c2 += x * r.z;
+                }
+                quaternion q = Turns[Part];
+                for (int it = 0; it < 20; it++)
+                {
+                    float3x3 rm = new float3x3(q);
+                    float3 omega = math.cross(rm.c0, a.c0) + math.cross(rm.c1, a.c1) + math.cross(rm.c2, a.c2);
+                    omega *= 1f / (math.abs(math.dot(rm.c0, a.c0) + math.dot(rm.c1, a.c1) + math.dot(rm.c2, a.c2)) + 1e-9f);
+                    float w = math.length(omega);
+                    if (w < 1e-7f) break;
+                    q = math.normalize(math.mul(quaternion.AxisAngle(omega / w, w), q));
+                }
+                float3x3 back = math.transpose(new float3x3(q));
+                float most = 0f;
+                float3 lo = v.Length > 0 ? (float3)v[0] : 0f, hi = lo;
+                for (int i = 0; i < v.Length; i++)
+                {
+                    float3 x = v[i];
+                    lo = math.min(lo, x); hi = math.max(hi, x);
+                    float3 y = c0 + math.mul(back, x - c);
+                    Points[i] = y;
+                    most = math.max(most, math.length(y - Rest[i]));
+                }
+                v.Dispose();
+                lo -= Pad; hi += Pad;
+                float3 wlo = new float3(float.MaxValue), whi = new float3(float.MinValue);
+                for (int k = 0; k < 8; k++)
+                {
+                    float3 corner = new float3((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y, (k & 4) != 0 ? hi.z : lo.z);
+                    float3 w = math.transform(LocalToWorld, corner);
+                    wlo = math.min(wlo, w); whi = math.max(whi, w);
+                }
+                Info info = Infos[Part];
+                info.Back = back; info.Centre = c; info.RestCentre = c0; info.WorldToLocal = WorldToLocal; info.Scale = Scale;
+                info.Bent = most > 0.0002f ? 1 : 0; info.Leftover = most; info.BoxLo = wlo; info.BoxHi = whi;
+                Infos[Part] = info;
+                Turns[Part] = q;
+            }
         }
-        void DisposeRests() { foreach (var a in _rests) a.Dispose(); _rests.Clear(); }
 
         /// <summary>
         /// Schedules the world grid (origin, dims, cell) of the organs (lining false: the least over them, Far where
@@ -238,6 +309,7 @@ namespace Surgeo.Runtime
         /// </summary>
         public JobHandle Compose(bool lining, NativeArray<float> dist, float3 origin, int3 dims, float cell, int workers, JobHandle after = default)
         {
+            after = JobHandle.CombineDependencies(after, _refit);
             Bricks(origin, dims, cell, lining);
             int n = dims.x * dims.y * dims.z;
             int batch = workers > 0 ? Math.Max(2048, (n + workers - 1) / workers) : 2048;
@@ -265,8 +337,8 @@ namespace Surgeo.Runtime
             {
                 Part p = _parts[k];
                 if (p.Lining != lining || p.Filter == null || p.Seen == int.MinValue) continue;
-                int3 lo = math.max((int3)math.floor((p.Info.BoxLo - origin) / _brickCell), 0);
-                int3 hi = math.min((int3)math.floor((p.Info.BoxHi - origin) / _brickCell), _brickDims - 1);
+                int3 lo = math.max((int3)math.floor(((float3)p.Box.min - origin) / _brickCell), 0);
+                int3 hi = math.min((int3)math.floor(((float3)p.Box.max - origin) / _brickCell), _brickDims - 1);
                 for (int z = lo.z; z <= hi.z; z++)
                     for (int y = lo.y; y <= hi.y; y++)
                         for (int x = lo.x; x <= hi.x; x++)
@@ -292,6 +364,7 @@ namespace Surgeo.Runtime
         /// <summary>The value at a world point from the parts (organs or lining), from the main thread; false where none is.</summary>
         public bool SampleAt(Vector3 world, bool lining, out float d)
         {
+            _refit.Complete();
             d = Far;
             bool any = false;
             for (int k = 0; k < _parts.Count; k++)
@@ -312,11 +385,14 @@ namespace Surgeo.Runtime
             [ReadOnly] public NativeArray<float3> Points, Rest;
             [NativeDisableContainerSafetyRestriction] public NativeArray<float3> Residual;
             [NativeDisableContainerSafetyRestriction] public NativeArray<float> Weight;
-            public Info P;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<Info> Infos;
+            public int Part;
             public int Passes;
 
             public void Execute()
             {
+                Info P = Infos[Part];
+                if (P.Bent == 0) return;
                 int3 d = P.ResDims;
                 int n = d.x * d.y * d.z, o = P.ResOffset;
                 for (int i = 0; i < n; i++) { Residual[o + i] = 0f; Weight[o + i] = 0f; }
