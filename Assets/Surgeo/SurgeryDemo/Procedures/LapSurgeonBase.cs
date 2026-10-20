@@ -132,6 +132,14 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-embed") || StraightPaths) { EmbedJoined = false; Debug.Log("[Surgeo] Lap surgeon: the joined particles are left to the rest support (-surgeo-lap-no-embed)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
+            // Every sheet's anchors move their targets at most 40 mm/s (the cholecystectomy's own three had this): a link
+            // follows its partner a frame late, and at once the mesoappendix and the divided appendix it is linked to shook
+            // each other 5 mm a frame for 20 s before the bag (jumps, runs bk3 and bk5, steps 12 and 13).
+            // -surgeo-lap-anchor-speed m/s (0: at once).
+            float anchorSpeed = 0.04f;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-anchor-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float asp)) anchorSpeed = asp;
+            foreach (SheetAnchors a in FindObjectsByType<SheetAnchors>(FindObjectsSortMode.None))
+                if (a.MaxTargetSpeed <= 0f) a.MaxTargetSpeed = anchorSpeed;
             Give = FindAnyObjectByType<OrganGive>();
             HookAudit();
             if (FieldLast)

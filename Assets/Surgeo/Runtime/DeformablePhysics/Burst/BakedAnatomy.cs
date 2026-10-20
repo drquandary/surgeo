@@ -413,32 +413,66 @@ namespace Surgeo.Runtime
                         Weight[k] += w;
                     }
                 }
-                for (int i = 0; i < n; i++) { float w = Weight[o + i]; if (w > 1e-6f) { Residual[o + i] /= w; Weight[o + i] = 1f; } else Weight[o + i] = 0f; }
-                // Out to the empty cubes: each takes the mean of its filled neighbours (marked 2 in a pass, filled after it).
-                for (int pass = 0; pass < Passes; pass++)
+                // Out to the empty cubes, a layer at a time from the filled ones (a list of the last layer, so each cube is
+                // looked at once: passes over the whole grid cost the lining's 0.5 million cubes 12 times a fit, run bk5):
+                // each takes the mean of its neighbours filled in the layers before. Weight 0 is not known.
+                var front = new NativeList<int>(1024, Allocator.Temp);
+                var next = new NativeList<int>(1024, Allocator.Temp);
+                for (int i = 0; i < n; i++)
                 {
-                    bool any = false;
-                    for (int z = 0; z < d.z; z++)
-                        for (int y = 0; y < d.y; y++)
-                            for (int x = 0; x < d.x; x++)
-                            {
-                                int i = o + x + d.x * (y + d.y * z);
-                                if (Weight[i] != 0f) continue;
-                                float3 sum = 0f; int c = 0;
-                                if (x > 0 && Weight[i - 1] == 1f) { sum += Residual[i - 1]; c++; }
-                                if (x < d.x - 1 && Weight[i + 1] == 1f) { sum += Residual[i + 1]; c++; }
-                                if (y > 0 && Weight[i - d.x] == 1f) { sum += Residual[i - d.x]; c++; }
-                                if (y < d.y - 1 && Weight[i + d.x] == 1f) { sum += Residual[i + d.x]; c++; }
-                                if (z > 0 && Weight[i - d.x * d.y] == 1f) { sum += Residual[i - d.x * d.y]; c++; }
-                                if (z < d.z - 1 && Weight[i + d.x * d.y] == 1f) { sum += Residual[i + d.x * d.y]; c++; }
-                                if (c == 0) continue;
-                                Residual[i] = sum / c;
-                                Weight[i] = 2f;
-                                any = true;
-                            }
-                    for (int i = 0; i < n; i++) if (Weight[o + i] == 2f) Weight[o + i] = 1f;
-                    if (!any) break;
+                    float w = Weight[o + i];
+                    if (w > 1e-6f) { Residual[o + i] /= w; Weight[o + i] = 1f; front.Add(i); } else Weight[o + i] = 0f;
                 }
+                int sx = 1, sy = d.x, sz = d.x * d.y;
+                for (int layer = 2; layer < Passes + 2 && front.Length > 0; layer++)
+                {
+                    next.Clear();
+                    for (int f = 0; f < front.Length; f++)
+                    {
+                        int c = front[f];
+                        int x = c % d.x, y = (c / d.x) % d.y, z = c / sz;
+                        if (x > 0) Claim(o, c - sx, layer, ref next);
+                        if (x < d.x - 1) Claim(o, c + sx, layer, ref next);
+                        if (y > 0) Claim(o, c - sy, layer, ref next);
+                        if (y < d.y - 1) Claim(o, c + sy, layer, ref next);
+                        if (z > 0) Claim(o, c - sz, layer, ref next);
+                        if (z < d.z - 1) Claim(o, c + sz, layer, ref next);
+                    }
+                    // The new layer's values from the layers before it.
+                    for (int f = 0; f < next.Length; f++)
+                    {
+                        int c = next[f];
+                        int x = c % d.x, y = (c / d.x) % d.y, z = c / sz;
+                        float3 sum = 0f; int k = 0;
+                        if (x > 0) Take(o, c - sx, layer, ref sum, ref k);
+                        if (x < d.x - 1) Take(o, c + sx, layer, ref sum, ref k);
+                        if (y > 0) Take(o, c - sy, layer, ref sum, ref k);
+                        if (y < d.y - 1) Take(o, c + sy, layer, ref sum, ref k);
+                        if (z > 0) Take(o, c - sz, layer, ref sum, ref k);
+                        if (z < d.z - 1) Take(o, c + sz, layer, ref sum, ref k);
+                        Residual[o + c] = k > 0 ? sum / k : 0f;
+                    }
+                    var t = front; front = next; next = t;
+                }
+                front.Dispose();
+                next.Dispose();
+            }
+
+            /// <summary>An empty cube next to the last layer joins this one (its weight is the layer).</summary>
+            void Claim(int o, int c, int layer, ref NativeList<int> into)
+            {
+                int i = o + c;
+                if (Weight[i] != 0f) return;
+                Weight[i] = layer;
+                into.Add(c);
+            }
+
+            void Take(int o, int c, int layer, ref float3 sum, ref int k)
+            {
+                float w = Weight[o + c];
+                if (w == 0f || w >= layer) return;
+                sum += Residual[o + c];
+                k++;
             }
         }
 
