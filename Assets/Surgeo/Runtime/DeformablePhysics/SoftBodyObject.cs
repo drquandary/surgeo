@@ -140,6 +140,10 @@ namespace Surgeo.Runtime
         [System.NonSerialized] public StaticFieldBinding StaticField;
         /// <summary>The lining's field, kept apart from the organs' (see BurstSolverBackend.Field2).</summary>
         [System.NonSerialized] public StaticFieldBinding StaticLiningField;
+        /// <summary>The strain and inversion limit in the solver's last substep (Burst backend only; none: not used).</summary>
+        [System.NonSerialized] public SolverStrainLimit StrainLimit;
+        /// <summary>The owner of holds that tie particles into the anatomy on purpose (a tube's joined end in the organ it goes on into): their targets are not put out of the static fields (-1: none).</summary>
+        [System.NonSerialized] public int AnatomyTieOwner = -1;
         /// <summary>Time of the last step's collision gather (colliders and shape providers) and the shapes it gave.</summary>
         public float LastGatherMilliseconds { get; private set; }
         public int LastShapeCount { get; private set; }
@@ -416,6 +420,9 @@ namespace Surgeo.Runtime
                 burst.Field = StaticField;
                 if (StaticLiningField != null) StaticLiningField.Refresh(State, SimToWorld, WorldToSim);
                 burst.Field2 = StaticLiningField;
+                burst.Strain = StrainLimit;
+                burst.TieOwner = AnatomyTieOwner;
+                burst.StrainScale = WorldToSimScale;
             }
             using (CutProfiling.Measure(CutPhase.SolverBegin))
                 _solver.Begin(State, _solverSettings, dt, _shapeArray, shapeCount);

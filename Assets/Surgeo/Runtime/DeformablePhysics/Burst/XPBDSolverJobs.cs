@@ -1090,6 +1090,62 @@ namespace Surgeo.Runtime
         public static int SweepMinParticles = ReadInt("-surgeo-sweep-min-particles", 2000);
         /// <summary>Rounds of FieldPairJob where both static fields moved a particle (-surgeo-lap-field-pair N; 0: the two field jobs one after the other).</summary>
         public static int FieldPairRounds = ReadInt("-surgeo-lap-field-pair", 0);
+        /// <summary>"-surgeo-hold-project": before the substeps, every point hold's target is put out of the bound static fields (HoldTargetJob), in place of LapHoldGuard.</summary>
+        public static readonly bool HoldProject = SurgeoCommandLine.Has("-surgeo-hold-project");
+        /// <summary>A hold's target put out farther than this (m) goes over to its particle, put out (HoldTargetJob.Far).</summary>
+        public static float HoldFar = 0.004f;
+        /// <summary>A hold's target goes this far (m) past the field's limit (HoldTargetJob.Extra; the hold guard's Extra).</summary>
+        public static float HoldExtra = 0.0015f;
+        /// <summary>Only holds at this compliance (m/N) or stiffer have their targets put out ("-surgeo-hold-stiff"; softer ones, the rest supports, lose to the field jobs in the substep without a fight).</summary>
+        public static float HoldStiff = ReadFloat("-surgeo-hold-stiff", float.MaxValue);
+
+        private static float ReadFloat(string flag, float fallback)
+        {
+            string v = SurgeoCommandLine.Value(flag);
+            return v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : fallback;
+        }
+        private NativeArray<int> _holdStats;
+        /// <summary>The strain and inversion limit in the last substep (none: not used); StrainScale is the body's world to sim scale.</summary>
+        public SolverStrainLimit Strain;
+        public float StrainScale = 1f;
+        /// <summary>Holds of this owner tie particles into the anatomy on purpose; HoldTargetJob leaves them (-1: none).</summary>
+        public int TieOwner = -1;
+        private NativeArray<float> _strainW, _strainVolW, _strainLambda;
+        private NativeArray<StrainLimitJobs.StretchEdge> _strainEdges;
+        private NativeArray<int> _strainMoved, _strainLooked, _strainOut;
+        private NativeArray<byte> _strainState;
+        private int _strainRounds;
+
+        private static void Grow<T>(ref NativeArray<T> a, int count) where T : struct
+        {
+            if (a.IsCreated && a.Length >= count) return;
+            if (a.IsCreated) a.Dispose();
+            a = new NativeArray<T>(Math.Max(16, count + count / 4), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+        }
+
+        /// <summary>The strain limit's masses: grasped particles fixed in both projections, bed ones in the volume correction.</summary>
+        [BurstCompile]
+        private struct StrainWeightsJob : IJob
+        {
+            [ReadOnly] public NativeArray<float> InvMass;
+            [ReadOnly] public NativeArray<AttachmentConstraintData> Attachments;
+            public NativeArray<float> W, VolW;
+            public int N, AttachmentCount;
+            public float Grasp, Bed;
+
+            public void Execute()
+            {
+                for (int i = 0; i < N; i++) { W[i] = InvMass[i]; VolW[i] = InvMass[i]; }
+                for (int k = 0; k < AttachmentCount; k++)
+                {
+                    AttachmentConstraintData a = Attachments[k];
+                    if (a.Mode != AttachmentMode.Point || a.Particle < 0 || a.Particle >= N) continue;
+                    if (a.Compliance <= Grasp) { W[a.Particle] = 0f; VolW[a.Particle] = 0f; }
+                    else if (a.Compliance <= Bed) VolW[a.Particle] = 0f;
+                }
+            }
+        }
+        private int _holdSteps, _holdMoved, _holdFar;
 
         private static int ReadInt(string flag, int fallback)
         {
@@ -1238,6 +1294,28 @@ namespace Surgeo.Runtime
             JobHandle ScheduleSubsteps(bool useSweep)
             {
             JobHandle handle = default;
+            SolverStrainLimit strain = Strain != null && Strain.Active ? Strain : null;
+            if (strain != null)
+            {
+                _strainRounds = Math.Max(1, Math.Min(8, strain.Rounds));
+                Grow(ref _strainW, n); Grow(ref _strainVolW, n); Grow(ref _strainMoved, n);
+                Grow(ref _strainLambda, b.DistanceCount); Grow(ref _strainEdges, b.DistanceCount);
+                Grow(ref _strainLooked, b.VolumeCount); Grow(ref _strainState, b.VolumeCount); Grow(ref _strainOut, 2 * _strainRounds);
+                for (int i = 0; i < 2 * _strainRounds; i++) _strainOut[i] = 0;
+            }
+            if (HoldProject && (field || field2) && b.AttachmentCount > 0)
+            {
+                if (!_holdStats.IsCreated) _holdStats = new NativeArray<int>(2, Allocator.Persistent);
+                StaticFieldBinding fa = field ? Field : Field2, fb = field2 ? Field2 : Field;
+                handle = new HoldTargetJob
+                {
+                    Attachments = b.Attachments, Positions = b.Positions, InvMass = b.InvMass, Stats = _holdStats, Count = n,
+                    HasA = field, HasB = field2, Extra = HoldExtra, Far = HoldFar, SkipOwner = TieOwner, StiffCompliance = HoldStiff,
+                    SimToWorld = fa.SimToWorld, WorldToSim = fa.WorldToSim,
+                    BaseA = fa.Base, DistA = fa.Field.Dist, OriginA = fa.Field.Origin, DimsA = fa.Field.Dims, CellA = fa.Field.Cell, ToleranceA = fa.Tolerance,
+                    BaseB = fb.Base, DistB = fb.Field.Dist, OriginB = fb.Field.Origin, DimsB = fb.Field.Dims, CellB = fb.Field.Cell, ToleranceB = fb.Tolerance
+                }.Schedule(b.AttachmentCount, 64, handle);
+            }
             _sweepContactMass = contactMass;
             if (useSweep) BuildSweepPhases(b, n, iterations, substeps, n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1);
             int threads = n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1;
@@ -1251,6 +1329,12 @@ namespace Surgeo.Runtime
                 _prof[kind] += t - lapAt;
                 lapAt = t;
             }
+            if (strain != null)
+                handle = new StrainWeightsJob
+                {
+                    InvMass = b.InvMass, Attachments = b.Attachments, W = _strainW, VolW = _strainVolW, N = n, AttachmentCount = b.AttachmentCount,
+                    Grasp = strain.GraspCompliance, Bed = strain.BedCompliance
+                }.Schedule(handle);
             for (int s = 0; s < substeps; s++)
             {
                 bool last = s == substeps - 1;
@@ -1364,6 +1448,30 @@ namespace Surgeo.Runtime
                     // Tearing runs after Finish on the managed state (TearDetector), identical to the managed backend.
                     Tear = false, TearThreshold = state.Material.TearThreshold, TornIndices = b.TornIndices
                 }.Schedule(handle); Lap(8);
+
+                // The strain and inversion limit, in turns, the volume correction last (as LapStrainLimit), before the
+                // shapes and the static fields so collision has the last word.
+                if (strain != null && last)
+                {
+                    int rounds = _strainRounds;
+                    int sp = Math.Max(1, Math.Min(64, strain.Passes) / rounds), vp = Math.Max(1, Math.Min(32, strain.VolumePasses) / rounds);
+                    for (int r = 0; r < rounds; r++)
+                    {
+                        if (strain.MaximumStrain >= 0f && b.DistanceCount > 0)
+                            handle = new StrainLimitJobs.MaximumDistancesJob
+                            {
+                                Pos = b.Positions, W = _strainW, Items = b.Distance, Lambda = _strainLambda, Edges = _strainEdges,
+                                Count = b.DistanceCount, Strain = strain.MaximumStrain, Passes = sp
+                            }.Schedule(handle);
+                        if (strain.MinVolumeShare >= 0f && b.VolumeCount > 0)
+                            handle = new StrainLimitJobs.UninvertJob
+                            {
+                                Pos = b.Positions, W = _strainVolW, Items = b.Volume, Count = b.VolumeCount, MinShare = strain.MinVolumeShare,
+                                MaxMove = strain.VolumeMaxMove * StrainScale, Passes = vp, Out = _strainOut.GetSubArray(2 * r, 2),
+                                Moved = _strainMoved, Looked = _strainLooked, State = _strainState, N = n
+                            }.Schedule(handle);
+                    }
+                }
 
                 if (shapeCount > 0)
                 {
@@ -1565,6 +1673,23 @@ namespace Surgeo.Runtime
             }
             if (removed) state.ConstraintVersion++;
 
+            if (Strain != null && Strain.Active && _strainOut.IsCreated)
+            {
+                Strain.Turned += _strainOut[0];
+                Strain.Left = Math.Max(Strain.Left, _strainOut[2 * _strainRounds - 1]);
+                Strain.Steps++;
+            }
+
+            if (_holdStats.IsCreated)
+            {
+                _holdMoved += _holdStats[0]; _holdFar += _holdStats[1]; _holdStats[0] = 0; _holdStats[1] = 0;
+                if (++_holdSteps >= 300)
+                {
+                    if (_holdMoved > 0) UnityEngine.Debug.Log("[Surgeo] Hold targets, " + state.ParticleCount + " particles, last 300 steps: put out of the static fields " + _holdMoved + " times, gone over to their particle (more than " + (HoldFar * 1000f).ToString("0.0") + " mm out) " + _holdFar + ".");
+                    _holdSteps = 0; _holdMoved = 0; _holdFar = 0;
+                }
+            }
+
             // Deformation damping and tearing: the shared end of step code, on the particles just copied back.
             _deformationDamping.Apply(state, _dt);
             TearDetector.Update(state, _settings, _dt, _torn, _tearScratch);
@@ -1586,6 +1711,15 @@ namespace Surgeo.Runtime
             if (_phases.IsCreated) _phases.Dispose();
             if (_counters.IsCreated) _counters.Dispose();
             if (_stamp.IsCreated) _stamp.Dispose();
+            if (_holdStats.IsCreated) _holdStats.Dispose();
+            if (_strainW.IsCreated) _strainW.Dispose();
+            if (_strainVolW.IsCreated) _strainVolW.Dispose();
+            if (_strainLambda.IsCreated) _strainLambda.Dispose();
+            if (_strainEdges.IsCreated) _strainEdges.Dispose();
+            if (_strainMoved.IsCreated) _strainMoved.Dispose();
+            if (_strainLooked.IsCreated) _strainLooked.Dispose();
+            if (_strainOut.IsCreated) _strainOut.Dispose();
+            if (_strainState.IsCreated) _strainState.Dispose();
             _buffers.Dispose();
             _fallback.Dispose();
         }

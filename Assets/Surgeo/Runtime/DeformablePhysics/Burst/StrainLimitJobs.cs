@@ -133,7 +133,7 @@ namespace Surgeo.Runtime
             if (_state.IsCreated) _state.Dispose();
         }
 
-        struct StretchEdge { public int A, B; public float Most, Cap; }
+        internal struct StretchEdge { public int A, B; public float Most, Cap; }
 
         [BurstCompile]
         struct WorstJob : IJob
@@ -164,7 +164,7 @@ namespace Surgeo.Runtime
         /// (any failing link makes the pass infeasible, so where the check starts does not change the result).
         /// </summary>
         [BurstCompile]
-        struct MaximumDistancesJob : IJob
+        internal struct MaximumDistancesJob : IJob
         {
             public NativeArray<Vec3> Pos;
             [ReadOnly] public NativeArray<float> W;
@@ -222,7 +222,7 @@ namespace Surgeo.Runtime
         }
 
         [BurstCompile]
-        struct UninvertJob : IJob
+        internal struct UninvertJob : IJob
         {
             public NativeArray<Vec3> Pos;
             [ReadOnly] public NativeArray<float> W;
@@ -389,5 +389,27 @@ namespace Surgeo.Runtime
                 Out[1] = left;
             }
         }
+    }
+
+    /// <summary>
+    /// The strain and inversion limit inside the solver (Rule 4, step 4): in the last substep, after the material
+    /// constraints and holds and before the shapes and the static fields, no stretch link is left longer than
+    /// (1 + MaximumStrain) times its rest length and no volume element under MinVolumeShare of its rest volume on its own
+    /// side, the same passes as LapStrainLimit (StrainLimitJobs) on a worker thread. Grasped particles (point holds at
+    /// GraspCompliance or stiffer) stay; bed particles (BedCompliance or stiffer) stay in the volume correction. The
+    /// velocity update after takes the moves. Negative values turn that part off.
+    /// </summary>
+    public sealed class SolverStrainLimit
+    {
+        public float MaximumStrain = -1f;
+        public float MinVolumeShare = -1f;
+        public float GraspCompliance = 1e-6f;
+        public float BedCompliance = 1e-4f;
+        public int Passes = 16, VolumePasses = 16, Rounds = 4;
+        /// <summary>A corner moves at most this far (m) in one pass of the volume correction.</summary>
+        public float VolumeMaxMove = 0.0005f;
+        public bool Active => MaximumStrain >= 0f || MinVolumeShare >= 0f;
+        /// <summary>Volume elements under the share at the first pass, summed over the steps (the backend adds, the owner clears).</summary>
+        public int Turned, Left, Steps;
     }
 }

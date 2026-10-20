@@ -161,7 +161,9 @@ namespace Surgeo.Demo
             // One boss per particle: no grasp or bed holds a gall bladder particle where the static boundary puts it out
             // (LapHoldGuard; -surgeo-lap-no-hold-guard to turn it off). Optional: the bed gives way past a distance
             // (-surgeo-lap-bed-yield metres).
-            if (!SurgeoCommandLine.Has("-surgeo-lap-no-hold-guard"))
+            // -surgeo-hold-project: the solver puts every bound body's hold targets out of the static fields itself
+            // (HoldTargetJob), so no guard is added.
+            if (!SurgeoCommandLine.Has("-surgeo-lap-no-hold-guard") && !BurstSolverBackend.HoldProject)
             {
                 var guard = gameObject.AddComponent<LapHoldGuard>();
                 guard.Surgeon = this;
@@ -211,7 +213,7 @@ namespace Surgeo.Demo
                     Debug.Log("[Surgeo] Lap surgeon: the hold guards give the targets of holds that are not grasps back after each step (-surgeo-lap-guard-keeps: they keep them).");
                 }
             }
-            else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
+            else Debug.Log("[Surgeo] Lap surgeon: no hold guard (" + (BurstSolverBackend.HoldProject ? "-surgeo-hold-project: the solver puts the hold targets out of the static fields" : "-surgeo-lap-no-hold-guard") + ").");
             // The static boundary after every step for the gall bladder, the sheet over Calot's triangle and the two tubes (LapBoundaryStep; the gall bladder: run j8v, a bed particle flickered 1.7 mm every third frame of step 4).
             if (!SurgeoCommandLine.Has("-surgeo-lap-boundary-frame-only"))
             {
@@ -266,7 +268,14 @@ namespace Surgeo.Demo
             float sl = 0.5f, share = 0.1f;
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-strain-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sla)) sl = sla;
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-no-inversion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sha)) share = sha;
-            if (!SurgeoCommandLine.Has("-surgeo-lap-gb-no-strain-limit") && (sl >= 0f || share >= 0f))
+            // -surgeo-strain-in-solver: the same limit in the solver's last substep (SolverStrainLimit), before the field jobs,
+            // in place of the post-step component.
+            if (!SurgeoCommandLine.Has("-surgeo-lap-gb-no-strain-limit") && (sl >= 0f || share >= 0f) && SurgeoCommandLine.Has("-surgeo-strain-in-solver"))
+            {
+                _solverStrain = new SolverStrainLimit { MaximumStrain = sl, MinVolumeShare = share, GraspCompliance = HoldCompliance };
+                Debug.Log("[Surgeo] Strain limit: in the solver's last substep for the gall bladder: no stretch edge past " + ((1f + sl) * 100f).ToString("0") + " % of its rest length, no volume element under " + (share * 100f).ToString("0") + " % of its rest volume; grasped particles stay (-surgeo-strain-in-solver).");
+            }
+            else if (!SurgeoCommandLine.Has("-surgeo-lap-gb-no-strain-limit") && (sl >= 0f || share >= 0f))
             {
                 var lim = gameObject.AddComponent<LapStrainLimit>();
                 lim.Surgeon = this;
@@ -363,6 +372,24 @@ namespace Surgeo.Demo
         /// out; thin and with no reach, 404 contacts, 2.1 mm, 148 (census p1n, p1q, 2026-10-14). The static boundary
         /// still keeps it from going deeper into an organ than as built.
         /// </summary>
+        SolverStrainLimit _solverStrain;
+        int _strainPhase = -1;
+
+        protected override void FixedUpdate()
+        {
+            base.FixedUpdate();
+            if (_solverStrain == null) return;
+            SoftBodyObject gb = Gallbladder != null ? Gallbladder.Body : null;
+            if (gb != null && gb.StrainLimit != _solverStrain) gb.StrainLimit = _solverStrain;
+            if (PhaseIndex != _strainPhase)
+            {
+                if (_strainPhase >= 0 && _solverStrain.Steps > 0)
+                    Debug.Log("[Surgeo] Strain limit in the solver, step " + _strainPhase + ": " + _solverStrain.Steps + " steps; volume elements turned back " + _solverStrain.Turned + " (still under the share after the passes, the most in one step: " + _solverStrain.Left + ").");
+                _solverStrain.Steps = 0; _solverStrain.Turned = 0; _solverStrain.Left = 0;
+                _strainPhase = PhaseIndex;
+            }
+        }
+
         protected override void TuneStaticContact(SoftBodyObject body, SoftBodySurfaceContact contact)
         {
             if (Gallbladder == null || body != Gallbladder.Body) return;

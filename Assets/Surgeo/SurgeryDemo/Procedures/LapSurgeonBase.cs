@@ -1626,6 +1626,8 @@ namespace Surgeo.Demo
         {
             if (body == null || body.State == null || joined == null) return 0;
             if (!_embedOwner.TryGetValue(body, out int owner)) _embedOwner[body] = owner = GrabOwnerIds.Next();
+            // These holds tie a particle into the organ it goes on into on purpose: the solver does not put their targets out.
+            body.AnatomyTieOwner = owner;
             body.RemoveAttachments(owner);
             SoftBodyState s = body.State;
             Matrix4x4 m = body.SimToWorld;

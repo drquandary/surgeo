@@ -934,6 +934,83 @@ namespace Surgeo.Runtime
     }
 
     /// <summary>
+    /// Before the substeps (-surgeo-hold-project): every point hold's target that lies deeper in the static fields than its
+    /// particle lay as built (and Tolerance) is put out of both, Extra farther, in a few rounds over the two fields, so no
+    /// hold asks for a place the field jobs forbid. A target that had to go out farther than Far (an organ pushed over a
+    /// bed, jaws closed into the liver) goes over to where its particle is, put out, fully at twice Far: the tissue slips
+    /// instead of being sent far along the surface. Works on the solver's copy of the attachments, so the holds' owners
+    /// keep the targets they set. In place of LapHoldGuard and its Restore, for every body bound to the fields. Holds of
+    /// SkipOwner (a joined end's ties into its organ) are left.
+    /// Stats: [0] targets put out, [1] of them gone over to their particle.
+    /// </summary>
+    [BurstCompile]
+    public struct HoldTargetJob : IJobParallelFor
+    {
+        public NativeArray<AttachmentConstraintData> Attachments;
+        [ReadOnly] public NativeArray<Vec3> Positions;
+        [ReadOnly] public NativeArray<float> InvMass;
+        [ReadOnly] public NativeArray<float> BaseA, DistA, BaseB, DistB;
+        [NativeDisableParallelForRestriction] public NativeArray<int> Stats;
+        public bool HasA, HasB;
+        public float3 OriginA, OriginB;
+        public int3 DimsA, DimsB;
+        public float CellA, CellB, ToleranceA, ToleranceB, Extra, Far;
+        public int Count;
+        /// <summary>Holds of this owner are left (they tie particles into the anatomy on purpose; -1: none).</summary>
+        public int SkipOwner;
+        /// <summary>Only holds at this compliance or stiffer are put out.</summary>
+        public float StiffCompliance;
+        public float4x4 SimToWorld, WorldToSim;
+
+        public unsafe void Execute(int k)
+        {
+            AttachmentConstraintData a = Attachments[k];
+            if (a.Mode != AttachmentMode.Point || a.Owner == SkipOwner || a.Compliance > StiffCompliance) return;
+            int q = a.Particle;
+            if (q < 0 || q >= Count || InvMass[q] <= 0f) return;
+            float3 w = math.transform(SimToWorld, new float3(a.Target.x, a.Target.y, a.Target.z)), was = w;
+            if (!Out(q, Extra, ref w)) return;
+            float d = math.distance(w, was);
+            if (Far > 0f && d > Far)
+            {
+                Vec3 p = Positions[q];
+                float3 here = math.transform(SimToWorld, new float3(p.x, p.y, p.z));
+                Out(q, 0f, ref here);
+                w = math.lerp(w, here, math.saturate((d - Far) / Far));
+                Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(Stats.GetUnsafePtr(), 1));
+            }
+            float3 s = math.transform(WorldToSim, w);
+            a.Target = new Vec3(s.x, s.y, s.z);
+            Attachments[k] = a;
+            Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(Stats.GetUnsafePtr(), 0));
+        }
+
+        bool Out(int q, float extra, ref float3 w)
+        {
+            bool moved = false;
+            for (int round = 0; round < 6; round++)
+            {
+                bool any = false;
+                if (HasA && q < BaseA.Length && Push(DistA, OriginA, DimsA, CellA, -(BaseA[q] + ToleranceA), extra, ref w)) any = true;
+                if (HasB && q < BaseB.Length && Push(DistB, OriginB, DimsB, CellB, -(BaseB[q] + ToleranceB), extra, ref w)) any = true;
+                if (!any) break;
+                moved = true;
+            }
+            return moved;
+        }
+
+        static bool Push(in NativeArray<float> dist, float3 origin, int3 dims, float cell, float limit, float extra, ref float3 w)
+        {
+            if (!StaticDistanceField.SampleGradient(dist, origin, dims, cell, w, out float d, out float3 g)) return false;
+            if (d >= limit) return false;
+            float gl = math.length(g);
+            if (gl < 1e-4f) return false;
+            w += g / gl * (limit - d + extra);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Substep, after the collision with the shapes: every free particle deeper in the static field than it lay as built
     /// (and Tolerance) is moved out along the field's gradient, at most MaxStep (the velocity update after takes the move).
     /// </summary>
