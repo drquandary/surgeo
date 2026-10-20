@@ -115,7 +115,7 @@ namespace Surgeo.Demo
             // cannulas, read by the soft bodies' contacts through queries, kept in place by syncing on each query). Its
             // fixed update took 150 to 680 ms in frames where the static fields built in the background (p87, steps 15 and
             // 17; suspected: its tasks wait behind the field's jobs on the job workers).
-            if (SurgeoCommandLine.Has("-surgeo-lap-no-physx"))
+            if (Default("-surgeo-lap-no-physx"))
             {
                 Physics.simulationMode = UnityEngine.SimulationMode.Script;
 #pragma warning disable CS0618
@@ -221,6 +221,7 @@ namespace Surgeo.Demo
             {
                 var bs = gameObject.AddComponent<LapBoundaryStep>();
                 bs.Surgeon = this;
+                if (FieldOn && !Legacy) bs.enabled = false;   // as -surgeo-perf-off LapBoundaryStep
                 foreach (LayeredTissueBody tissue in new[] { Gallbladder, Calot, Duct, Artery })
                 {
                     if (tissue == null) continue;

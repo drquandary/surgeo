@@ -25,6 +25,15 @@ namespace Surgeo.Demo
     [DefaultExecutionOrder(100)]
     public abstract partial class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
     {
+        /// <summary>
+        /// "-surgeo-lap-legacy": the fix-up layers as before the in-solver collision rules (the static boundary after the
+        /// step, built fields only with -surgeo-lap-field). Without it, the field flags the clip gate was passed with are
+        /// the defaults: -surgeo-lap-field, -field-only, -field-ahead, -burst-gather, -field-last, -field-workers 3,
+        /// -no-physx, the baked fields, and LapStaticBoundary and LapBoundaryStep off.
+        /// </summary>
+        public static readonly bool Legacy = SurgeoCommandLine.Has("-surgeo-lap-legacy");
+        /// <summary>On unless -surgeo-lap-legacy, or on with the flag.</summary>
+        protected static bool Default(string flag) => !Legacy || SurgeoCommandLine.Has(flag);
         public LapDirector Director;
         public DesktopViewController Room;
         [Tooltip("The scope's port (umbilical).")]
@@ -240,6 +249,9 @@ namespace Surgeo.Demo
             {
                 Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
                 Boundary.Surgeon = this;
+                // With the fields (not -surgeo-lap-legacy) it is there for what reads it but does not run, as the clip
+                // gate's -surgeo-perf-off LapStaticBoundary had it.
+                if (FieldOn && !Legacy) Boundary.enabled = false;
                 // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
                 if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
                 if (SurgeoCommandLine.Has("-surgeo-lap-way-in") || (BoundaryWayIn && !SurgeoCommandLine.Has("-surgeo-lap-no-way-in"))) { Boundary.WayIn = true; Debug.Log("[Surgeo] Lap surgeon: where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle (-surgeo-lap-no-way-in turns it off)."); }
@@ -439,9 +451,9 @@ namespace Surgeo.Demo
         /// The static anatomy as a distance field the soft bodies are kept out of inside the solver, in every substep
         /// (-surgeo-lap-field; the static boundary's look after each step cost about 330 ms a frame, run p1).
         /// </summary>
-        [System.NonSerialized] public bool FieldOn = SurgeoCommandLine.Has("-surgeo-lap-field");
+        [System.NonSerialized] public bool FieldOn = Default("-surgeo-lap-field");
         /// <summary>The static fields alone keep the bodies out of the static anatomy: no static triangles in the contacts (-surgeo-lap-field-only; their gather cost 10 to 13 ms a frame, p18).</summary>
-        [System.NonSerialized] public bool FieldOnly = SurgeoCommandLine.Has("-surgeo-lap-field-only");
+        [System.NonSerialized] public bool FieldOnly = Default("-surgeo-lap-field-only");
         StaticDistanceField _field;
         // The lining's field apart from the organs': in one field the nearest triangle sets the sign, and behind the lining
         // the organs packed there were nearer (the cystic artery stayed 9.5 mm behind the lining, field moves 28 in step 8, p15).
@@ -494,14 +506,14 @@ namespace Surgeo.Demo
         /// reselected from them at the blend rebuilds, put the gall bladder 0.5 mm deeper into segment V from step 8, and
         /// over 3 mm in steps 9 to 14, p81; cause not found).
         /// </summary>
-        static readonly bool FieldAhead = SurgeoCommandLine.Has("-surgeo-lap-field-ahead");
+        static readonly bool FieldAhead = Default("-surgeo-lap-field-ahead");
         /// <summary>
         /// With FieldAhead: the first fields too from the whole cavity's triangles (found from when the gas is known, before
         /// the scope is in, PendingBudgetMs a frame), gathered in slices and built in the background; till then the bodies have
         /// none, as before the scope was in. Built waiting, the first took 0.9 s in one frame at step 4 (p89, p90).
         /// </summary>
         /// <summary>The fields' triangles gathered (and the lining's moved ones found) by Burst jobs, not C# loops (TriangleGather).</summary>
-        static readonly bool BurstGather = SurgeoCommandLine.Has("-surgeo-lap-burst-gather");
+        static readonly bool BurstGather = Default("-surgeo-lap-burst-gather");
         readonly TriangleGather _gather = new TriangleGather();
         /// <summary>
         /// Test runs: the fields built in the background are swapped in a fixed number of frames after they began (the organs'
@@ -518,7 +530,7 @@ namespace Surgeo.Demo
         static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
         /// <summary>A last push out of both static fields after the strain limit, every step (-surgeo-lap-field-last; StaticDistanceField.FieldLastWord).</summary>
-        static readonly bool FieldLast = SurgeoCommandLine.Has("-surgeo-lap-field-last");
+        static readonly bool FieldLast = Default("-surgeo-lap-field-last");
         readonly Dictionary<SoftBodyObject, FieldLastWord> _last = new Dictionary<SoftBodyObject, FieldLastWord>();
         int _lastPhase = -1, _lastMovedA, _lastMovedB, _lastSeamsA, _lastSeamsB, _lastPasses;
         double _lastMs;
@@ -546,7 +558,7 @@ namespace Surgeo.Demo
             FrameCost.End("Lap surgeon: field last word", c0);
         }
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
-        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 0;
+        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : Legacy ? 0 : 3;
         const float FieldAheadReach = 0.04f;
         const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0, LeftBudgetMs = 12.0;
         // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
@@ -770,7 +782,7 @@ namespace Surgeo.Demo
         /// scene whose fields are missing or of other meshes is baked in the background on its first run (written to the
         /// folder for the next) and runs on the fields built from the triangles meanwhile.
         /// </summary>
-        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || (SurgeoCommandLine.Has("-surgeo-lap-field") && !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt"));
+        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || (Default("-surgeo-lap-field") && !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt"));
         BakedAnatomy _baked;
         bool _bakedUsable;
         System.Threading.Tasks.Task _bakeTask;
