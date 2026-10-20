@@ -342,6 +342,8 @@ namespace Surgeo.Runtime
 
         private ISoftBodySolverBackend CreateBackend()
         {
+            // Lattice shape matching for the bodies -surgeo-lsm names (the trial of the dissectible anatomy solver).
+            if (LsmSolverBackend.Wants(name)) return new LsmSolverBackend(name);
             switch (Backend)
             {
                 case SoftBodySolverBackend.Managed: return new ManagedSolverBackend();
@@ -423,6 +425,14 @@ namespace Surgeo.Runtime
                 burst.Strain = StrainLimit;
                 burst.TieOwner = AnatomyTieOwner;
                 burst.StrainScale = WorldToSimScale;
+            }
+            else if (_solver is LsmSolverBackend lsm)
+            {
+                if (StaticField != null) StaticField.Refresh(State, SimToWorld, WorldToSim);
+                lsm.Field = StaticField;
+                if (StaticLiningField != null) StaticLiningField.Refresh(State, SimToWorld, WorldToSim);
+                lsm.Field2 = StaticLiningField;
+                lsm.WorldScale = SimToWorldScale;
             }
             using (CutProfiling.Measure(CutPhase.SolverBegin))
                 _solver.Begin(State, _solverSettings, dt, _shapeArray, shapeCount);

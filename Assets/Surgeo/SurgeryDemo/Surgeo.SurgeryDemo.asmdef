@@ -3,7 +3,8 @@
     "rootNamespace": "Surgeo.Demo",
     "references": [
         "Surgeo.Core",
-        "Surgeo.Runtime"
+        "Surgeo.Runtime",
+        "Unity.Mathematics"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

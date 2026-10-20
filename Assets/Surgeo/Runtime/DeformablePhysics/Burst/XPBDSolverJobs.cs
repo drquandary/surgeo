@@ -1159,6 +1159,10 @@ namespace Surgeo.Runtime
         private bool _verified;
         /// <summary>"-surgeo-solver-timeline": per body, how long its step's jobs took from scheduling to the last one done, and how long the main thread waited for them (logged every 300 steps).</summary>
         public static readonly bool Timeline = SurgeoCommandLine.Has("-surgeo-solver-timeline");
+        /// <summary>The solver bench (LsmBench) reads LastChainMs: Begin to the last job done.</summary>
+        public static bool BenchStamps;
+        public double LastChainMs { get; private set; }
+        private long _tBegin;
         private NativeArray<long> _stamp;
         private long _tScheduled;
         private int _tParticles, _tSteps;
@@ -1221,6 +1225,7 @@ namespace Surgeo.Runtime
         public void Begin(SoftBodyState state, SolverSettings settings, float dt, CollisionShape[] shapes, int shapeCount)
         {
             if (_scheduled) { _handle.Complete(); _scheduled = false; }
+            _tBegin = System.Diagnostics.Stopwatch.GetTimestamp();
             _brokenOwners.Clear();
             _torn.Clear();
             _skipped = false;
@@ -1534,7 +1539,7 @@ namespace Surgeo.Runtime
             }
             return handle;
             }
-            if (Timeline)
+            if (Timeline || BenchStamps)
             {
                 if (!_stamp.IsCreated) _stamp = new NativeArray<long>(1, Allocator.Persistent);
                 stepHandle = new StampJob { Out = _stamp }.Schedule(stepHandle);
@@ -1644,6 +1649,7 @@ namespace Surgeo.Runtime
                 long tWait = Timeline ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 _handle.Complete();
                 if (Timeline && _stamp.IsCreated) TimelineAdd(tWait, System.Diagnostics.Stopwatch.GetTimestamp());
+                if (BenchStamps && _stamp.IsCreated) LastChainMs = (_stamp[0] - _tBegin) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
             _scheduled = false;
             var b = _buffers;
