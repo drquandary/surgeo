@@ -20,7 +20,8 @@ namespace Surgeo.Demo
     ///     frames over 1 mm;
     ///   strain: each distance constraint of the body's own mesh, length over rest length less one (most stretch, the
     ///     frame's 99th percentile, most compression), every third frame;
-    ///   frame: wall time from one LateUpdate to the next (median, p95, over 33.3 ms).
+    ///   frame: wall time from one LateUpdate to the next (median, p95, over 33.3 ms);
+    ///   with -surgeo-lsm-gpu: the GPU kernels' time, the main thread's Begin, the wait for the read back in Finish.
     /// Logs "[Surgeo] Solver bench step ..." at each step's end and "Solver bench total" at the end.
     /// </summary>
     [DefaultExecutionOrder(31900)]
@@ -34,17 +35,21 @@ namespace Surgeo.Demo
         int _lastStep = int.MinValue;
         float[] _stretch = new float[0];
         int _frames;
+        readonly FrameTiming[] _timing = new FrameTiming[1];
 
         sealed class Tally
         {
             public string Name = "";
             public readonly List<float> Chain = new List<float>(1024), BodyMs = new List<float>(1024), FrameMs = new List<float>(1024), P99 = new List<float>(512);
+            public readonly List<float> GpuFrame = new List<float>(1024), Lag = new List<float>(1024), Wait = new List<float>(1024), BeginMs = new List<float>(1024);
+            public int Ready;
             public float PenOrgan, PenLining, Stretch, Compress = 0f;
             public double PenOrganSum, PenLiningSum; public int PenFrames;
             public long OrganOver1, LiningOver1;
             public void Add(Tally t)
             {
                 Chain.AddRange(t.Chain); BodyMs.AddRange(t.BodyMs); FrameMs.AddRange(t.FrameMs); P99.AddRange(t.P99);
+                GpuFrame.AddRange(t.GpuFrame); Lag.AddRange(t.Lag); Wait.AddRange(t.Wait); BeginMs.AddRange(t.BeginMs); Ready += t.Ready;
                 PenOrgan = Math.Max(PenOrgan, t.PenOrgan); PenLining = Math.Max(PenLining, t.PenLining);
                 Stretch = Math.Max(Stretch, t.Stretch); Compress = Math.Min(Compress, t.Compress);
                 PenOrganSum += t.PenOrganSum; PenLiningSum += t.PenLiningSum; PenFrames += t.PenFrames;
@@ -88,6 +93,13 @@ namespace Surgeo.Demo
             ISoftBodySolverBackend solver = _body.Solver;
             double chain = solver is LsmSolverBackend lsm ? lsm.LastChainMs : solver is BurstSolverBackend burst ? burst.LastChainMs : -1;
             if (chain >= 0) t.Chain.Add((float)chain);
+            if (FrameTimingManager.GetLatestTimings(1, _timing) > 0 && _timing[0].gpuFrameTime > 0) t.GpuFrame.Add((float)_timing[0].gpuFrameTime);
+            if (solver is LsmSolverBackend gpu && gpu.UsesGpu)
+            {
+                t.BeginMs.Add((float)gpu.LastBeginMs); t.Wait.Add((float)gpu.LastWaitMs);
+                t.Lag.Add(gpu.LastLag);
+                if (gpu.LastReady) t.Ready++;
+            }
             t.BodyMs.Add(_body.LastStepMilliseconds);
 
             SoftBodyState s = _body.State;
@@ -155,9 +167,13 @@ namespace Surgeo.Demo
             else if (_body != null && _body.State != null) sb.Append(" (" + _body.State.ParticleCount + " particles)");
             sb.Append("; ").Append(t.FrameMs.Count).Append(" frames");
             sb.Append("; physics chain median ").Append(F(Pct(t.Chain, 0.5f))).Append(" ms, p95 ").Append(F(Pct(t.Chain, 0.95f))).Append(" ms; body step median ").Append(F(Pct(t.BodyMs, 0.5f))).Append(" ms");
+            if (t.Wait.Count > 0)
+                sb.Append("; GPU state lag median ").Append(F(Pct(t.Lag, 0.5f))).Append(" steps, p95 ").Append(F(Pct(t.Lag, 0.95f))).Append("; main thread Begin median ").Append(F(Pct(t.BeginMs, 0.5f)))
+                  .Append(" ms, read back wait median ").Append(F(Pct(t.Wait, 0.5f))).Append(" ms, p95 ").Append(F(Pct(t.Wait, 0.95f))).Append(" ms, in before Finish ").Append(t.Ready).Append(" of ").Append(t.Wait.Count);
             sb.Append("; penetration past as built, organs most ").Append(F(t.PenOrgan * 1000f)).Append(" mm, mean frame most ").Append(F(t.PenFrames > 0 ? t.PenOrganSum / t.PenFrames * 1000.0 : 0)).Append(" mm, particle frames over 1 mm ").Append(t.OrganOver1);
             sb.Append("; lining most ").Append(F(t.PenLining * 1000f)).Append(" mm, mean frame most ").Append(F(t.PenFrames > 0 ? t.PenLiningSum / t.PenFrames * 1000.0 : 0)).Append(" mm, over 1 mm ").Append(t.LiningOver1);
             sb.Append("; strain most stretch ").Append(F(t.Stretch * 100f)).Append(" %, median frame p99 ").Append(F(Pct(t.P99, 0.5f) * 100f)).Append(" %, worst frame p99 ").Append(F(Pct(t.P99, 1f) * 100f)).Append(" %, most compression ").Append(F(t.Compress * 100f)).Append(" %");
+            sb.Append("; GPU frame time median ").Append(F(Pct(t.GpuFrame, 0.5f))).Append(" ms, p95 ").Append(F(Pct(t.GpuFrame, 0.95f))).Append(" ms");
             sb.Append("; frame median ").Append(F(Pct(t.FrameMs, 0.5f))).Append(" ms, p95 ").Append(F(Pct(t.FrameMs, 0.95f))).Append(" ms, over 33.3 ms ").Append(over33).Append('.');
             UnityEngine.Debug.Log(sb.ToString());
         }

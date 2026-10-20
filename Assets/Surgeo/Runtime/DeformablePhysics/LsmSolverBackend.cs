@@ -29,7 +29,7 @@ namespace Surgeo.Runtime
     /// audit and the lap chole layers all see an ordinary body; a layer that moves state particles after the step moves
     /// the lattice the same way at the next Begin (no velocity change). The state's own constraints are not solved.
     /// </summary>
-    public sealed class LsmSolverBackend : ISoftBodySolverBackend
+    public sealed partial class LsmSolverBackend : ISoftBodySolverBackend
     {
         public static readonly string Bodies = SurgeoCommandLine.Value("-surgeo-lsm");
         public static int TargetNodes = ReadInt("-surgeo-lsm-particles", 20000);
@@ -144,6 +144,7 @@ namespace Surgeo.Runtime
                 _kin[p] = new float3(s.x, s.y, s.z);
                 if (!kin && math.lengthsq(d) > 1e-14f) { _dp[p] = d * _embInvW2[p]; fed = true; }
                 else _dp[p] = 0f;
+                _lastOut[p] = s; // fed once: on the GPU, Finish may leave the state as it is for a step
             }
 
             // Holds by particle.
@@ -171,6 +172,12 @@ namespace Surgeo.Runtime
             if (fa) { Field.Stats[0] = 0; Field.Stats[1] = 0; }
             if (fb) { Field2.Stats[0] = 0; Field2.Stats[1] = 0; }
 
+            if (_gpuReady)
+            {
+                BeginGpu(state, n, fed, na, shapeCount, substeps, h, dampFactor, contactRadius, g, fa, fb, settings);
+                LastBeginMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _tBegin) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                return;
+            }
             JobHandle handle = default;
             if (fed) handle = new GatherJob { X = _x, Prev = _prev, AlsoPrev = true, Dp = _dp, Start = _nodePtStart, Items = _nodePtItems, EmbW = _embW }.Schedule(_nodes, BatchSize, handle);
 
@@ -219,10 +226,12 @@ namespace Surgeo.Runtime
             _handle = handle;
             _scheduled = true;
             JobHandle.ScheduleBatchedJobs();
+            LastBeginMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _tBegin) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         }
 
         public void Finish(SoftBodyState state)
         {
+            if (_gpuReady) { FinishGpu(state); return; }
             if (!_scheduled) return;
             _handle.Complete();
             _scheduled = false;
@@ -246,6 +255,7 @@ namespace Surgeo.Runtime
         public void Dispose()
         {
             if (_scheduled) { _handle.Complete(); _scheduled = false; }
+            ReleaseGpu();
             FreeAll();
             if (_dummyF.IsCreated) _dummyF.Dispose();
             if (_stamps.IsCreated) _stamps.Dispose();
@@ -487,6 +497,7 @@ namespace Surgeo.Runtime
             UnityEngine.Debug.Log("[Surgeo] LSM: " + BodyName + ", " + n + " state particles (" + unembedded + " outside the lattice), surface " + (triArr.Length / 3) + " triangles, rest volume " +
                 (vol * WorldScale * WorldScale * WorldScale * 1e6).ToString("0.0") + " cm3; lattice spacing " + (h * WorldScale * 1000f).ToString("0.00") + " mm, " + count + " nodes (" + ghosts + " ghosts, " + orphans +
                 " in no region), " + _regions + " regions of 4x4x4 at stride 2; built in " + sw.ElapsedMilliseconds + " ms; rest shape " + (RestFromState ? "RestPositions" : "the state now") + " (state now off RestPositions: mean " + (moved / n * WorldScale * 1000).ToString("0.0") + " mm, most " + (movedMost * WorldScale * 1000).ToString("0.0") + " mm; RestPositions edge length off the constraints' rest length: mean " + (restCount > 0 ? restRatio / restCount * 100 : 0).ToString("0.0") + " %). Iterations " + Iterations + ", rounds " + Rounds + ", ae " + AE + ", beta " + Beta + ", ac " + AC + ".");
+            GpuBuild();
         }
 
         /// <summary>Marks the lattice nodes: inside the surface, or a corner of a cell a state particle rests in (a ghost when outside).</summary>

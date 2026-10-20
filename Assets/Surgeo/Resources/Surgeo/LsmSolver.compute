@@ -1,0 +1,469 @@
+// Lattice shape matching on the GPU (-surgeo-lsm-gpu): the kernels of LsmSolverBackend's Burst jobs, one for one.
+// After McGraw and Myers, "Real-Time Dissectible Deformable Models Using High-Performance Breakable Shape Constraints"
+// (HPG 2026; github.com/temcgraw/dissectible_anatomy). Layouts: float3 12 bytes, float3x3 three 12-byte columns
+// (Unity.Mathematics), quaternion float4 xyzw.
+#pragma kernel Predict
+#pragma kernel CompPartial
+#pragma kernel CompFinal
+#pragma kernel Region
+#pragma kernel Goal
+#pragma kernel Embed
+#pragma kernel Gather
+#pragma kernel Velocity
+#pragma kernel Output
+#pragma target 5.0
+
+struct M3 { float3 c0; float3 c1; float3 c2; };
+struct Shape { float4 a; float4 b; float4 c; float4 axis; float4 he; float4 rot; };   // a: centre, type; b: P1, radius; c: P2
+struct Att { float4 tc; float4 nw; int mode; int3 pad; };                            // target, compliance; normal, weight
+
+RWStructuredBuffer<float3> _X, _Prev, _V;
+StructuredBuffer<float3> _Rest;
+StructuredBuffer<float> _Mass;
+StructuredBuffer<int> _NodeReg;
+StructuredBuffer<float> _NodeRegW;
+StructuredBuffer<int> _RegNodes;
+StructuredBuffer<float3> _RegRestMean;
+StructuredBuffer<float> _RegMass;
+StructuredBuffer<M3> _RegInvAqq;
+RWStructuredBuffer<float3> _RegXMean;
+RWStructuredBuffer<M3> _RegF;
+RWStructuredBuffer<float4> _RegQ;
+RWStructuredBuffer<float4> _Comp;          // 0 rest mean, 1 x mean, 2 rotation
+RWStructuredBuffer<float4> _CompPart;      // 4 a group
+StructuredBuffer<int> _EmbN;
+StructuredBuffer<float> _EmbW, _EmbInvW2;
+StructuredBuffer<int> _Kind;
+StructuredBuffer<float3> _Kin;
+RWStructuredBuffer<float3> _Dp;
+StructuredBuffer<int> _NodePtStart, _NodePtItems;
+StructuredBuffer<Att> _Att;
+StructuredBuffer<int> _AttStart, _AttItems;
+StructuredBuffer<Shape> _Shapes;
+StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
+RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
+
+int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _CompGroups, _AlsoPrev;
+float _H, _InvH, _InvH2, _Beta, _AC, _AE, _Damp, _MaxV, _ContactRadius;
+float3 _GravityH;
+float4 _InvAqq0, _InvAqq1, _InvAqq2;       // the whole body's inverse rest moment, columns
+int _HasA, _HasB, _BaseCountA, _BaseCountB;
+float4 _OriginA, _OriginB;                 // xyz origin, w cell
+int4 _DimsA, _DimsB;
+float _TolA, _TolB, _MaxStepA, _MaxStepB;
+float4x4 _SimToWorld, _WorldToSim;
+
+float3 MulM(M3 m, float3 v) { return m.c0 * v.x + m.c1 * v.y + m.c2 * v.z; }
+M3 MulMM(M3 a, M3 b) { M3 r; r.c0 = MulM(a, b.c0); r.c1 = MulM(a, b.c1); r.c2 = MulM(a, b.c2); return r; }
+float4 QMul(float4 a, float4 b) { return float4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+float3 QRotate(float4 q, float3 v) { float3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+M3 QToM3(float4 q)
+{
+    float x = q.x, y = q.y, z = q.z, w = q.w;
+    M3 r;
+    r.c0 = float3(1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y));
+    r.c1 = float3(2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x));
+    r.c2 = float3(2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
+    return r;
+}
+
+// Rotation of A by the torque iteration (Mueller et al. 2016), warm started.
+float4 ExtractRotation(M3 a, float4 q, int iterations)
+{
+    for (int i = 0; i < iterations; i++)
+    {
+        M3 r = QToM3(q);
+        float3 omega = cross(r.c0, a.c0) + cross(r.c1, a.c1) + cross(r.c2, a.c2);
+        float denom = abs(dot(r.c0, a.c0) + dot(r.c1, a.c1) + dot(r.c2, a.c2)) + 1e-9;
+        omega /= denom;
+        float w = length(omega);
+        if (w < 1e-9) break;
+        float s, c; sincos(0.5 * w, s, c);
+        q = normalize(QMul(float4(omega / w * s, c), q));
+    }
+    return q;
+}
+
+[numthreads(64, 1, 1)]
+void Predict(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 x = _X[i];
+    _Prev[i] = x;
+    _X[i] = x + (_V[i] + _GravityH) * _H;
+}
+
+// The whole body's rigid fit (the paper's component transform): sums over a group of nodes, then one group finishes.
+groupshared float4 gc0[256], gc1[256], gc2[256], gc3[256];
+
+void ReduceComp(uint gi)
+{
+    for (uint s = 128; s > 0; s >>= 1)
+    {
+        if (gi < s) { gc0[gi] += gc0[gi + s]; gc1[gi] += gc1[gi + s]; gc2[gi] += gc2[gi + s]; gc3[gi] += gc3[gi + s]; }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(256, 1, 1)]
+void CompPartial(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    int k = (int)(gid.x * 256 + gi);
+    float4 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    if (k < _Nodes)
+    {
+        float m = _Mass[k];
+        float3 c = _X[k] - _Comp[1].xyz;      // about the last mean (the sum of m dr is zero, so the fit is the same)
+        float3 dr = _Rest[k] - _Comp[0].xyz;
+        float3 mc = m * c;
+        s0 = float4(mc, m); s1 = float4(mc * dr.x, 0); s2 = float4(mc * dr.y, 0); s3 = float4(mc * dr.z, 0);
+    }
+    gc0[gi] = s0; gc1[gi] = s1; gc2[gi] = s2; gc3[gi] = s3;
+    GroupMemoryBarrierWithGroupSync();
+    ReduceComp(gi);
+    if (gi == 0) { _CompPart[gid.x * 4] = gc0[0]; _CompPart[gid.x * 4 + 1] = gc1[0]; _CompPart[gid.x * 4 + 2] = gc2[0]; _CompPart[gid.x * 4 + 3] = gc3[0]; }
+}
+
+[numthreads(256, 1, 1)]
+void CompFinal(uint gi : SV_GroupIndex)
+{
+    float4 s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    for (int g = (int)gi; g < _CompGroups; g += 256) { s0 += _CompPart[g * 4]; s1 += _CompPart[g * 4 + 1]; s2 += _CompPart[g * 4 + 2]; s3 += _CompPart[g * 4 + 3]; }
+    gc0[gi] = s0; gc1[gi] = s1; gc2[gi] = s2; gc3[gi] = s3;
+    GroupMemoryBarrierWithGroupSync();
+    ReduceComp(gi);
+    if (gi != 0) return;
+    float m = gc0[0].w;
+    if (!(m > 0)) return;
+    float3 xm = _Comp[1].xyz + gc0[0].xyz / m;
+    M3 apq; apq.c0 = gc1[0].xyz; apq.c1 = gc2[0].xyz; apq.c2 = gc3[0].xyz;
+    M3 inv; inv.c0 = _InvAqq0.xyz; inv.c1 = _InvAqq1.xyz; inv.c2 = _InvAqq2.xyz;
+    _Comp[2] = ExtractRotation(MulMM(apq, inv), _Comp[2], 5);
+    _Comp[1] = float4(xm, 0);
+}
+
+// One region's best fit (the paper's region update), a group a region, a thread a node of its 4x4x4 block.
+groupshared float3 gr0[64], gr1[64], gr2[64];
+
+void Reduce1(uint gi)
+{
+    for (uint s = 32; s > 0; s >>= 1) { if (gi < s) gr0[gi] += gr0[gi + s]; GroupMemoryBarrierWithGroupSync(); }
+}
+
+void Reduce3(uint gi)
+{
+    for (uint s = 32; s > 0; s >>= 1)
+    {
+        if (gi < s) { gr0[gi] += gr0[gi + s]; gr1[gi] += gr1[gi + s]; gr2[gi] += gr2[gi + s]; }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(64, 1, 1)]
+void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    int r = (int)(gid.y * (uint)_GroupsX + gid.x);
+    bool live = r < _Regions;
+    int k = live ? _RegNodes[r * 64 + gi] : -1;
+    float m = k >= 0 ? _Mass[k] : 0;
+    float3 x = k >= 0 ? _X[k] : 0;
+    gr0[gi] = m * x;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce1(gi);
+    float3 xm = live ? gr0[0] / _RegMass[r] : 0;
+    GroupMemoryBarrierWithGroupSync();
+    float3 dx = m * (x - xm), dr = k >= 0 ? _Rest[k] - _RegRestMean[r] : 0;
+    gr0[gi] = dx * dr.x; gr1[gi] = dx * dr.y; gr2[gi] = dx * dr.z;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce3(gi);
+    if (gi != 0 || !live) return;
+    M3 apq; apq.c0 = gr0[0]; apq.c1 = gr1[0]; apq.c2 = gr2[0];
+    M3 a = MulMM(apq, _RegInvAqq[r]);
+    float4 q = ExtractRotation(a, _RegQ[r], 5);
+    _RegQ[r] = q;
+    M3 rot = QToM3(q), f;
+    f.c0 = _Beta * a.c0 + (1 - _Beta) * rot.c0;
+    f.c1 = _Beta * a.c1 + (1 - _Beta) * rot.c1;
+    f.c2 = _Beta * a.c2 + (1 - _Beta) * rot.c2;
+    _RegF[r] = f;
+    _RegXMean[r] = xm;
+}
+
+// Each node to the weighted mean of its regions' goals (and the body's rigid goal): the paper's skinning update.
+[numthreads(64, 1, 1)]
+void Goal(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 r = _Rest[i];
+    float3 goal = 0; float ws = 0;
+    for (int j = 0; j < 8; j++)
+    {
+        int reg = _NodeReg[i * 8 + j];
+        if (reg < 0) continue;
+        float w = _NodeRegW[i * 8 + j];
+        goal += w * (MulM(_RegF[reg], r - _RegRestMean[reg]) + _RegXMean[reg]);
+        ws += w;
+    }
+    if (_AC > 0) { goal += _AC * (QRotate(_Comp[2], r - _Comp[0].xyz) + _Comp[1].xyz); ws += _AC; }
+    if (ws <= 0) return;
+    float3 x = _X[i];
+    _X[i] = x + _AE * (goal / ws - x);
+}
+
+// ---------------------------------------------------------------- holds, instrument shapes and static fields
+
+float3 ClosestPointOnTriangle(float3 p, float3 a, float3 b, float3 c)
+{
+    float3 ab = b - a, ac = c - a, ap = p - a;
+    float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    float3 bp = p - b;
+    float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + ab * (d1 / (d1 - d3));
+    float3 cp = p - c;
+    float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + ac * (d2 / (d2 - d6));
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    float den = 1.0 / (va + vb + vc);
+    return a + ab * (vb * den) + ac * (vc * den);
+}
+
+float SphereLike(float3 centre, float radius, float3 p, out float3 n)
+{
+    float3 d = p - centre;
+    float len = length(d);
+    n = len > 1e-9 ? d / len : float3(0, 1, 0);
+    return len - radius;
+}
+
+// Signed distance to a shape's surface and the way out (copies of BurstKernels.ClosestFeature).
+float ShapeDistance(Shape s, float3 p, out float3 n)
+{
+    int type = (int)s.a.w;
+    n = float3(0, 1, 0);
+    if (type == 0) return SphereLike(s.a.xyz, s.b.w, p, n);
+    if (type == 1)
+    {
+        float3 ab = s.b.xyz - s.a.xyz;
+        float l2 = dot(ab, ab);
+        float t = l2 < 1e-12 ? 0 : saturate(dot(p - s.a.xyz, ab) / l2);
+        return SphereLike(s.a.xyz + ab * t, s.b.w, p, n);
+    }
+    if (type == 2)
+    {
+        float4 inv = float4(-s.rot.xyz, s.rot.w);
+        float3 local = QRotate(inv, p - s.a.xyz), he = s.he.xyz;
+        float3 q = abs(local) - he;
+        if (q.x <= 0 && q.y <= 0 && q.z <= 0)
+        {
+            float3 nl; float signedD;
+            if (q.x >= q.y && q.x >= q.z) { nl = float3(local.x >= 0 ? 1 : -1, 0, 0); signedD = q.x; }
+            else if (q.y >= q.z) { nl = float3(0, local.y >= 0 ? 1 : -1, 0); signedD = q.y; }
+            else { nl = float3(0, 0, local.z >= 0 ? 1 : -1); signedD = q.z; }
+            n = QRotate(s.rot, nl);
+            return signedD;
+        }
+        float3 d = local - clamp(local, -he, he);
+        float len = length(d);
+        n = QRotate(s.rot, len > 1e-9 ? d / len : float3(0, 1, 0));
+        return len;
+    }
+    if (type == 3) { n = s.axis.xyz; return dot(p - s.a.xyz, s.axis.xyz); }
+    if (type == 4)
+    {
+        float3 cl = ClosestPointOnTriangle(p, s.a.xyz, s.b.xyz, s.c.xyz);
+        float3 d = p - cl;
+        float len = length(d);
+        if (len > 1e-9) n = d / len;
+        else
+        {
+            float3 fn = cross(s.b.xyz - s.a.xyz, s.c.xyz - s.a.xyz);
+            float nl = length(fn);
+            n = nl > 1e-7 ? fn / nl : float3(0, 0, 0);
+            if (dot(n, n) < 0.5) n = float3(0, 1, 0);
+        }
+        return len - s.b.w;
+    }
+    if (type == 5)
+    {
+        float3 cl = ClosestPointOnTriangle(p, s.a.xyz, s.b.xyz, s.c.xyz);
+        float3 d = p - cl;
+        float h = dot(p - s.a.xyz, s.axis.xyz);
+        if (h >= 0)
+        {
+            float len = length(d);
+            n = len > 1e-9 ? d / len : s.axis.xyz;
+            return len - s.b.w;
+        }
+        float3 lateral = d - s.axis.xyz * dot(d, s.axis.xyz);
+        n = s.axis.xyz;
+        if (-h > s.he.x || dot(lateral, lateral) > 0.09 * h * h + 1e-14) return 3.0e38;
+        return h - s.b.w;
+    }
+    return 3.0e38;
+}
+
+float LoadDist(int which, int i) { return which == 0 ? _DistA[i] : _DistB[i]; }
+
+bool SampleField(int which, float3 origin, int3 dims, float cell, float3 w, bool unsignedD, out float d)
+{
+    float3 g = (w - origin) / cell;
+    int3 i0 = (int3)floor(g);
+    d = 0;
+    if (any(i0 < 0) || any(i0 >= dims - 1)) return false;
+    float3 f = g - i0;
+    int sy = dims.x, sz = dims.x * dims.y;
+    int b = i0.x + i0.y * sy + i0.z * sz;
+    float c000 = LoadDist(which, b), c100 = LoadDist(which, b + 1), c010 = LoadDist(which, b + sy), c110 = LoadDist(which, b + 1 + sy);
+    float c001 = LoadDist(which, b + sz), c101 = LoadDist(which, b + 1 + sz), c011 = LoadDist(which, b + sy + sz), c111 = LoadDist(which, b + 1 + sy + sz);
+    if (unsignedD) { c000 = abs(c000); c100 = abs(c100); c010 = abs(c010); c110 = abs(c110); c001 = abs(c001); c101 = abs(c101); c011 = abs(c011); c111 = abs(c111); }
+    float c00 = lerp(c000, c100, f.x), c10 = lerp(c010, c110, f.x), c01 = lerp(c001, c101, f.x), c11 = lerp(c011, c111, f.x);
+    d = lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
+    return true;
+}
+
+// StaticDistanceField.SampleGradient, with its sign seam fallback (gradient over 1.5 long).
+bool SampleGradient(int which, float3 origin, int3 dims, float cell, float3 w, out float d, out float3 grad)
+{
+    grad = 0;
+    if (!SampleField(which, origin, dims, cell, w, false, d)) return false;
+    float e = 0.5 * cell, xp, xm, yp, ym, zp, zm;
+    SampleField(which, origin, dims, cell, w + float3(e, 0, 0), false, xp); SampleField(which, origin, dims, cell, w - float3(e, 0, 0), false, xm);
+    SampleField(which, origin, dims, cell, w + float3(0, e, 0), false, yp); SampleField(which, origin, dims, cell, w - float3(0, e, 0), false, ym);
+    SampleField(which, origin, dims, cell, w + float3(0, 0, e), false, zp); SampleField(which, origin, dims, cell, w - float3(0, 0, e), false, zm);
+    grad = float3(xp - xm, yp - ym, zp - zm) / (2 * e);
+    if (dot(grad, grad) <= 1.5 * 1.5) return true;
+    float3 g = (w - origin) / cell;
+    int3 nr = clamp((int3)round(g), 0, dims - 1);
+    float s = LoadDist(which, nr.x + nr.y * dims.x + nr.z * dims.x * dims.y) < 0 ? -1 : 1;
+    float u;
+    if (!SampleField(which, origin, dims, cell, w, true, u)) return true;
+    SampleField(which, origin, dims, cell, w + float3(e, 0, 0), true, xp); SampleField(which, origin, dims, cell, w - float3(e, 0, 0), true, xm);
+    SampleField(which, origin, dims, cell, w + float3(0, e, 0), true, yp); SampleField(which, origin, dims, cell, w - float3(0, e, 0), true, ym);
+    SampleField(which, origin, dims, cell, w + float3(0, 0, e), true, zp); SampleField(which, origin, dims, cell, w - float3(0, 0, e), true, zm);
+    d = s * u;
+    grad = s * float3(xp - xm, yp - ym, zp - zm) / (2 * e);
+    return true;
+}
+
+bool Push(int which, float3 origin, int3 dims, float cell, float limit, float maxStep, inout float3 w)
+{
+    float d; float3 g;
+    if (!SampleGradient(which, origin, dims, cell, w, d, g)) return false;
+    if (d >= limit) return false;
+    float gl = length(g);
+    if (gl < 1e-4) return false;
+    w += g / gl * min(limit - d, maxStep);
+    return true;
+}
+
+// Each state particle at its lattice place takes its holds, the instrument shapes and the static fields (collision
+// last); its correction goes to Dp, already divided by its sum of squared weights.
+[numthreads(64, 1, 1)]
+void Embed(uint3 id : SV_DispatchThreadID)
+{
+    int p = (int)id.x;
+    if (p >= _Points) return;
+    float inv = _EmbInvW2[p];
+    if (inv <= 0) { _Dp[p] = 0; return; }
+    float3 x = 0;
+    for (int q = 0; q < 8; q++) { int k = _EmbN[p * 8 + q]; if (k >= 0) x += _EmbW[p * 8 + q] * _X[k]; }
+    float3 y = x;
+    if (_Kind[p] == 1) y = _Kin[p];
+    else
+    {
+        for (int a = _AttStart[p], e = _AttStart[p + 1]; a < e; a++)
+        {
+            Att c = _Att[_AttItems[a]];
+            float3 t = c.tc.xyz, nrm = c.nw.xyz;
+            float alpha = c.tc.w * _InvH2, weight = c.nw.w;
+            if (weight <= 0) continue;
+            if (c.mode == 0)
+            {
+                float3 d = y - t;
+                float len = length(d);
+                if (!(len >= 1e-9) || !isfinite(len)) continue;
+                float dl = -len / (1 + alpha);
+                y += d * (dl * weight / len);
+            }
+            else
+            {
+                float cc = dot(y - t, nrm);
+                if (!isfinite(cc)) continue;
+                if (c.mode == 1 && !(cc < 0)) continue;       // a plane contact only pushes
+                float dl = -cc / (1 + alpha);
+                y += nrm * (dl * weight);
+            }
+        }
+        for (int s = 0; s < _ShapeCount; s++)
+        {
+            float3 n;
+            float depth = _ContactRadius - ShapeDistance(_Shapes[s], y, n);
+            if (depth > 0) y += n * depth;
+        }
+        if (_HasA != 0 || _HasB != 0)
+        {
+            float3 w = mul(_SimToWorld, float4(y, 1)).xyz;
+            bool moved = false;
+            if (_HasA != 0 && p < _BaseCountA) moved = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[p] + _TolA), _MaxStepA, w) || moved;
+            if (_HasB != 0 && p < _BaseCountB) moved = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[p] + _TolB), _MaxStepB, w) || moved;
+            if (moved) y = mul(_WorldToSim, float4(w, 1)).xyz;
+        }
+    }
+    _Dp[p] = (y - x) * inv;
+}
+
+// Each node moved by the mean of the corrections of the particles in its cells (Jacobi), weighted by corner weight.
+[numthreads(64, 1, 1)]
+void Gather(uint3 id : SV_DispatchThreadID)
+{
+    int k = (int)id.x;
+    if (k >= _Nodes) return;
+    float3 sum = 0; int c = 0;
+    for (int i = _NodePtStart[k], e = _NodePtStart[k + 1]; i < e; i++)
+    {
+        int item = _NodePtItems[i];
+        float3 d = _Dp[item >> 3];
+        if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+        sum += _EmbW[item] * d; c++;
+    }
+    if (c == 0) return;
+    float3 move = sum / c;
+    _X[k] = _X[k] + move;
+    if (_AlsoPrev != 0) _Prev[k] = _Prev[k] + move;
+}
+
+[numthreads(64, 1, 1)]
+void Velocity(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 v = (_X[i] - _Prev[i]) * _InvH * _Damp;
+    float l2 = dot(v, v);
+    if (_MaxV > 0 && l2 > _MaxV * _MaxV) v *= _MaxV / sqrt(l2);
+    _V[i] = v;
+}
+
+[numthreads(64, 1, 1)]
+void Output(uint3 id : SV_DispatchThreadID)
+{
+    int p = (int)id.x;
+    if (p >= _Points) return;
+    float3 x = 0, v = 0; float ws = 0;
+    for (int q = 0; q < 8; q++)
+    {
+        int k = _EmbN[p * 8 + q];
+        if (k < 0) continue;
+        float w = _EmbW[p * 8 + q];
+        x += w * _X[k]; v += w * _V[k]; ws += w;
+    }
+    if (ws <= 0 || _Kind[p] == 1) { _Out[p] = _Kin[p]; _Out[_Points + p] = 0; return; }
+    _Out[p] = x; _Out[_Points + p] = v;
+}
