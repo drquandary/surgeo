@@ -1310,6 +1310,46 @@ namespace Surgeo.Demo
 
         static string Mm(float m) => (m * 1000f).ToString("0.0");
 
+        static readonly bool TraceShake = TraceSpec != null && TraceSpec.EndsWith(":shake", StringComparison.Ordinal);
+        readonly Dictionary<SoftBodyObject, (Vec3[] prev, Vec3[] prev2, int history)> _shake = new Dictionary<SoftBodyObject, (Vec3[], Vec3[], int)>();
+
+        void TraceShakes()
+        {
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || !s.name.StartsWith(TraceBody, StringComparison.Ordinal)) continue;
+                SoftBodyState st = s.State;
+                int n = st.ParticleCount;
+                if (!_shake.TryGetValue(s, out var h) || h.prev.Length != n) h = (new Vec3[n], new Vec3[n], 0);
+                int worst = -1, count = 0;
+                float most = 0.002f;
+                for (int i = 0; i < n; i++)
+                {
+                    Vec3 p = st.Positions[i];
+                    if (h.history >= 2)
+                    {
+                        Vec3 a = p - h.prev[i] - (h.prev[i] - h.prev2[i]);
+                        float c = MathF.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+                        if (c > 0.002f) count++;
+                        if (c > most) { most = c; worst = i; }
+                    }
+                    h.prev2[i] = h.prev[i];
+                    h.prev[i] = p;
+                }
+                h.history = Math.Min(h.history + 1, 2);
+                _shake[s] = h;
+                if (worst >= 0)
+                {
+                    // Its last two moves (world, mm): which way it goes and comes back.
+                    Matrix4x4 m = s.SimToWorld;
+                    Vector3 p0 = m.MultiplyPoint3x4(CoreConvert.ToVector3(h.prev[worst])), p1 = m.MultiplyPoint3x4(CoreConvert.ToVector3(h.prev2[worst]));
+                    Vector3 moved = (p0 - p1) * 1000f;
+                    Debug.Log("[Surgeo] Shake trace, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.00") + " s, " + s.name + ": " + count + " particles changed motion by over 2 mm; " +
+                              ExplainParticle(s, worst, "particle " + worst + " by " + Mm(most) + " mm") + "; moved (" + moved.x.ToString("0.0") + ", " + moved.y.ToString("0.0") + ", " + moved.z.ToString("0.0") + ") mm this frame.");
+                }
+            }
+        }
+
         /// <summary>
         /// The particle deepest past its as built depth in the lining field (or the organs' field): both fields there (value,
         /// gradient, and the angle between the two ways out), its mass, and every hold on it (owner, compliance, how far its
@@ -1442,6 +1482,9 @@ namespace Surgeo.Demo
                 foreach (SoftBodyObject s in _fieldBodies)
                     if (s != null && s.State != null && s.name.StartsWith(TraceBody, StringComparison.Ordinal) && TraceParticle >= 0 && TraceParticle < s.State.ParticleCount)
                         Debug.Log("[Surgeo] Particle trace, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.00") + " s, " + s.name + ": " + ExplainParticle(s, TraceParticle, "particle " + TraceParticle) + ".");
+            // "Body name start:shake": every frame, the body's particle whose motion changed most from the frame before,
+            // when by over 2 mm, and how many did (what the clip audit counts as a drawn jump, in the particles).
+            if (TraceBody != null && TraceShake) TraceShakes();
             if (_fieldFrames % 30 == 1)
                 foreach (SoftBodyObject s in _fieldBodies)
                 {
