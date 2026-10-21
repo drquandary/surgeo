@@ -83,8 +83,8 @@ namespace Surgeo.Runtime
         /// frame whatever the frame time (the fixed step's time accumulator is not used), and in FixedUpdate Time.time
         /// and Time.deltaTime are the frame's, not the fixed step's.
         /// </summary>
-        /// On by default; "-surgeo-step-no-overlap" (or "-surgeo-lap-legacy") steps in FixedUpdate as before.
-        public static readonly bool Overlap = SurgeoCommandLine.Has("-surgeo-step-overlap") || !(SurgeoCommandLine.Has("-surgeo-step-no-overlap") || SurgeoCommandLine.Has("-surgeo-lap-legacy"));
+        /// On by default; "-surgeo-step-no-overlap" steps in FixedUpdate as before.
+        public static readonly bool Overlap = !SurgeoCommandLine.Has("-surgeo-step-no-overlap");
         private static bool _overlapInstalled;
         private bool _inFlight;
         private float _inFlightDt;

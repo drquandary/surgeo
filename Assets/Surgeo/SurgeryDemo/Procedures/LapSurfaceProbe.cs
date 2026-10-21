@@ -246,11 +246,6 @@ namespace Surgeo.Demo
                             Vector3 ab = c.B - c.A;
                             float fromEnd = ab.magnitude - Vector3.Dot(at - c.A, ab.sqrMagnitude > 1e-12f ? ab.normalized : Vector3.forward);
                             Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at, fromEnd);
-                            if (c.Kind != 1 && Surgeon.Boundary != null && _explained < 40)
-                            {
-                                _explained++;
-                                Debug.Log("[Surgeo] Surface probe: " + what + " " + (depth * 1000f).ToString("0.0") + " mm inside the " + (c.Kind == 0 ? "shaft" : "cannula") + ", " + (fromEnd * 1000f).ToString("0") + " mm from its end; the static boundary: " + Surgeon.Boundary.ExplainShaft(d.Body, c, at) + ".");
-                            }
                         }
                     }
                 }
@@ -369,12 +364,6 @@ namespace Surgeo.Demo
                 if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f, RestBase(d, iO, organ), iO >= 0 && iO < d.RestCount ? Vector3.Distance(atO, d.RestWorld[iO]) : -1f, HoldsOf(d, iO));
                 if (wb > 0.006f && _liningLooks < 12 && _lining != null && clear != null) LiningLook(d, atB, wb, clear);
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f, HoldsOf(d, iB));
-                // What the static boundary makes of the same point (it should have put it back): its look at it now.
-                if (Surgeon.Boundary != null && _explained < 40)
-                {
-                    if (wo > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wo * 1000f).ToString("0.0") + " mm in " + organ + " (base " + (RestBase(d, iO, organ) * 1000f).ToString("0.0") + " mm), vertex " + iO + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iO, atO, organ) + "."); }
-                    if (wb > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining (base " + (RestBase(d, iB, "") * 1000f).ToString("0.0") + " mm), vertex " + iB + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iB, atB, "") + "."); }
-                }
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;

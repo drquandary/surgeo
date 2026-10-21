@@ -835,111 +835,12 @@ namespace Surgeo.Runtime
     }
 
     /// <summary>
-    /// Many world places (the hold guard's targets, and their particles' places) put out of static fields at once in Burst,
-    /// as <see cref="StaticFieldBinding.Place"/> does one: Begin, Set each, Place for each field, then read them back.
-    /// </summary>
-    public sealed class StaticFieldPlaces : IDisposable
-    {
-        NativeArray<int> _particle;
-        NativeArray<float3> _target, _was, _here;
-        NativeArray<byte> _targetMoved, _hereMoved;
-        int _n;
-
-        static void Grow<T>(ref NativeArray<T> a, int count) where T : struct
-        {
-            if (a.IsCreated && a.Length >= count) return;
-            if (a.IsCreated) a.Dispose();
-            a = new NativeArray<T>(Math.Max(64, count + count / 2), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-        }
-
-        public void Begin(int n)
-        {
-            _n = n;
-            Grow(ref _particle, n); Grow(ref _target, n); Grow(ref _was, n); Grow(ref _here, n); Grow(ref _targetMoved, n); Grow(ref _hereMoved, n);
-        }
-
-        public void Set(int i, int particle, Vector3 target, Vector3 here)
-        {
-            _particle[i] = particle; _target[i] = target; _was[i] = target; _here[i] = here; _targetMoved[i] = 0; _hereMoved[i] = 0;
-        }
-
-        /// <summary>Puts the targets (extra farther) and, when here, the particles' places (no extra) out of the binding's field.</summary>
-        public void Place(StaticFieldBinding b, float extra, bool here)
-        {
-            if (b == null || !b.Active || _n == 0) return;
-            var job = new PlaceJob { Particle = _particle, Points = _target, Moved = _targetMoved, Base = b.Base, Count = b.Count, Dist = b.Field.Dist, Origin = b.Field.Origin, Dims = b.Field.Dims, Cell = b.Field.Cell, Tolerance = b.Tolerance, Extra = extra };
-            JobHandle h = job.Schedule(_n, 64);
-            if (here)
-            {
-                job.Points = _here; job.Moved = _hereMoved; job.Extra = 0f;
-                h = job.Schedule(_n, 64, h);
-            }
-            h.Complete();
-        }
-
-        public bool TargetMoved(int i, out Vector3 target, out Vector3 was)
-        {
-            target = _target[i]; was = _was[i];
-            return _targetMoved[i] != 0;
-        }
-
-        public bool HereMoved(int i, out Vector3 here)
-        {
-            here = _here[i];
-            return _hereMoved[i] != 0;
-        }
-
-        public void Dispose()
-        {
-            if (_particle.IsCreated) _particle.Dispose();
-            if (_target.IsCreated) _target.Dispose();
-            if (_was.IsCreated) _was.Dispose();
-            if (_here.IsCreated) _here.Dispose();
-            if (_targetMoved.IsCreated) _targetMoved.Dispose();
-            if (_hereMoved.IsCreated) _hereMoved.Dispose();
-        }
-
-        [BurstCompile]
-        struct PlaceJob : IJobParallelFor
-        {
-            [ReadOnly] public NativeArray<int> Particle;
-            public NativeArray<float3> Points;
-            public NativeArray<byte> Moved;
-            [ReadOnly] public NativeArray<float> Base;
-            [ReadOnly] public NativeArray<float> Dist;
-            public int Count;
-            public float3 Origin;
-            public int3 Dims;
-            public float Cell, Tolerance, Extra;
-
-            public void Execute(int i)
-            {
-                int q = Particle[i];
-                if (q < 0 || q >= Count) return;
-                float limit = -(Base[q] + Tolerance);
-                float3 w = Points[i];
-                bool moved = false;
-                for (int round = 0; round < 6; round++)
-                {
-                    if (!StaticDistanceField.SampleGradient(Dist, Origin, Dims, Cell, w, out float d, out float3 g)) break;
-                    if (d >= limit) break;
-                    float gl = math.length(g);
-                    if (gl < 1e-4f) break;
-                    w += g / gl * (limit - d + Extra);
-                    moved = true;
-                }
-                if (moved) { Points[i] = w; Moved[i] = 1; }
-            }
-        }
-    }
-
-    /// <summary>
     /// Before the substeps (-surgeo-hold-project): every point hold's target that lies deeper in the static fields than its
     /// particle lay as built (and Tolerance) is put out of both, Extra farther, in a few rounds over the two fields, so no
     /// hold asks for a place the field jobs forbid. A target that had to go out farther than Far (an organ pushed over a
     /// bed, jaws closed into the liver) goes over to where its particle is, put out, fully at twice Far: the tissue slips
     /// instead of being sent far along the surface. Works on the solver's copy of the attachments, so the holds' owners
-    /// keep the targets they set. In place of LapHoldGuard and its Restore, for every body bound to the fields. Holds of
+    /// keep the targets they set. For every body bound to the fields. Holds of
     /// SkipOwners (a joined end's ties into its organ, a loop or clip) are left.
     /// Stats: [0] targets put out, [1] of them gone over to their particle, [2] left as asked, squeezed between the fields.
     /// </summary>

@@ -25,15 +25,6 @@ namespace Surgeo.Demo
     [DefaultExecutionOrder(100)]
     public abstract partial class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
     {
-        /// <summary>
-        /// "-surgeo-lap-legacy": the fix-up layers as before the in-solver collision rules (the static boundary after the
-        /// step, built fields only with -surgeo-lap-field). Without it, the field flags the clip gate was passed with are
-        /// the defaults: -surgeo-lap-field, -field-only, -field-ahead, -burst-gather, -field-last, -field-workers 3,
-        /// -no-physx, the baked fields, and LapStaticBoundary and LapBoundaryStep off.
-        /// </summary>
-        public static readonly bool Legacy = SurgeoCommandLine.Has("-surgeo-lap-legacy");
-        /// <summary>On unless -surgeo-lap-legacy, or on with the flag.</summary>
-        protected static bool Default(string flag) => !Legacy || SurgeoCommandLine.Has(flag);
         public LapDirector Director;
         public DesktopViewController Room;
         [Tooltip("The scope's port (umbilical).")]
@@ -242,27 +233,13 @@ namespace Surgeo.Demo
             }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-bed-surface") || StraightPaths) { BedOnSurface = false; Debug.Log("[Surgeo] Lap surgeon: a bed keeps its rest places and lift (-surgeo-lap-no-bed-surface)."); }
             if (BedOnSurface) BedSurfaces();
-            // The last rule against clipping: what the contacts, beds and holds miss is put back out of the static
-            // anatomy before it is drawn (LapStaticBoundary).
-            if (SurgeoCommandLine.Has("-surgeo-lap-no-boundary") || StraightPaths) Debug.Log("[Surgeo] Lap surgeon: no static boundary: the soft bodies are drawn where the physics leaves them (-surgeo-lap-no-boundary).");
-            else
+            // The static boundary that put particles back out of the static anatomy after the step is gone: the solver's
+            // field jobs, hold target projection and strain limit keep the bodies out (design general-collision-design).
+            if (!StraightPaths)
             {
-                Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
-                Boundary.Surgeon = this;
-                // With the fields (not -surgeo-lap-legacy) it is there for what reads it but does not run, as the clip
-                // gate's -surgeo-perf-off LapStaticBoundary had it.
-                if (FieldOn && !Legacy) Boundary.enabled = false;
-                // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
-                if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
-                if (SurgeoCommandLine.Has("-surgeo-lap-way-in") || (BoundaryWayIn && !SurgeoCommandLine.Has("-surgeo-lap-no-way-in"))) { Boundary.WayIn = true; Debug.Log("[Surgeo] Lap surgeon: where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle (-surgeo-lap-no-way-in turns it off)."); }
-                if (BoundaryHoldsDecide && !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds")) { Boundary.HoldsDecide = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary leaves particles a grasp or a pin holds to their holds; the hold guard keeps the holds' targets out of the anatomy (-surgeo-lap-boundary-moves-holds: it moves them too)."); }
-                Boundary.MaxMove = BoundaryMaxMove;
-                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-boundary-max-move"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bmm)) Boundary.MaxMove = bmm;
-                if (Boundary.MaxMove > 0f) Debug.Log("[Surgeo] Lap surgeon: the static boundary moves a particle at most " + (Boundary.MaxMove * 1000f).ToString("0.0") + " mm in one look (-surgeo-lap-boundary-max-move m, 0: as far as it takes).");
-                // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
-                // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
+                // A way over a soft body counts 5 mm more, not 1 m (round the hilum the free ways needed 15 to 18 mm
+                // more than the shafts could be given, c67); what a push carries a surface over the field jobs put back.
                 if (Give != null) Give.TissuePenalty = 0.005f;
-                Debug.Log("[Surgeo] Lap surgeon: static boundary on: a soft body's particle is never left more than " + (Boundary.Tolerance * 1000f).ToString("0.0") + " mm deeper in a static organ or behind the lining than as built.");
             }
             ResetScene();
         }
@@ -451,9 +428,9 @@ namespace Surgeo.Demo
         /// The static anatomy as a distance field the soft bodies are kept out of inside the solver, in every substep
         /// (-surgeo-lap-field; the static boundary's look after each step cost about 330 ms a frame, run p1).
         /// </summary>
-        [System.NonSerialized] public bool FieldOn = Default("-surgeo-lap-field");
+        [System.NonSerialized] public bool FieldOn = true;
         /// <summary>The static fields alone keep the bodies out of the static anatomy: no static triangles in the contacts (-surgeo-lap-field-only; their gather cost 10 to 13 ms a frame, p18).</summary>
-        [System.NonSerialized] public bool FieldOnly = Default("-surgeo-lap-field-only");
+        [System.NonSerialized] public bool FieldOnly = !SurgeoCommandLine.Has("-surgeo-lap-static-triangles");
         StaticDistanceField _field;
         // The lining's field apart from the organs': in one field the nearest triangle sets the sign, and behind the lining
         // the organs packed there were nearer (the cystic artery stayed 9.5 mm behind the lining, field moves 28 in step 8, p15).
@@ -506,14 +483,14 @@ namespace Surgeo.Demo
         /// reselected from them at the blend rebuilds, put the gall bladder 0.5 mm deeper into segment V from step 8, and
         /// over 3 mm in steps 9 to 14, p81; cause not found).
         /// </summary>
-        static readonly bool FieldAhead = Default("-surgeo-lap-field-ahead");
+        static readonly bool FieldAhead = !SurgeoCommandLine.Has("-surgeo-lap-no-field-ahead");
         /// <summary>
         /// With FieldAhead: the first fields too from the whole cavity's triangles (found from when the gas is known, before
         /// the scope is in, PendingBudgetMs a frame), gathered in slices and built in the background; till then the bodies have
         /// none, as before the scope was in. Built waiting, the first took 0.9 s in one frame at step 4 (p89, p90).
         /// </summary>
         /// <summary>The fields' triangles gathered (and the lining's moved ones found) by Burst jobs, not C# loops (TriangleGather).</summary>
-        static readonly bool BurstGather = Default("-surgeo-lap-burst-gather");
+        static readonly bool BurstGather = !SurgeoCommandLine.Has("-surgeo-lap-managed-gather");
         readonly TriangleGather _gather = new TriangleGather();
         /// <summary>
         /// Test runs: the fields built in the background are swapped in a fixed number of frames after they began (the organs'
@@ -530,7 +507,7 @@ namespace Surgeo.Demo
         static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
         /// <summary>A last push out of both static fields after the strain limit, every step (-surgeo-lap-field-last; StaticDistanceField.FieldLastWord).</summary>
-        static readonly bool FieldLast = Default("-surgeo-lap-field-last");
+        static readonly bool FieldLast = !SurgeoCommandLine.Has("-surgeo-lap-no-field-last");
         readonly Dictionary<SoftBodyObject, FieldLastWord> _last = new Dictionary<SoftBodyObject, FieldLastWord>();
         int _lastPhase = -1, _lastMovedA, _lastMovedB, _lastSeamsA, _lastSeamsB, _lastPasses;
         double _lastMs;
@@ -558,7 +535,7 @@ namespace Surgeo.Demo
             FrameCost.End("Lap surgeon: field last word", c0);
         }
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
-        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : Legacy ? 0 : 3;
+        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 3;
         const float FieldAheadReach = 0.04f;
         const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0, LeftBudgetMs = 12.0;
         // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
@@ -782,7 +759,7 @@ namespace Surgeo.Demo
         /// scene whose fields are missing or of other meshes is baked in the background on its first run (written to the
         /// folder for the next) and runs on the fields built from the triangles meanwhile.
         /// </summary>
-        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || (Default("-surgeo-lap-field") && !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt"));
+        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt");
         BakedAnatomy _baked;
         bool _bakedUsable;
         System.Threading.Tasks.Task _bakeTask;
@@ -1773,16 +1750,6 @@ namespace Surgeo.Demo
         /// <summary>Experiment (-surgeo-lap-no-lining-contact): the soft bodies do not collide with the lining.</summary>
         public static bool NoLiningContact => SurgeoCommandLine.Has("-surgeo-lap-no-lining-contact");
 
-        /// <summary>Whether the static boundary searches round a squeezed particle by default (a case may turn it on).</summary>
-        protected virtual bool BoundarySearch => false;
-
-        /// <summary>Whether, where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle, by default (a case may turn it on).</summary>
-        protected virtual bool BoundaryWayIn => false;
-        /// <summary>The static boundary leaves particles a grasp or a pin holds to their holds (LapStaticBoundary.HoldsDecide).</summary>
-        protected virtual bool BoundaryHoldsDecide => false;
-        /// <summary>The static boundary moves a particle at most this far (m) in one look (0: as far as it takes; LapStaticBoundary.MaxMove).</summary>
-        protected virtual float BoundaryMaxMove => 0f;
-
         /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
         protected virtual bool LiningContactFor(SoftBodyObject body) => true;
 
@@ -2068,9 +2035,6 @@ namespace Surgeo.Demo
             // keeps HeldTissueClearance from the static anatomy (or what it has at the start, when that is less) and goes
             // into none of it. The jaws kept clear, the fundus they held went 10 mm behind the lining (c39).
             HeldPoints(inst, _heldPts);
-            // With the static boundary on, the tissue is put back out of the anatomy whatever drew it in: only the jaws
-            // are held off (held points on the liver from the start, the pouch could not be drawn out at all, c55).
-            if (Boundary != null && Boundary.isActiveAndEnabled) _heldPts.Clear();
             int stride = Mathf.Max(1, Mathf.CeilToInt(_heldPts.Count / 200f));
             _heldLook.Clear();
             for (int j = 0; j < _heldPts.Count; j += stride)
@@ -2194,9 +2158,6 @@ namespace Surgeo.Demo
 
         [Tooltip("A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn (TissueBed.Surfaces; -surgeo-lap-no-bed-surface to keep the rest places and the lift).")]
         public bool BedOnSurface = true;
-
-        /// <summary>The last rule against clipping (null with -surgeo-lap-no-boundary).</summary>
-        public LapStaticBoundary Boundary { get; private set; }
 
         /// <summary>Gives each tissue bed the static organs its bed points lie on (at least 10 of their vertices within 1 mm of a bed point).</summary>
         void BedSurfaces()

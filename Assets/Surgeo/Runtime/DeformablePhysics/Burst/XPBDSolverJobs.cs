@@ -1090,7 +1090,7 @@ namespace Surgeo.Runtime
         public static int SweepMinParticles = ReadInt("-surgeo-sweep-min-particles", 2000);
         /// <summary>Rounds of FieldPairJob where both static fields moved a particle (-surgeo-lap-field-pair N; 0: the two field jobs one after the other).</summary>
         public static int FieldPairRounds = ReadInt("-surgeo-lap-field-pair", 0);
-        /// <summary>"-surgeo-hold-project": before the substeps, every point hold's target is put out of the bound static fields (HoldTargetJob), in place of LapHoldGuard.</summary>
+        /// <summary>"-surgeo-hold-project": before the substeps, every point hold's target is put out of the bound static fields (HoldTargetJob).</summary>
         public static readonly bool HoldProject = SurgeoCommandLine.Has("-surgeo-hold-project");
         /// <summary>A hold's target put out farther than this (m) goes over to its particle, put out (HoldTargetJob.Far).</summary>
         public static float HoldFar = ReadFloat("-surgeo-hold-far", 0.004f);
@@ -1455,7 +1455,7 @@ namespace Surgeo.Runtime
                     Tear = false, TearThreshold = state.Material.TearThreshold, TornIndices = b.TornIndices
                 }.Schedule(handle); Lap(8);
 
-                // The strain and inversion limit, in turns, the volume correction last (as LapStrainLimit), before the
+                // The strain and inversion limit, in turns, the volume correction last, before the
                 // shapes and the static fields so collision has the last word.
                 if (strain != null && last)
                 {
