@@ -200,6 +200,7 @@ namespace Surgeo.Tests
             tb.Line = line;
             tb.Reach = 0.0015f;
             tb.Bands = 6;
+            tb.LetGoSeconds = 0f;   // let go at once: a band let go over time is still held until it is off
             for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
             int held = tb.HeldCount;
             Assert.Greater(held, 10, "the bed holds the particles along the tube's top");
