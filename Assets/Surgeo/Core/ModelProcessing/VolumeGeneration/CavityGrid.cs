@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Surgeo.Core.Processing
 {
@@ -35,16 +36,39 @@ namespace Surgeo.Core.Processing
         public int Organs { get; private set; }
         public int ClosedOrgans { get; private set; }
 
-        public CavityGrid(Vec3 origin, float voxel, int nx, int ny, int nz)
+        public CavityGrid(Vec3 origin, float voxel, int nx, int ny, int nz) : this(origin, voxel, nx, ny, nz, null) { }
+
+        /// <summary>
+        /// As above; with recycle (a grid no longer used, of the same voxel count) its arrays are emptied and used again
+        /// instead of new ones (about 45 MB a grid: made new on every rebuild, they forced 3 to 5 garbage collections in the
+        /// frame, about 300 ms on a 380 MB heap, p78). recycle must not be used after this.
+        /// </summary>
+        public CavityGrid(Vec3 origin, float voxel, int nx, int ny, int nz, CavityGrid recycle)
         {
             Origin = origin; Voxel = voxel; Nx = nx; Ny = ny; Nz = nz;
             int n = nx * ny * nz;
+            if (recycle != null && recycle.Surface.Length == n)
+            {
+                Surface = recycle.Surface; Array.Clear(Surface, 0, n);
+                OrganInside = recycle.OrganInside; Array.Clear(OrganInside, 0, n);
+                OrganOwner = recycle.OrganOwner; Array.Clear(OrganOwner, 0, n);
+                _lining = recycle._lining; Array.Clear(_lining, 0, n);
+                _liningNormal = recycle._liningNormal; Array.Clear(_liningNormal, 0, n);
+                _nearestBuffer = recycle._nearest ?? recycle._nearestBuffer;
+                _nearestD = recycle._nearestD;
+                recycle._nearest = null;
+                return;
+            }
             Surface = new bool[n];
             OrganInside = new bool[n];
             OrganOwner = new int[n];
             _lining = new bool[n];
             _liningNormal = new Vec3[n];
         }
+
+        // Buffers kept from a recycled grid for Finish (the nearest lining voxels and their distances, which are not kept).
+        int[] _nearestBuffer;
+        float[] _nearestD;
 
         public int Index(int x, int y, int z) => (x * Ny + y) * Nz + z;
 
@@ -64,16 +88,21 @@ namespace Surgeo.Core.Processing
         }
 
         /// <summary>Calls mark for every voxel of this grid a triangle passes through (samples about half a voxel apart).</summary>
-        void Raster(Vec3 a, Vec3 b, Vec3 c, Action<int> mark)
+        void Raster(Vec3 a, Vec3 b, Vec3 c, Action<int> mark) => Samples += RasterCount(a, b, c, mark);
+
+        /// <summary>As Raster; returns how many samples fell in the grid (touches no counter: any thread).</summary>
+        int RasterCount(Vec3 a, Vec3 b, Vec3 c, Action<int> mark)
         {
+            int count = 0;
             float len = Math.Max((b - a).Length, Math.Max((c - a).Length, (c - b).Length));
             int k = Math.Max(1, Math.Min(200, (int)Math.Ceiling(len / (0.5f * Voxel))));
             for (int i = 0; i <= k; i++)
                 for (int j = 0; j <= k - i; j++)
                 {
                     Vec3 p = a + (b - a) * ((float)i / k) + (c - a) * ((float)j / k);
-                    if (Cell(p, out int idx)) { mark(idx); Samples++; }
+                    if (Cell(p, out int idx)) { mark(idx); count++; }
                 }
+            return count;
         }
 
         /// <summary>The lining (positions in the grid's frame): surface voxels with the triangles' normals (by winding).</summary>
@@ -94,23 +123,43 @@ namespace Surgeo.Core.Processing
         }
 
         /// <summary>An organ: surface voxels, and its inside when its surface is closed at this voxel size.</summary>
-        public void AddOrgan(Vec3[] positions, int[] triangles, int count = -1)
+        public void AddOrgan(Vec3[] positions, int[] triangles, int count = -1) => ApplyOrgan(OrganWork(positions, triangles, count));
+
+        /// <summary>
+        /// Organs as AddOrgan one after another, their surfaces and insides worked out in parallel (each in its own box)
+        /// and their insides then put in the grid in the order given, so an overlap goes to the later organ as before.
+        /// </summary>
+        public void AddOrgans(IList<(Vec3[] positions, int[] triangles)> organs)
         {
+            var work = new Organ[organs.Count];
+            System.Threading.Tasks.Parallel.For(0, organs.Count, k => work[k] = OrganWork(organs[k].positions, organs[k].triangles, -1));
+            foreach (Organ o in work) ApplyOrgan(o);
+        }
+
+        /// <summary>One organ's samples and inside voxels (Surface marked here; true is the only value written, so organs may share it across threads).</summary>
+        sealed class Organ
+        {
+            public int Samples;
+            public List<int> Inside;
+        }
+
+        Organ OrganWork(Vec3[] positions, int[] triangles, int count)
+        {
+            var o = new Organ();
             int n = count < 0 ? triangles.Length : count;
-            Organs++;
-            if (n < 3) return;
+            if (n < 3) return o;
             Vec3 lo = new Vec3(float.MaxValue, float.MaxValue, float.MaxValue), hi = -lo;
             for (int t = 0; t < n; t++) { Vec3 p = positions[triangles[t]]; lo = Vec3.Min(lo, p); hi = Vec3.Max(hi, p); }
             int x0 = Math.Max(0, (int)Math.Floor((lo.x - Origin.x) / Voxel)), y0 = Math.Max(0, (int)Math.Floor((lo.y - Origin.y) / Voxel)), z0 = Math.Max(0, (int)Math.Floor((lo.z - Origin.z) / Voxel));
             int x1 = Math.Min(Nx - 1, (int)Math.Floor((hi.x - Origin.x) / Voxel)), y1 = Math.Min(Ny - 1, (int)Math.Floor((hi.y - Origin.y) / Voxel)), z1 = Math.Min(Nz - 1, (int)Math.Floor((hi.z - Origin.z) / Voxel));
-            if (x1 < x0 || y1 < y0 || z1 < z0) return;
+            if (x1 < x0 || y1 < y0 || z1 < z0) return o;
             // Its own box with one free voxel all round (the flood starts in a corner of it).
             int mx = x1 - x0 + 3, my = y1 - y0 + 3, mz = z1 - z0 + 3;
             var own = new bool[mx * my * mz];
             for (int t = 0; t + 2 < n; t += 3)
             {
                 Vec3 a = positions[triangles[t]], b = positions[triangles[t + 1]], c = positions[triangles[t + 2]];
-                Raster(a, b, c, i =>
+                o.Samples += RasterCount(a, b, c, i =>
                 {
                     Surface[i] = true;
                     int z = i % Nz, y = (i / Nz) % Ny, x = i / (Nz * Ny);
@@ -118,26 +167,39 @@ namespace Surgeo.Core.Processing
                 });
             }
             bool[] outside = GapFill.FloodFrom(own, mx, my, mz, 0, out _, out _);
-            if (outside == null) return;
-            bool any = false;
+            if (outside == null) return o;
+            o.Inside = new List<int>();
             for (int x = 1; x < mx - 1; x++)
                 for (int y = 1; y < my - 1; y++)
                     for (int z = 1; z < mz - 1; z++)
                     {
                         int i = (x * my + y) * mz + z;
                         if (own[i] || outside[i]) continue;
-                        int at = Index(x + x0 - 1, y + y0 - 1, z + z0 - 1);
-                        OrganInside[at] = true;
-                        OrganOwner[at] = Organs;
-                        any = true;
+                        o.Inside.Add(Index(x + x0 - 1, y + y0 - 1, z + z0 - 1));
                     }
-            if (any) ClosedOrgans++;
+            return o;
+        }
+
+        void ApplyOrgan(Organ o)
+        {
+            Organs++;
+            Samples += o.Samples;
+            if (o.Inside == null) return;
+            foreach (int at in o.Inside)
+            {
+                OrganInside[at] = true;
+                OrganOwner[at] = Organs;
+            }
+            if (o.Inside.Count > 0) ClosedOrgans++;
         }
 
         /// <summary>The nearest lining voxel of every voxel (after the lining is added).</summary>
         public void Finish()
         {
-            GapFill.DistanceSquaredNearest(_lining, Nx, Ny, Nz, out _nearest);
+            int n = Nx * Ny * Nz;
+            if (_nearestD == null || _nearestD.Length != n) _nearestD = new float[n];
+            GapFill.DistanceSquaredNearest(_lining, Nx, Ny, Nz, out _nearest, _nearestD, _nearestBuffer);
+            _nearestBuffer = null;
         }
 
         /// <summary>

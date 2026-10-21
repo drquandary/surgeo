@@ -6,6 +6,11 @@ namespace Surgeo.Demo
     [DefaultExecutionOrder(999)]
     public sealed class StretchTracePre : MonoBehaviour
     {
-        void FixedUpdate() => StretchTrace.Snap(StretchTrace.Point.PreStep);
+        void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { StretchTrace.Snap(StretchTrace.Point.PreStep); }
+            finally { Surgeo.Runtime.FrameCost.End("Script StretchTracePre FixedUpdate", fcStart); }
+        }
     }
 }

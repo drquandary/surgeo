@@ -81,9 +81,14 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (FollowShape) Follow();
-            else _turn = Quat.Identity;
-            if (_fading.Count > 0) Fade();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (FollowShape) Follow();
+                else _turn = Quat.Identity;
+                if (_fading.Count > 0) Fade();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script SoftBodyRestSupport FixedUpdate", fcStart); }
         }
 
         /// <summary>Softens the supports of the particles letting go, from Compliance to ReleaseCompliance on a log scale over ReleaseSeconds.</summary>

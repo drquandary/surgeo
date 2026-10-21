@@ -61,51 +61,56 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            if (Sheet == null || Sheet.State == null) return;
-            if (!ReferenceEquals(_state, Sheet.State) || Sheet.State.TopologyVersion != _topology) Setup();
-            SoftBodyState s = Sheet.State;
-            Matrix4x4 toSim = Sheet.WorldToSim;
-            var items = s.Attachments.Items;
-            float most = MaxTargetSpeed * Time.fixedDeltaTime;
-            if (MaxTargetSpeed > 0f && _pins.Count > 0)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                // The pins back to their rest places, no faster than MaxTargetSpeed.
-                int pk = 0;
-                for (int i = 0; i < s.Attachments.Count && pk < _pins.Count; i++)
+                if (Sheet == null || Sheet.State == null) return;
+                if (!ReferenceEquals(_state, Sheet.State) || Sheet.State.TopologyVersion != _topology) Setup();
+                SoftBodyState s = Sheet.State;
+                Matrix4x4 toSim = Sheet.WorldToSim;
+                var items = s.Attachments.Items;
+                float most = MaxTargetSpeed * Time.fixedDeltaTime;
+                if (MaxTargetSpeed > 0f && _pins.Count > 0)
                 {
-                    if (items[i].Owner != _ownerPin) continue;
-                    var (particle, goal) = _pins[pk++];
-                    Vector3 at = _shown.TryGetValue(particle, out Vector3 w) ? w : goal;
-                    if (at == goal) continue;
-                    at = Vector3.MoveTowards(at, goal, most);
-                    _shown[particle] = at;
-                    items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(at));
+                    // The pins back to their rest places, no faster than MaxTargetSpeed.
+                    int pk = 0;
+                    for (int i = 0; i < s.Attachments.Count && pk < _pins.Count; i++)
+                    {
+                        if (items[i].Owner != _ownerPin) continue;
+                        var (particle, goal) = _pins[pk++];
+                        Vector3 at = _shown.TryGetValue(particle, out Vector3 w) ? w : goal;
+                        if (at == goal) continue;
+                        at = Vector3.MoveTowards(at, goal, most);
+                        _shown[particle] = at;
+                        items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(at));
+                    }
+                }
+                if (Follow == null || Follow.State == null || _links.Count == 0) return;
+                // The linked particles' targets: where their partner is now, at the rest offset.
+                int k = 0;
+                for (int i = 0; i < s.Attachments.Count && k <= _links.Count; i++)
+                {
+                    if (items[i].Owner != _ownerLink) continue;
+                    // Attachments of the owner were added in link order.
+                    if (k >= _links.Count) break;
+                    Link l = _links[k++];
+                    if (l.Follow >= Follow.State.ParticleCount) continue;
+                    Vector3 o = Follow.GetParticleWorldPosition(l.Follow);
+                    Vector3 target = o + l.Offset;
+                    if (l.A >= 0 && l.A < Follow.State.ParticleCount && l.B >= 0 && l.B < Follow.State.ParticleCount)
+                    {
+                        Frame(o, Follow.GetParticleWorldPosition(l.A), Follow.GetParticleWorldPosition(l.B), out Vector3 e1, out Vector3 e2, out Vector3 n);
+                        target = o + e1 * l.Offset.x + e2 * l.Offset.y + n * l.Offset.z;
+                    }
+                    if (MaxTargetSpeed > 0f)
+                    {
+                        if (_shown.TryGetValue(l.Sheet, out Vector3 was)) target = Vector3.MoveTowards(was, target, most);
+                        _shown[l.Sheet] = target;
+                    }
+                    items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(target));
                 }
             }
-            if (Follow == null || Follow.State == null || _links.Count == 0) return;
-            // The linked particles' targets: where their partner is now, at the rest offset.
-            int k = 0;
-            for (int i = 0; i < s.Attachments.Count && k <= _links.Count; i++)
-            {
-                if (items[i].Owner != _ownerLink) continue;
-                // Attachments of the owner were added in link order.
-                if (k >= _links.Count) break;
-                Link l = _links[k++];
-                if (l.Follow >= Follow.State.ParticleCount) continue;
-                Vector3 o = Follow.GetParticleWorldPosition(l.Follow);
-                Vector3 target = o + l.Offset;
-                if (l.A >= 0 && l.A < Follow.State.ParticleCount && l.B >= 0 && l.B < Follow.State.ParticleCount)
-                {
-                    Frame(o, Follow.GetParticleWorldPosition(l.A), Follow.GetParticleWorldPosition(l.B), out Vector3 e1, out Vector3 e2, out Vector3 n);
-                    target = o + e1 * l.Offset.x + e2 * l.Offset.y + n * l.Offset.z;
-                }
-                if (MaxTargetSpeed > 0f)
-                {
-                    if (_shown.TryGetValue(l.Sheet, out Vector3 was)) target = Vector3.MoveTowards(was, target, most);
-                    _shown[l.Sheet] = target;
-                }
-                items[i].Target = CoreConvert.ToVec3(toSim.MultiplyPoint3x4(target));
-            }
+            finally { Surgeo.Runtime.FrameCost.End("Script SheetAnchors FixedUpdate", fcStart); }
         }
 
         /// <summary>
@@ -159,6 +164,8 @@ namespace Surgeo.Runtime
                     PinnedCount++;
                 }
             }
+            // The root pins hold the sheet where it is fixed to the anatomy, on purpose: the solver does not put their targets out.
+            if (!Sheet.AnatomyTieOwners.Contains(_ownerPin)) Sheet.AnatomyTieOwners.Add(_ownerPin);
             LinkedCount = 0;
             if (Follow != null && Follow.State != null)
             {
@@ -251,7 +258,7 @@ namespace Surgeo.Runtime
         static void Frame(Vector3 o, Vector3 a, Vector3 b, out Vector3 e1, out Vector3 e2, out Vector3 n)
         {
             e1 = (a - o).normalized;
-            n = Vector3.Cross(e1, b - o).normalized;
+            n = Vector3.Cross(e1, b - o); n /= Mathf.Max(1e-30f, n.magnitude);
             e2 = Vector3.Cross(n, e1);
         }
 

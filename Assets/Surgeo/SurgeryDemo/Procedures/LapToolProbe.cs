@@ -109,9 +109,14 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            long cost = FrameCost.Begin();
-            Probe();
-            FrameCost.End("Tool probe", cost);
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                long cost = FrameCost.Begin();
+                Probe();
+                FrameCost.End("Tool probe", cost);
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapToolProbe FixedUpdate", fcStart); }
         }
 
         void Probe()

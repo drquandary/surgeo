@@ -117,7 +117,12 @@ namespace Surgeo.Runtime
         {
             if(!Enqueue(default,true,out _)) throw new InvalidOperationException("Blade reset could not be queued");
         }
-        private void LateUpdate() => PumpCutWorker();
+        private void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { PumpCutWorker(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script VolumetricOrganWorker LateUpdate", fcStart); }
+        }
         /// <summary>Only on the Unity thread, after simulation jobs have completed. Never waits for the producer.</summary>
         public void PumpCutWorker()
         {

@@ -59,7 +59,12 @@ namespace Surgeo.Demo
 
         // The organ builds in its Start (execution order -200); a rebuild (reset, Build) makes a new state.
         private void Start() => Refresh();
-        private void FixedUpdate() => Refresh();
+        private void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { Refresh(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script VolumetricOrganSupport FixedUpdate", fcStart); }
+        }
 
         public void OnPatientReset() { _released.Clear(); _state = null; Refresh(); }
 

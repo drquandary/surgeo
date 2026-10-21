@@ -60,7 +60,14 @@ namespace Surgeo.Runtime
 
         void Update() { Select(); }
 
-        void FixedUpdate() { Select(); }
+        void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { Select();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script HandTrackingHub FixedUpdate", fcStart); }
+        }
 
         /// <summary>Re-evaluates provider availability (called every frame and lazily by TryGet).</summary>
         public void Select()

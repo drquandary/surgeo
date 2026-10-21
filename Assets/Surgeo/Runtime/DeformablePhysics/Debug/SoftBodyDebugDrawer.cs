@@ -46,10 +46,15 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            SoftBodyObject body = Body;
-            if (body == null || body.DebugOptions == null || !body.DebugOptions.DrawInPlayer || !body.DebugOptions.AnyEnabled || body.State == null) return;
-            RuntimeLineDrawer drawer = RuntimeLineDrawer.Shared;
-            if (drawer != null) Draw(body, drawer);
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                SoftBodyObject body = Body;
+                if (body == null || body.DebugOptions == null || !body.DebugOptions.DrawInPlayer || !body.DebugOptions.AnyEnabled || body.State == null) return;
+                RuntimeLineDrawer drawer = RuntimeLineDrawer.Shared;
+                if (drawer != null) Draw(body, drawer);
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script SoftBodyDebugDrawer LateUpdate", fcStart); }
         }
 
         // ------------------------------------------------------------------ drawing

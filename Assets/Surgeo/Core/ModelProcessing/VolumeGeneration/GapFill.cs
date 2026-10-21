@@ -21,40 +21,49 @@ namespace Surgeo.Core.Processing
         /// Squared Euclidean distance (in voxels squared) from every voxel to the nearest set voxel (0 on a set voxel;
         /// float.MaxValue when none is set). Exact (Felzenszwalb and Huttenlocher, one axis at a time).
         /// </summary>
-        public static float[] DistanceSquared(bool[] set, int nx, int ny, int nz)
+        public static float[] DistanceSquared(bool[] set, int nx, int ny, int nz) => DistanceSquared(set, nx, ny, nz, null);
+
+        /// <summary>As above, into into when it has the grid's length (else a new array).</summary>
+        public static float[] DistanceSquared(bool[] set, int nx, int ny, int nz, float[] into)
         {
             int n = nx * ny * nz;
-            var d = new float[n];
+            var d = into != null && into.Length == n ? into : new float[n];
             const float inf = 1e20f;
             for (int i = 0; i < n; i++) d[i] = set[i] ? 0f : inf;
             int m = Math.Max(nx, Math.Max(ny, nz));
-            var f = new float[m];
-            var g = new float[m];
-            var v = new int[m];
-            var zb = new float[m + 1];
-            // Along z, then y, then x.
-            for (int x = 0; x < nx; x++)
+            // Each line is transformed on its own (with its own buffers), so the lines of a pass run in parallel and the
+            // result is the same as one after another.
+            System.Threading.Tasks.Parallel.For(0, nx, () => new LineBuffers(m), (x, _, lb) =>
+            {
                 for (int y = 0; y < ny; y++)
                 {
                     int b = Index(x, y, 0, ny, nz);
-                    for (int z = 0; z < nz; z++) f[z] = d[b + z];
-                    Line(f, nz, g, v, zb);
-                    for (int z = 0; z < nz; z++) d[b + z] = g[z];
+                    for (int z = 0; z < nz; z++) lb.F[z] = d[b + z];
+                    Line(lb.F, nz, lb.G, lb.V, lb.Zb);
+                    for (int z = 0; z < nz; z++) d[b + z] = lb.G[z];
                 }
-            for (int x = 0; x < nx; x++)
+                return lb;
+            }, _ => { });
+            System.Threading.Tasks.Parallel.For(0, nx, () => new LineBuffers(m), (x, _, lb) =>
+            {
                 for (int z = 0; z < nz; z++)
                 {
-                    for (int y = 0; y < ny; y++) f[y] = d[Index(x, y, z, ny, nz)];
-                    Line(f, ny, g, v, zb);
-                    for (int y = 0; y < ny; y++) d[Index(x, y, z, ny, nz)] = g[y];
+                    for (int y = 0; y < ny; y++) lb.F[y] = d[Index(x, y, z, ny, nz)];
+                    Line(lb.F, ny, lb.G, lb.V, lb.Zb);
+                    for (int y = 0; y < ny; y++) d[Index(x, y, z, ny, nz)] = lb.G[y];
                 }
-            for (int y = 0; y < ny; y++)
+                return lb;
+            }, _ => { });
+            System.Threading.Tasks.Parallel.For(0, ny, () => new LineBuffers(m), (y, _, lb) =>
+            {
                 for (int z = 0; z < nz; z++)
                 {
-                    for (int x = 0; x < nx; x++) f[x] = d[Index(x, y, z, ny, nz)];
-                    Line(f, nx, g, v, zb);
-                    for (int x = 0; x < nx; x++) d[Index(x, y, z, ny, nz)] = g[x];
+                    for (int x = 0; x < nx; x++) lb.F[x] = d[Index(x, y, z, ny, nz)];
+                    Line(lb.F, nx, lb.G, lb.V, lb.Zb);
+                    for (int x = 0; x < nx; x++) d[Index(x, y, z, ny, nz)] = lb.G[x];
                 }
+                return lb;
+            }, _ => { });
             for (int i = 0; i < n; i++) if (d[i] >= inf * 0.5f) d[i] = float.MaxValue;
             return d;
         }
@@ -63,43 +72,48 @@ namespace Surgeo.Core.Processing
         /// As <see cref="DistanceSquared"/>, and the index of the nearest set voxel of every voxel (-1 when none is set).
         /// The same lower envelopes carry the index of the site that wins each one.
         /// </summary>
-        public static float[] DistanceSquaredNearest(bool[] set, int nx, int ny, int nz, out int[] nearest)
+        public static float[] DistanceSquaredNearest(bool[] set, int nx, int ny, int nz, out int[] nearest) => DistanceSquaredNearest(set, nx, ny, nz, out nearest, null, null);
+
+        /// <summary>As above, into the buffers given when they have the grid's length (else new arrays).</summary>
+        public static float[] DistanceSquaredNearest(bool[] set, int nx, int ny, int nz, out int[] nearest, float[] dInto, int[] nearestInto)
         {
             int n = nx * ny * nz;
-            var d = new float[n];
-            nearest = new int[n];
+            var d = dInto != null && dInto.Length == n ? dInto : new float[n];
+            nearest = nearestInto != null && nearestInto.Length == n ? nearestInto : new int[n];
             const float inf = 1e20f;
             for (int i = 0; i < n; i++) { d[i] = set[i] ? 0f : inf; nearest[i] = set[i] ? i : -1; }
             int m = Math.Max(nx, Math.Max(ny, nz));
-            var f = new float[m];
-            var g = new float[m];
-            var v = new int[m];
-            var zb = new float[m + 1];
-            var fi = new int[m];
-            var arg = new int[m];
+            int[] near = nearest;
             for (int pass = 0; pass < 3; pass++)
             {
-                // pass 0 along z, 1 along y, 2 along x
+                // pass 0 along z, 1 along y, 2 along x; the lines of a pass in parallel (each with its own buffers: the
+                // same result as one after another)
                 int la = pass == 0 ? nx : pass == 1 ? nx : ny;
                 int lb = pass == 0 ? ny : pass == 1 ? nz : nz;
                 int len = pass == 0 ? nz : pass == 1 ? ny : nx;
-                for (int a = 0; a < la; a++)
+                int ps = pass;
+                System.Threading.Tasks.Parallel.For(0, la, () => new LineBuffers(m), (a, _, buf) =>
+                {
+                    float[] f = buf.F, g = buf.G, zb = buf.Zb;
+                    int[] v = buf.V, fi = buf.Fi, arg = buf.Arg;
                     for (int b = 0; b < lb; b++)
                     {
                         for (int q = 0; q < len; q++)
                         {
-                            int idx = pass == 0 ? Index(a, b, q, ny, nz) : pass == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
+                            int idx = ps == 0 ? Index(a, b, q, ny, nz) : ps == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
                             f[q] = d[idx];
-                            fi[q] = nearest[idx];
+                            fi[q] = near[idx];
                         }
                         Line(f, len, g, v, zb, arg);
                         for (int q = 0; q < len; q++)
                         {
-                            int idx = pass == 0 ? Index(a, b, q, ny, nz) : pass == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
+                            int idx = ps == 0 ? Index(a, b, q, ny, nz) : ps == 1 ? Index(a, q, b, ny, nz) : Index(q, a, b, ny, nz);
                             d[idx] = g[q];
-                            nearest[idx] = g[q] >= inf * 0.5f ? -1 : fi[arg[q]];
+                            near[idx] = g[q] >= inf * 0.5f ? -1 : fi[arg[q]];
                         }
                     }
+                    return buf;
+                }, _ => { });
             }
             for (int i = 0; i < n; i++) if (d[i] >= inf * 0.5f) { d[i] = float.MaxValue; nearest[i] = -1; }
             return d;
@@ -142,6 +156,13 @@ namespace Surgeo.Core.Processing
         }
 
         [ThreadStatic] private static double[] _z;
+
+        sealed class LineBuffers
+        {
+            public readonly float[] F, G, Zb;
+            public readonly int[] V, Fi, Arg;
+            public LineBuffers(int m) { F = new float[m]; G = new float[m]; V = new int[m]; Zb = new float[m + 1]; Fi = new int[m]; Arg = new int[m]; }
+        }
 
         /// <summary>
         /// The morphological closing of a set with a ball of radius r (voxels): the voxels a ball that stays out of the

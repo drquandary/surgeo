@@ -74,24 +74,29 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            if (!_recording) return;
-            Advance();
-            if (!_recording) return;
-            _rows[_used].Step = Step;
-            if (!FrameTimingManager.IsFeatureEnabled()) return;
-            FrameTimingManager.CaptureFrameTimings();
-            uint n = FrameTimingManager.GetLatestTimings((uint)_timings.Length, _timings);
-            // GetLatestTimings can return an old frame again. Store unique timestamps; do not
-            // pretend the delayed GPU timing describes the current CPU instrumentation row.
-            for (int i = (int)n - 1; i >= 0; i--)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                var t = _timings[i];
-                if (t.frameStartTimestamp <= _gpuTimestamp || t.gpuFrameTime <= 0) continue;
-                _gpuTimestamp = t.frameStartTimestamp;
-                if (_gpuUsed >= Capacity) { _overflow = true; break; }
-                _gpu[_gpuUsed++] = new GpuRow { ObservedFrame = Time.frameCount,
-                    Timestamp = t.frameStartTimestamp, CpuMs = t.cpuFrameTime, GpuMs = t.gpuFrameTime };
+                if (!_recording) return;
+                Advance();
+                if (!_recording) return;
+                _rows[_used].Step = Step;
+                if (!FrameTimingManager.IsFeatureEnabled()) return;
+                FrameTimingManager.CaptureFrameTimings();
+                uint n = FrameTimingManager.GetLatestTimings((uint)_timings.Length, _timings);
+                // GetLatestTimings can return an old frame again. Store unique timestamps; do not
+                // pretend the delayed GPU timing describes the current CPU instrumentation row.
+                for (int i = (int)n - 1; i >= 0; i--)
+                {
+                    var t = _timings[i];
+                    if (t.frameStartTimestamp <= _gpuTimestamp || t.gpuFrameTime <= 0) continue;
+                    _gpuTimestamp = t.frameStartTimestamp;
+                    if (_gpuUsed >= Capacity) { _overflow = true; break; }
+                    _gpu[_gpuUsed++] = new GpuRow { ObservedFrame = Time.frameCount,
+                        Timestamp = t.frameStartTimestamp, CpuMs = t.cpuFrameTime, GpuMs = t.gpuFrameTime };
+                }
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script CuttingFrameProfiler LateUpdate", fcStart); }
         }
 
         private void Advance()

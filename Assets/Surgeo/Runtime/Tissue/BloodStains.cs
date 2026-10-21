@@ -86,20 +86,25 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            Field.FilmArea = FilmArea;
-            Field.ClothArea = ClothArea;
-            Field.MinRadius = MinRadius;
-            Field.MaxRadius = MaxRadius;
-            Field.MaxStains = MaxStains;
-            if (!_clothBuilt) BuildCloth();
-            _drops.Clear();
-            foreach (TissueBleeding b in TissueBleeding.All)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                b.CollectDrips = true;
-                b.TakeDrops(Mathf.Max(1e-4f, DropAmount), _drops);
+                Field.FilmArea = FilmArea;
+                Field.ClothArea = ClothArea;
+                Field.MinRadius = MinRadius;
+                Field.MaxRadius = MaxRadius;
+                Field.MaxStains = MaxStains;
+                if (!_clothBuilt) BuildCloth();
+                _drops.Clear();
+                foreach (TissueBleeding b in TissueBleeding.All)
+                {
+                    b.CollectDrips = true;
+                    b.TakeDrops(Mathf.Max(1e-4f, DropAmount), _drops);
+                }
+                foreach (TissueBleeding.Drop d in _drops) Land(d);
+                Field.Step(Time.deltaTime);
             }
-            foreach (TissueBleeding.Drop d in _drops) Land(d);
-            Field.Step(Time.deltaTime);
+            finally { Surgeo.Runtime.FrameCost.End("Script BloodStains LateUpdate", fcStart); }
         }
 
         /// <summary>Where one drop goes (see the class).</summary>
@@ -281,7 +286,7 @@ namespace Surgeo.Runtime
                     if (Mathf.Abs(s) > reach || Mathf.Abs(s) >= best) continue;
                     best = Mathf.Abs(s);
                     hit = q + g * s;
-                    normal = Vector3.Cross(b - a, d - a).normalized;
+                    normal = Vector3.Cross(b - a, d - a); normal /= Mathf.Max(1e-30f, normal.magnitude);
                     if (Vector3.Dot(normal, g) > 0f) normal = -normal; // facing up, against gravity
                     id = c.Id;
                 }

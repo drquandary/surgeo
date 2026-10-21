@@ -23,7 +23,7 @@ namespace Surgeo.Demo
     /// index 0 is "ready", 1 to 4 the opening). P starts and pauses, Backspace resets.
     /// </summary>
     [DefaultExecutionOrder(100)]
-    public abstract class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
+    public abstract partial class LapSurgeonBase : MonoBehaviour, ISurgeoScriptedRun
     {
         public LapDirector Director;
         public DesktopViewController Room;
@@ -133,6 +133,12 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
+            HookAudit();
+            if (FieldLast)
+            {
+                if (SoftBodyManager.Overlap) { SoftBodyManager.AddAfterStep(1001, FieldLastStep); Debug.Log("[Surgeo] Lap surgeon: field last word on (-surgeo-lap-field-last): after the strain limit, every step, the field bodies are pushed out of both static fields again."); }
+                else Debug.LogWarning("[Surgeo] Lap surgeon: -surgeo-lap-field-last needs -surgeo-step-overlap; off.");
+            }
             if (Give != null)
             {
                 if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
@@ -227,24 +233,13 @@ namespace Surgeo.Demo
             }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-bed-surface") || StraightPaths) { BedOnSurface = false; Debug.Log("[Surgeo] Lap surgeon: a bed keeps its rest places and lift (-surgeo-lap-no-bed-surface)."); }
             if (BedOnSurface) BedSurfaces();
-            // The last rule against clipping: what the contacts, beds and holds miss is put back out of the static
-            // anatomy before it is drawn (LapStaticBoundary).
-            if (SurgeoCommandLine.Has("-surgeo-lap-no-boundary") || StraightPaths) Debug.Log("[Surgeo] Lap surgeon: no static boundary: the soft bodies are drawn where the physics leaves them (-surgeo-lap-no-boundary).");
-            else
+            // The static boundary that put particles back out of the static anatomy after the step is gone: the solver's
+            // field jobs, hold target projection and strain limit keep the bodies out (design general-collision-design).
+            if (!StraightPaths)
             {
-                Boundary = GetComponent<LapStaticBoundary>() ?? gameObject.AddComponent<LapStaticBoundary>();
-                Boundary.Surgeon = this;
-                // Opt-in: a squeezed particle is moved to the least deep place round it (LapStaticBoundary.Search).
-                if (SurgeoCommandLine.Has("-surgeo-lap-boundary-search") || (BoundarySearch && !SurgeoCommandLine.Has("-surgeo-lap-no-boundary-search"))) { Boundary.Search = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary searches round a squeezed particle (-surgeo-lap-no-boundary-search turns it off)."); }
-                if (SurgeoCommandLine.Has("-surgeo-lap-way-in") || (BoundaryWayIn && !SurgeoCommandLine.Has("-surgeo-lap-no-way-in"))) { Boundary.WayIn = true; Debug.Log("[Surgeo] Lap surgeon: where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle (-surgeo-lap-no-way-in turns it off)."); }
-                if (BoundaryHoldsDecide && !SurgeoCommandLine.Has("-surgeo-lap-boundary-moves-holds")) { Boundary.HoldsDecide = true; Debug.Log("[Surgeo] Lap surgeon: the static boundary leaves particles a grasp or a pin holds to their holds; the hold guard keeps the holds' targets out of the anatomy (-surgeo-lap-boundary-moves-holds: it moves them too)."); }
-                Boundary.MaxMove = BoundaryMaxMove;
-                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-boundary-max-move"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bmm)) Boundary.MaxMove = bmm;
-                if (Boundary.MaxMove > 0f) Debug.Log("[Surgeo] Lap surgeon: the static boundary moves a particle at most " + (Boundary.MaxMove * 1000f).ToString("0.0") + " mm in one look (-surgeo-lap-boundary-max-move m, 0: as far as it takes).");
-                // The boundary puts back what a push carries a surface over: a way over a soft body counts 5 mm more,
-                // not 1 m (round the hilum the free ways needed 15 to 18 mm more than the shafts could be given, c67).
+                // A way over a soft body counts 5 mm more, not 1 m (round the hilum the free ways needed 15 to 18 mm
+                // more than the shafts could be given, c67); what a push carries a surface over the field jobs put back.
                 if (Give != null) Give.TissuePenalty = 0.005f;
-                Debug.Log("[Surgeo] Lap surgeon: static boundary on: a soft body's particle is never left more than " + (Boundary.Tolerance * 1000f).ToString("0.0") + " mm deeper in a static organ or behind the lining than as built.");
             }
             ResetScene();
         }
@@ -262,22 +257,34 @@ namespace Surgeo.Demo
 
         protected virtual void LateUpdate()
         {
-            FitCannulaDepths(Time.deltaTime);
-            RefreshStaticContacts();
-            // The port marks ride on the wall as it rises and falls.
-            float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
-            for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Vector3 p = W(Vector3.Lerp(IncisionRest[i], IncisionDomed[i], w));
-                if (i < Incisions.Length && Incisions[i] != null) Incisions[i].transform.position = p;
-                if (i < Closures.Length && Closures[i] != null) Closures[i].transform.position = p;
+                long c0 = FrameCost.Begin();
+                FitCannulaDepths(Time.deltaTime);
+                FrameCost.End("Lap surgeon: cannula depths", c0);
+                c0 = FrameCost.Begin();
+                RefreshStaticContacts();
+                FrameCost.End("Lap surgeon: static contacts", c0);
+                c0 = FrameCost.Begin();
+                if (FieldOn) CountField();
+                FrameCost.End("Lap surgeon: field counts", c0);
+                // The port marks ride on the wall as it rises and falls.
+                float w = Director != null && Director.Insufflation != null ? Director.Insufflation.Weight : 0f;
+                for (int i = 0; i < Mathf.Min(IncisionRest.Length, IncisionDomed.Length); i++)
+                {
+                    Vector3 p = W(Vector3.Lerp(IncisionRest[i], IncisionDomed[i], w));
+                    if (i < Incisions.Length && Incisions[i] != null) Incisions[i].transform.position = p;
+                    if (i < Closures.Length && Closures[i] != null) Closures[i].transform.position = p;
+                }
+                if (!_scopeOn || Director == null || CameraPort == null) return;
+                float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
+                _aim = Vector3.Lerp(_aim, _aimGoal, k);
+                _dist = Mathf.Lerp(_dist, _distGoal, k);
+                Director.AimScope(CameraPort.transform.position, _aim, _dist);
+                if (Director.Scope != null) CameraPort.AlignWith(Director.Scope.forward);
             }
-            if (!_scopeOn || Director == null || CameraPort == null) return;
-            float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
-            _aim = Vector3.Lerp(_aim, _aimGoal, k);
-            _dist = Mathf.Lerp(_dist, _distGoal, k);
-            Director.AimScope(CameraPort.transform.position, _aim, _dist);
-            if (Director.Scope != null) CameraPort.AlignWith(Director.Scope.forward);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase LateUpdate", fcStart); }
         }
 
         // ------------------------------------------------------------------ control
@@ -287,13 +294,38 @@ namespace Surgeo.Demo
             ResetScene();
             if (Room != null) Room.ReleaseToScript();
             ScriptedRunFinished = false;
-            _run = StartCoroutine(Play());
+            _run = StartCoroutine(Timed(Play()));
+        }
+
+        /// <summary>Runs a script coroutine with its nested IEnumerators inline (as Unity would) and times each resume
+        /// as "Surgeon script" (frame cost: the script runs between Update and LateUpdate).</summary>
+        static IEnumerator Timed(IEnumerator root)
+        {
+            var stack = new Stack<IEnumerator>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                long cost = FrameCost.Begin();
+                bool yielded = false;
+                object current = null;
+                while (stack.Count > 0)
+                {
+                    IEnumerator top = stack.Peek();
+                    if (!top.MoveNext()) { stack.Pop(); continue; }
+                    if (top.Current is IEnumerator nested) { stack.Push(nested); continue; }
+                    current = top.Current;
+                    yielded = true;
+                    break;
+                }
+                FrameCost.End("Surgeon script", cost);
+                if (yielded) yield return current;
+            }
         }
 
         IEnumerator Play()
         {
             _running = true;
-            yield return Run();
+            yield return RunOrFuzz();
             ScriptedRunFinished = true;
             _running = false;
         }
@@ -392,6 +424,1150 @@ namespace Surgeo.Demo
         /// most 10 times a second), or the body moved 3 cm: the triangles within 5 cm of the body of the organs (not
         /// buried in others) and the lining, as drawn, one sided where the organ's closed mesh or the gas tells its front.
         /// </summary>
+        /// <summary>
+        /// The static anatomy as a distance field the soft bodies are kept out of inside the solver, in every substep
+        /// (-surgeo-lap-field; the static boundary's look after each step cost about 330 ms a frame, run p1).
+        /// </summary>
+        [System.NonSerialized] public bool FieldOn = true;
+        /// <summary>The static fields alone keep the bodies out of the static anatomy: no static triangles in the contacts (-surgeo-lap-field-only; their gather cost 10 to 13 ms a frame, p18).</summary>
+        [System.NonSerialized] public bool FieldOnly = !SurgeoCommandLine.Has("-surgeo-lap-static-triangles");
+        StaticDistanceField _field;
+        // The lining's field apart from the organs': in one field the nearest triangle sets the sign, and behind the lining
+        // the organs packed there were nearer (the cystic artery stayed 9.5 mm behind the lining, field moves 28 in step 8, p15).
+        StaticDistanceField _liningField;
+        Bounds _fieldBox;
+        readonly List<Vector3> _fieldCorners = new List<Vector3>(1 << 16), _fieldFronts = new List<Vector3>(1 << 14);
+        readonly List<Vector3> _liningCorners = new List<Vector3>(1 << 14), _liningFronts = new List<Vector3>(1 << 12);
+        // Each corner's vertex, numbered over the meshes of its field (for the normals at edges and corners), and how many.
+        readonly List<int> _fieldIds = new List<int>(1 << 16), _liningIds = new List<int>(1 << 14);
+        int _fieldVertices, _liningVertices;
+        readonly List<Vector3> _fieldVerts = new List<Vector3>(1 << 16);
+
+        /// <summary>A static mesh's triangles in the field: their corners (vertex indices, three a triangle) and the side the gas is on.</summary>
+        sealed class FieldMesh
+        {
+            public MeshFilter Filter;
+            public int VertexCount;
+            public bool Lining;
+            public int Offset;
+            public readonly List<int> Corners = new List<int>();
+            public readonly List<int> Tri = new List<int>();
+            public readonly List<sbyte> Sides = new List<sbyte>();
+            /// <summary>With FieldAhead: the triangles in the field's box (null: all), chosen when the box is chosen.</summary>
+            public bool[] InBox;
+            /// <summary>With FieldAhead: the selection for the box being gathered (StepPending), swapped for InBox when done.</summary>
+            public bool[] InBoxNext;
+        }
+
+        readonly List<FieldMesh> _fieldMeshes = new List<FieldMesh>();
+        // The bodies bound to the field: every soft body drawn (as the static boundary looks at), found again every 60
+        // frames (bound to the gall bladder alone, its contact's body, the cystic artery went 9.5 mm behind the lining, p14).
+        readonly List<SoftBodyObject> _fieldBodies = new List<SoftBodyObject>();
+        int _fieldBodiesFrame = -1000;
+        int _fieldBlend = int.MinValue, _fieldFrame = -1000, _fieldBuilds;
+        double _fieldGatherMs;
+
+        /// <summary>
+        /// Builds the field round the bodies (6 cm more) when they are not inside the one there is (waiting for it), builds it
+        /// again in the background when the blends moved the anatomy (at most every 10 frames; the triangles and their sides
+        /// as first found, at the corners' places now), and binds the bodies to it.
+        /// </summary>
+        /// <summary>"-surgeo-lap-field-cavity": the static field's box is the whole cavity from its first build (see RefreshField).</summary>
+        static readonly bool FieldWholeCavity = SurgeoCommandLine.Has("-surgeo-lap-field-cavity");
+        /// <summary>
+        /// "-surgeo-lap-field-ahead": after the first field, the static triangles of the whole cavity and their sides are
+        /// found a little each frame (GatherMaster, MasterBudgetMs); once found, a field for a new box round the bodies is
+        /// gathered from them a little each frame (StepPending, PendingBudgetMs) when the bodies come within FieldAheadReach
+        /// of the box's edge, and built in the background; a box the bodies left takes its triangles from them too. Until
+        /// then the field is made as without the flag (gathering the cavity's triangles at the first build, with each box
+        /// reselected from them at the blend rebuilds, put the gall bladder 0.5 mm deeper into segment V from step 8, and
+        /// over 3 mm in steps 9 to 14, p81; cause not found).
+        /// </summary>
+        static readonly bool FieldAhead = !SurgeoCommandLine.Has("-surgeo-lap-no-field-ahead");
+        /// <summary>
+        /// With FieldAhead: the first fields too from the whole cavity's triangles (found from when the gas is known, before
+        /// the scope is in, PendingBudgetMs a frame), gathered in slices and built in the background; till then the bodies have
+        /// none, as before the scope was in. Built waiting, the first took 0.9 s in one frame at step 4 (p89, p90).
+        /// </summary>
+        /// <summary>The fields' triangles gathered (and the lining's moved ones found) by Burst jobs, not C# loops (TriangleGather).</summary>
+        static readonly bool BurstGather = !SurgeoCommandLine.Has("-surgeo-lap-managed-gather");
+        readonly TriangleGather _gather = new TriangleGather();
+        /// <summary>
+        /// Test runs: the fields built in the background are swapped in a fixed number of frames after they began (the organs'
+        /// 120, the lining's 15) and the whole cavity's triangles are found a fixed number a frame, not by the clock, so the
+        /// frame each field is used from is the same run to run. With field ahead it takes BurstGather (the pending box's
+        /// gather is otherwise sliced by the clock). Runs with the same build and flags gave two counts for the gall bladder
+        /// in segment V (static organ over 3 mm 0, or 5, 101 to 105, 18, 227 to 229, 282, 90 to 92 in steps 9 to 14): one
+        /// penetration either side of the 3 mm gate, the drawn gall bladder at most 2.5 to 2.9 mm in segment V in steps 8 to
+        /// 14 or 2.8 to 3.6 mm (p89 to p97).
+        /// </summary>
+        static readonly bool FieldDeterministic = SurgeoCommandLine.Has("-surgeo-lap-field-deterministic");
+        static readonly string TraceSpec = SurgeoCommandLine.RawValue("-surgeo-lap-particle-trace");
+        static readonly string TraceBody = TraceSpec != null && TraceSpec.LastIndexOf(':') > 0 ? TraceSpec.Substring(0, TraceSpec.LastIndexOf(':')).Replace('_', ' ') : null; // '_' for a space
+        static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
+        static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
+        /// <summary>A last push out of both static fields after the strain limit, every step (-surgeo-lap-field-last; StaticDistanceField.FieldLastWord).</summary>
+        static readonly bool FieldLast = !SurgeoCommandLine.Has("-surgeo-lap-no-field-last");
+        readonly Dictionary<SoftBodyObject, FieldLastWord> _last = new Dictionary<SoftBodyObject, FieldLastWord>();
+        int _lastPhase = -1, _lastMovedA, _lastMovedB, _lastSeamsA, _lastSeamsB, _lastPasses;
+        double _lastMs;
+
+        /// <summary>After the soft bodies' step and the strain limit (order 1001, added after it): FieldLastWord on each field body; counts logged per surgeon step.</summary>
+        void FieldLastStep()
+        {
+            long c0 = FrameCost.Begin();
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (PhaseIndex != _lastPhase)
+            {
+                if (_lastPasses > 0) Debug.Log("[Surgeo] Field last word, step " + (_lastPhase + 1) + ": particle moves out after the strain limit " + _lastMovedA + " (of the organs) and " + _lastMovedB + " (of the lining) over " + _lastPasses +
+                                               " body steps (at a sign seam " + _lastSeamsA + " and " + _lastSeamsB + "); " + (_lastMs / _lastPasses).ToString("0.000") + " ms a body step on the main thread.");
+                _lastPhase = PhaseIndex; _lastMovedA = 0; _lastMovedB = 0; _lastSeamsA = 0; _lastSeamsB = 0; _lastPasses = 0; _lastMs = 0;
+            }
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || s.StaticField == null || s.StaticLiningField == null) continue;
+                if (!_last.TryGetValue(s, out FieldLastWord w)) _last[s] = w = new FieldLastWord();
+                w.MovedA = 0; w.MovedB = 0; w.SeamsA = 0; w.SeamsB = 0; w.Passes = 0;
+                w.Apply(s.State, s.StaticField, s.StaticLiningField);
+                _lastMovedA += w.MovedA; _lastMovedB += w.MovedB; _lastSeamsA += w.SeamsA; _lastSeamsB += w.SeamsB; _lastPasses += w.Passes;
+            }
+            _lastMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            FrameCost.End("Lap surgeon: field last word", c0);
+        }
+        /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
+        static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 3;
+        const float FieldAheadReach = 0.04f;
+        const double MasterBudgetMs = 1.0, PendingBudgetMs = 3.0, LeftBudgetMs = 12.0;
+        // How much further a new box reaches on each side the bodies came near (or left): in step 15 (the gall bladder
+        // drawn out in its bag) the bodies outran the fields gathered ahead, and 5 boxes were made waiting, each 3 to 7 cm
+        // wider than the last (p82).
+        const float FieldAheadGrow = 0.10f;
+        // True when _fieldMeshes are the whole cavity's (_master): each box chosen is then selected from them by InBox.
+        bool _fieldWhole;
+        int _fieldAheadBuilds, _fieldLeftBuilds;
+        // The whole cavity's triangles, found a little each frame: the next static mesh (-1: not begun), the triangle in it.
+        readonly List<FieldMesh> _master = new List<FieldMesh>();
+        readonly List<Vector3> _masterVerts = new List<Vector3>(1 << 16);
+        int _masterK = -1, _masterJ, _masterField, _masterLining, _masterFrames, _masterByWinding, _masterNoGas;
+        FieldMesh _masterMesh;
+        int[] _masterTris;
+        Matrix4x4 _masterToWorld;
+        float _masterWind;
+        Bounds _masterBox;
+        Vector3 _masterMiddle;
+        bool _masterReady;
+        double _masterMs;
+        // A new box's triangles from _master, gathered a little each frame: the next mesh and triangle, and the lists.
+        bool _pendingOn, _pendingLeft;
+        Bounds _pendingBox;
+        int _pendingMesh, _pendingTri, _pendingBlend, _pendingFrames;
+        double _pendingMs;
+        Matrix4x4 _pendingToWorld;
+        readonly List<Vector3> _pendingVerts = new List<Vector3>(1 << 16);
+        readonly List<Vector3> _pFieldCorners = new List<Vector3>(1 << 16), _pFieldFronts = new List<Vector3>(1 << 14), _pLiningCorners = new List<Vector3>(1 << 14), _pLiningFronts = new List<Vector3>(1 << 12);
+        readonly List<int> _pFieldIds = new List<int>(1 << 16), _pLiningIds = new List<int>(1 << 14), _pLiningTri = new List<int>(1 << 12);
+        Bounds _cavityBox;
+
+        void RefreshField(ScopeClearance clear)
+        {
+            if (Time.frameCount - _fieldBodiesFrame >= 60)
+            {
+                _fieldBodiesFrame = Time.frameCount;
+                _fieldBodies.Clear();
+                foreach (SoftBodyObject s in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                    if (s.GetComponent<MeshFilter>() != null && s.GetComponent<Renderer>() != null) _fieldBodies.Add(s);
+            }
+            bool any = false;
+            Bounds bodies = default;
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || !s.isActiveAndEnabled || Leaving.Contains(s)) continue;
+                if (!any) { bodies = s.WorldBounds; any = true; } else bodies.Encapsulate(s.WorldBounds);
+            }
+            if (!any) return;
+            if (FieldBaked && RefreshBaked(clear, bodies)) return;
+            // Only the part in the cavity (the lining's bounds and 2 cm): the gall bladder drawn out in its bag grew the bodies'
+            // bounds past the wall, and the field was made again 11 times in step 15, each 1.1 to 1.3 s on the main thread
+            // (and 0.4 s for its triangles), run p56.
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (!fm.Lining || fm.Filter == null) continue;
+                Renderer lr = fm.Filter.GetComponent<Renderer>();
+                if (lr == null) break;
+                Bounds cavity = lr.bounds;
+                cavity.Expand(2f * 0.02f);
+                Vector3 lo = Vector3.Max(bodies.min, cavity.min), hi = Vector3.Min(bodies.max, cavity.max);
+                if (lo.x > hi.x || lo.y > hi.y || lo.z > hi.z) return;
+                bodies.SetMinMax(lo, hi);
+                _cavityBox = cavity;
+                break;
+            }
+            if (_field != null) _field.Finish(false);
+            if (_liningField != null) _liningField.Finish(false);
+            if (FieldFirstAhead && FieldAhead && (_field == null || !_field.Ready))
+            {
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers, FinishFrames = FieldDeterministic ? 120 : 0 };
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false, FinishFrames = FieldDeterministic ? 15 : 0 };
+                if (!_masterReady) GatherMaster(clear, PendingBudgetMs);
+                else if (!_pendingOn && !_field.Busy && !_liningField.Busy)
+                {
+                    Bounds first = bodies;
+                    first.Expand(2f * 0.06f);
+                    StartPending(first, BlendVersion());
+                    _pendingLeft = true;
+                }
+                if (_pendingOn) StepPending();
+                BindFields();
+                return;
+            }
+            // A field built ahead for a new box is in use once done: its box is the one the bodies are checked against.
+            if (FieldAhead && _field != null && _field.Ready && !_field.Busy) _fieldBox = _field.Box;
+            int blend = BlendVersion();
+            bool outside = _field == null || !_field.Ready || !_fieldBox.Contains(bodies.min) || !_fieldBox.Contains(bodies.max);
+            // With FieldAhead and the cavity's triangles found, a box the bodies left is built in the background too, the old
+            // fields kept till it is done (in step 15 two boxes were still made waiting, 0.9 s each, p84).
+            bool background = outside && FieldAhead && _masterReady && _field != null && _field.Ready && _liningField != null && _liningField.Ready;
+            if (background)
+            {
+                // Gathered in slices of LeftBudgetMs (all at once it took 0.16 to 0.21 s, p85), from the box the bodies left
+                // (a gather already begun goes on, faster).
+                if (!_pendingOn && !BuildingRound(bodies)) StartPending(AheadBox(bodies, _fieldBox), blend);
+                if (_pendingOn) _pendingLeft = true;
+            }
+            else if (outside)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                Bounds box = bodies;
+                box.Expand(2f * 0.06f);
+                // With FieldWholeCavity the box is the cavity's (the lining's bounds and 2 cm, the most the bodies are given)
+                // and 6 cm: the bodies never leave it, so it is never made again, waiting, as they move (6 times in the run,
+                // 0.35 to 0.68 s each and 0.36 to 0.44 s for the triangles, five of them in step 15, p76).
+                if (FieldWholeCavity)
+                {
+                    // Before the first build the lining is the clearance's first static mesh (the field's meshes are found by it).
+                    Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+                    Bounds cav = _cavityBox.size.sqrMagnitude > 0f ? _cavityBox : lr != null ? lr.bounds : default;
+                    if (_cavityBox.size.sqrMagnitude <= 0f && lr != null) cav.Expand(2f * 0.02f);
+                    if (cav.size.sqrMagnitude > 0f) { box = cav; box.Expand(2f * 0.06f); box.Encapsulate(bodies); }
+                }
+                int byWinding = 0, liningNoGas = 0;
+                // With FieldAhead and the whole cavity's triangles found: this box's from them (no search for the gas sides).
+                _pendingOn = false;
+                bool fromMaster = false;
+                if (FieldAhead && _masterReady)
+                {
+                    box = AheadBox(bodies, _fieldBox);
+                    UseMaster();
+                    fromMaster = FieldTrianglesNow(false, box);
+                    if (!fromMaster) RestartMaster();
+                }
+                if (!fromMaster) { (byWinding, liningNoGas) = FieldTriangles(clear, box, bodies.center); _fieldWhole = false; }
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers, FinishFrames = FieldDeterministic ? 120 : 0 };
+                _field.Build(_fieldCorners, _fieldFronts, box, _fieldIds, _fieldVertices);
+                // The lining's band reaches LiningBackReach behind it (the contact's reach), and past it is gas: at 8 mm,
+                // with the sign carried along the grid lines past it, the cystic artery 9.5 mm behind the lining lay in no
+                // part of the field deeper than 3 mm (p17; suspected: the carried sign came from the lining's gas side).
+                _liningField ??= new StaticDistanceField { Band = Mathf.Max(0.008f, LiningBackReach) + 0.002f, CarryInside = false, FinishFrames = FieldDeterministic ? 15 : 0 };
+                _liningField.Build(_liningCorners, _liningFronts, box, _liningIds, _liningVertices);
+                _liningSeen = LiningMeshVersion();
+                KeepLining();
+                _fieldBox = box;
+                _fieldBlend = blend; _fieldFrame = Time.frameCount;
+                Debug.Log("[Surgeo] Lap surgeon: static field " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm from " + _field.TriangleCount +
+                          " organ triangles and a lining field from " + _liningField.TriangleCount + " (lining faces with no gas near " + liningNoGas + ", with the gas against their winding " + liningAgainst + ", organ faces by winding " + byWinding + "), built in " +
+                          (_field.BuildMilliseconds + _liningField.BuildMilliseconds).ToString("0") + " ms, triangles found in " + ((t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms" + (fromMaster ? " (from the whole cavity's)" : "") + ".");
+            }
+            else if (FieldAhead && _masterReady && !_pendingOn && !Inside(_fieldBox, bodies, FieldAheadReach) && !BuildingRound(bodies))
+            {
+                // Near the edge: a field round the bodies as they are now, its triangles gathered a little each frame
+                // (StepPending) and built in the background.
+                StartPending(AheadBox(bodies, _fieldBox), blend);
+            }
+            else if (FieldAhead && _masterReady && _fieldWhole && !BurstGather && blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
+            {
+                // The blends changed (the abdomen let down in step 17): the same box's triangles gathered a little each frame
+                // (StepPending) and built in the background; gathered at once they took 166 ms on the main thread, 9 times
+                // in step 17 (p89). (Also before the first box from the whole cavity's triangles, the fields then from them:
+                // the gall bladder's inverted elements in step 9 went from about 630 to 1161, p91.) With BurstGather they are
+                // gathered at once below.
+                if (!_pendingOn) { StartPending(_fieldBox, blend); _fieldBlendSliced++; }
+            }
+            else if (blend != _fieldBlend && !_field.Busy && !_liningField.Busy && Time.frameCount - _fieldFrame >= 10)
+            {
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (FieldTrianglesNow(false, FieldAhead && _fieldWhole ? _fieldBox : (Bounds?)null))
+                {
+                    _field.Schedule(_fieldCorners, _fieldFronts, _fieldBox, _fieldIds, _fieldVertices);
+                    _liningField.Schedule(_liningCorners, _liningFronts, _fieldBox, _liningIds, _liningVertices);
+                    _liningSeen = LiningMeshVersion();
+                    KeepLining();
+                    _fieldBlend = blend; _fieldFrame = Time.frameCount; _fieldBuilds++;
+                }
+                else _fieldBox = default; // a mesh changed: found again (and built, waiting) next frame
+                _fieldGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            }
+            if (FieldAhead && _pendingOn) StepPending();
+            else if (FieldAhead && _field != null && _field.Ready && !_masterReady) GatherMaster(clear);
+            // The lining alone again as its drawn mesh is written (the wall dents and the pushes off the shafts): built by
+            // the blends only, the field kept the lining as it lay before a dent, 15 mm from the gall bladder that the
+            // drawn, dented lining covered by 6.4 mm (p25, step 12).
+            // Why the lining field was not built again, per frame (for the step's line in CountField).
+            if (_liningField == null || !_liningField.Ready) _liningWhy[0]++;
+            else if (_liningField.Busy) _liningWhy[1]++;
+            else if (Time.frameCount - _liningFrame < LiningFieldEvery) _liningWhy[2]++;
+            if (_liningField != null && _liningField.Ready && !_liningField.Busy && Time.frameCount - _liningFrame >= LiningFieldEvery)
+            {
+                int lv = LiningMeshVersion();
+                if (lv == _liningSeen) _liningWhy[3]++;
+                if (lv != _liningSeen)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    long costTris = FrameCost.Begin();
+                    bool got = FieldTrianglesNow(true);
+                    FrameCost.End("Lap surgeon: lining triangles", costTris);
+                    if (got)
+                    {
+                        // Only the blocks near the triangles that moved (their old and new places).
+                        long costMoved = FrameCost.Begin();
+                        bool moved = MovedLining();
+                        FrameCost.End("Lap surgeon: lining moved", costMoved);
+                        if (moved)
+                        {
+                            long costBlocks = FrameCost.Begin();
+                            _liningField.ScheduleBlocks(_liningCorners, _liningFronts, _liningMoved, _liningIds, _liningVertices);
+                            FrameCost.End("Lap surgeon: lining blocks", costBlocks);
+                            _liningBuilds++;
+                            _liningCubes += _liningField.RegionCubes;
+                        }
+                        else _liningWhy[5]++;
+                        _liningSeen = lv; _liningFrame = Time.frameCount;
+                    }
+                    else _liningWhy[4]++;
+                    _liningGatherMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                }
+            }
+            BindFields();
+        }
+
+        /// <summary>
+        /// "-surgeo-lap-field-baked [folder]": the static fields are composed from the anatomy's baked fields (signed by
+        /// winding number, made by -surgeo-anatomy-bake; default folder anatomy_fields/scene beside the player) moved as
+        /// each mesh is drawn now (<see cref="BakedAnatomy"/>), in place of built from the triangles near the bodies: no
+        /// triangles gathered, no boxes ahead, no lining blocks. Made again in the background when a mesh is written.
+        /// On with -surgeo-lap-field too (-surgeo-lap-field-rebuilt: the fields built from the triangles, as before). A
+        /// scene whose fields are missing or of other meshes is baked in the background on its first run (written to the
+        /// folder for the next) and runs on the fields built from the triangles meanwhile.
+        /// </summary>
+        [System.NonSerialized] public bool FieldBaked = SurgeoCommandLine.Has("-surgeo-lap-field-baked") || !SurgeoCommandLine.Has("-surgeo-lap-field-rebuilt");
+        BakedAnatomy _baked;
+        bool _bakedUsable;
+        System.Threading.Tasks.Task _bakeTask;
+        int _bakedComposes;
+        double _bakedRefitMs;
+
+        static string BakedFolder()
+        {
+            string f = SurgeoCommandLine.RawValue("-surgeo-lap-field-baked");
+            if (string.IsNullOrEmpty(f) || f.StartsWith("-")) f = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath) ?? ".", "anatomy_fields");
+            return System.IO.Path.Combine(f, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+        }
+
+        /// <summary>The fields from the baked ones; false when there are none to use (the caller builds them from the triangles).</summary>
+        bool RefreshBaked(ScopeClearance clear, Bounds bodies)
+        {
+            if (_baked == null)
+            {
+                _baked = new BakedAnatomy();
+                string folder = BakedFolder();
+                int n = _baked.Load(folder, ClipAudit.AnatomyMeshes(out string source), clear != null ? clear.MeshOf : null);
+                _bakedUsable = n > 0 && _baked.Missing == 0 && _baked.Stale == 0 && _baked.HasLining;
+                Debug.Log("[Surgeo] Lap surgeon: baked anatomy, " + n + " fields from " + folder + " (" + source + "), " + _baked.Missing + " meshes with none, " + _baked.Stale + " of other meshes, " +
+                          (_baked.Bytes / 1048576.0).ToString("0") + " MB" + (_baked.HasLining ? "" : "; no lining field") + (_bakedUsable ? "." : "; baking them in the background for the next run, the fields built from the triangles meanwhile."));
+                if (!_bakedUsable)
+                {
+                    // As built: the clearance's rest meshes now, before the run bends them. Half the cores a field, so
+                    // the solver keeps the rest; meshes baked by an earlier run cut short are left (at 2 threads the
+                    // appendectomy's run ended with 117 of 169 baked, run ab1).
+                    var jobs = AnatomyFieldBaker.Gather(out _);
+                    int threads = Math.Max(2, Environment.ProcessorCount / 2);
+                    _bakeTask = System.Threading.Tasks.Task.Run(() => AnatomyFieldBaker.Bake(folder, jobs, threads: threads, skipBaked: true));
+                }
+                _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+                _liningField ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
+            }
+            if (_bakeTask != null && _bakeTask.IsCompleted)
+            {
+                Debug.Log(_bakeTask.IsFaulted ? "[Surgeo] Lap surgeon: the anatomy bake failed: " + _bakeTask.Exception : "[Surgeo] Lap surgeon: the anatomy is baked (" + BakedFolder() + "), for the next run.");
+                _bakeTask = null;
+            }
+            if (!_bakedUsable) return false;
+            _field.Finish(false);
+            _liningField.Finish(false);
+            // The box: the bodies (their part in the cavity, the lining's bounds and 2 cm) and 6 cm, in the cavity. A new
+            // one when the bodies come within 2 cm of its edge (composed in the background) or leave it (waited for).
+            Renderer lr = clear != null && clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+            Bounds cav = default;
+            if (lr != null)
+            {
+                cav = lr.bounds;
+                cav.Expand(2f * 0.02f);
+                Vector3 blo = Vector3.Max(bodies.min, cav.min), bhi = Vector3.Min(bodies.max, cav.max);
+                if (blo.x > bhi.x || blo.y > bhi.y || blo.z > bhi.z) { BindFields(); return true; }
+                bodies.SetMinMax(blo, bhi);
+            }
+            bool outside = !_field.Ready || !_liningField.Ready || !_field.Box.Contains(bodies.min) || !_field.Box.Contains(bodies.max);
+            bool near = !outside && !Inside(_field.Box, bodies, 0.02f);
+            if (outside || near)
+            {
+                // A box the bodies came near the edge of grows FieldAheadGrow more on every side, as the boxes ahead do (in
+                // step 4 the bodies outran a box 6 cm round them four times, 46 to 109 ms of composing each, run bk2).
+                Bounds want = bodies;
+                want.Expand(2f * (near || _field.Ready ? FieldAheadGrow : 0.06f));
+                if (lr != null)
+                {
+                    Vector3 lo = Vector3.Max(want.min, cav.min), hi = Vector3.Min(want.max, cav.max);
+                    if (lo.x < hi.x && lo.y < hi.y && lo.z < hi.z) want.SetMinMax(lo, hi);
+                }
+                // Near the cavity's edge a new box may not help: kept unless it puts the bodies 2 cm in.
+                if (outside || Inside(want, bodies, 0.02f)) _fieldBox = want;
+            }
+            bool first = outside;
+            bool newBox = _field.Box != _fieldBox;
+            if (_field.Busy || _liningField.Busy) { BindFields(); return true; }
+            if (!first && !newBox && Time.frameCount - _fieldFrame < LiningFieldEvery) { BindFields(); return true; }
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long cost = FrameCost.Begin();
+            var (organs, lining) = _baked.Refit(!_field.Ready);
+            FrameCost.End("Lap surgeon: baked refit", cost);
+            _bakedRefitMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (first || newBox || organs) { _baked.ScheduleInto(_field, _fieldBox, false); _bakedComposes++; }
+            if (first || newBox || lining) { _baked.ScheduleInto(_liningField, _fieldBox, true); _bakedComposes++; }
+            if (first)
+            {
+                _field.Finish(true);
+                _liningField.Finish(true);
+                Debug.Log("[Surgeo] Lap surgeon: baked static fields " + _field.Size + " cubes of " + (_field.Cell * 1000f).ToString("0.0") + " mm, composed in " + _field.BuildMilliseconds.ToString("0") + " and " +
+                          _liningField.BuildMilliseconds.ToString("0") + " ms; most drawn off its rigid move " + (_baked.MostLeftover * 1000f).ToString("0.0") + " mm (" + _baked.MostLeftoverName + ").");
+            }
+            _fieldFrame = Time.frameCount;
+            BindFields();
+            return true;
+        }
+
+        void BindFields()
+        {
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null) continue;
+                s.StaticField ??= new StaticFieldBinding();
+                s.StaticField.Field = _field;
+                s.StaticField.Enabled = !Leaving.Contains(s);
+                s.StaticLiningField ??= new StaticFieldBinding();
+                s.StaticLiningField.Field = _liningField;
+                s.StaticLiningField.Enabled = !Leaving.Contains(s);
+                // With the baked fields, a particle held by an owner on its way out (a specimen in its bag) is let go by them:
+                // their lining is behind it as it goes through the wall (the old lining field counted that as gas), and the
+                // appendix in its bag, pushed back in every substep, was drawn jumping 391,147 times in step 13 (run bk2).
+                if (FieldBaked && _bakedUsable && LeavingParticles(s, ref _leavingMask))
+                {
+                    ExemptLeaving(s.StaticField);
+                    ExemptLeaving(s.StaticLiningField);
+                }
+            }
+        }
+
+        bool[] _leavingMask;
+        readonly HashSet<SoftBodyObject> _overlapLogged = new HashSet<SoftBodyObject>();
+
+        /// <summary>
+        /// Once per field body, when its bindings have their as built depths: how many particles lie deeper than 0.5 mm in the
+        /// organs and behind the lining as built, how many of them are joined (held in the organ they go on into), and the
+        /// deepest (design Rule 3: these are the overlaps to settle at import). Logs start with "[Surgeo] As built overlaps".
+        /// </summary>
+        void OverlapCensus()
+        {
+            if (_fieldBodies == null) return;
+            foreach (SoftBodyObject b in _fieldBodies)
+            {
+                if (b == null || b.State == null || _overlapLogged.Contains(b)) continue;
+                StaticFieldBinding o = b.StaticField, l = b.StaticLiningField;
+                int n = b.State.ParticleCount;
+                if (o == null || l == null || !o.Base.IsCreated || !l.Base.IsCreated || o.Count < n || l.Count < n) continue;
+                _overlapLogged.Add(b);
+                bool[] joined = _staticContacts.TryGetValue(b, out var c) && c != null ? c.Joined : null;
+                var sb = new System.Text.StringBuilder("[Surgeo] As built overlaps, ").Append(b.name).Append(", ").Append(n).Append(" particles: ");
+                foreach (var (name, f) in new[] { ("in the organs", o), ("behind the lining", l) })
+                {
+                    int deep = 0, deepJoined = 0, over3 = 0, over8 = 0, fixedOnes = 0;
+                    float most = 0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float d = f.Base[i];
+                        if (d <= 0.0005f || d >= 9f) continue;
+                        deep++;
+                        if (joined != null && i < joined.Length && joined[i]) deepJoined++;
+                        if (b.State.InvMass[i] <= 0f) fixedOnes++;
+                        if (d > 0.003f) over3++;
+                        if (d > 0.008f) over8++;
+                        most = Mathf.Max(most, d);
+                    }
+                    sb.Append(name).Append(' ').Append(deep).Append(" (joined ").Append(deepJoined).Append(", fixed ").Append(fixedOnes).Append(", past 3 mm ").Append(over3).Append(", past 8 mm ").Append(over8).Append(", the deepest ").Append((most * 1000f).ToString("0.0")).Append(" mm); ");
+                }
+                // Which fields the two bindings read (the counts above came out the same for both, run oc1).
+                int deepest = -1; float dmax = 0f;
+                for (int i = 0; i < n; i++) if (o.Base[i] < 9f && o.Base[i] > dmax) { dmax = o.Base[i]; deepest = i; }
+                sb.Append("fields the same ").Append(ReferenceEquals(o.Field, l.Field)).Append(", Dist the same ").Append(o.Field != null && l.Field != null && o.Field.Dist.IsCreated && l.Field.Dist.IsCreated && o.Field.Dist.Equals(l.Field.Dist));
+                if (deepest >= 0)
+                {
+                    Vector3 w = b.SimToWorld.MultiplyPoint3x4(CoreConvert.ToVector3(b.State.RestPositions[deepest]));
+                    bool ho = o.Field.SampleAt(w, out float dov);
+                    bool hl = l.Field.SampleAt(w, out float dlv);
+                    sb.Append("; the deepest in the organs, particle ").Append(deepest).Append(", base organs ").Append((o.Base[deepest] * 1000f).ToString("0.0")).Append(" lining ").Append((l.Base[deepest] * 1000f).ToString("0.0"))
+                      .Append(" mm; at its rest place now organs ").Append(ho ? (dov * 1000f).ToString("0.0") : "none").Append(", lining ").Append(hl ? (dlv * 1000f).ToString("0.0") : "none").Append(" mm");
+                }
+                Debug.Log(sb.ToString());
+            }
+        }
+
+        void ExemptLeaving(StaticFieldBinding b)
+        {
+            if (b == null || !b.Base.IsCreated) return;
+            int n = Mathf.Min(b.Count, _leavingMask.Length);
+            for (int i = 0; i < n; i++) if (_leavingMask[i]) b.Base[i] = 10f;
+        }
+
+        /// <summary>
+        /// The static triangles in box, each with its front toward the gas (the clearance field's side; with none there, an
+        /// organ's by its winding and the lining's as the contact meets it, by LiningNoGas: left out, 25113 of the lining's
+        /// faces were and the bodies went up to 9.7 mm behind it, p13).
+        /// </summary>
+        int liningAgainst;
+
+        (int byWinding, int liningNoGas) FieldTriangles(ScopeClearance clear, Bounds box, Vector3 middle)
+        {
+            _fieldCorners.Clear(); _fieldFronts.Clear(); _liningCorners.Clear(); _liningFronts.Clear(); _fieldMeshes.Clear();
+            if (BurstGather) _gather.Forget();
+            _fieldIds.Clear(); _liningIds.Clear(); _liningTri.Clear(); _fieldVertices = 0; _liningVertices = 0;
+            int byWinding = 0, liningNoGas = 0;
+            liningAgainst = 0;
+            var verts = _fieldVerts;
+            for (int k = 0; k < clear.Static.Count; k++)
+            {
+                MeshFilter f = clear.Static[k];
+                Mesh m = f != null ? f.sharedMesh : null;
+                if (m == null || !m.isReadable) continue;
+                m.GetVertices(verts);
+                int[] t = m.triangles;
+                // A closed organ's winding: outward when its signed volume is positive.
+                double vol = 0;
+                for (int j = 0; j + 2 < t.Length; j += 3) vol += Vector3.Dot(verts[t[j]], Vector3.Cross(verts[t[j + 1]], verts[t[j + 2]]));
+                float wind = vol >= 0 ? 1f : -1f;
+                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                var fm = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = k == 0, Offset = k == 0 ? _liningVertices : _fieldVertices };
+                List<Vector3> corners = k == 0 ? _liningCorners : _fieldCorners, fronts = k == 0 ? _liningFronts : _fieldFronts;
+                List<int> ids = k == 0 ? _liningIds : _fieldIds;
+                for (int j = 0; j + 2 < t.Length; j += 3)
+                {
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude; // not Normalize(): it returns zero when the cross product is under 1e-5, a triangle under 5 square mm (the lining field had no front at the cystic artery, p24)
+                    int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
+                    if (k == 0)
+                    {
+                        // The lining by its winding (LiningNoGas 0: it faces the cavity, true of 98 % of its faces with gas
+                        // near): the gas when the field is built is not the gas later (by the gas at the camera's way in,
+                        // the lining field read 6.9 mm in front where the probe, by the gas then, read 6.9 mm behind: the
+                        // cystic artery, p19, step 8).
+                        int wound = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, middle - a) >= 0f ? 1 : -1);
+                        if (side == 0) liningNoGas++;
+                        else if (side != wound) liningAgainst++;
+                        side = wound;
+                    }
+                    else if (side == 0) { side = (int)wind; byWinding++; }
+                    fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
+                    fm.Sides.Add((sbyte)side);
+                    fm.Tri.Add(j);
+                    if (k == 0) _liningTri.Add(j);
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * side);
+                    ids.Add(fm.Offset + t[j]); ids.Add(fm.Offset + t[j + 1]); ids.Add(fm.Offset + t[j + 2]);
+                }
+                if (fm.Sides.Count > 0)
+                {
+                    _fieldMeshes.Add(fm);
+                    if (k == 0) _liningVertices += verts.Count; else _fieldVertices += verts.Count;
+                }
+            }
+            return (byWinding, liningNoGas);
+        }
+
+        static double MsSince(long t0) => (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>
+        /// A new box round the bodies (6 cm more), reaching FieldAheadGrow further on each side where they came within
+        /// FieldAheadReach of the old box's edge or left it (but not past the whole cavity's triangles' box), and the old box.
+        /// </summary>
+        Bounds AheadBox(Bounds bodies, Bounds old)
+        {
+            Bounds box = bodies;
+            box.Expand(2f * 0.06f);
+            Vector3 lo = box.min, hi = box.max;
+            Vector3 olo = old.min + Vector3.one * FieldAheadReach, ohi = old.max - Vector3.one * FieldAheadReach;
+            for (int a = 0; a < 3; a++)
+            {
+                if (bodies.min[a] < olo[a]) lo[a] = Mathf.Min(lo[a], Mathf.Max(lo[a] - FieldAheadGrow, _masterBox.min[a]));
+                if (bodies.max[a] > ohi[a]) hi[a] = Mathf.Max(hi[a], Mathf.Min(hi[a] + FieldAheadGrow, _masterBox.max[a]));
+            }
+            box.SetMinMax(lo, hi);
+            // And the old box: grown, never drawn back (in p83 the boxes grew on one side and shrank on another, and 4 were
+            // still made waiting in step 15).
+            if (old.size.sqrMagnitude > 0f) box.Encapsulate(old);
+            return box;
+        }
+
+        /// <summary>The field's meshes become the whole cavity's (each box then selected from them by InBox).</summary>
+        void UseMaster()
+        {
+            _fieldMeshes.Clear();
+            _fieldMeshes.AddRange(_master);
+            _fieldVertices = _masterField; _liningVertices = _masterLining;
+            _fieldWhole = true;
+        }
+
+        /// <summary>A mesh changed: the whole cavity's triangles are found again.</summary>
+        void RestartMaster()
+        {
+            _masterReady = false; _masterK = -1; _masterMesh = null; _pendingOn = false;
+        }
+
+        /// <summary>
+        /// Finds the whole cavity's static triangles (the lining's bounds and 2 cm, the most the bodies are given, and 6 cm)
+        /// and their sides, as FieldTriangles does, for at most MasterBudgetMs a frame.
+        /// </summary>
+        void GatherMaster(ScopeClearance clear, double budgetMs = MasterBudgetMs)
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long limit = t0 + (long)(budgetMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            // FieldDeterministic: a fixed number of triangles looked at a frame (about as many as a millisecond took, p92, p95).
+            int seen = 0, maxSeen = (int)(700 * budgetMs);
+            bool Over() => FieldDeterministic ? seen >= maxSeen : System.Diagnostics.Stopwatch.GetTimestamp() > limit;
+            if (_masterK < 0)
+            {
+                Renderer lr = clear.Static.Count > 0 && clear.Static[0] != null ? clear.Static[0].GetComponent<Renderer>() : null;
+                if (lr == null) return;
+                _masterBox = lr.bounds;
+                _masterBox.Expand(2f * (0.02f + 0.06f));
+                if (_fieldBox.size.sqrMagnitude > 0f) _masterBox.Encapsulate(_fieldBox);
+                _masterMiddle = _fieldBox.center;
+                if (BurstGather) _gather.Forget();
+                _master.Clear(); _masterField = 0; _masterLining = 0; _masterK = 0; _masterMesh = null; _masterMs = 0; _masterFrames = 0; _masterByWinding = 0; _masterNoGas = 0;
+            }
+            _masterFrames++;
+            var verts = _masterVerts;
+            while (_masterK < clear.Static.Count)
+            {
+                if (_masterMesh == null)
+                {
+                    MeshFilter f = clear.Static[_masterK];
+                    Mesh m = f != null ? f.sharedMesh : null;
+                    if (m == null || !m.isReadable) { _masterK++; continue; }
+                    m.GetVertices(verts);
+                    _masterTris = m.triangles;
+                    double vol = 0;
+                    int[] tv = _masterTris;
+                    for (int j = 0; j + 2 < tv.Length; j += 3) vol += Vector3.Dot(verts[tv[j]], Vector3.Cross(verts[tv[j + 1]], verts[tv[j + 2]]));
+                    _masterWind = vol >= 0 ? 1f : -1f;
+                    _masterToWorld = f.transform.localToWorldMatrix;
+                    _masterMesh = new FieldMesh { Filter = f, VertexCount = verts.Count, Lining = _masterK == 0, Offset = _masterK == 0 ? _masterLining : _masterField };
+                    _masterJ = 0;
+                }
+                FieldMesh fm = _masterMesh;
+                int[] t = _masterTris;
+                Matrix4x4 toWorld = _masterToWorld;
+                Bounds box = _masterBox;
+                for (; _masterJ + 2 < t.Length; _masterJ += 3)
+                {
+                    if ((++seen & 255) == 0 && Over()) { _masterMs += MsSince(t0); return; }
+                    int j = _masterJ;
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[t[j]]), b = toWorld.MultiplyPoint3x4(verts[t[j + 1]]), c = toWorld.MultiplyPoint3x4(verts[t[j + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    if (hi.x < box.min.x || lo.x > box.max.x || hi.y < box.min.y || lo.y > box.max.y || hi.z < box.min.z || lo.z > box.max.z) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude;
+                    int side = GasSide(clear, (a + b + c) * (1f / 3f), n);
+                    if (fm.Lining)
+                    {
+                        int wound = LiningNoGas == 0 ? 1 : (Vector3.Dot(n, _masterMiddle - a) >= 0f ? 1 : -1);
+                        if (side == 0) _masterNoGas++;
+                        side = wound;
+                    }
+                    else if (side == 0) { side = (int)_masterWind; _masterByWinding++; }
+                    fm.Corners.Add(t[j]); fm.Corners.Add(t[j + 1]); fm.Corners.Add(t[j + 2]);
+                    fm.Sides.Add((sbyte)side);
+                    fm.Tri.Add(j);
+                }
+                if (fm.Sides.Count > 0)
+                {
+                    _master.Add(fm);
+                    if (fm.Lining) _masterLining += fm.VertexCount; else _masterField += fm.VertexCount;
+                }
+                _masterMesh = null; _masterK++;
+                if (Over()) { _masterMs += MsSince(t0); return; }
+            }
+            _masterMs += MsSince(t0);
+            _masterReady = true;
+            int tris = 0;
+            foreach (FieldMesh fm in _master) tris += fm.Sides.Count;
+            Debug.Log("[Surgeo] Lap surgeon: the whole cavity's static triangles found for the fields ahead: " + tris + " in " + _master.Count + " meshes (organ faces by winding " + _masterByWinding + ", lining faces with no gas near " + _masterNoGas + "), " + _masterMs.ToString("0") + " ms over " + _masterFrames + " frames.");
+        }
+
+        /// <summary>
+        /// Gathers the pending box's triangles from the whole cavity's, at their corners' places now, for at most
+        /// PendingBudgetMs a frame; when done (and the fields are not building), the fields are built from them in the background.
+        /// </summary>
+        Bounds _buildingBox;
+        int _fieldBlendSliced;
+
+        /// <summary>True while the fields build in the background for a box the bodies are well inside (nothing more to start).</summary>
+        bool BuildingRound(Bounds bodies) => (_field.Busy || _liningField.Busy) && Inside(_buildingBox, bodies, FieldAheadReach);
+
+        void StartPending(Bounds box, int blend)
+        {
+            _pendingBox = box;
+            _pendingOn = true; _pendingLeft = false; _pendingMesh = 0; _pendingTri = 0; _pendingBlend = blend; _pendingMs = 0; _pendingFrames = 0;
+            _pFieldCorners.Clear(); _pFieldFronts.Clear(); _pFieldIds.Clear(); _pLiningCorners.Clear(); _pLiningFronts.Clear(); _pLiningIds.Clear(); _pLiningTri.Clear();
+        }
+
+        void StepPending()
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long limit = t0 + (long)((_pendingLeft ? LeftBudgetMs : PendingBudgetMs) * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            _pendingFrames++;
+            var verts = _pendingVerts;
+            Bounds sb = _pendingBox;
+            // With BurstGather all at once (no slices).
+            if (BurstGather)
+                for (; _pendingMesh < _master.Count; _pendingMesh++)
+                {
+                    FieldMesh fm = _master[_pendingMesh];
+                    Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                    if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) { RestartMaster(); return; }
+                    if (fm.InBoxNext == null || fm.InBoxNext.Length != fm.Sides.Count) fm.InBoxNext = new bool[fm.Sides.Count];
+                    _gather.Gather(m, fm.Filter.transform.localToWorldMatrix, fm.Corners, fm.Sides, fm.Tri, fm.Offset, null, sb, fm.InBoxNext,
+                                   fm.Lining ? _pLiningCorners : _pFieldCorners, fm.Lining ? _pLiningFronts : _pFieldFronts, fm.Lining ? _pLiningIds : _pFieldIds, fm.Lining ? _pLiningTri : null);
+                    _pendingTri = 0;
+                }
+            while (_pendingMesh < _master.Count)
+            {
+                FieldMesh fm = _master[_pendingMesh];
+                if (_pendingTri == 0)
+                {
+                    Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                    if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) { RestartMaster(); return; }
+                    m.GetVertices(verts);
+                    _pendingToWorld = fm.Filter.transform.localToWorldMatrix;
+                    if (fm.InBoxNext == null || fm.InBoxNext.Length != fm.Sides.Count) fm.InBoxNext = new bool[fm.Sides.Count];
+                }
+                Matrix4x4 toWorld = _pendingToWorld;
+                List<Vector3> corners = fm.Lining ? _pLiningCorners : _pFieldCorners, fronts = fm.Lining ? _pLiningFronts : _pFieldFronts;
+                List<int> ids = fm.Lining ? _pLiningIds : _pFieldIds;
+                for (; _pendingTri < fm.Sides.Count; _pendingTri++)
+                {
+                    if ((_pendingTri & 1023) == 1023 && System.Diagnostics.Stopwatch.GetTimestamp() > limit) { _pendingMs += MsSince(t0); return; }
+                    int i = _pendingTri;
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                    bool inBox = !(hi.x < sb.min.x || lo.x > sb.max.x || hi.y < sb.min.y || lo.y > sb.max.y || hi.z < sb.min.z || lo.z > sb.max.z);
+                    fm.InBoxNext[i] = inBox;
+                    if (!inBox) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude;
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * fm.Sides[i]);
+                    if (fm.Lining) _pLiningTri.Add(fm.Tri[i]);
+                    ids.Add(fm.Offset + fm.Corners[3 * i]); ids.Add(fm.Offset + fm.Corners[3 * i + 1]); ids.Add(fm.Offset + fm.Corners[3 * i + 2]);
+                }
+                _pendingMesh++; _pendingTri = 0;
+            }
+            if (_field.Busy || _liningField.Busy) { _pendingMs += MsSince(t0); return; }
+            _fieldCorners.Clear(); _fieldCorners.AddRange(_pFieldCorners); _fieldFronts.Clear(); _fieldFronts.AddRange(_pFieldFronts); _fieldIds.Clear(); _fieldIds.AddRange(_pFieldIds);
+            _liningCorners.Clear(); _liningCorners.AddRange(_pLiningCorners); _liningFronts.Clear(); _liningFronts.AddRange(_pLiningFronts); _liningIds.Clear(); _liningIds.AddRange(_pLiningIds);
+            _liningTri.Clear(); _liningTri.AddRange(_pLiningTri);
+            UseMaster();
+            foreach (FieldMesh fm in _master) { bool[] keep = fm.InBox; fm.InBox = fm.InBoxNext; fm.InBoxNext = keep; }
+            _field.Schedule(_fieldCorners, _fieldFronts, _pendingBox, _fieldIds, _fieldVertices);
+            _buildingBox = _pendingBox;
+            _liningField.Schedule(_liningCorners, _liningFronts, _pendingBox, _liningIds, _liningVertices);
+            _liningSeen = LiningMeshVersion();
+            KeepLining();
+            // The blends as the gather began: a change since builds the field again.
+            _fieldBlend = _pendingBlend; _fieldFrame = Time.frameCount; _fieldBuilds++; _fieldAheadBuilds++;
+            _pendingOn = false;
+            if (_pendingLeft) _fieldLeftBuilds++;
+            _pendingMs += MsSince(t0);
+            Debug.Log("[Surgeo] Lap surgeon: static field for a new box round the bodies built in the background (" + _fieldAheadBuilds + " so far, " + _fieldLeftBuilds + " after the bodies left the box, " + _fieldBlendSliced + " started as the blends changed), " + (_fieldCorners.Count / 3) + " organ triangles, " + (_liningCorners.Count / 3) + " of the lining, gathered in " + _pendingMs.ToString("0") + " ms over " + _pendingFrames + " frames.");
+        }
+
+        /// <summary>The triangles first found, at their corners' places now; false when a mesh is gone or has another vertex count.</summary>
+        bool FieldTrianglesNow(bool liningOnly = false, Bounds? select = null)
+        {
+            if (!liningOnly) { _fieldCorners.Clear(); _fieldFronts.Clear(); _fieldIds.Clear(); }
+            _liningCorners.Clear(); _liningFronts.Clear(); _liningIds.Clear(); _liningTri.Clear();
+            var verts = _fieldVerts;
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (liningOnly && !fm.Lining) continue;
+                List<Vector3> corners = fm.Lining ? _liningCorners : _fieldCorners, fronts = fm.Lining ? _liningFronts : _fieldFronts;
+                List<int> ids = fm.Lining ? _liningIds : _fieldIds;
+                Mesh m = fm.Filter != null ? fm.Filter.sharedMesh : null;
+                if (m == null || !m.isReadable || m.vertexCount != fm.VertexCount) return false;
+                if (!BurstGather) m.GetVertices(verts);
+                Matrix4x4 toWorld = fm.Filter.transform.localToWorldMatrix;
+                // A new selection (the box chosen now) is kept per triangle, so the lining's own rebuilds take the same ones.
+                if (select.HasValue && (fm.InBox == null || fm.InBox.Length != fm.Sides.Count)) fm.InBox = new bool[fm.Sides.Count];
+                if (BurstGather)
+                {
+                    _gather.Gather(m, toWorld, fm.Corners, fm.Sides, fm.Tri, fm.Offset, fm.InBox, select, select.HasValue ? fm.InBox : null, corners, fronts, ids, fm.Lining ? _liningTri : null);
+                    continue;
+                }
+                bool[] inBox = select.HasValue ? null : fm.InBox;
+                for (int i = 0; i < fm.Sides.Count; i++)
+                {
+                    // Out of the box (kept selection): skipped before its corners are worked out (the lining's own rebuilds
+                    // went over every triangle of the whole cavity's lining, 37.6 ms a time, p90 step 17).
+                    if (inBox != null && !inBox[i]) continue;
+                    Vector3 a = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i]]), b = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 1]]), c = toWorld.MultiplyPoint3x4(verts[fm.Corners[3 * i + 2]]);
+                    if (select.HasValue)
+                    {
+                        Bounds sb = select.Value;
+                        Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)), hi = Vector3.Max(a, Vector3.Max(b, c));
+                        fm.InBox[i] = !(hi.x < sb.min.x || lo.x > sb.max.x || hi.y < sb.min.y || lo.y > sb.max.y || hi.z < sb.min.z || lo.z > sb.max.z);
+                    }
+                    if (fm.InBox != null && !fm.InBox[i]) continue;
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.sqrMagnitude < 1e-20f) continue;
+                    n /= n.magnitude;
+                    corners.Add(a); corners.Add(b); corners.Add(c);
+                    fronts.Add(n * fm.Sides[i]);
+                    if (fm.Lining) _liningTri.Add(fm.Tri[i]);
+                    ids.Add(fm.Offset + fm.Corners[3 * i]); ids.Add(fm.Offset + fm.Corners[3 * i + 1]); ids.Add(fm.Offset + fm.Corners[3 * i + 2]);
+                }
+            }
+            return true;
+        }
+
+        /// <summary>The static fields' values (m; negative inside an organ or behind the lining) at a world point; NaN where none.</summary>
+        public (float organs, float lining) FieldAt(Vector3 w)
+        {
+            float o = float.NaN, l = float.NaN;
+            if (_field != null && _field.SampleAt(w, out float d)) o = d;
+            if (_liningField != null && _liningField.SampleAt(w, out float e)) l = e;
+            return (o, l);
+        }
+
+        /// <summary>
+        /// The lining triangles nearest a world point, worked out over every triangle the lining field was built from: the
+        /// nearest one, its distance, the side its front puts the point on, and the triangles within 0.2 mm of that distance
+        /// by side (to compare with the field's value and the probe's).
+        /// </summary>
+        public string LiningExplain(Vector3 w)
+        {
+            int n = _liningCorners.Count / 3;
+            if (n == 0 || _liningFronts.Count != n) return "";
+            float best = float.MaxValue; int bt = -1;
+            var dists = _explainDists;
+            if (dists.Length < n) dists = _explainDists = new float[n];
+            for (int t = 0; t < n; t++)
+            {
+                Vector3 q = ClosestOnTriangle(w, _liningCorners[3 * t], _liningCorners[3 * t + 1], _liningCorners[3 * t + 2]);
+                float d = (w - q).magnitude;
+                dists[t] = d;
+                if (d < best) { best = d; bt = t; }
+            }
+            int front = 0, back = 0, probeAgainst = 0, probeAlong = 0, probeNot = 0, gasAlong = 0, gasAgainst = 0, gasNone = 0;
+            Vector3 sum = Vector3.zero, probeSum = Vector3.zero;
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            bool tris = _liningTri.Count == n;
+            for (int t = 0; t < n; t++)
+            {
+                if (dists[t] > best + 0.0002f) continue;
+                Vector3 a = _liningCorners[3 * t], b = _liningCorners[3 * t + 1], c = _liningCorners[3 * t + 2];
+                Vector3 q = ClosestOnTriangle(w, a, b, c);
+                float s = Vector3.Dot(w - q, _liningFronts[t]);
+                if (s >= 0f) front++; else back++;
+                sum += _liningFronts[t];
+                Vector3 wn = Vector3.Cross(b - a, c - a); wn /= Mathf.Max(1e-30f, wn.magnitude);
+                if (tris && _liningFront.TryGetValue(_liningTri[t], out sbyte pf)) { if (pf > 0) probeAlong++; else probeAgainst++; probeSum += wn * pf; }
+                else probeNot++;
+                int g = clear != null ? GasSide(clear, (a + b + c) / 3f, wn) : 0;
+                if (g > 0) gasAlong++; else if (g < 0) gasAgainst++; else gasNone++;
+            }
+            Vector3 qb = ClosestOnTriangle(w, _liningCorners[3 * bt], _liningCorners[3 * bt + 1], _liningCorners[3 * bt + 2]);
+            float sb = Vector3.Dot(w - qb, _liningFronts[bt]);
+            float ss = Vector3.Dot(w - qb, sum);
+            string mesh = "";
+            foreach (FieldMesh fm in _fieldMeshes) if (fm.Lining && fm.Filter != null) mesh = fm.Filter.name;
+            return "; over the lining field's " + n + " triangles (of " + mesh + ") the nearest is " + bt + " (" + _liningCorners[3 * bt].ToString("F4") + " " + _liningCorners[3 * bt + 1].ToString("F4") + " " + _liningCorners[3 * bt + 2].ToString("F4") + ", front " + _liningFronts[bt].ToString("F3") + ") at " + (best * 1000f).ToString("0.0") + " mm, on its " + (sb >= 0f ? "front" : "back") +
+                   ", within 0.2 mm of that " + front + " put it in front and " + back + " behind (their summed fronts: " + (ss >= 0f ? "front" : "behind") + "); the surgeon's fronts for them (the probe's): along their winding " + probeAlong + ", against " + probeAgainst + ", not asked " + probeNot +
+                   " (summed: " + (Vector3.Dot(w - qb, probeSum) >= 0f ? "front" : "behind") + "); the gas now along their winding " + gasAlong + ", against " + gasAgainst + ", on neither side " + gasNone;
+        }
+
+        float[] _explainDists = new float[0];
+
+        [Tooltip("The lining field is built again from the drawn lining (its dents and pushes) at most every this many frames, in the background.")]
+        public int LiningFieldEvery = 3;
+        int _liningSeen = int.MinValue, _liningFrame, _liningBuilds;
+        // Frames the lining field was not built again: not built yet, building, too soon, its mesh unchanged, a mesh gone or another vertex count, no triangle moved.
+        readonly int[] _liningWhy = new int[6];
+        long _liningCubes;
+        double _liningGatherMs;
+        readonly List<Vector3> _liningPrev = new List<Vector3>(1 << 14);
+
+        void KeepLining() { _liningPrev.Clear(); _liningPrev.AddRange(_liningCorners); if (BurstGather) _gather.Keep(_liningCorners); }
+
+        /// <summary>True when inner lies inside box by at least reach on every side.</summary>
+        static bool Inside(Bounds box, Bounds inner, float reach)
+        {
+            Vector3 lo = box.min + Vector3.one * reach, hi = box.max - Vector3.one * reach;
+            return inner.min.x >= lo.x && inner.min.y >= lo.y && inner.min.z >= lo.z && inner.max.x <= hi.x && inner.max.y <= hi.y && inner.max.z <= hi.z;
+        }
+
+        readonly List<Bounds> _liningMoved = new List<Bounds>();
+
+        [Tooltip("A lining triangle counts as moved for the lining field when a corner moved more than this (m) since the field was last built round it (every eased vertex counted, the box round them was half the grid, p27).")]
+        public float LiningMoveStep = 0.0002f;
+
+        /// <summary>
+        /// The lining triangles that moved more than LiningMoveStep since the field was last built round them: their old and
+        /// new places into _liningMoved, and their kept places made the new ones. True when any (all, when the count changed).
+        /// </summary>
+        bool MovedLining()
+        {
+            _liningMoved.Clear();
+            if (BurstGather)
+            {
+                if (_gather.Moved(_liningCorners, LiningMoveStep, _liningMoved, out bool changed)) return true;
+                if (!changed) return false;
+            }
+            if (_liningPrev.Count != _liningCorners.Count) { _liningMoved.Add(_fieldBox); KeepLining(); return true; }
+            float step2 = LiningMoveStep * LiningMoveStep;
+            for (int k = 0; k < _liningCorners.Count; k += 3)
+            {
+                Vector3 a = _liningCorners[k], b = _liningCorners[k + 1], c = _liningCorners[k + 2];
+                Vector3 pa = _liningPrev[k], pb = _liningPrev[k + 1], pc = _liningPrev[k + 2];
+                if ((a - pa).sqrMagnitude <= step2 && (b - pb).sqrMagnitude <= step2 && (c - pc).sqrMagnitude <= step2) continue;
+                var box = new Bounds(a, Vector3.zero);
+                box.Encapsulate(b); box.Encapsulate(c); box.Encapsulate(pa); box.Encapsulate(pb); box.Encapsulate(pc);
+                _liningMoved.Add(box);
+                _liningPrev[k] = a; _liningPrev[k + 1] = b; _liningPrev[k + 2] = c;
+            }
+            return _liningMoved.Count > 0;
+        }
+
+        static string Mm(float m) => (m * 1000f).ToString("0.0");
+
+        static readonly bool TraceShake = TraceSpec != null && TraceSpec.EndsWith(":shake", StringComparison.Ordinal);
+        readonly Dictionary<SoftBodyObject, (Vec3[] prev, Vec3[] prev2, int history)> _shake = new Dictionary<SoftBodyObject, (Vec3[], Vec3[], int)>();
+
+        void TraceShakes()
+        {
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || !s.name.StartsWith(TraceBody, StringComparison.Ordinal)) continue;
+                SoftBodyState st = s.State;
+                int n = st.ParticleCount;
+                if (!_shake.TryGetValue(s, out var h) || h.prev.Length != n) h = (new Vec3[n], new Vec3[n], 0);
+                int worst = -1, count = 0;
+                float most = 0.002f;
+                for (int i = 0; i < n; i++)
+                {
+                    Vec3 p = st.Positions[i];
+                    if (h.history >= 2)
+                    {
+                        Vec3 a = p - h.prev[i] - (h.prev[i] - h.prev2[i]);
+                        float c = MathF.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+                        if (c > 0.002f) count++;
+                        if (c > most) { most = c; worst = i; }
+                    }
+                    h.prev2[i] = h.prev[i];
+                    h.prev[i] = p;
+                }
+                h.history = Math.Min(h.history + 1, 2);
+                _shake[s] = h;
+                if (worst >= 0)
+                {
+                    // Its last two moves (world, mm): which way it goes and comes back.
+                    Matrix4x4 m = s.SimToWorld;
+                    Vector3 p0 = m.MultiplyPoint3x4(CoreConvert.ToVector3(h.prev[worst])), p1 = m.MultiplyPoint3x4(CoreConvert.ToVector3(h.prev2[worst]));
+                    Vector3 moved = (p0 - p1) * 1000f;
+                    Debug.Log("[Surgeo] Shake trace, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.00") + " s, " + s.name + ": " + count + " particles changed motion by over 2 mm; " +
+                              ExplainParticle(s, worst, "particle " + worst + " by " + Mm(most) + " mm") + "; moved (" + moved.x.ToString("0.0") + ", " + moved.y.ToString("0.0") + ", " + moved.z.ToString("0.0") + ") mm this frame.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// The particle deepest past its as built depth in the lining field (or the organs' field): both fields there (value,
+        /// gradient, and the angle between the two ways out), its mass, and every hold on it (owner, compliance, how far its
+        /// target lies and how deep that is in each field): what keeps a particle in that the field reads deep.
+        /// </summary>
+        string ExplainDeep(SoftBodyObject s, bool lining)
+        {
+            StaticFieldBinding fb = lining ? s.StaticLiningField : s.StaticField;
+            float ex = 0f;
+            int q = fb != null ? fb.Deepest(s.State, out ex) : -1;
+            if (q < 0) return "none";
+            return ExplainParticle(s, q, "particle " + q + (lining ? " behind the lining " : " in the organs ") + Mm(ex) + " mm past as built");
+        }
+
+        /// <summary>A particle in both fields (value, as built, gradient), its mass and every hold on it, after head.</summary>
+        string ExplainParticle(SoftBodyObject s, int q, string head)
+        {
+            var st = s.State;
+            Matrix4x4 toWorld = s.SimToWorld;
+            Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(st.Positions[q]));
+            var sb = new System.Text.StringBuilder();
+            sb.Append(head).Append(" at (").Append(w.x.ToString("0.0000")).Append(", ").Append(w.y.ToString("0.0000")).Append(", ").Append(w.z.ToString("0.0000")).Append(')');
+            float od = 0f, ld = 0f;
+            Vector3 og = Vector3.zero, lg = Vector3.zero;
+            bool oi = s.StaticField != null && s.StaticField.At(w, out od, out og);
+            bool li = s.StaticLiningField != null && s.StaticLiningField.At(w, out ld, out lg);
+            sb.Append("; organs ").Append(oi ? Mm(od) + " mm (as built " + Mm(-s.StaticField.BaseOf(q)) + ", gradient " + og.magnitude.ToString("0.00") + ")" : "outside");
+            sb.Append(", lining ").Append(li ? Mm(ld) + " mm (as built " + Mm(-s.StaticLiningField.BaseOf(q)) + ", gradient " + lg.magnitude.ToString("0.00") + ")" : "outside");
+            if (oi && li && og.sqrMagnitude > 1e-12f && lg.sqrMagnitude > 1e-12f)
+                sb.Append(", ways out ").Append(Vector3.Angle(og, lg).ToString("0")).Append(" degrees apart");
+            sb.Append("; inverse mass ").Append(st.InvMass[q].ToString("0.###"));
+            var items = st.Attachments.Items;
+            int holds = 0;
+            for (int k = 0; k < st.Attachments.Count; k++)
+            {
+                if (items[k].Particle != q) continue;
+                holds++;
+                Vector3 t = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(items[k].Target));
+                sb.Append("; hold o").Append(items[k].Owner).Append(' ').Append(items[k].Mode).Append(' ').Append(items[k].Compliance.ToString("0e0"))
+                  .Append(" target ").Append(Mm((t - w).magnitude)).Append(" mm off");
+                if (s.StaticField != null && s.StaticField.At(t, out float tod, out _)) sb.Append(", organs ").Append(Mm(tod));
+                if (s.StaticLiningField != null && s.StaticLiningField.At(t, out float tld, out _)) sb.Append(", lining ").Append(Mm(tld));
+            }
+            if (holds == 0) sb.Append("; no holds");
+            return sb.ToString();
+        }
+
+        string LiningMeshName()
+        {
+            int n = 0;
+            string first = "none";
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (!fm.Lining) continue;
+                if (n++ == 0) first = fm.Filter != null ? fm.Filter.name + " (" + (fm.Filter.sharedMesh != null ? fm.Filter.sharedMesh.name : "no mesh") + ")" : "gone";
+            }
+            return first + (n > 1 ? " and " + (n - 1) + " more" : "");
+        }
+
+        /// <summary>The drawn lining's mesh and its write count, as one number (changes when a dent or a push writes it).</summary>
+        int LiningMeshVersion()
+        {
+            foreach (FieldMesh fm in _fieldMeshes)
+            {
+                if (!fm.Lining || fm.Filter == null) continue;
+                Mesh m = fm.Filter.sharedMesh;
+                return m != null ? m.GetInstanceID() * 7919 + MeshBlend.VersionOf(m) : 0;
+            }
+            return 0;
+        }
+        // Per lining field triangle, its index in the lining mesh's triangle list (the key LiningFront keeps it by).
+        readonly List<int> _liningTri = new List<int>(1 << 12);
+
+        static Vector3 ClosestOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) return a;
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) return b;
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f) return a + ab * (d1 / (d1 - d3));
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) return c;
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f) return a + ac * (d2 / (d2 - d6));
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+            float den = 1f / (va + vb + vc);
+            return a + ab * (vb * den) + ac * (vc * den);
+        }
+
+        protected virtual void OnDestroy()
+        {
+            SoftBodyManager.RemoveAfterStep(FieldLastStep);
+            foreach (FieldLastWord w in _last.Values) w.Dispose();
+            _last.Clear();
+            _field?.Dispose();
+            _gather.Dispose();
+            _field = null;
+            _liningField?.Dispose();
+            _baked?.Dispose();
+            _liningField = null;
+        }
+
+        int _fieldFrames, _fieldMoves, _liningMoves, _fieldSeams, _liningSeams, _fieldPhase = -1;
+
+        /// <summary>The particles the field moved out (the last physics step of each frame, summed) and its builds, logged per surgeon step.</summary>
+        void CountField()
+        {
+            if (PhaseIndex != _fieldPhase)
+            {
+                if (_fieldFrames > 0) Debug.Log("[Surgeo] Static field, step " + (_fieldPhase + 1) + ": particle moves out in the last physics step of each frame " + _fieldMoves + " (of the organs) and " + _liningMoves + " (of the lining) over " + _fieldFrames +
+                                                " frames (of them at a sign seam, the way out from the unsigned distance: " + _fieldSeams + " and " + _liningSeams + ")" +
+                                                "; built again " + _fieldBuilds + " times (triangles " + (_fieldBuilds > 0 ? (_fieldGatherMs / _fieldBuilds).ToString("0.0") : "0") +
+                                                " ms a time on the main thread, last build " + (_field != null ? _field.BuildMilliseconds.ToString("0") : "0") + " ms in the background); the lining alone built again " + _liningBuilds +
+                                                " times as its drawn mesh changed (" + (_liningBuilds > 0 ? (_liningCubes / _liningBuilds).ToString() : "0") + " cubes a time; triangles " + (_liningBuilds > 0 ? (_liningGatherMs / _liningBuilds).ToString("0.0") : "0") + " ms a time on the main thread, last build " +
+                                                (_liningField != null ? _liningField.BuildMilliseconds.ToString("0") : "0") + " ms in the background; frames not built: none yet " + _liningWhy[0] + ", building " + _liningWhy[1] + ", too soon " + _liningWhy[2] +
+                                                ", drawn mesh unchanged " + _liningWhy[3] + ", a mesh gone or changed " + _liningWhy[4] + ", no triangle moved " + _liningWhy[5] + "; lining mesh " + LiningMeshName() + ").");
+                System.Array.Clear(_liningWhy, 0, _liningWhy.Length);
+                _fieldPhase = PhaseIndex; _fieldFrames = 0; _fieldMoves = 0; _liningMoves = 0; _fieldSeams = 0; _liningSeams = 0; _fieldBuilds = 0; _fieldGatherMs = 0; _liningBuilds = 0; _liningGatherMs = 0; _liningCubes = 0;
+            }
+            _fieldFrames++;
+            // Every 30 frames: how deep the bound particles lie in each field past their as built depth (what the field
+            // sees, against what the surface probe sees).
+            // -surgeo-lap-particle-trace "Body name start:particle": that particle every 10 frames.
+            if (TraceBody != null && _fieldFrames % 10 == 1)
+                foreach (SoftBodyObject s in _fieldBodies)
+                    if (s != null && s.State != null && s.name.StartsWith(TraceBody, StringComparison.Ordinal) && TraceParticle >= 0 && TraceParticle < s.State.ParticleCount)
+                        Debug.Log("[Surgeo] Particle trace, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.00") + " s, " + s.name + ": " + ExplainParticle(s, TraceParticle, "particle " + TraceParticle) + ".");
+            // "Body name start:shake": every frame, the body's particle whose motion changed most from the frame before,
+            // when by over 2 mm, and how many did (what the clip audit counts as a drawn jump, in the particles).
+            if (TraceBody != null && TraceShake) TraceShakes();
+            if (_fieldFrames % 30 == 1)
+                foreach (SoftBodyObject s in _fieldBodies)
+                {
+                    if (s == null || s.State == null) continue;
+                    float oRaw = 0f, oBase = 0f, lRaw = 0f, lBase = 0f;
+                    var o = s.StaticField != null ? s.StaticField.Look(s.State, out oRaw, out oBase) : (0, 0f, 0);
+                    var l = s.StaticLiningField != null ? s.StaticLiningField.Look(s.State, out lRaw, out lBase) : (0, 0f, 0);
+                    if (o.Item1 > 0 || l.Item1 > 0 || _fieldFrames % 300 == 1)
+                        Debug.Log("[Surgeo] Static field look, step " + (PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + s.name + ": past 3 mm deeper than as built in the organs " + o.Item1 +
+                                  " (most " + (o.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + o.Item3 + "), behind the lining " + l.Item1 + " (most " + (l.Item2 * 1000f).ToString("0.0") + " mm, with no mass " + l.Item3 + "); deepest whatever as built: organs " +
+                                  (oRaw * 1000f).ToString("0.0") + " mm (as built " + (oBase * 1000f).ToString("0.0") + "), lining " + (lRaw * 1000f).ToString("0.0") + " mm (as built " + (lBase * 1000f).ToString("0.0") + ").");
+                    if (o.Item1 > 0 || l.Item1 > 0) Debug.Log("[Surgeo] Static field deepest, step " + (PhaseIndex + 1) + ", " + s.name + ": " + ExplainDeep(s, l.Item1 > 0) + ".");
+                }
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldMoves += s.StaticField.Stats[0];
+                if (s != null && s.StaticLiningField != null && s.StaticLiningField.Stats.IsCreated) { _liningMoves += s.StaticLiningField.Stats[0]; _liningSeams += s.StaticLiningField.Stats[1]; }
+                if (s != null && s.StaticField != null && s.StaticField.Stats.IsCreated) _fieldSeams += s.StaticField.Stats[1];
+            }
+        }
+
         void RefreshStaticContacts()
         {
             if (_staticContacts.Count == 0 || Director == null || Director.Clearance == null) return;
@@ -417,10 +1593,18 @@ namespace Surgeo.Demo
                             if (!follow.Ready) follow.enabled = false;
                         }
                     }
+            // The whole cavity's triangles for the first fields, from when the gas is known (FieldFirstAhead).
+            if (FieldOn && FieldFirstAhead && FieldAhead && !_masterReady && (_field == null || !_field.Ready) && Director.Clearance.GasKnown && (CameraPort == null || CameraPort.Insertion < 0.999f))
+                GatherMaster(Director.Clearance, PendingBudgetMs);
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
+            long cf0 = FrameCost.Begin();
+            if (FieldOn) RefreshField(clear);
+            FrameCost.End("Lap surgeon: field refresh", cf0);
+            cf0 = FrameCost.Begin();
             int v = BlendVersion();
+            FrameCost.End("Lap surgeon: blend version", cf0);
             bool blends = v != _contactVersion;
             // The drawn organs and lining changed shape (the shafts push them): the soft bodies meet them as drawn, read
             // again at most 10 times a second (against the shapes as built, a pushed liver went 7 mm into the gall
@@ -437,9 +1621,15 @@ namespace Surgeo.Demo
                 Bounds body = kv.Key.WorldBounds;
                 if (!blends && _contactRegion.TryGetValue(kv.Key, out Bounds had) && (body.center - had.center).sqrMagnitude < 0.03f * 0.03f &&
                     had.Contains(body.min) && had.Contains(body.max)) continue;
-                Bounds region = body;
-                region.Expand(2f * 0.05f);
+                // A body still in its region keeps it when only the blends moved the meshes: the static contact then keeps
+                // the same triangles and its grid (made again for every new region, 27,522 triangles for the gall bladder,
+                // run p7).
+                Bounds region;
+                if (_contactRegion.TryGetValue(kv.Key, out Bounds kept) && (body.center - kept.center).sqrMagnitude < 0.03f * 0.03f &&
+                    kept.Contains(body.min) && kept.Contains(body.max)) region = kept;
+                else { region = body; region.Expand(2f * 0.05f); }
                 _contactRegion[kv.Key] = region;
+                if (FieldOnly && FieldOn) { if (kv.Value.StaticSurfaces == null || kv.Value.StaticSurfaces.Length > 0) kv.Value.SetStatic(new SoftBodySurfaceContact.StaticSurface[0], region); continue; }
                 if (kv.Value.Joined == null) kv.Value.Joined = JoinedToStatic(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null) : ExemptInsideAsBuilt(kv.Key) ? JoinedAsBuilt(kv.Key, clear, null, ExemptSkin) : new bool[kv.Key.State.ParticleCount];
                 kv.Value.SetStatic(StaticNear(kv.Key, clear, kv.Value.StaticBackReach, region), region);
             }
@@ -476,6 +1666,8 @@ namespace Surgeo.Demo
         {
             if (body == null || body.State == null || joined == null) return 0;
             if (!_embedOwner.TryGetValue(body, out int owner)) _embedOwner[body] = owner = GrabOwnerIds.Next();
+            // These holds tie a particle into the organ it goes on into on purpose: the solver does not put their targets out.
+            if (!body.AnatomyTieOwners.Contains(owner)) body.AnatomyTieOwners.Add(owner);
             body.RemoveAttachments(owner);
             SoftBodyState s = body.State;
             Matrix4x4 m = body.SimToWorld;
@@ -557,16 +1749,6 @@ namespace Surgeo.Demo
         public float GraspSupportRelease = 0f;
         /// <summary>Experiment (-surgeo-lap-no-lining-contact): the soft bodies do not collide with the lining.</summary>
         public static bool NoLiningContact => SurgeoCommandLine.Has("-surgeo-lap-no-lining-contact");
-
-        /// <summary>Whether the static boundary searches round a squeezed particle by default (a case may turn it on).</summary>
-        protected virtual bool BoundarySearch => false;
-
-        /// <summary>Whether, where a static organ's nearest side is its far side, the static boundary puts a particle out the way it came in, and a hold's target toward its particle, by default (a case may turn it on).</summary>
-        protected virtual bool BoundaryWayIn => false;
-        /// <summary>The static boundary leaves particles a grasp or a pin holds to their holds (LapStaticBoundary.HoldsDecide).</summary>
-        protected virtual bool BoundaryHoldsDecide => false;
-        /// <summary>The static boundary moves a particle at most this far (m) in one look (0: as far as it takes; LapStaticBoundary.MaxMove).</summary>
-        protected virtual float BoundaryMaxMove => 0f;
 
         /// <summary>Whether the body meets the lining in its own step (a case may leave the lining to the static boundary alone for a body: one boss there).</summary>
         protected virtual bool LiningContactFor(SoftBodyObject body) => true;
@@ -746,7 +1928,7 @@ namespace Surgeo.Demo
                     Vector3 a = wv[t[3 * k]], b = wv[t[3 * k + 1]], c = wv[t[3 * k + 2]];
                     Vector3 nn = Vector3.Cross(b - a, c - a);
                     if (nn.sqrMagnitude < 1e-20f) continue;
-                    nn.Normalize();
+                    nn /= nn.magnitude;
                     Vector3 centre = (a + b + c) / 3f;
                     if (clear.Where(centre + nn * (1.5f * vox)) < 0 || clear.Where(centre - nn * (1.5f * vox)) < 0) continue;
                     tested++;
@@ -853,9 +2035,6 @@ namespace Surgeo.Demo
             // keeps HeldTissueClearance from the static anatomy (or what it has at the start, when that is less) and goes
             // into none of it. The jaws kept clear, the fundus they held went 10 mm behind the lining (c39).
             HeldPoints(inst, _heldPts);
-            // With the static boundary on, the tissue is put back out of the anatomy whatever drew it in: only the jaws
-            // are held off (held points on the liver from the start, the pouch could not be drawn out at all, c55).
-            if (Boundary != null && Boundary.isActiveAndEnabled) _heldPts.Clear();
             int stride = Mathf.Max(1, Mathf.CeilToInt(_heldPts.Count / 200f));
             _heldLook.Clear();
             for (int j = 0; j < _heldPts.Count; j += stride)
@@ -979,9 +2158,6 @@ namespace Surgeo.Demo
 
         [Tooltip("A body in a bed (the gall bladder on the liver) rides on the bed's organs as they are drawn (TissueBed.Surfaces; -surgeo-lap-no-bed-surface to keep the rest places and the lift).")]
         public bool BedOnSurface = true;
-
-        /// <summary>The last rule against clipping (null with -surgeo-lap-no-boundary).</summary>
-        public LapStaticBoundary Boundary { get; private set; }
 
         /// <summary>Gives each tissue bed the static organs its bed points lie on (at least 10 of their vertices within 1 mm of a bed point).</summary>
         void BedSurfaces()
@@ -1885,6 +3061,64 @@ namespace Surgeo.Demo
             foreach (Hold h in _holds) if (h.Body == body && h.Body != null) into.Add((h.Owner, h.Point));
         }
 
+        /// <summary>A hold easing in: each attachment's offset from its particle, and the share of it applied now.</summary>
+        sealed class HoldEase
+        {
+            public SoftBodyObject Body;
+            public int Owner;
+            public float Start, Seconds;
+            public readonly List<int> Index = new List<int>(), Particle = new List<int>();
+            public readonly List<Vec3> Offset = new List<Vec3>(), Applied = new List<Vec3>();
+        }
+
+        readonly List<HoldEase> _eases = new List<HoldEase>();
+
+        /// <summary>
+        /// The owner's holds on the body start where their particles are and reach their targets over seconds
+        /// (smoothstep), still following their transform: a hold set far from its particle pulled it there in one step
+        /// (the appendix packed into its bag went 104 mm in one frame, run bk8, step 13).
+        /// </summary>
+        protected void EaseHolds(SoftBodyObject body, int owner, float seconds)
+        {
+            if (body == null || body.State == null || seconds <= 0f) return;
+            SoftBodyState st = body.State;
+            var items = st.Attachments.Items;
+            var e = new HoldEase { Body = body, Owner = owner, Start = Time.time, Seconds = seconds };
+            for (int i = 0; i < st.Attachments.Count; i++)
+            {
+                if (items[i].Owner != owner) continue;
+                e.Index.Add(i); e.Particle.Add(items[i].Particle);
+                e.Offset.Add(st.Positions[items[i].Particle] - items[i].Target);
+                e.Applied.Add(new Vec3(0f, 0f, 0f));
+            }
+            if (e.Index.Count == 0) return;
+            _eases.Add(e);
+            StepEases();
+        }
+
+        void StepEases()
+        {
+            for (int k = _eases.Count - 1; k >= 0; k--)
+            {
+                HoldEase e = _eases[k];
+                SoftBodyState st = e.Body != null ? e.Body.State : null;
+                if (st == null) { _eases.RemoveAt(k); continue; }
+                float s = Mathf.Clamp01((Time.time - e.Start) / e.Seconds);
+                float left = 1f - s * s * (3f - 2f * s);
+                var items = st.Attachments.Items;
+                for (int j = 0; j < e.Index.Count; j++)
+                {
+                    int i = e.Index[j];
+                    // Gone or moved in the list (let go of, or another owner's removed): left as it is.
+                    if (i >= st.Attachments.Count || items[i].Owner != e.Owner || items[i].Particle != e.Particle[j]) continue;
+                    Vec3 off = e.Offset[j] * left;
+                    items[i].Target = items[i].Target - e.Applied[j] + off;
+                    e.Applied[j] = off;
+                }
+                if (s >= 1f) _eases.RemoveAt(k);
+            }
+        }
+
         protected void FollowHolds()
         {
             for (int i = 0; i < _holds.Count; i++)
@@ -1900,7 +3134,12 @@ namespace Surgeo.Demo
             }
         }
 
-        protected virtual void FixedUpdate() => FollowHolds();
+        protected virtual void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { FollowHolds(); StepEases(); OverlapCensus(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurgeonBase FixedUpdate", fcStart); }
+        }
 
         // ------------------------------------------------------------------ camera
 

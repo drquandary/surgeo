@@ -6,6 +6,11 @@ namespace Surgeo.Demo
     [DefaultExecutionOrder(350)]
     public sealed class StretchTraceLateEnd : MonoBehaviour
     {
-        void LateUpdate() => StretchTrace.Snap(StretchTrace.Point.LateEnd);
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { StretchTrace.Snap(StretchTrace.Point.LateEnd); }
+            finally { Surgeo.Runtime.FrameCost.End("Script StretchTraceLateEnd LateUpdate", fcStart); }
+        }
     }
 }

@@ -90,9 +90,14 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            Refresh();
-            // Without a bleeding source the coagulation is written here (TissueBleeding writes it with the blood).
-            if (_coag != null && !_hasBlood) ApplyBlood(Array.Empty<float>(), 0);
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                Refresh();
+                // Without a bleeding source the coagulation is written here (TissueBleeding writes it with the blood).
+                if (_coag != null && !_hasBlood) ApplyBlood(Array.Empty<float>(), 0);
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LayeredTissueRenderer LateUpdate", fcStart); }
         }
 
         private float[] _coag;

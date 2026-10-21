@@ -152,24 +152,29 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            if (!IsRunning) return;
-            float dt = Time.fixedDeltaTime;
-            _sampleAccum += dt;
-            _deformAccum += dt;
-            float interval = SampleRate > 0f ? 1f / SampleRate : 1f;
-            if (_sampleAccum >= interval)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _sampleAccum -= interval;
-                if (_sampleAccum > interval) _sampleAccum = 0f;
-                Sample();
+                if (!IsRunning) return;
+                float dt = Time.fixedDeltaTime;
+                _sampleAccum += dt;
+                _deformAccum += dt;
+                float interval = SampleRate > 0f ? 1f / SampleRate : 1f;
+                if (_sampleAccum >= interval)
+                {
+                    _sampleAccum -= interval;
+                    if (_sampleAccum > interval) _sampleAccum = 0f;
+                    Sample();
+                }
+                float dInterval = DeformationSampleRate > 0f ? 1f / DeformationSampleRate : 1f;
+                if (LogDeformation && _deformAccum >= dInterval)
+                {
+                    _deformAccum -= dInterval;
+                    if (_deformAccum > dInterval) _deformAccum = 0f;
+                    SampleDeformation();
+                }
             }
-            float dInterval = DeformationSampleRate > 0f ? 1f / DeformationSampleRate : 1f;
-            if (LogDeformation && _deformAccum >= dInterval)
-            {
-                _deformAccum -= dInterval;
-                if (_deformAccum > dInterval) _deformAccum = 0f;
-                SampleDeformation();
-            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ResearchSessionLogger FixedUpdate", fcStart); }
         }
 
         void Update()

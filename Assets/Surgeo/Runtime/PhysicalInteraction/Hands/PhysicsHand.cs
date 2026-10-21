@@ -125,31 +125,36 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            _trackedThisStep = HandTrackingHub.TryGet(Handedness, ref _tracked) && _tracked.IsTracked;
-            IsTracking = _trackedThisStep;
-
-            if (!_built)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (AutoBuild && _trackedThisStep) PhysicsHandBuilder.Build(this, XROrigin);
-                if (!_built) return;
+                _trackedThisStep = HandTrackingHub.TryGet(Handedness, ref _tracked) && _tracked.IsTracked;
+                IsTracking = _trackedThisStep;
+    
+                if (!_built)
+                {
+                    if (AutoBuild && _trackedThisStep) PhysicsHandBuilder.Build(this, XROrigin);
+                    if (!_built) return;
+                }
+    
+                float dt = Time.fixedDeltaTime;
+                var s = EffectiveSettings;
+    
+                if (_trackedThisStep)
+                {
+                    DriveWrist(s, dt);
+                    DriveFingers(s, false);
+                }
+                else
+                {
+                    // Keep the last pose: hold position, relax the finger drives.
+                    WristBody.linearVelocity = Vector3.zero;
+                    WristBody.angularVelocity = Vector3.zero;
+                    DriveFingers(s, true);
+                }
+                UpdateGrip();
             }
-
-            float dt = Time.fixedDeltaTime;
-            var s = EffectiveSettings;
-
-            if (_trackedThisStep)
-            {
-                DriveWrist(s, dt);
-                DriveFingers(s, false);
-            }
-            else
-            {
-                // Keep the last pose: hold position, relax the finger drives.
-                WristBody.linearVelocity = Vector3.zero;
-                WristBody.angularVelocity = Vector3.zero;
-                DriveFingers(s, true);
-            }
-            UpdateGrip();
+            finally { Surgeo.Runtime.FrameCost.End("Script PhysicsHand FixedUpdate", fcStart); }
         }
 
         void DriveWrist(PhysicsHandSettings s, float dt)

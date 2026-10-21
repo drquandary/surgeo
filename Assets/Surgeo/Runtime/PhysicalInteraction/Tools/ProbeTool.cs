@@ -32,11 +32,16 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            float dt = Time.fixedDeltaTime;
-            ContactForce = dt > 0f ? _impulseSum / dt : 0f;
-            ContactCount = _contacts;
-            _impulseSum = 0f;
-            _contacts = 0;
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                float dt = Time.fixedDeltaTime;
+                ContactForce = dt > 0f ? _impulseSum / dt : 0f;
+                ContactCount = _contacts;
+                _impulseSum = 0f;
+                _contacts = 0;
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ProbeTool FixedUpdate", fcStart); }
         }
     }
 }

@@ -77,51 +77,56 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            if (_hand == null || !_hand.IsBuilt) return;
-            GraspDetector detector = _hand.Grasp;
-            Rigidbody rigid = null;
-            SoftBodyObject soft = null;
-            Vector3 center = Vector3.zero;
-            GraspType type = Enabled ? detector.Evaluate(_hand, out rigid, out soft, out center) : GraspType.None;
-
-            if (!IsGrabbing)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (type == GraspType.None) return;
-                if (rigid != null) BeginRigid(rigid, type, center, detector.LastAnchorFinger);
-                else if (soft != null) BeginSoft(soft, type, center, detector.LastAnchorFinger);
-                return;
+                if (_hand == null || !_hand.IsBuilt) return;
+                GraspDetector detector = _hand.Grasp;
+                Rigidbody rigid = null;
+                SoftBodyObject soft = null;
+                Vector3 center = Vector3.zero;
+                GraspType type = Enabled ? detector.Evaluate(_hand, out rigid, out soft, out center) : GraspType.None;
+    
+                if (!IsGrabbing)
+                {
+                    if (type == GraspType.None) return;
+                    if (rigid != null) BeginRigid(rigid, type, center, detector.LastAnchorFinger);
+                    else if (soft != null) BeginSoft(soft, type, center, detector.LastAnchorFinger);
+                    return;
+                }
+    
+                // Holding: check the constraint, then the grasp condition.
+                if (_soft != null)
+                {
+                    if (GrabbedSoftBody == null) { Release(GrabReleaseReason.TargetLost); return; }
+                    if (!_soft.IsAttached) { Release(GrabReleaseReason.JointBroke); return; }
+                    _soft.Update();
+                    EstimatedForce = _soft.EstimatedForce;
+                    if (_breakForce > 0f && EstimatedForce > _breakForce) { Release(GrabReleaseReason.Slipped); return; }
+                }
+                else
+                {
+                    if (GrabbedBody == null) { Release(GrabReleaseReason.TargetLost); return; }
+                    if (_jointBroke || _joint == null) { Release(GrabReleaseReason.JointBroke); return; }
+                    EstimatedForce = _joint.currentForce.magnitude;
+                    if (_breakForce > 0f && EstimatedForce > _breakForce) { Release(GrabReleaseReason.Slipped); return; }
+                }
+    
+                bool sameTarget = type != GraspType.None && ((GrabbedBody != null && rigid == GrabbedBody) || (GrabbedSoftBody != null && soft == GrabbedSoftBody));
+                if (!sameTarget)
+                {
+                    _noneSteps++;
+                    int releaseSteps = Mathf.Max(1, _hand.EffectiveSettings.ReleaseSteps);
+                    if (_noneSteps >= releaseSteps) { Release(GrabReleaseReason.Opened); return; }
+                }
+                else
+                {
+                    _noneSteps = 0;
+                    if (type != _ownType && type != GraspType.TwoHanded) _ownType = type;
+                }
+                UpdateTwoHanded();
             }
-
-            // Holding: check the constraint, then the grasp condition.
-            if (_soft != null)
-            {
-                if (GrabbedSoftBody == null) { Release(GrabReleaseReason.TargetLost); return; }
-                if (!_soft.IsAttached) { Release(GrabReleaseReason.JointBroke); return; }
-                _soft.Update();
-                EstimatedForce = _soft.EstimatedForce;
-                if (_breakForce > 0f && EstimatedForce > _breakForce) { Release(GrabReleaseReason.Slipped); return; }
-            }
-            else
-            {
-                if (GrabbedBody == null) { Release(GrabReleaseReason.TargetLost); return; }
-                if (_jointBroke || _joint == null) { Release(GrabReleaseReason.JointBroke); return; }
-                EstimatedForce = _joint.currentForce.magnitude;
-                if (_breakForce > 0f && EstimatedForce > _breakForce) { Release(GrabReleaseReason.Slipped); return; }
-            }
-
-            bool sameTarget = type != GraspType.None && ((GrabbedBody != null && rigid == GrabbedBody) || (GrabbedSoftBody != null && soft == GrabbedSoftBody));
-            if (!sameTarget)
-            {
-                _noneSteps++;
-                int releaseSteps = Mathf.Max(1, _hand.EffectiveSettings.ReleaseSteps);
-                if (_noneSteps >= releaseSteps) { Release(GrabReleaseReason.Opened); return; }
-            }
-            else
-            {
-                _noneSteps = 0;
-                if (type != _ownType && type != GraspType.TwoHanded) _ownType = type;
-            }
-            UpdateTwoHanded();
+            finally { Surgeo.Runtime.FrameCost.End("Script PhysicsGrabConstraint FixedUpdate", fcStart); }
         }
 
         void BeginRigid(Rigidbody target, GraspType type, Vector3 center, FingerId anchor)

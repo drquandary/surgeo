@@ -75,7 +75,12 @@ namespace Surgeo.Runtime
             Refresh();
         }
 
-        private void LateUpdate() => Refresh();
+        private void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { Refresh(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script VolumetricOrganRenderer LateUpdate", fcStart); }
+        }
 
         /// <summary>Takes in the cuts since the last frame, then updates positions and normals.</summary>
         public void Refresh()

@@ -84,16 +84,21 @@ namespace Surgeo.Demo
 
         private void FixedUpdate()
         {
-            if (ForeignObject == null || ForeignObjectRemoved) return;
-            Vector3 p = ForeignObject.position;
-            bool lifted = p.y > SkinTopY + RemovalLiftHeight;
-            bool outside = !IsInsideBody(p);
-            if (outside) ForeignObjectOutsideSeconds += Time.fixedDeltaTime; else ForeignObjectOutsideSeconds = 0f;
-            if (lifted || ForeignObjectOutsideSeconds >= RemovalHoldSeconds)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                ForeignObjectRemoved = true;
-                ForeignObjectRemovedEvent?.Invoke(this);
+                if (ForeignObject == null || ForeignObjectRemoved) return;
+                Vector3 p = ForeignObject.position;
+                bool lifted = p.y > SkinTopY + RemovalLiftHeight;
+                bool outside = !IsInsideBody(p);
+                if (outside) ForeignObjectOutsideSeconds += Time.fixedDeltaTime; else ForeignObjectOutsideSeconds = 0f;
+                if (lifted || ForeignObjectOutsideSeconds >= RemovalHoldSeconds)
+                {
+                    ForeignObjectRemoved = true;
+                    ForeignObjectRemovedEvent?.Invoke(this);
+                }
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script PatientAssembly FixedUpdate", fcStart); }
         }
 
         /// <summary>Rebuilds every soft body (from its asset, or its tissue model) to undo cuts and deformation, and puts the foreign object back.</summary>

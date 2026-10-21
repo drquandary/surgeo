@@ -66,9 +66,14 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (++_counter < Mathf.Max(1, CheckInterval)) return;
-            _counter = 0;
-            Measure();
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (++_counter < Mathf.Max(1, CheckInterval)) return;
+                _counter = 0;
+                Measure();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapProcedure FixedUpdate", fcStart); }
         }
 
         public void Restart()

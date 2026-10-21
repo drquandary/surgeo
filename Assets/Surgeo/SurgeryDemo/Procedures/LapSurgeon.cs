@@ -389,12 +389,6 @@ namespace Surgeo.Demo
         /// The divided appendix (the free piece) in the bag: its particles are held packed inside the pouch (their rest
         /// shape about its centre, at 45 %) and go wherever the bag goes.
         /// </summary>
-        /// <summary>
-        /// With the static boundary on (it puts the held tissue back out of the anatomy), jaws that hold the appendix stop
-        /// 4 mm from the static anatomy: at 10 mm the grasper carrying it to the bag by the left lower port went 3 of 58 mm
-        /// and only 24 particles went into the bag (l64).
-        /// </summary>
-        protected override float JawsClearance => Boundary != null && Boundary.isActiveAndEnabled ? Mathf.Min(HeldClearance, 0.004f) : HeldClearance;
 
         int BagSpecimen()
         {
@@ -414,6 +408,8 @@ namespace Surgeo.Demo
                 body.AddAttachment(p, centre + (rest - c) * 0.45f, 1e-5f, 1f, _ownerBag, 0f);
             }
             AddHold(body, _ownerBag, BagPouch);
+            // Packed in over the bag's closing (0.8 s), not at once.
+            EaseHolds(body, _ownerBag, 0.8f);
             // On its way out through the wall in the bag (the stump stays): the surface probe and the static boundary
             // leave these particles out, as the gall bladder in its bag.
             LeavingHolds.Add((body, _ownerBag));

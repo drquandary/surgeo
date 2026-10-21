@@ -83,6 +83,8 @@ namespace Surgeo.Runtime
             l.StartRadius = max;
             l.Radius = radius > 0f ? radius : l.StartRadius;
             foreach (int i in l._band) body.AddAttachment(i, body.GetParticleWorldPosition(i), l.Compliance, 1f, l._owner, 0f);
+            // The band ties the tissue on purpose, against the organ it sits on: the solver does not put its targets out.
+            if (!body.AnatomyTieOwners.Contains(l._owner)) body.AnatomyTieOwners.Add(l._owner);
             l.Step();
             return l;
         }
@@ -133,6 +135,8 @@ namespace Surgeo.Runtime
             l.StartRadius = Mathf.Max(1e-4f, max);
             l.Radius = l.StartRadius;
             foreach (int i in l._band) body.AddAttachment(i, body.GetParticleWorldPosition(i), l.Compliance, 1f, l._owner, 0f);
+            // The band ties the tissue on purpose, against the organ it sits on: the solver does not put its targets out.
+            if (!body.AnatomyTieOwners.Contains(l._owner)) body.AnatomyTieOwners.Add(l._owner);
             l.Step();
             return l;
         }
@@ -146,35 +150,45 @@ namespace Surgeo.Runtime
             return n > 0 ? c / n : Vector3.zero;
         }
 
-        void FixedUpdate() => Step();
+        void FixedUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try { Step(); }
+            finally { Surgeo.Runtime.FrameCost.End("Script Ligature FixedUpdate", fcStart); }
+        }
 
         void LateUpdate()
         {
-            if (Visual == null || Body == null || Body.State == null) return;
-            Vector3 c = Centroid(_band, out bool ok);
-            if (!ok) return;
-            Vector3 axis = Axis(c);
-            if (FlatAxis.sqrMagnitude > 1e-8f)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Vector3 n = Vector3.ProjectOnPlane(FlatAxis, axis);
-                if (n.sqrMagnitude < 1e-10f) n = Vector3.ProjectOnPlane(Vector3.up, axis);
-                Visual.SetPositionAndRotation(c, Quaternion.LookRotation(axis, n.normalized));
-                float h = Radius + BarHalfThickness;
-                if (BarA != null) BarA.localPosition = new Vector3(BarA.localPosition.x, h, BarA.localPosition.z);
-                if (BarB != null) BarB.localPosition = new Vector3(BarB.localPosition.x, -h, BarB.localPosition.z);
-                return;
+                if (Visual == null || Body == null || Body.State == null) return;
+                Vector3 c = Centroid(_band, out bool ok);
+                if (!ok) return;
+                Vector3 axis = Axis(c);
+                if (FlatAxis.sqrMagnitude > 1e-8f)
+                {
+                    Vector3 n = Vector3.ProjectOnPlane(FlatAxis, axis);
+                    if (n.sqrMagnitude < 1e-10f) n = Vector3.ProjectOnPlane(Vector3.up, axis);
+                    Visual.SetPositionAndRotation(c, Quaternion.LookRotation(axis, n.normalized));
+                    float h = Radius + BarHalfThickness;
+                    if (BarA != null) BarA.localPosition = new Vector3(BarA.localPosition.x, h, BarA.localPosition.z);
+                    if (BarB != null) BarB.localPosition = new Vector3(BarB.localPosition.x, -h, BarB.localPosition.z);
+                    return;
+                }
+                Visual.SetPositionAndRotation(c, Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Vector3.up, axis).sqrMagnitude > 1e-6f ? Vector3.ProjectOnPlane(Vector3.up, axis) : Vector3.forward));
+                if (Ring != null && Mathf.Abs(Radius - _ringRadius) > 0.02f * Mathf.Max(_ringRadius, 1e-4f))
+                {
+                    // The thread lies on the outside of the waist: the ring's centre line at the waist's radius plus the thread.
+                    _ringRadius = Radius;
+                    _ringMesh = CoreConvert.ToUnityMesh(Surgeo.Core.Geometry.ProceduralMeshes.Torus(Radius + ThreadRadius, ThreadRadius, 40, 6, "ligature"), _ringMesh);
+                    Ring.sharedMesh = _ringMesh;
+                    Ring.transform.localPosition = Vector3.zero;
+                    Ring.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                    Ring.transform.localScale = Vector3.one;
+                }
             }
-            Visual.SetPositionAndRotation(c, Quaternion.LookRotation(axis, Vector3.ProjectOnPlane(Vector3.up, axis).sqrMagnitude > 1e-6f ? Vector3.ProjectOnPlane(Vector3.up, axis) : Vector3.forward));
-            if (Ring != null && Mathf.Abs(Radius - _ringRadius) > 0.02f * Mathf.Max(_ringRadius, 1e-4f))
-            {
-                // The thread lies on the outside of the waist: the ring's centre line at the waist's radius plus the thread.
-                _ringRadius = Radius;
-                _ringMesh = CoreConvert.ToUnityMesh(Surgeo.Core.Geometry.ProceduralMeshes.Torus(Radius + ThreadRadius, ThreadRadius, 40, 6, "ligature"), _ringMesh);
-                Ring.sharedMesh = _ringMesh;
-                Ring.transform.localPosition = Vector3.zero;
-                Ring.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-                Ring.transform.localScale = Vector3.one;
-            }
+            finally { Surgeo.Runtime.FrameCost.End("Script Ligature LateUpdate", fcStart); }
         }
 
         Vector3 Axis(Vector3 c)

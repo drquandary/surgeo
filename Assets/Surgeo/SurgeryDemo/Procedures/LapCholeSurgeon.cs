@@ -103,6 +103,35 @@ namespace Surgeo.Demo
         protected override void Awake()
         {
             base.Awake();
+            // One physics step a frame at 30 fps: the 20 ms project step ran the step and every fix-up layer 1.67 times a
+            // frame (one 33 ms step was 7 to 17 ms a frame faster, runs p43 and p45; checks as at 20 ms, p53).
+            // -surgeo-lap-fixed-step-ms N sets another (0 keeps the project's).
+            {
+                float stepMs = 1000f / 30f;
+                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-fixed-step-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ms)) stepMs = ms;
+                if (stepMs > 0f) FixedStepSubsteps.Apply(gameObject, stepMs * 0.001f, "lap chole, -surgeo-lap-fixed-step-ms");
+            }
+            // "-surgeo-lap-no-physx": the engine's rigid physics not stepped (its bodies are all kinematic: the shafts and the
+            // cannulas, read by the soft bodies' contacts through queries, kept in place by syncing on each query). Its
+            // fixed update took 150 to 680 ms in frames where the static fields built in the background (p87, steps 15 and
+            // 17; suspected: its tasks wait behind the field's jobs on the job workers).
+            if (!SurgeoCommandLine.Has("-surgeo-lap-physx"))
+            {
+                Physics.simulationMode = UnityEngine.SimulationMode.Script;
+#pragma warning disable CS0618
+                Physics.autoSyncTransforms = true;
+#pragma warning restore CS0618
+                Debug.Log("[Surgeo] Lap chole: rigid physics not stepped (-surgeo-lap-no-physx), transforms synced on each query.");
+            }
+            // "-surgeo-lap-fixed-frame-time" (test runs): each frame is one fixed step of game time (Time.captureDeltaTime), so
+            // the blends, the eases and the clocks the scripted run reads move the same every run however long frames take.
+            // The script's steps are counted in frames, but the blends moved by real time (MeshBlend), so a run's anatomy
+            // differed with its frame times (suspected cause of the two gall bladder outcomes, p81 to p95).
+            if (SurgeoCommandLine.Has("-surgeo-lap-fixed-frame-time"))
+            {
+                Time.captureDeltaTime = Time.fixedDeltaTime;
+                Debug.Log("[Surgeo] Lap chole: game time " + (Time.captureDeltaTime * 1000f).ToString("0.00") + " ms a frame (-surgeo-lap-fixed-frame-time).");
+            }
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();
@@ -129,69 +158,13 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Lap surgeon: the gall bladder's rest support follows 8 mm patches and lets go within " + (GraspSupportRelease * 1000f).ToString("0") + " mm of a grasp (-surgeo-lap-gb-local-support-release).");
             }
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-taken-support"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ts)) TakenSupportCompliance = ts;
-            // One boss per particle: no grasp or bed holds a gall bladder particle where the static boundary puts it out
-            // (LapHoldGuard; -surgeo-lap-no-hold-guard to turn it off). Optional: the bed gives way past a distance
-            // (-surgeo-lap-bed-yield metres).
-            if (!SurgeoCommandLine.Has("-surgeo-lap-no-hold-guard"))
-            {
-                var guard = gameObject.AddComponent<LapHoldGuard>();
-                guard.Surgeon = this;
-                guard.Body = () => Gallbladder != null ? Gallbladder.Body : null;
-                guard.BodyName = "the gall bladder";
-                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-yield"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float by)) guard.Yield = by;
-                // The rest support too (its targets, the gall bladder's shape moved as one, lay 2 mm in liver segment V
-                // from step 4 on, s1b): every hold is guarded.
-                // On by default since run j7v: the rest support held gall bladder particles 2 to 3 mm in the liver, the
-                // boundary put them out once a frame and the picture showed them flicker 4 to 7 mm (steps 4 to 8);
-                // -surgeo-lap-hold-guard-stiff guards the stiff holds only, as before.
-                if (!SurgeoCommandLine.Has("-surgeo-lap-hold-guard-stiff")) guard.StiffCompliance = float.MaxValue;
-                // One target per particle: the rest support on a bed particle takes the bed's target (s1b, step 5: a bed
-                // particle 8 mm from its support target, the edges to its neighbours 8 mm over rest).
-                if (SurgeoCommandLine.Has("-surgeo-lap-hold-one-target")) guard.OneTarget = true;
-                // A bed whose place lies more than 5 mm deep in the anatomy (an organ pushed over it) holds its particle
-                // where it is (run m8, step 12: beds put up to 40 mm out drew their particles 13 mm off their neighbours as
-                // drawn). -surgeo-lap-bed-far metres (0: off).
-                guard.HoldWhereFar = 0.005f;
-                if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-bed-far"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bf)) guard.HoldWhereFar = bf;
-                // The sheet over Calot's triangle and the two tubes too: their anchors held particles deep in the anatomy the
-                // boundary put out once a frame, and the picture showed them 29 mm off their place and back on it in turns
-                // (jump probe, run j4v, step 10: the sheet's edge after the hook's cut).
-                foreach (var (tissue, name) in new[] { (Calot, "the peritoneum over Calot's triangle"), (Duct, "the cystic duct"), (Artery, "the cystic artery") })
-                {
-                    if (tissue == null) continue;
-                    var g = gameObject.AddComponent<LapHoldGuard>();
-                    g.Surgeon = this;
-                    LayeredTissueBody t = tissue;
-                    g.Body = () => t != null ? t.Body : null;
-                    g.BodyName = name;
-                    g.HoldWhereFar = guard.HoldWhereFar;
-                    g.StiffCompliance = guard.StiffCompliance;
-                }
-                // The guard's answers for holds that are not grasps last the step only (LapHoldGuard.Restoring; run j15v):
-                // -surgeo-lap-guard-keeps leaves them on the holds, as before.
-                if (!SurgeoCommandLine.Has("-surgeo-lap-guard-keeps"))
-                {
-                    foreach (LapHoldGuard g in GetComponents<LapHoldGuard>()) g.Restoring = true;
-                    gameObject.AddComponent<LapHoldGuardRestore>();
-                    Debug.Log("[Surgeo] Lap surgeon: the hold guards give the targets of holds that are not grasps back after each step (-surgeo-lap-guard-keeps: they keep them).");
-                }
-            }
-            else Debug.Log("[Surgeo] Lap surgeon: no hold guard (-surgeo-lap-no-hold-guard).");
-            // The static boundary after every step for the gall bladder, the sheet over Calot's triangle and the two tubes (LapBoundaryStep; the gall bladder: run j8v, a bed particle flickered 1.7 mm every third frame of step 4).
-            if (!SurgeoCommandLine.Has("-surgeo-lap-boundary-frame-only"))
-            {
-                var bs = gameObject.AddComponent<LapBoundaryStep>();
-                bs.Surgeon = this;
-                foreach (LayeredTissueBody tissue in new[] { Gallbladder, Calot, Duct, Artery })
-                {
-                    if (tissue == null) continue;
-                    LayeredTissueBody t = tissue;
-                    bs.Bodies.Add(() => t != null ? t.Body : null);
-                }
-                Debug.Log("[Surgeo] Lap surgeon: the static boundary after every step for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery (-surgeo-lap-boundary-frame-only: once a frame only).");
-            }
+            // The solver puts the hold targets of the gall bladder, the sheet and the two tubes out of the static fields
+            // before the substeps (HoldTargetJob, SoftBodyObject.ProjectHoldTargets; runs hp2 to sq1 against cb2).
+            _projectHolds = true;
             // No particle of the gall bladder, the sheet over Calot's triangle or the two tubes leaves a step faster than
             // 0.3 m/s (LapSpeedLimit; run j8v, step 10). -surgeo-lap-max-tissue-speed m/s (0: the default 10 m/s clamp).
+            // -surgeo-lap-no-speed-limit: none (the solver's own velocity clamp only).
+            if (!SurgeoCommandLine.Has("-surgeo-lap-no-speed-limit"))
             {
                 var sp = gameObject.AddComponent<LapSpeedLimit>();
                 if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-max-tissue-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float msp)) sp.MaxSpeed = msp;
@@ -225,7 +198,7 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Lap surgeon: tissue speed limit " + (sp.MaxSpeed > 0f ? (sp.MaxSpeed * 1000f).ToString("0") + " mm/s" : "off (the default clamp)") + " for the gall bladder, the peritoneum over Calot's triangle and the cystic duct and artery.");
             }
             // The gall bladder wall stretches to at most 1.5 times its rest length after each step, and no volume element is
-            // left turned inside out or under 10 % of its rest volume (LapStrainLimit; runs s3f to s3j). The values:
+            // left turned inside out or under 10 % of its rest volume (SolverStrainLimit, in the solver; runs s3f to s3j, sl1 to sq1). The values:
             // -surgeo-lap-gb-strain-limit strain, -surgeo-lap-gb-no-inversion share (negative: that part off);
             // -surgeo-lap-gb-no-strain-limit turns both off.
             float sl = 0.5f, share = 0.1f;
@@ -233,22 +206,8 @@ namespace Surgeo.Demo
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-gb-no-inversion"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sha)) share = sha;
             if (!SurgeoCommandLine.Has("-surgeo-lap-gb-no-strain-limit") && (sl >= 0f || share >= 0f))
             {
-                var lim = gameObject.AddComponent<LapStrainLimit>();
-                lim.Surgeon = this;
-                lim.Body = () => Gallbladder != null ? Gallbladder.Body : null;
-                lim.BodyName = "the gall bladder";
-                lim.MaximumStrain = sl;
-                lim.MinVolumeShare = share;
-                lim.GraspCompliance = HoldCompliance;
-                // -surgeo-lap-late-moves-holds: the late pass moves the held particles too, as before run j9v.
-                lim.LateHoldsStay = !SurgeoCommandLine.Has("-surgeo-lap-late-moves-holds");
-                // The late pass after the boundary that follows each step too (run j14v, step 10); -surgeo-lap-no-settle-step: late only.
-                var after = GetComponent<LapBoundaryStep>();
-                if (after != null && !SurgeoCommandLine.Has("-surgeo-lap-no-settle-step"))
-                {
-                    after.Then.Add(lim);
-                    Debug.Log("[Surgeo] Lap surgeon: the gall bladder's late strain limit runs after the boundary that follows each step too (-surgeo-lap-no-settle-step: late only).");
-                }
+                _solverStrain = new SolverStrainLimit { MaximumStrain = sl, MinVolumeShare = share, GraspCompliance = HoldCompliance };
+                Debug.Log("[Surgeo] Strain limit: in the solver's last substep for the gall bladder: no stretch edge past " + ((1f + sl) * 100f).ToString("0") + " % of its rest length, no volume element under " + (share * 100f).ToString("0") + " % of its rest volume; grasped particles stay.");
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone
@@ -273,7 +232,9 @@ namespace Surgeo.Demo
             // The anchors of the sheet and the two tubes move their targets at most 0.1 m/s: a cut finds them again from
             // where they were, not their rest places, and a link follows its partner no faster (run j9, step 10).
             // -surgeo-lap-anchor-speed m/s (0: at once).
-            float anchorSpeed = 0.1f;
+            // 40 mm/s, under the step cap's 1 mm a step (50 mm/s): at 100 mm/s the artery's anchors could outrun its capped
+            // particles (suspected for the cystic artery 3.1 to 4.6 mm behind the lining, run j32v, step 8).
+            float anchorSpeed = 0.04f;
             if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-anchor-speed"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float asp)) anchorSpeed = asp;
             foreach (LayeredTissueBody tissue in new[] { Calot, Duct, Artery })
             {
@@ -284,21 +245,6 @@ namespace Surgeo.Demo
         }
 
         bool _gbNoLining;
-
-        // The peritoneum over Calot's triangle squeezed between the lining and liver segment IV was the clipping sample that
-        // kept coming back (3.0 to 4.2 mm behind the lining, runs p1v, s3a, s3c, m4): the boundary searches round it.
-        protected override bool BoundarySearch => true;
-        // One boss per held particle: a pin of the peritoneum over Calot's triangle put out 13 to 26 mm in a frame by the
-        // boundary and drawn back in the step set its free neighbours flying at up to 1.9 m/s (run j9, step 10).
-        protected override bool BoundaryHoldsDecide => true;
-        // A free particle of the cut sheet put out 23 mm every other step flickered between two places (run j12, step 10).
-        protected override float BoundaryMaxMove => 0.001f;
-
-        // A static organ the clip applier pushed over the gall bladder put particles and hold targets out of its nearest
-        // side, which can be its far side (the boundary moved a particle 28.9 mm out of liver segment IV, pushed 4 to 8 mm,
-        // run m7; the guard put targets up to 40 mm out, run m8; with later changes to the late pass, step 12 failed again,
-        // runs m11 to m13): out the way in instead.
-        protected override bool BoundaryWayIn => true;
 
         protected override bool LiningContactFor(SoftBodyObject body) => !(_gbNoLining && Gallbladder != null && body == Gallbladder.Body);
 
@@ -326,6 +272,32 @@ namespace Surgeo.Demo
         /// out; thin and with no reach, 404 contacts, 2.1 mm, 148 (census p1n, p1q, 2026-10-14). The static boundary
         /// still keeps it from going deeper into an organ than as built.
         /// </summary>
+        SolverStrainLimit _solverStrain;
+        int _strainPhase = -1;
+        bool _projectHolds;
+
+        protected override void FixedUpdate()
+        {
+            base.FixedUpdate();
+            SoftBodyObject gb = Gallbladder != null ? Gallbladder.Body : null;
+            if (_projectHolds)
+            {
+                if (gb != null) gb.ProjectHoldTargets = true;
+                if (Calot != null && Calot.Body != null) Calot.Body.ProjectHoldTargets = true;
+                if (Duct != null && Duct.Body != null) Duct.Body.ProjectHoldTargets = true;
+                if (Artery != null && Artery.Body != null) Artery.Body.ProjectHoldTargets = true;
+            }
+            if (_solverStrain == null) return;
+            if (gb != null && gb.StrainLimit != _solverStrain) gb.StrainLimit = _solverStrain;
+            if (PhaseIndex != _strainPhase)
+            {
+                if (_strainPhase >= 0 && _solverStrain.Steps > 0)
+                    Debug.Log("[Surgeo] Strain limit in the solver, step " + _strainPhase + ": " + _solverStrain.Steps + " steps; volume elements turned back " + _solverStrain.Turned + " (still under the share after the passes, the most in one step: " + _solverStrain.Left + ").");
+                _solverStrain.Steps = 0; _solverStrain.Turned = 0; _solverStrain.Left = 0;
+                _strainPhase = PhaseIndex;
+            }
+        }
+
         protected override void TuneStaticContact(SoftBodyObject body, SoftBodySurfaceContact contact)
         {
             if (Gallbladder == null || body != Gallbladder.Body) return;
@@ -531,7 +503,10 @@ namespace Surgeo.Demo
                 // (checked against the liver still down, the held fundus stopped 29 mm short of its goal, c41).
                 if (LiverLift != null)
                 {
-                    yield return LiverLift.AnimateTo(1f, 2.0f / Mathf.Max(0.05f, Speed));
+                    // Over 9 s (2 s before): the cystic artery lay behind the lining only while the liver lifted, 4
+                    // samples up to 4.6 mm over 2 s (run j33v, step 8), 2 up to 3.5 mm over 5 s (run j34v). Suspected:
+                    // the lift outpaced what the step cap (1 mm a step) lets the tissue follow.
+                    yield return LiverLift.AnimateTo(1f, 9.0f / Mathf.Max(0.05f, Speed));
                     if (Director != null && Director.Clearance != null) Director.Clearance.Invalidate();
                     yield return Wait(1.2f);
                 }
@@ -866,8 +841,12 @@ namespace Surgeo.Demo
             Scope(centre + Anterior * 0.003f, 0.05f);
             if (Clip != null) Clip.gameObject.SetActive(true);
             yield return Jaws(ClipApplier, 1f, 0.3f);
-            yield return MoveTipOriented(ClipApplier, port, centre - shaft * 0.006f, squeeze, 1.0f);
-            yield return MoveTipOriented(ClipApplier, port, centre + shaft * 0.002f, squeeze, 0.6f);
+            // Slowly (4.0 s and 2.0 s; 1.0 s and 0.6 s before): the applier's shaft presses the lining by the hilum aside,
+            // and at 1.0 s its need grew 5 mm a frame; the lining, given at up to 200 mm/s, was pushed onto the peritoneum
+            // over Calot's triangle faster than the step cap (50 mm/s) lets the sheet go ahead of it, which lay 3.3 to
+            // 7.1 mm behind it (runs j35v to j37v, step 12; suspected).
+            yield return MoveTipOriented(ClipApplier, port, centre - shaft * 0.006f, squeeze, 4.0f);
+            yield return MoveTipOriented(ClipApplier, port, centre + shaft * 0.002f, squeeze, 2.0f);
             // The clip goes on: a copy stays on the tube; the one on the applier is the next one (it reloads).
             Transform placed = null, barA = null, barB = null;
             if (Clip != null)
@@ -889,7 +868,7 @@ namespace Surgeo.Demo
             });
             Debug.Log("[Surgeo] Lap surgeon: clip on " + tube.name + " at " + (t * 100f).ToString("0") + " % (" + clip.Count + " particles, " + (r0 * 2000f).ToString("0.0") + " mm closed flat).");
             yield return Jaws(ClipApplier, 0.6f, 0.25f);
-            yield return MoveTip(ClipApplier, port, centre - shaft * 0.015f, 0.7f);
+            yield return MoveTip(ClipApplier, port, centre - shaft * 0.015f, 2.0f);
             if (Clip != null) Clip.gameObject.SetActive(true);
         }
 

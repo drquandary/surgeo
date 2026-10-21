@@ -124,6 +124,12 @@ namespace Surgeo.Demo
             public Mesh LastMesh;
             public int Count = -1;
             public float At;
+            // The mesh's write count and place when last read, and whether any vertex moved then: unchanged and still,
+            // nothing it draws can have jumped and it is not read again (every vertex of every pushed mesh every frame was
+            // most of the probe's 34 ms a frame, p18).
+            public int Version = int.MinValue;
+            public Matrix4x4 Matrix;
+            public bool Moving = true;
         }
 
         readonly List<Pushed> _pushed = new List<Pushed>();
@@ -181,40 +187,50 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (!Running()) return;
-            float dt = Time.fixedDeltaTime;
-            if (dt <= 0f) return;
-            long cost = FrameCost.Begin();
-            _step.Frames++;
-            bool jumped = false;
-            foreach (Drawn d in _drawn)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (!Shown(d) || d.Body.State == null) { d.Have = false; continue; }
-                if (Measure(d, dt)) jumped = true;
+                if (!Running()) return;
+                float dt = Time.fixedDeltaTime;
+                if (dt <= 0f) return;
+                long cost = FrameCost.Begin();
+                _step.Frames++;
+                bool jumped = false;
+                foreach (Drawn d in _drawn)
+                {
+                    if (!Shown(d) || d.Body.State == null) { d.Have = false; continue; }
+                    if (Measure(d, dt)) jumped = true;
+                }
+                if (jumped) _step.JumpFrames++;
+                FrameCost.End("Jump probe", cost);
             }
-            if (jumped) _step.JumpFrames++;
-            FrameCost.End("Jump probe", cost);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe FixedUpdate", fcStart); }
         }
 
         void LateUpdate()
         {
-            if (!Running()) return;
-            Camera cam = ViewCamera();
-            if (cam != null) GeometryUtility.CalculateFrustumPlanes(cam, _planes);
-            foreach (Drawn d in _drawn)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                bool shown = Shown(d);
-                if (shown) d.Box = d.Renderer.bounds;
-                if (shown != d.WasShown && d.Known && cam != null && GeometryUtility.TestPlanesAABB(_planes, d.Box))
+                if (!Running()) return;
+                Camera cam = ViewCamera();
+                if (cam != null) GeometryUtility.CalculateFrustumPlanes(cam, _planes);
+                foreach (Drawn d in _drawn)
                 {
-                    string what = (d.Body != null ? d.Body.name : "?") + (shown ? " shown" : " hidden");
-                    _step.Pops++;
-                    _step.Popped += (_step.Popped.Length > 0 ? ", " : "") + what + " at " + Time.time.ToString("0.0") + " s";
-                    Row(shown ? "shown" : "hidden", d.Body != null ? d.Body.name : "?", 0, 0f, 0f, d.Box.center);
+                    bool shown = Shown(d);
+                    if (shown) d.Box = d.Renderer.bounds;
+                    if (shown != d.WasShown && d.Known && cam != null && GeometryUtility.TestPlanesAABB(_planes, d.Box))
+                    {
+                        string what = (d.Body != null ? d.Body.name : "?") + (shown ? " shown" : " hidden");
+                        _step.Pops++;
+                        _step.Popped += (_step.Popped.Length > 0 ? ", " : "") + what + " at " + Time.time.ToString("0.0") + " s";
+                        Row(shown ? "shown" : "hidden", d.Body != null ? d.Body.name : "?", 0, 0f, 0f, d.Box.center);
+                    }
+                    d.WasShown = shown;
+                    d.Known = true;
                 }
-                d.WasShown = shown;
-                d.Known = true;
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe LateUpdate", fcStart); }
         }
 
         /// <summary>The camera the picture is drawn from: the main camera, else the enabled camera drawn last.</summary>
@@ -408,9 +424,12 @@ namespace Surgeo.Demo
                 if (r == null || !r.enabled) { q.Count = -1; continue; }
                 Mesh mesh = f.sharedMesh;
                 if (!mesh.isReadable) continue;
+                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
+                int version = MeshBlend.VersionOf(mesh);
+                if (mesh == q.LastMesh && version == q.Version && toWorld == q.Matrix && !q.Moving && q.Count == mesh.vertexCount) { q.At = now; continue; }
+                q.Version = version; q.Matrix = toWorld;
                 mesh.GetVertices(_verts);
                 int n = _verts.Count;
-                Matrix4x4 toWorld = f.transform.localToWorldMatrix;
                 float span = now - q.At;
                 bool compare = q.Count == n && span > 0f;
                 if (q.Last.Length < n) { q.Last = new Vector3[n]; q.Vel = new Vector3[n]; }
@@ -428,6 +447,9 @@ namespace Surgeo.Demo
                     else if (!compare) q.Vel[i] = Vector3.zero;
                     q.Last[i] = w;
                 }
+                bool moving = false;
+                if (compare) for (int i = 0; i < n && !moving; i++) moving = q.Vel[i].sqrMagnitude > 1e-12f;
+                q.Moving = moving || !compare;
                 string from = q.LastMesh != null && q.LastMesh != mesh ? q.LastMesh.name : null;
                 q.LastMesh = mesh;
                 q.Count = n;
@@ -549,7 +571,18 @@ namespace Surgeo.Demo
     public sealed class LapJumpProbeMidStep : MonoBehaviour
     {
         public LapJumpProbe Probe;
-        void FixedUpdate() { if (Probe != null) Probe.MidStep(); }
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1002, OnSoftBodyStep); }
+        void OnDisable() => SoftBodyManager.RemoveAfterStep(OnSoftBodyStep);
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Probe != null) Probe.MidStep();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe FixedUpdate", fcStart); }
+        }
     }
 
     /// <summary>The jump probe's look after the soft bodies' step, the strain limit, the census and the static boundary after the step.</summary>
@@ -557,7 +590,18 @@ namespace Surgeo.Demo
     public sealed class LapJumpProbeAfterStep : MonoBehaviour
     {
         public LapJumpProbe Probe;
-        void FixedUpdate() { if (Probe != null) Probe.AfterStep(); }
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1006, OnSoftBodyStep); }
+        void OnDisable() => SoftBodyManager.RemoveAfterStep(OnSoftBodyStep);
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Probe != null) Probe.AfterStep();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe FixedUpdate", fcStart); }
+        }
     }
 
     /// <summary>The jump probe's look before the late rules.</summary>
@@ -565,7 +609,14 @@ namespace Surgeo.Demo
     public sealed class LapJumpProbeLateBegin : MonoBehaviour
     {
         public LapJumpProbe Probe;
-        void LateUpdate() { if (Probe != null) Probe.LateBegin(); }
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Probe != null) Probe.LateBegin();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe LateUpdate", fcStart); }
+        }
     }
 
     /// <summary>The jump probe's look after the late rules (the late strain limit runs at 1001).</summary>
@@ -573,6 +624,13 @@ namespace Surgeo.Demo
     public sealed class LapJumpProbeLateEnd : MonoBehaviour
     {
         public LapJumpProbe Probe;
-        void LateUpdate() { if (Probe != null) Probe.LateFinish(); }
+        void LateUpdate()
+        {
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            { if (Probe != null) Probe.LateFinish();
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapJumpProbe LateUpdate", fcStart); }
+        }
     }
 }

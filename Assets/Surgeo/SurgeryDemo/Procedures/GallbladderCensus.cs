@@ -31,25 +31,52 @@ namespace Surgeo.Demo
             return c;
         }
 
-        void FixedUpdate()
+        void FixedUpdate() { if (!SoftBodyManager.Overlap) OnSoftBodyStep(); }
+        void OnEnable() { if (SoftBodyManager.Overlap) SoftBodyManager.AddAfterStep(1003, OnSoftBodyStep); }
+        void OnDisable() => SoftBodyManager.RemoveAfterStep(OnSoftBodyStep);
+        /// <summary>After the soft bodies' step: in FixedUpdate, or after the overlapped step's finish (SoftBodyManager.Overlap).</summary>
+        void OnSoftBodyStep()
         {
-            SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
-            if (gb == null || gb.State == null) return;
-            if (Surgeon.PhaseIndex == _phase && Time.time < _next) return;
-            _phase = Surgeon.PhaseIndex; _next = Time.time + 1f;
-            Debug.Log("[Surgeo] Gall bladder census only, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
+                if (gb == null || gb.State == null) return;
+                if (Surgeon.PhaseIndex == _phase && Time.time < _next) return;
+                _phase = Surgeon.PhaseIndex; _next = Time.time + 1f;
+                // The step as the surgeon's lines number it (PhaseIndex + 1; before 2026-10-17 the census wrote PhaseIndex, one less).
+                Debug.Log("[Surgeo] Gall bladder census only, step " + (Surgeon.PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit, Where(gb)) + ".");
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script GallbladderCensus FixedUpdate", fcStart); }
         }
 
         void LateUpdate()
         {
-            SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
-            if (gb == null || gb.State == null) return;
-            if (Surgeon.PhaseIndex == _drawnPhase && Time.time < _nextDrawn) return;
-            _drawnPhase = Surgeon.PhaseIndex; _nextDrawn = Time.time + 1f;
-            Debug.Log("[Surgeo] Gall bladder census drawn, step " + Surgeon.PhaseIndex + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit) + ".");
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                SoftBodyObject gb = Surgeon != null && Body != null ? Body() : null;
+                if (gb == null || gb.State == null) return;
+                if (Surgeon.PhaseIndex == _drawnPhase && Time.time < _nextDrawn) return;
+                _drawnPhase = Surgeon.PhaseIndex; _nextDrawn = Time.time + 1f;
+                Debug.Log("[Surgeo] Gall bladder census drawn, step " + (Surgeon.PhaseIndex + 1) + " at " + Time.time.ToString("0.0") + " s, " + Census(gb.State, StrainLimit, Where(gb)) + ".");
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script GallbladderCensus LateUpdate", fcStart); }
         }
 
-        public static string Census(SoftBodyState s, float limit)
+        /// <summary>A particle's place in the static fields (organs, lining; mm, negative inside or behind), for the longest edge's ends.</summary>
+        System.Func<Vec3, string> Where(SoftBodyObject gb)
+        {
+            if (Surgeon == null) return null;
+            Matrix4x4 toWorld = gb.SimToWorld;
+            return p =>
+            {
+                var (o, l) = Surgeon.FieldAt(toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(p)));
+                return " [organs " + (float.IsNaN(o) ? "none" : (o * 1000f).ToString("0.0")) + ", lining " + (float.IsNaN(l) ? "none" : (l * 1000f).ToString("0.0")) + "]";
+            };
+        }
+
+        public static string Census(SoftBodyState s, float limit, System.Func<Vec3, string> where = null)
         {
             int restFlat = 0, inverted = 0, flat = 0, invertedBig = 0;
             // Each inverted element by the stiffest hold on its corners: a grasp (1e-6 m/N or stiffer), a bed (1e-4 or
@@ -94,6 +121,7 @@ namespace Surgeo.Demo
                 sb.Append(q).Append(s.InvMass[q] <= 0f ? " fixed" : "");
                 for (int i = 0; i < s.Attachments.Count; i++) { var a = s.Attachments.Items[i]; if (a.Particle == q) sb.Append(" o").Append(a.Owner).Append(':').Append(a.Compliance.ToString("0e0")).Append(" target ").Append((Vec3.Distance(a.Target, s.Positions[q]) * 1000f).ToString("0.0")).Append(" mm off"); }
                 if (s.RestPositions != null && q < s.RestPositions.Length) sb.Append(" (").Append((Vec3.Distance(s.RestPositions[q], s.Positions[q]) * 1000f).ToString("0.0")).Append(" mm from rest)");
+                if (where != null) sb.Append(where(s.Positions[q]));
                 return sb.ToString();
             }
             return "volume elements " + s.Volume.Count + " (flat at rest " + restFlat + ", flat now " + flat + ", inverted now " + inverted + ", of them not slivers (rest volume at least 10 % of the median) " + invertedBig

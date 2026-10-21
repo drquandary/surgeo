@@ -64,40 +64,45 @@ namespace Surgeo.Runtime
 
         private void LateUpdate()
         {
-            float dt = Time.deltaTime;
-            foreach (Part p in Parts)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (p?.Renderer == null || p.Material == null) continue;
-                Transform t = p.Renderer.transform;
-                Vector3 axis = p.Axis.sqrMagnitude > 1e-12f ? p.Axis.normalized : Vector3.forward;
-                float metresPerUnit = t.TransformVector(axis).magnitude;
-                float lengthM = p.Length * metresPerUnit;
-                int samples = Math.Max(2, Samples);
-                float touch = 0f;
-                for (int k = 0; k < samples; k++)
+                float dt = Time.deltaTime;
+                foreach (Part p in Parts)
                 {
-                    float fromTip = (k + 0.5f) / samples * p.Length; // object units
-                    Vector3 centre = axis * (0.5f * p.Length - fromTip);
-                    for (int side = -1; side <= 1; side++)
+                    if (p?.Renderer == null || p.Material == null) continue;
+                    Transform t = p.Renderer.transform;
+                    Vector3 axis = p.Axis.sqrMagnitude > 1e-12f ? p.Axis.normalized : Vector3.forward;
+                    float metresPerUnit = t.TransformVector(axis).magnitude;
+                    float lengthM = p.Length * metresPerUnit;
+                    int samples = Math.Max(2, Samples);
+                    float touch = 0f;
+                    for (int k = 0; k < samples; k++)
                     {
-                        if (side != 0 && p.Across.sqrMagnitude < 1e-12f) continue;
-                        Vector3 world = t.TransformPoint(centre + p.Across * side);
-                        float a = 0f;
-                        foreach (TissueBleeding b in TissueBleeding.All) a = Mathf.Max(a, b.AmountNear(world, Reach));
-                        if (a <= 0f) continue;
-                        p.Covered = Mathf.Max(p.Covered, Mathf.Min(lengthM, (fromTip + 0.5f * p.Length / samples) * metresPerUnit));
-                        touch = Mathf.Max(touch, a);
+                        float fromTip = (k + 0.5f) / samples * p.Length; // object units
+                        Vector3 centre = axis * (0.5f * p.Length - fromTip);
+                        for (int side = -1; side <= 1; side++)
+                        {
+                            if (side != 0 && p.Across.sqrMagnitude < 1e-12f) continue;
+                            Vector3 world = t.TransformPoint(centre + p.Across * side);
+                            float a = 0f;
+                            foreach (TissueBleeding b in TissueBleeding.All) a = Mathf.Max(a, b.AmountNear(world, Reach));
+                            if (a <= 0f) continue;
+                            p.Covered = Mathf.Max(p.Covered, Mathf.Min(lengthM, (fromTip + 0.5f * p.Length / samples) * metresPerUnit));
+                            touch = Mathf.Max(touch, a);
+                        }
                     }
+                    if (touch > 0f) p.Amount = Mathf.Min(MaxAmount, p.Amount + PickupRate * dt * Mathf.Min(1f, touch / 0.3f));
+                    if (Mathf.Abs(p.Covered - p.SentCovered) < 1e-5f && Mathf.Abs(p.Amount - p.SentAmount) < 1e-4f) continue;
+                    // Blood where dot(position, axis) > half length - covered (object units).
+                    float coveredUnits = metresPerUnit > 1e-9f ? p.Covered / metresPerUnit : 0f;
+                    p.Material.SetVector(AxisId, new Vector4(axis.x, axis.y, axis.z, 0.5f * p.Length - coveredUnits));
+                    p.Material.SetFloat(FeatherId, metresPerUnit > 1e-9f ? Feather / metresPerUnit : 0.05f);
+                    p.Material.SetFloat(AmountId, p.Covered > 0f ? p.Amount : 0f);
+                    p.SentCovered = p.Covered; p.SentAmount = p.Amount;
                 }
-                if (touch > 0f) p.Amount = Mathf.Min(MaxAmount, p.Amount + PickupRate * dt * Mathf.Min(1f, touch / 0.3f));
-                if (Mathf.Abs(p.Covered - p.SentCovered) < 1e-5f && Mathf.Abs(p.Amount - p.SentAmount) < 1e-4f) continue;
-                // Blood where dot(position, axis) > half length - covered (object units).
-                float coveredUnits = metresPerUnit > 1e-9f ? p.Covered / metresPerUnit : 0f;
-                p.Material.SetVector(AxisId, new Vector4(axis.x, axis.y, axis.z, 0.5f * p.Length - coveredUnits));
-                p.Material.SetFloat(FeatherId, metresPerUnit > 1e-9f ? Feather / metresPerUnit : 0.05f);
-                p.Material.SetFloat(AmountId, p.Covered > 0f ? p.Amount : 0f);
-                p.SentCovered = p.Covered; p.SentAmount = p.Amount;
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script InstrumentBlood LateUpdate", fcStart); }
         }
 
         /// <summary>One line for the log: blood length and amount per part.</summary>

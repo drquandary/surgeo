@@ -73,17 +73,22 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            // Age and expire (callbacks for the step that just ran arrive before this FixedUpdate).
-            float now = Time.fixedTime;
-            float dt = Time.fixedDeltaTime;
-            for (int i = _contacts.Count - 1; i >= 0; i--)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                Contact c = _contacts[i];
-                bool gone = c.Other == null || now - c.LastSeen > PersistenceTime;
-                if (gone) { _contacts.RemoveAt(i); continue; }
-                c.Duration += dt;
-                _contacts[i] = c;
+                // Age and expire (callbacks for the step that just ran arrive before this FixedUpdate).
+                float now = Time.fixedTime;
+                float dt = Time.fixedDeltaTime;
+                for (int i = _contacts.Count - 1; i >= 0; i--)
+                {
+                    Contact c = _contacts[i];
+                    bool gone = c.Other == null || now - c.LastSeen > PersistenceTime;
+                    if (gone) { _contacts.RemoveAt(i); continue; }
+                    c.Duration += dt;
+                    _contacts[i] = c;
+                }
             }
+            finally { Surgeo.Runtime.FrameCost.End("Script HandContactTracker FixedUpdate", fcStart); }
         }
 
         void OnCollisionEnter(Collision collision) { Record(collision); }

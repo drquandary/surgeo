@@ -132,88 +132,93 @@ namespace Surgeo.Runtime
 
         void FixedUpdate()
         {
-            Vector3 b1 = BladeBase.position;
-            Vector3 t1 = BladeTip.position;
-            float dt = Time.fixedDeltaTime;
-            if (!_hasPrev)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _prevBase = b1; _prevTip = t1; _hasPrev = true;
-                ResetStepAccumulators();
-                return;
-            }
-            Vector3 b0 = _prevBase, t0 = _prevTip;
-            _prevBase = b1; _prevTip = t1;
-
-            Vector3 travel = t1 - t0;
-            float speed = dt > 0f ? travel.magnitude / dt : 0f;
-            Speed = speed;
-            Vector3 normal = transform.TransformDirection(BladeNormalLocal).normalized;
-            if (normal.sqrMagnitude < 0.5f) normal = Vector3.right;
-
-            float impulseForce = dt > 0f ? _impulseSum / dt : 0f;
-            float force = impulseForce > 0f ? impulseForce : (IsHeld ? HolderGrip * GripForceScale : 0f);
-            ContactForce = impulseForce;
-            float penetration = _maxPenetration;
-            bool colliderContact = _colliderContacts > 0;
-            ResetStepAccumulators();
-
-            _lastSweep = new BladeSweep(CoreConvert.ToVec3(b0), CoreConvert.ToVec3(t0), CoreConvert.ToVec3(b1), CoreConvert.ToVec3(t1), CoreConvert.ToVec3(normal), speed, force, ToolId);
-
-            // Candidates: collider based cuttables in the sweep bounds, plus soft bodies through the registry.
-            Bounds bounds = new Bounds(b0, Vector3.zero);
-            bounds.Encapsulate(t0); bounds.Encapsulate(b1); bounds.Encapsulate(t1);
-            bounds.Expand(BladeContactDistance * 2f);
-            GatherCandidates(bounds);
-
-            // Particle contact for bodies without a collider (also gives a penetration estimate).
-            bool particleContact = false;
-            if (!colliderContact)
-            {
-                for (int i = 0; i < _candidates.Count && !particleContact; i++)
+                Vector3 b1 = BladeBase.position;
+                Vector3 t1 = BladeTip.position;
+                float dt = Time.fixedDeltaTime;
+                if (!_hasPrev)
                 {
-                    SoftBodyObject body = _candidates[i].Body;
-                    if (body == null || !body.IsReady) continue;
-                    particleContact = EdgeTouchesParticles(body, b1, t1, out float depth);
-                    if (particleContact && depth > penetration) penetration = depth;
+                    _prevBase = b1; _prevTip = t1; _hasPrev = true;
+                    ResetStepAccumulators();
+                    return;
+                }
+                Vector3 b0 = _prevBase, t0 = _prevTip;
+                _prevBase = b1; _prevTip = t1;
+    
+                Vector3 travel = t1 - t0;
+                float speed = dt > 0f ? travel.magnitude / dt : 0f;
+                Speed = speed;
+                Vector3 normal = transform.TransformDirection(BladeNormalLocal).normalized;
+                if (normal.sqrMagnitude < 0.5f) normal = Vector3.right;
+    
+                float impulseForce = dt > 0f ? _impulseSum / dt : 0f;
+                float force = impulseForce > 0f ? impulseForce : (IsHeld ? HolderGrip * GripForceScale : 0f);
+                ContactForce = impulseForce;
+                float penetration = _maxPenetration;
+                bool colliderContact = _colliderContacts > 0;
+                ResetStepAccumulators();
+    
+                _lastSweep = new BladeSweep(CoreConvert.ToVec3(b0), CoreConvert.ToVec3(t0), CoreConvert.ToVec3(b1), CoreConvert.ToVec3(t1), CoreConvert.ToVec3(normal), speed, force, ToolId);
+    
+                // Candidates: collider based cuttables in the sweep bounds, plus soft bodies through the registry.
+                Bounds bounds = new Bounds(b0, Vector3.zero);
+                bounds.Encapsulate(t0); bounds.Encapsulate(b1); bounds.Encapsulate(t1);
+                bounds.Expand(BladeContactDistance * 2f);
+                GatherCandidates(bounds);
+    
+                // Particle contact for bodies without a collider (also gives a penetration estimate).
+                bool particleContact = false;
+                if (!colliderContact)
+                {
+                    for (int i = 0; i < _candidates.Count && !particleContact; i++)
+                    {
+                        SoftBodyObject body = _candidates[i].Body;
+                        if (body == null || !body.IsReady) continue;
+                        particleContact = EdgeTouchesParticles(body, b1, t1, out float depth);
+                        if (particleContact && depth > penetration) penetration = depth;
+                    }
+                }
+                Penetration = penetration;
+                TouchingCuttable = colliderContact || particleContact;
+    
+                // Gates.
+                bool held = !RequireHeld || IsHeld;
+                bool fastEnough = speed >= MinSpeed;
+                bool forceOk = colliderContact ? force >= MinForce : particleContact;
+                if (particleContact && force < MinForce) force = MinForce;
+                bool orientationOk = false;
+                if (speed > 0f)
+                {
+                    Vector3 edge = (t1 - b1).normalized;
+                    Vector3 travelDir = travel.normalized;
+                    float angleFromEdge = Vector3.Angle(edge, travelDir);
+                    if (angleFromEdge > 90f) angleFromEdge = 180f - angleFromEdge;
+                    float angleFromNormal = Vector3.Angle(normal, travelDir);
+                    if (angleFromNormal > 90f) angleFromNormal = 180f - angleFromNormal;
+                    orientationOk = angleFromEdge > MaxAngleFromEdge && angleFromNormal > MinAngleFromNormal;
+                }
+                GatesPassed = held && fastEnough && forceOk && orientationOk && _candidates.Count > 0 && !_lastSweep.IsDegenerate;
+                if (!GatesPassed) return;
+    
+                _lastSweep.Force = force;
+                for (int i = 0; i < _candidates.Count; i++)
+                {
+                    ICuttable c = _candidates[i];
+                    if (!c.CanBeCutBy(Kind, ToolId)) continue;
+                    bool immediate=c.TryCut(in _lastSweep,force,out CutResult result);
+                    if(result!=null && result.Pending) WatchDeferred(c);
+                    if (!immediate || result == null || !result.DidCut) continue;
+                    _lastResult = result;
+                    CutEvent evt = BuildEvent(c.Body, result, force, speed);
+                    LastCut = evt;
+                    CutCount++;
+                    Cut?.Invoke(evt);
+                    Haptic?.Invoke(this, Mathf.Clamp01(0.4f + 0.6f * Mathf.Clamp01(force / (MinForce * 4f + 1e-3f))));
                 }
             }
-            Penetration = penetration;
-            TouchingCuttable = colliderContact || particleContact;
-
-            // Gates.
-            bool held = !RequireHeld || IsHeld;
-            bool fastEnough = speed >= MinSpeed;
-            bool forceOk = colliderContact ? force >= MinForce : particleContact;
-            if (particleContact && force < MinForce) force = MinForce;
-            bool orientationOk = false;
-            if (speed > 0f)
-            {
-                Vector3 edge = (t1 - b1).normalized;
-                Vector3 travelDir = travel.normalized;
-                float angleFromEdge = Vector3.Angle(edge, travelDir);
-                if (angleFromEdge > 90f) angleFromEdge = 180f - angleFromEdge;
-                float angleFromNormal = Vector3.Angle(normal, travelDir);
-                if (angleFromNormal > 90f) angleFromNormal = 180f - angleFromNormal;
-                orientationOk = angleFromEdge > MaxAngleFromEdge && angleFromNormal > MinAngleFromNormal;
-            }
-            GatesPassed = held && fastEnough && forceOk && orientationOk && _candidates.Count > 0 && !_lastSweep.IsDegenerate;
-            if (!GatesPassed) return;
-
-            _lastSweep.Force = force;
-            for (int i = 0; i < _candidates.Count; i++)
-            {
-                ICuttable c = _candidates[i];
-                if (!c.CanBeCutBy(Kind, ToolId)) continue;
-                bool immediate=c.TryCut(in _lastSweep,force,out CutResult result);
-                if(result!=null && result.Pending) WatchDeferred(c);
-                if (!immediate || result == null || !result.DidCut) continue;
-                _lastResult = result;
-                CutEvent evt = BuildEvent(c.Body, result, force, speed);
-                LastCut = evt;
-                CutCount++;
-                Cut?.Invoke(evt);
-                Haptic?.Invoke(this, Mathf.Clamp01(0.4f + 0.6f * Mathf.Clamp01(force / (MinForce * 4f + 1e-3f))));
-            }
+            finally { Surgeo.Runtime.FrameCost.End("Script ScalpelTool FixedUpdate", fcStart); }
         }
 
         void ResetStepAccumulators()

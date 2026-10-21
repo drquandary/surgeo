@@ -91,51 +91,56 @@ namespace Surgeo.Runtime
 
         void LateUpdate()
         {
-            if (!IsActive) return;
-            float dt = Time.unscaledDeltaTime;
-            bool preset = false;
-            if (SurgeoInput.KeyDown(SurgeoKey.F1)) { SetView(0); preset = true; }
-            if (SurgeoInput.KeyDown(SurgeoKey.F2)) { SetView(1); preset = true; }
-            if (SurgeoInput.KeyDown(SurgeoKey.F3)) { SetView(2); preset = true; }
-            if (SurgeoInput.KeyDown(SurgeoKey.F4)) { SetView(3); preset = true; }
-            bool moving = SurgeoInput.Key(SurgeoKey.W) || SurgeoInput.Key(SurgeoKey.S) || SurgeoInput.Key(SurgeoKey.A) || SurgeoInput.Key(SurgeoKey.D) || SurgeoInput.Key(SurgeoKey.R) || SurgeoInput.Key(SurgeoKey.F);
-            bool dragging = SurgeoInput.MiddleDrag(out Vector2 dragDelta) && dragDelta.sqrMagnitude > 0f;
-            if (preset || moving || dragging) { UserTookOver = true; _flyDuration = 0f; _flyTime = 1f; }
-            if (_flyTime < _flyDuration)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                _flyTime += dt;
-                float t = Mathf.Clamp01(_flyTime / _flyDuration);
-                t = t * t * (3f - 2f * t);
-                _pivot = Vector3.Lerp(_flyFrom.Pivot, _flyTo.Pivot, t);
-                _yaw = Mathf.Lerp(_flyFrom.Yaw, _flyTo.Yaw, t);
-                _pitch = Mathf.Lerp(_flyFrom.Pitch, _flyTo.Pitch, t);
-                _distance = Mathf.Lerp(_flyFrom.Distance, _flyTo.Distance, t);
-            }
-
-            Quaternion rot = Quaternion.Euler(_pitch, _yaw, 0f);
-            if (SurgeoInput.MiddleDrag(out Vector2 delta))
-            {
-                if (SurgeoInput.Key(SurgeoKey.LeftShift))
+                if (!IsActive) return;
+                float dt = Time.unscaledDeltaTime;
+                bool preset = false;
+                if (SurgeoInput.KeyDown(SurgeoKey.F1)) { SetView(0); preset = true; }
+                if (SurgeoInput.KeyDown(SurgeoKey.F2)) { SetView(1); preset = true; }
+                if (SurgeoInput.KeyDown(SurgeoKey.F3)) { SetView(2); preset = true; }
+                if (SurgeoInput.KeyDown(SurgeoKey.F4)) { SetView(3); preset = true; }
+                bool moving = SurgeoInput.Key(SurgeoKey.W) || SurgeoInput.Key(SurgeoKey.S) || SurgeoInput.Key(SurgeoKey.A) || SurgeoInput.Key(SurgeoKey.D) || SurgeoInput.Key(SurgeoKey.R) || SurgeoInput.Key(SurgeoKey.F);
+                bool dragging = SurgeoInput.MiddleDrag(out Vector2 dragDelta) && dragDelta.sqrMagnitude > 0f;
+                if (preset || moving || dragging) { UserTookOver = true; _flyDuration = 0f; _flyTime = 1f; }
+                if (_flyTime < _flyDuration)
                 {
-                    float k = _distance * 0.0015f;
-                    _pivot += rot * new Vector3(-delta.x * k, -delta.y * k, 0f);
+                    _flyTime += dt;
+                    float t = Mathf.Clamp01(_flyTime / _flyDuration);
+                    t = t * t * (3f - 2f * t);
+                    _pivot = Vector3.Lerp(_flyFrom.Pivot, _flyTo.Pivot, t);
+                    _yaw = Mathf.Lerp(_flyFrom.Yaw, _flyTo.Yaw, t);
+                    _pitch = Mathf.Lerp(_flyFrom.Pitch, _flyTo.Pitch, t);
+                    _distance = Mathf.Lerp(_flyFrom.Distance, _flyTo.Distance, t);
                 }
-                else
+    
+                Quaternion rot = Quaternion.Euler(_pitch, _yaw, 0f);
+                if (SurgeoInput.MiddleDrag(out Vector2 delta))
                 {
-                    _yaw += delta.x * OrbitDegreesPerPixel;
-                    _pitch = Mathf.Clamp(_pitch - delta.y * OrbitDegreesPerPixel, -10f, 89f);
+                    if (SurgeoInput.Key(SurgeoKey.LeftShift))
+                    {
+                        float k = _distance * 0.0015f;
+                        _pivot += rot * new Vector3(-delta.x * k, -delta.y * k, 0f);
+                    }
+                    else
+                    {
+                        _yaw += delta.x * OrbitDegreesPerPixel;
+                        _pitch = Mathf.Clamp(_pitch - delta.y * OrbitDegreesPerPixel, -10f, 89f);
+                    }
                 }
+                float speed = MoveSpeed * Mathf.Max(0.3f, _distance) * dt;
+                if (SurgeoInput.Key(SurgeoKey.W)) _distance -= speed;
+                if (SurgeoInput.Key(SurgeoKey.S)) _distance += speed;
+                _distance = Mathf.Clamp(_distance, MinDistance, MaxDistance);
+                Vector3 right = Quaternion.Euler(0f, _yaw, 0f) * Vector3.right;
+                if (SurgeoInput.Key(SurgeoKey.A)) _pivot -= right * speed;
+                if (SurgeoInput.Key(SurgeoKey.D)) _pivot += right * speed;
+                if (SurgeoInput.Key(SurgeoKey.R)) _pivot += Vector3.up * speed;
+                if (SurgeoInput.Key(SurgeoKey.F)) _pivot -= Vector3.up * speed;
+                ApplyTransform();
             }
-            float speed = MoveSpeed * Mathf.Max(0.3f, _distance) * dt;
-            if (SurgeoInput.Key(SurgeoKey.W)) _distance -= speed;
-            if (SurgeoInput.Key(SurgeoKey.S)) _distance += speed;
-            _distance = Mathf.Clamp(_distance, MinDistance, MaxDistance);
-            Vector3 right = Quaternion.Euler(0f, _yaw, 0f) * Vector3.right;
-            if (SurgeoInput.Key(SurgeoKey.A)) _pivot -= right * speed;
-            if (SurgeoInput.Key(SurgeoKey.D)) _pivot += right * speed;
-            if (SurgeoInput.Key(SurgeoKey.R)) _pivot += Vector3.up * speed;
-            if (SurgeoInput.Key(SurgeoKey.F)) _pivot -= Vector3.up * speed;
-            ApplyTransform();
+            finally { Surgeo.Runtime.FrameCost.End("Script DesktopViewController LateUpdate", fcStart); }
         }
 
         void ApplyTransform()

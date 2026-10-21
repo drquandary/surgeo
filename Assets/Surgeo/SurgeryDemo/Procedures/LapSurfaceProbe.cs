@@ -154,7 +154,12 @@ namespace Surgeo.Demo
 
         void FixedUpdate()
         {
-            if (Surgeon != null && !_done && Surgeon.ScriptedRunActive) _tick++;
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
+            {
+                if (Surgeon != null && !_done && Surgeon.ScriptedRunActive) _tick++;
+            }
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurfaceProbe FixedUpdate", fcStart); }
         }
 
         /// <summary>
@@ -165,20 +170,25 @@ namespace Surgeo.Demo
         /// </summary>
         void LateUpdate()
         {
-            if (Surgeon == null || _done) return;
-            if (!Surgeon.ScriptedRunActive)
+            long fcStart = Surgeo.Runtime.FrameCost.Begin();
+            try
             {
-                if (Surgeon.ScriptedRunFinished) Finish();
-                return;
+                if (Surgeon == null || _done) return;
+                if (!Surgeon.ScriptedRunActive)
+                {
+                    if (Surgeon.ScriptedRunFinished) Finish();
+                    return;
+                }
+                if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
+                if (_tick - _sampledAt < Mathf.Max(1, SampleEvery)) return;
+                _sampledAt = _tick;
+                if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
+                ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
+                long cost = FrameCost.Begin();
+                Sample(clear);
+                FrameCost.End("Surface probe", cost);
             }
-            if (Surgeon.PhaseIndex != _phase) { Flush(); _phase = Surgeon.PhaseIndex; _phaseName = Surgeon.Phase; }
-            if (_tick - _sampledAt < Mathf.Max(1, SampleEvery)) return;
-            _sampledAt = _tick;
-            if (Time.time >= _nextFind) { Find(); _nextFind = Time.time + 2f; }
-            ScopeClearance clear = Surgeon.Director != null ? Surgeon.Director.Clearance : null;
-            long cost = FrameCost.Begin();
-            Sample(clear);
-            FrameCost.End("Surface probe", cost);
+            finally { Surgeo.Runtime.FrameCost.End("Script LapSurfaceProbe LateUpdate", fcStart); }
         }
 
         void Find()
@@ -236,11 +246,6 @@ namespace Surgeo.Demo
                             Vector3 ab = c.B - c.A;
                             float fromEnd = ab.magnitude - Vector3.Dot(at - c.A, ab.sqrMagnitude > 1e-12f ? ab.normalized : Vector3.forward);
                             Row(c.Kind == 0 ? "shaft" : c.Kind == 2 ? "cannula" : held ? "jaws held" : "jaws", c.Kind == 2 && inst.Port != null ? inst.Port.name : inst.name, d.Body.name, depth, at, fromEnd);
-                            if (c.Kind != 1 && Surgeon.Boundary != null && _explained < 40)
-                            {
-                                _explained++;
-                                Debug.Log("[Surgeo] Surface probe: " + what + " " + (depth * 1000f).ToString("0.0") + " mm inside the " + (c.Kind == 0 ? "shaft" : "cannula") + ", " + (fromEnd * 1000f).ToString("0") + " mm from its end; the static boundary: " + Surgeon.Boundary.ExplainShaft(d.Body, c, at) + ".");
-                            }
                         }
                     }
                 }
@@ -359,12 +364,6 @@ namespace Surgeo.Demo
                 if (wo > StaticTolerance) Row("soft in organ", d.Body.name, organ, wo, atO, -1f, _static.TryGetValue(organ, out StaticDrawn so) ? BuiltBehind(so, atO, RestBase(d, iO, organ)) : -1f, RestBase(d, iO, organ), iO >= 0 && iO < d.RestCount ? Vector3.Distance(atO, d.RestWorld[iO]) : -1f, HoldsOf(d, iO));
                 if (wb > 0.006f && _liningLooks < 12 && _lining != null && clear != null) LiningLook(d, atB, wb, clear);
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f, HoldsOf(d, iB));
-                // What the static boundary makes of the same point (it should have put it back): its look at it now.
-                if (Surgeon.Boundary != null && _explained < 40)
-                {
-                    if (wo > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wo * 1000f).ToString("0.0") + " mm in " + organ + " (base " + (RestBase(d, iO, organ) * 1000f).ToString("0.0") + " mm), vertex " + iO + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iO, atO, organ) + "."); }
-                    if (wb > StaticTolerance) { _explained++; Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining (base " + (RestBase(d, iB, "") * 1000f).ToString("0.0") + " mm), vertex " + iB + "; the static boundary: " + Surgeon.Boundary.Explain(d.Body, iB, atB, "") + "."); }
-                }
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) _step.BehindLining++;
@@ -452,7 +451,16 @@ namespace Surgeo.Demo
             Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
             Vector3 pc = patient != null ? patient.InverseTransformPoint(at) : at;
             Debug.Log("[Surgeo] Surface probe: " + d.Body.name + " " + (wb * 1000f).ToString("0.0") + " mm behind the lining at " + pc.ToString("F4") + " (catalog; " + (depth * 1000f).ToString("0.0") + " mm before its baseline): its nearest lining triangle " + (t / 3) +
-                      " has its front " + (front > 0 ? "along" : front < 0 ? "against" : "not set for") + " its winding, the gas now " + (gas > 0 ? "along" : gas < 0 ? "against" : "on neither side of") + " it; it lies " + (moved >= 0f ? (moved * 1000f).ToString("0.0") + " mm" : "an unknown way") + " from where it lies without the dents and pushes.");
+                      " has its front " + (front > 0 ? "along" : front < 0 ? "against" : "not set for") + " its winding, the gas now " + (gas > 0 ? "along" : gas < 0 ? "against" : "on neither side of") + " it; it lies " + (moved >= 0f ? (moved * 1000f).ToString("0.0") + " mm" : "an unknown way") + " from where it lies without the dents and pushes" + FieldsAt(at) +
+                      "; the probe's triangle in " + (_lining.Filter != null ? _lining.Filter.name : "?") + " (world) " + a.ToString("F4") + " " + b.ToString("F4") + " " + c.ToString("F4") + ", winding normal " + n.ToString("F3") + ", the point " + at.ToString("F4") + ".");
+        }
+
+        /// <summary>What the static fields (-surgeo-lap-field) read at a point, for the looks.</summary>
+        string FieldsAt(Vector3 at)
+        {
+            if (Surgeon == null || !Surgeon.FieldOn) return "";
+            var (o, l) = Surgeon.FieldAt(at);
+            return "; the static fields there: lining " + (float.IsNaN(l) ? "none" : (l * 1000f).ToString("0.0") + " mm") + ", organs " + (float.IsNaN(o) ? "none" : (o * 1000f).ToString("0.0") + " mm") + Surgeon.LiningExplain(at);
         }
 
         float Behind(StaticDrawn sd, Vector3 p)

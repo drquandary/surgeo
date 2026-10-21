@@ -30,6 +30,18 @@ namespace Surgeo.Runtime
     public static class GrabOwnerIds
     {
         static int _next = 1;
-        public static int Next() => _next++;
+        static readonly bool Log = System.Environment.CommandLine.Contains("-surgeo-owner-log");
+
+        /// <summary>A new hold owner id; with -surgeo-owner-log, which type asked for it is logged (to name the owners in hold reports).</summary>
+        public static int Next()
+        {
+            int id = _next++;
+            if (Log)
+            {
+                var m = new System.Diagnostics.StackFrame(1, false).GetMethod();
+                UnityEngine.Debug.Log("[Surgeo] Hold owner " + id + ": " + (m != null && m.DeclaringType != null ? m.DeclaringType.FullName + "." + m.Name : "?") + ".");
+            }
+            return id;
+        }
     }
 }

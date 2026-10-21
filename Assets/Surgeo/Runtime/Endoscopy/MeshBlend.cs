@@ -1,7 +1,12 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Surgeo.Runtime
 {
@@ -30,6 +35,8 @@ namespace Surgeo.Runtime
         public List<Renderer> ShowFrom = new List<Renderer>();
         public float ShowFromWeight = 0.98f;
         [Range(0f, 1f)] public float Weight;
+        [Tooltip("The blend worked out in Burst and written without the mesh working out its bounds again (in C# the wall's blend was 47 ms a frame, p30, step 2; which part of it was suspected, not measured).")]
+        public bool UseBurst = true;
 
         public bool Animating => _animation != null;
 
@@ -131,21 +138,67 @@ namespace Surgeo.Runtime
             Vector3[] a = _fromV[i], b = _toV[i], v = _curV[i];
             float w = Weight;
             int[] idx = _moved[i];
-            for (int j = 0; j < idx.Length; j++) { int k = idx[j]; v[k] = a[k] + (b[k] - a[k]) * w; }
-            _work[i].SetVertices(v);
-            s_Versions[_work[i]] = (s_Versions.TryGetValue(_work[i], out int ver) ? ver : 0) + 1;
             Vector3[] na = _fromN[i], nb = _toN[i], nn = _curN[i];
-            if (nn != null)
+            if (UseBurst)
             {
-                for (int j = 0; j < idx.Length; j++) { int k = idx[j]; nn[k] = (na[k] + (nb[k] - na[k]) * w).normalized; }
-                _work[i].SetNormals(nn);
+                BlendBurst(a, b, v, na, nb, nn, idx, w);
+                // The bounds are set below from both shapes: the mesh need not work them out from the vertices.
+                const MeshUpdateFlags keep = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
+                _work[i].SetVertices(v, 0, v.Length, keep);
+                if (nn != null) _work[i].SetNormals(nn, 0, nn.Length, keep);
             }
+            else
+            {
+                for (int j = 0; j < idx.Length; j++) { int k = idx[j]; v[k] = a[k] + (b[k] - a[k]) * w; }
+                _work[i].SetVertices(v);
+                if (nn != null)
+                {
+                    for (int j = 0; j < idx.Length; j++) { int k = idx[j]; nn[k] = (na[k] + (nb[k] - na[k]) * w).normalized; }
+                    _work[i].SetNormals(nn);
+                }
+            }
+            s_Versions[_work[i]] = (s_Versions.TryGetValue(_work[i], out int ver) ? ver : 0) + 1;
             _work[i].bounds = Encapsulate(e.From.bounds, e.To.bounds);
             // The same working mesh stays on the filter (assigning it again costs the renderer an update).
             if (e.Filter.sharedMesh != _work[i]) e.Filter.sharedMesh = _work[i];
         }
 
         static Bounds Encapsulate(Bounds a, Bounds b) { a.Encapsulate(b); return a; }
+
+        static unsafe void BlendBurst(Vector3[] a, Vector3[] b, Vector3[] v, Vector3[] na, Vector3[] nb, Vector3[] nn, int[] idx, float w)
+        {
+            if (idx.Length == 0) return;
+            fixed (Vector3* pa = a) fixed (Vector3* pb = b) fixed (Vector3* pv = v)
+            fixed (Vector3* pna = na) fixed (Vector3* pnb = nb) fixed (Vector3* pnn = nn)
+            fixed (int* pi = idx)
+            {
+                new BlendJob { A = (float3*)pa, B = (float3*)pb, V = (float3*)pv, NA = (float3*)pna, NB = (float3*)pnb, N = (float3*)pnn, Idx = pi, Count = idx.Length, W = w, Normals = nn != null }.Run();
+            }
+        }
+
+        [BurstCompile]
+        unsafe struct BlendJob : IJob
+        {
+            [NativeDisableUnsafePtrRestriction] public float3* A, B, V, NA, NB, N;
+            [NativeDisableUnsafePtrRestriction] public int* Idx;
+            public int Count;
+            public float W;
+            public bool Normals;
+
+            public void Execute()
+            {
+                for (int j = 0; j < Count; j++) { int k = Idx[j]; V[k] = A[k] + (B[k] - A[k]) * W; }
+                if (!Normals) return;
+                for (int j = 0; j < Count; j++)
+                {
+                    int k = Idx[j];
+                    float3 n = NA[k] + (NB[k] - NA[k]) * W;
+                    float l = math.length(n);
+                    // As Vector3.normalized: zero at or under 1e-5.
+                    N[k] = l > 1e-5f ? n / l : float3.zero;
+                }
+            }
+        }
 
         static readonly System.Collections.Generic.Dictionary<Mesh, int> s_Versions = new System.Collections.Generic.Dictionary<Mesh, int>();
 
