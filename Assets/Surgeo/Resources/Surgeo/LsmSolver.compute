@@ -43,7 +43,7 @@ StructuredBuffer<Shape> _Shapes;
 StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 
-int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _CompGroups, _AlsoPrev;
+int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _CompGroups, _AlsoPrev, _ProjectOut;
 float _H, _InvH, _InvH2, _Beta, _AC, _AE, _Damp, _MaxV, _ContactRadius;
 float3 _GravityH;
 float4 _InvAqq0, _InvAqq1, _InvAqq2;       // the whole body's inverse rest moment, columns
@@ -364,6 +364,26 @@ bool Push(int which, float3 origin, int3 dims, float cell, float limit, float ma
     return true;
 }
 
+// The instrument shapes, then the static fields (collision last), on one state particle.
+float3 Collide(int p, float3 y)
+{
+    for (int s = 0; s < _ShapeCount; s++)
+    {
+        float3 n;
+        float depth = _ContactRadius - ShapeDistance(_Shapes[s], y, n);
+        if (depth > 0) y += n * depth;
+    }
+    if (_HasA != 0 || _HasB != 0)
+    {
+        float3 w = mul(_SimToWorld, float4(y, 1)).xyz;
+        bool moved = false;
+        if (_HasA != 0 && p < _BaseCountA) moved = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[p] + _TolA), _MaxStepA, w) || moved;
+        if (_HasB != 0 && p < _BaseCountB) moved = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[p] + _TolB), _MaxStepB, w) || moved;
+        if (moved) y = mul(_WorldToSim, float4(w, 1)).xyz;
+    }
+    return y;
+}
+
 // Each state particle at its lattice place takes its holds, the instrument shapes and the static fields (collision
 // last); its correction goes to Dp, already divided by its sum of squared weights.
 [numthreads(64, 1, 1)]
@@ -402,20 +422,7 @@ void Embed(uint3 id : SV_DispatchThreadID)
                 y += nrm * (dl * weight);
             }
         }
-        for (int s = 0; s < _ShapeCount; s++)
-        {
-            float3 n;
-            float depth = _ContactRadius - ShapeDistance(_Shapes[s], y, n);
-            if (depth > 0) y += n * depth;
-        }
-        if (_HasA != 0 || _HasB != 0)
-        {
-            float3 w = mul(_SimToWorld, float4(y, 1)).xyz;
-            bool moved = false;
-            if (_HasA != 0 && p < _BaseCountA) moved = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[p] + _TolA), _MaxStepA, w) || moved;
-            if (_HasB != 0 && p < _BaseCountB) moved = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[p] + _TolB), _MaxStepB, w) || moved;
-            if (moved) y = mul(_WorldToSim, float4(w, 1)).xyz;
-        }
+        y = Collide(p, y);
     }
     _Dp[p] = (y - x) * inv;
 }
@@ -465,5 +472,8 @@ void Output(uint3 id : SV_DispatchThreadID)
         x += w * _X[k]; v += w * _V[k]; ws += w;
     }
     if (ws <= 0 || _Kind[p] == 1) { _Out[p] = _Kin[p]; _Out[_Points + p] = 0; return; }
+    // -surgeo-lsm-gpu-project N: the written particle also takes the shapes and fields N times (the lattice keeps its
+    // place; a cell corner's correction is the mean of its particles', so a thin wall's particle can stay inside).
+    if (_EmbInvW2[p] > 0) for (int i = 0; i < _ProjectOut; i++) x = Collide(p, x);
     _Out[p] = x; _Out[_Points + p] = v;
 }
