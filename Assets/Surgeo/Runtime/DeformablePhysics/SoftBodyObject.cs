@@ -146,6 +146,22 @@ namespace Surgeo.Runtime
         [System.NonSerialized] public readonly List<int> AnatomyTieOwners = new List<int>();
         /// <summary>Before the substeps the solver puts this body's hold targets out of its static fields (HoldTargetJob; -surgeo-hold-project does it for every body).</summary>
         [System.NonSerialized] public bool ProjectHoldTargets;
+        /// <summary>
+        /// The step caps (world metres; 0: off): no particle that moves moves more than StepMoveCap in one physics step, nor
+        /// does its move differ by more than StepChangeCap from its move in the step before (Burst backend: StepCapJob after
+        /// the substeps). Given for a 20 ms step: a longer step scales the move cap by the ratio and the change cap by its
+        /// square (the same speed and the same change of speed).
+        /// </summary>
+        [System.NonSerialized] public float StepMoveCap, StepChangeCap;
+        /// <summary>Particle moves the step caps cut, and of them by the change, since the counts were last zeroed.</summary>
+        public int StepCapCut => _solver is BurstSolverBackend b ? b.CapCut : 0;
+        public int StepCapChanged => _solver is BurstSolverBackend b ? b.CapChanged : 0;
+        public void ClearStepCapCounts() { if (_solver is BurstSolverBackend b) { b.CapCut = 0; b.CapChanged = 0; b.LastWordMovedA = 0; b.LastWordMovedB = 0; } }
+        /// <summary>After the substeps, before the step caps: a last push out of both static fields (Burst backend; the field last word, once a managed pass after the step).</summary>
+        [System.NonSerialized] public bool LastWordInStep;
+        /// <summary>Particle moves out of the organs' and the lining's fields by that push since the counts were last zeroed.</summary>
+        public int LastWordMovedOrgans => _solver is BurstSolverBackend b ? b.LastWordMovedA : 0;
+        public int LastWordMovedLining => _solver is BurstSolverBackend b ? b.LastWordMovedB : 0;
         /// <summary>Time of the last step's collision gather (colliders and shape providers) and the shapes it gave.</summary>
         public float LastGatherMilliseconds { get; private set; }
         public int LastShapeCount { get; private set; }
@@ -426,6 +442,10 @@ namespace Surgeo.Runtime
                 burst.TieOwners = AnatomyTieOwners;
                 burst.ProjectHolds = ProjectHoldTargets;
                 burst.StrainScale = WorldToSimScale;
+                burst.LastWord = LastWordInStep;
+                float ratio = Mathf.Max(1e-6f, dt) / 0.02f;
+                burst.CapMove = StepMoveCap > 0f ? StepMoveCap * ratio * WorldToSimScale : 0f;
+                burst.CapChange = StepChangeCap > 0f ? StepChangeCap * ratio * ratio * WorldToSimScale : 0f;
             }
             using (CutProfiling.Measure(CutPhase.SolverBegin))
                 _solver.Begin(State, _solverSettings, dt, _shapeArray, shapeCount);

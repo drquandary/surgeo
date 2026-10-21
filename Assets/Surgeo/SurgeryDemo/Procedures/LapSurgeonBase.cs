@@ -134,11 +134,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
             Give = FindAnyObjectByType<OrganGive>();
             HookAudit();
-            if (FieldLast)
-            {
-                if (SoftBodyManager.Overlap) { SoftBodyManager.AddAfterStep(1001, FieldLastStep); Debug.Log("[Surgeo] Lap surgeon: field last word on (-surgeo-lap-field-last): after the strain limit, every step, the field bodies are pushed out of both static fields again."); }
-                else Debug.LogWarning("[Surgeo] Lap surgeon: -surgeo-lap-field-last needs -surgeo-step-overlap; off.");
-            }
+            if (FieldLast) Debug.Log("[Surgeo] Lap surgeon: field last word on: at the end of every step, before the step caps, the field bodies are pushed out of both static fields again (-surgeo-lap-no-field-last: off).");
             if (Give != null)
             {
                 if (SurgeoCommandLine.Has("-surgeo-lap-no-give") || StraightPaths) { Give.enabled = false; Debug.Log("[Surgeo] Lap surgeon: the organs do not give way to the instruments."); }
@@ -506,34 +502,8 @@ namespace Surgeo.Demo
         static readonly string TraceBody = TraceSpec != null && TraceSpec.LastIndexOf(':') > 0 ? TraceSpec.Substring(0, TraceSpec.LastIndexOf(':')).Replace('_', ' ') : null; // '_' for a space
         static readonly int TraceParticle = TraceBody != null && int.TryParse(TraceSpec.Substring(TraceSpec.LastIndexOf(':') + 1), out int tp) ? tp : -1;
         static readonly bool FieldFirstAhead = SurgeoCommandLine.Has("-surgeo-lap-field-first-ahead");
-        /// <summary>A last push out of both static fields after the strain limit, every step (-surgeo-lap-field-last; StaticDistanceField.FieldLastWord).</summary>
+        /// <summary>A last push out of both static fields at the end of every step, in the solver before the step caps (SoftBodyObject.LastWordInStep; -surgeo-lap-no-field-last: off).</summary>
         static readonly bool FieldLast = !SurgeoCommandLine.Has("-surgeo-lap-no-field-last");
-        readonly Dictionary<SoftBodyObject, FieldLastWord> _last = new Dictionary<SoftBodyObject, FieldLastWord>();
-        int _lastPhase = -1, _lastMovedA, _lastMovedB, _lastSeamsA, _lastSeamsB, _lastPasses;
-        double _lastMs;
-
-        /// <summary>After the soft bodies' step and the strain limit (order 1001, added after it): FieldLastWord on each field body; counts logged per surgeon step.</summary>
-        void FieldLastStep()
-        {
-            long c0 = FrameCost.Begin();
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (PhaseIndex != _lastPhase)
-            {
-                if (_lastPasses > 0) Debug.Log("[Surgeo] Field last word, step " + (_lastPhase + 1) + ": particle moves out after the strain limit " + _lastMovedA + " (of the organs) and " + _lastMovedB + " (of the lining) over " + _lastPasses +
-                                               " body steps (at a sign seam " + _lastSeamsA + " and " + _lastSeamsB + "); " + (_lastMs / _lastPasses).ToString("0.000") + " ms a body step on the main thread.");
-                _lastPhase = PhaseIndex; _lastMovedA = 0; _lastMovedB = 0; _lastSeamsA = 0; _lastSeamsB = 0; _lastPasses = 0; _lastMs = 0;
-            }
-            foreach (SoftBodyObject s in _fieldBodies)
-            {
-                if (s == null || s.State == null || s.StaticField == null || s.StaticLiningField == null) continue;
-                if (!_last.TryGetValue(s, out FieldLastWord w)) _last[s] = w = new FieldLastWord();
-                w.MovedA = 0; w.MovedB = 0; w.SeamsA = 0; w.SeamsB = 0; w.Passes = 0;
-                w.Apply(s.State, s.StaticField, s.StaticLiningField);
-                _lastMovedA += w.MovedA; _lastMovedB += w.MovedB; _lastSeamsA += w.SeamsA; _lastSeamsB += w.SeamsB; _lastPasses += w.Passes;
-            }
-            _lastMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            FrameCost.End("Lap surgeon: field last word", c0);
-        }
         /// <summary>"-surgeo-lap-field-workers N": the organs' field builds in the background on at most N job workers (0: all).</summary>
         static readonly int FieldWorkers = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-field-workers"), out int fw) ? Mathf.Max(0, fw) : 3;
         const float FieldAheadReach = 0.04f;
@@ -855,11 +825,58 @@ namespace Surgeo.Demo
             return true;
         }
 
+        /// <summary>
+        /// Every field body leaves a step at no more than 0.3 m/s, and no
+        /// particle of it moves more than 1 mm in a 20 ms step nor by more than 0.5 mm from its move in the step before
+        /// (SoftBodyObject.StepMoveCap, StepChangeCap: in the solver, after the substeps and the field last word, which goes
+        /// into the step with them). LapSpeedLimit's caps, made for the
+        /// lap chole's tissue in a script after the step, for every surgery's bodies: in both lap surgeries no drawn jump was
+        /// left, and they clipped less (run sc3 against ns1). -surgeo-step-cap-mm and -surgeo-step-change-mm set the caps;
+        /// -surgeo-solver-no-step-cap: none (the field last word is still in the step).
+        /// </summary>
+        public static readonly bool SolverStepCap = !SurgeoCommandLine.Has("-surgeo-solver-no-step-cap");
+        static readonly float StepCapMove = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-step-cap-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float scm) ? scm : 1f) / 1000f;
+        static readonly float StepCapChange = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-step-change-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float scc) ? scc : 0.5f) / 1000f;
+        const float StepCapSpeed = 0.3f;
+        int _capPhase = -1;
+
+        void StepCaps(SoftBodyObject s)
+        {
+            if (!SolverStepCap) return;
+            // On its way out too: the gall bladder let go of the caps as it went into the bag was drawn with 14,982 jumps up
+            // to 88 mm in step 15 (run sc1); LapSpeedLimit had capped it all along.
+            s.StepMoveCap = StepCapMove;
+            s.StepChangeCap = StepCapChange;
+            s.MaxVelocity = StepCapSpeed;
+        }
+
+        void LogStepCaps()
+        {
+            if (PhaseIndex == _capPhase) return;
+            if (_capPhase >= 0)
+            {
+                var text = new System.Text.StringBuilder();
+                foreach (SoftBodyObject s in _fieldBodies)
+                {
+                    if (s == null || s.StepCapCut + s.LastWordMovedOrgans + s.LastWordMovedLining == 0) continue;
+                    text.Append(s.name).Append(' ').Append(s.StepCapCut).Append(" (").Append(s.StepCapChanged).Append(" by the change; the last word pushed ").Append(s.LastWordMovedOrgans).Append(" out of the organs, ").Append(s.LastWordMovedLining).Append(" out of the lining); ");
+                    s.ClearStepCapCounts();
+                }
+                Debug.Log("[Surgeo] Solver step caps, step " + (_capPhase + 1) + ": particle moves cut to " + (StepCapMove * 1000f).ToString("0.0") + " mm a 20 ms step or to " + (StepCapChange * 1000f).ToString("0.0") + " mm from the step before's: " + (text.Length > 0 ? text.ToString() : "none."));
+            }
+            _capPhase = PhaseIndex;
+        }
+
         void BindFields()
         {
+            if (SolverStepCap) LogStepCaps();
             foreach (SoftBodyObject s in _fieldBodies)
             {
                 if (s == null) continue;
+                StepCaps(s);
+                // The field last word in the step, before the caps (it was at 1001, before LapSpeedLimit's caps at 1005): after
+                // the caps, its pushes were drawn as jumps of 3.5 to 6.7 mm in steps 10 to 14 (run sc1).
+                s.LastWordInStep = FieldLast;
                 s.StaticField ??= new StaticFieldBinding();
                 s.StaticField.Field = _field;
                 s.StaticField.Enabled = !Leaving.Contains(s);
@@ -1508,9 +1525,6 @@ namespace Surgeo.Demo
 
         protected virtual void OnDestroy()
         {
-            SoftBodyManager.RemoveAfterStep(FieldLastStep);
-            foreach (FieldLastWord w in _last.Values) w.Dispose();
-            _last.Clear();
             _field?.Dispose();
             _gather.Dispose();
             _field = null;
