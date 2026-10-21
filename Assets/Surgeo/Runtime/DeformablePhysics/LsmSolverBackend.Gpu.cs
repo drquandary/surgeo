@@ -26,6 +26,10 @@ namespace Surgeo.Runtime
         public static readonly bool Gpu = SurgeoCommandLine.Has("-surgeo-lsm-gpu");
         public static readonly bool GpuSync = SurgeoCommandLine.Has("-surgeo-lsm-gpu-sync");
         public static readonly bool GpuWait = GpuSync || SurgeoCommandLine.Has("-surgeo-lsm-gpu-wait");
+        /// <summary>Waits for the last step's read back (not this one's): the state one step behind, never two (-surgeo-lsm-gpu-lag1).</summary>
+        public static readonly bool GpuLag1 = SurgeoCommandLine.Has("-surgeo-lsm-gpu-lag1");
+        /// <summary>Adds the layers' moves made since a read back was asked for to it (-surgeo-lsm-gpu-replay; g8: worse, frame 54 ms, strain p99 181 %).</summary>
+        public static readonly bool GpuReplay = SurgeoCommandLine.Has("-surgeo-lsm-gpu-replay");
         public static readonly int GpuRepeat = Math.Max(1, ReadInt("-surgeo-lsm-gpu-repeat", 1));
 
         /// <summary>The step ran on the GPU.</summary>
@@ -48,6 +52,9 @@ namespace Surgeo.Runtime
         CommandBuffer _cmd;
         // Read backs asked for and not yet used, oldest first.
         readonly AsyncGPUReadbackRequest[] _reqs = new AsyncGPUReadbackRequest[4];
+        // The layers' moves fed after each read back was asked for: added to it when it is used, so the state keeps them
+        // (without, a push out of the lining after the step was undone for the one or two steps the read back is behind).
+        float3[][] _after = new float3[4][];
         int _reqCount;
         bool _reqLive => _reqCount > 0;
         bool _gpuReady, _gpuWarned;
@@ -249,7 +256,15 @@ namespace Surgeo.Runtime
             cmd.DispatchCompute(cs, _kOutput, pointGroups, 1, 1);
             Graphics.ExecuteCommandBuffer(cmd);
             // Four read backs behind: the oldest is dropped (waited for, not used).
-            if (_reqCount == _reqs.Length) { _reqs[0].WaitForCompletion(); Array.Copy(_reqs, 1, _reqs, 0, _reqCount - 1); _reqCount--; }
+            if (_reqCount == _reqs.Length) { _reqs[0].WaitForCompletion(); RemoveFront(1); }
+            if (fed && GpuReplay)
+                for (int j = 0; j < _reqCount; j++)
+                {
+                    float3[] a = _after[j];
+                    for (int p = 0; p < n; p++) { float inv = _embInvW2[p]; if (inv > 0f) a[p] += _dp[p] / inv; }
+                }
+            if (_after[_reqCount] == null || _after[_reqCount].Length < n) _after[_reqCount] = new float3[n];
+            else Array.Clear(_after[_reqCount], 0, n);
             _reqs[_reqCount++] = AsyncGPUReadback.Request(_gOut, 2 * n * 12, 0);
             if (GpuSync) _reqs[_reqCount - 1].WaitForCompletion();
         }
@@ -264,20 +279,32 @@ namespace Surgeo.Runtime
             {
                 for (int i = 0; i < _reqCount; i++) { _reqs[i].Update(); if (_reqs[i].done) use = i; }
                 LastReady = use >= 0;
+                if (GpuLag1 && _reqCount >= 2 && use < _reqCount - 2) { _reqs[_reqCount - 2].WaitForCompletion(); use = _reqCount - 2; }
             }
             LastWaitMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (use >= 0)
             {
                 AsyncGPUReadbackRequest req = _reqs[use];
-                Array.Copy(_reqs, use + 1, _reqs, 0, _reqCount - use - 1);
-                _reqCount -= use + 1;
-                Apply(state, req);
+                float3[] after = _after[use];
+                Apply(state, req, GpuReplay ? after : null);
+                RemoveFront(use + 1);
             }
             LastLag = _reqCount;
             LastChainMs = LastBeginMs + (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         }
 
-        void Apply(SoftBodyState state, AsyncGPUReadbackRequest req)
+        /// <summary>Drops the oldest k read backs (their move arrays go to the back for reuse).</summary>
+        void RemoveFront(int k)
+        {
+            var keep = new float3[k][];
+            Array.Copy(_after, 0, keep, 0, k);
+            Array.Copy(_reqs, k, _reqs, 0, _reqCount - k);
+            Array.Copy(_after, k, _after, 0, _after.Length - k);
+            Array.Copy(keep, 0, _after, _after.Length - k, k);
+            _reqCount -= k;
+        }
+
+        void Apply(SoftBodyState state, AsyncGPUReadbackRequest req, float3[] after)
         {
             if (req.hasError) { Warn("a read back failed"); return; }
             NativeArray<float3> data = req.GetData<float3>();
@@ -285,7 +312,9 @@ namespace Surgeo.Runtime
             int n = Math.Min(_points, state.ParticleCount);
             for (int p = 0; p < n; p++)
             {
+                if (state.InvMass[p] <= 0f) { _lastOut[p] = state.Positions[p]; continue; } // kinematic: where it is now
                 float3 x = data[p], v = data[_points + p];
+                if (after != null && after.Length > p) x += after[p];
                 var xp = new Vec3(x.x, x.y, x.z);
                 state.Positions[p] = xp;
                 state.Velocities[p] = new Vec3(v.x, v.y, v.z);
