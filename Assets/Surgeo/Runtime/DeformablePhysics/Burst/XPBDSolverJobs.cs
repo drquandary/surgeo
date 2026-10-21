@@ -1059,6 +1059,52 @@ namespace Surgeo.Runtime
     /// Self collision is managed only: a body with it steps through the managed backend (same result, no parallelism).
     /// Sleeping follows the managed solver's rules (see <see cref="SleepTracker"/>).
     /// </summary>
+    /// <summary>
+    /// After the substeps: no particle that moves moves more than Move (sim units) in the step, all substeps together, nor
+    /// does its move differ by more than Change from its move in the step before (when that is known); a move cut back
+    /// leaves the particle where the cut move takes it at the speed of that move. The step caps a lap chole script (LapSpeedLimit) once made
+    /// after the step for the lap chole's tissue (run j16v, step 4: support particles 3.5 mm out and back in two steps;
+    /// j17v, step 4: a target flipping drew its particle 3.4 mm off its motion under a 1 mm cap).
+    /// </summary>
+    [BurstCompile]
+    public struct StepCapJob : IJobParallelFor
+    {
+        public NativeArray<Vec3> Positions;
+        public NativeArray<Vec3> Velocities;
+        [ReadOnly] public NativeArray<float> InvMass;
+        [ReadOnly] public NativeArray<Vec3> Was;
+        [ReadOnly] public NativeArray<Vec3> Last;
+        [NativeDisableParallelForRestriction] public NativeArray<int> Stats;
+        public bool LastKnown;
+        public float Move, Change, InvDt;
+
+        public unsafe void Execute(int i)
+        {
+            if (InvMass[i] <= 0f) return;
+            Vec3 was = Was[i];
+            Vec3 d = Positions[i] - was;
+            bool cut = false;
+            if (Change > 0f && LastKnown)
+            {
+                Vec3 had = was - Last[i];
+                Vec3 dd = d - had;
+                float c2 = dd.LengthSq;
+                if (c2 > Change * Change)
+                {
+                    d = had + dd * (Change / math.sqrt(c2));
+                    cut = true;
+                    System.Threading.Interlocked.Increment(ref Unity.Collections.LowLevel.Unsafe.UnsafeUtility.ArrayElementAsRef<int>(Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(Stats), 1));
+                }
+            }
+            float d2 = d.LengthSq;
+            if (d2 > Move * Move) { d = d * (Move / math.sqrt(d2)); cut = true; }
+            if (!cut) return;
+            Positions[i] = was + d;
+            Velocities[i] = d * InvDt;
+            System.Threading.Interlocked.Increment(ref Unity.Collections.LowLevel.Unsafe.UnsafeUtility.ArrayElementAsRef<int>(Unity.Collections.LowLevel.Unsafe.NativeArrayUnsafeUtility.GetUnsafePtr(Stats), 0));
+        }
+    }
+
     public sealed class BurstSolverBackend : ISoftBodySolverBackend
     {
         public const int BatchSize = 64;
@@ -1112,6 +1158,25 @@ namespace Surgeo.Runtime
         public List<int> TieOwners;
         /// <summary>This body's hold targets are put out of its static fields before the substeps (HoldTargetJob), with or without -surgeo-hold-project.</summary>
         public bool ProjectHolds;
+        /// <summary>The step caps (sim units; 0: off): StepCapJob after the substeps (SoftBodyObject.StepMoveCap, StepChangeCap).</summary>
+        public float CapMove, CapChange;
+        private NativeArray<Vec3> _capWas, _capLast;
+        private NativeArray<int> _capStats;
+        private int _capCount = -1, _capVersion, _capStep = -1;
+        private bool _capOn;
+        /// <summary>Particle moves the step caps cut, and of them by the change, since these were last read.</summary>
+        public int CapCut, CapChanged;
+        /// <summary>
+        /// After the substeps and before the step caps: Rounds of FieldPairJob out of both static fields, each move at most
+        /// MaxStep (world m), positions only (the field last word, once a managed push after the step: SoftBodyObject.LastWordInStep).
+        /// </summary>
+        public bool LastWord;
+        public int LastWordRounds = 4;
+        public float LastWordMaxStep = 0.002f;
+        private NativeArray<int> _lastA, _lastB;
+        private bool _lastOn;
+        /// <summary>Particle moves out of the organs' and the lining's fields by the last word since these were last read.</summary>
+        public int LastWordMovedA, LastWordMovedB;
         private NativeArray<int> _tieOwners;
         private NativeArray<float> _strainW, _strainVolW, _strainLambda;
         private NativeArray<StrainLimitJobs.StretchEdge> _strainEdges;
@@ -1286,6 +1351,19 @@ namespace Surgeo.Runtime
             if (field) { Field.Stats[0] = 0; Field.Stats[1] = 0; }
             bool field2 = Field2 != null && Field2.Active;
             if (field2) { Field2.Stats[0] = 0; Field2.Stats[1] = 0; }
+            _capOn = CapMove > 0f;
+            bool known = false;
+            if (_capOn)
+            {
+                // Where each particle starts the step, and where it started the step before (its move then: the step and
+                // whatever moved it between the steps); not known after a sleep, a cut or a change of particles.
+                (_capWas, _capLast) = (_capLast, _capWas);
+                Grow(ref _capWas, n); Grow(ref _capLast, n);
+                if (!_capStats.IsCreated) _capStats = new NativeArray<int>(2, Allocator.Persistent);
+                known = _capCount == n && _capVersion == state.ParticleVersion && _capStep == state.StepCount - 1 && _capLast.Length >= n;
+                NativeArray<Vec3>.Copy(b.Positions, _capWas, n);
+                _capCount = n; _capVersion = state.ParticleVersion; _capStep = state.StepCount;
+            }
             bool sweep = Sweep && b.Colored;
             if (sweep && SweepVerify && !_verified)
             {
@@ -1293,6 +1371,26 @@ namespace Surgeo.Runtime
                 VerifySweep(n, () => ScheduleSubsteps(false), () => ScheduleSubsteps(true));
             }
             JobHandle stepHandle = ScheduleSubsteps(sweep);
+            int lastN = field && field2 ? Math.Min(n, Math.Min(Field.Count, Field2.Count)) : 0;
+            _lastOn = LastWord && lastN > 0;
+            if (_lastOn)
+            {
+                if (!_lastA.IsCreated) { _lastA = new NativeArray<int>(2, Allocator.Persistent); _lastB = new NativeArray<int>(2, Allocator.Persistent); }
+                stepHandle = new FieldPairJob
+                {
+                    Positions = b.Positions.GetSubArray(0, lastN), InvMass = b.InvMass.GetSubArray(0, lastN), Rounds = LastWordRounds, SimToWorld = Field.SimToWorld, WorldToSim = Field.WorldToSim,
+                    BaseA = Field.Base, DistA = Field.Field.Dist, StatsA = _lastA, OriginA = Field.Field.Origin, DimsA = Field.Field.Dims, CellA = Field.Field.Cell, ToleranceA = Field.Tolerance, MaxStepA = LastWordMaxStep,
+                    BaseB = Field2.Base, DistB = Field2.Field.Dist, StatsB = _lastB, OriginB = Field2.Field.Origin, DimsB = Field2.Field.Dims, CellB = Field2.Field.Cell, ToleranceB = Field2.Tolerance, MaxStepB = LastWordMaxStep
+                }.Schedule(lastN, 256, stepHandle);
+            }
+            if (_capOn)
+            {
+                stepHandle = new StepCapJob
+                {
+                    Positions = b.Positions, Velocities = b.Velocities, InvMass = b.InvMass, Was = _capWas, Last = _capLast, Stats = _capStats,
+                    LastKnown = known, Move = CapMove, Change = CapChange, InvDt = 1f / dt
+                }.Schedule(n, BatchSize, stepHandle);
+            }
 
             JobHandle ScheduleSubsteps(bool useSweep)
             {
@@ -1686,6 +1784,15 @@ namespace Surgeo.Runtime
                 Strain.Steps++;
             }
 
+            if (_lastOn && _lastA.IsCreated)
+            {
+                LastWordMovedA += _lastA[0]; LastWordMovedB += _lastB[0]; _lastA[0] = 0; _lastA[1] = 0; _lastB[0] = 0; _lastB[1] = 0;
+            }
+            if (_capOn && _capStats.IsCreated)
+            {
+                CapCut += _capStats[0]; CapChanged += _capStats[1]; _capStats[0] = 0; _capStats[1] = 0;
+            }
+
             if (_holdStats.IsCreated)
             {
                 _holdMoved += _holdStats[0]; _holdFar += _holdStats[1]; _holdSqueezed += _holdStats[2]; _holdStats[0] = 0; _holdStats[1] = 0; _holdStats[2] = 0;
@@ -1718,6 +1825,11 @@ namespace Surgeo.Runtime
             if (_counters.IsCreated) _counters.Dispose();
             if (_stamp.IsCreated) _stamp.Dispose();
             if (_holdStats.IsCreated) _holdStats.Dispose();
+            if (_capWas.IsCreated) _capWas.Dispose();
+            if (_capLast.IsCreated) _capLast.Dispose();
+            if (_capStats.IsCreated) _capStats.Dispose();
+            if (_lastA.IsCreated) _lastA.Dispose();
+            if (_lastB.IsCreated) _lastB.Dispose();
             if (_tieOwners.IsCreated) _tieOwners.Dispose();
             if (_strainW.IsCreated) _strainW.Dispose();
             if (_strainVolW.IsCreated) _strainVolW.Dispose();
