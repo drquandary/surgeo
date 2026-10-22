@@ -43,10 +43,71 @@ namespace Surgeo.Runtime
             _haveRest = true;
         }
 
+        /// <summary>
+        /// Instruments press on the organs, they do not plough through them ("-surgeo-tool-press"): where the organs would
+        /// have to give way to an instrument (OrganGive's need for it, the frame before) more than PressDepth
+        /// ("-surgeo-tool-press-mm", 6), the instrument is drawn back along its shaft by the excess, at most PressStep a frame
+        /// and PressMaxRetract in all, and goes back in at PressStep a frame once the need is under it. Every PlaceTip's tip
+        /// is drawn back by Retract, so a scripted or a hand held instrument is held the same way. Cost: one look up of
+        /// the give's contacts a frame per instrument.
+        /// </summary>
+        public static readonly bool Press = SurgeoCommandLine.Has("-surgeo-tool-press");
+        public static float PressDepth = ReadMm("-surgeo-tool-press-mm", 6f);
+        public static readonly bool PressWorking = SurgeoCommandLine.Has("-surgeo-tool-press-working");
+        public static float PressStep = 0.002f, PressMaxRetract = 0.03f, PressMinDepth = 0.035f;
+        /// <summary>The organs' give the instruments press on (set by OrganGive).</summary>
+        public static OrganGive Give;
+        /// <summary>How far (m) the instrument is drawn back along its shaft now.</summary>
+        [System.NonSerialized] public float Retract;
+        /// <summary>Set by a scripted surgeon: its goal now has no clear way from the port (the shaft there passes tissue), so it is not drawn back.</summary>
+        [System.NonSerialized] public bool MustReach;
+        /// <summary>Frames it was drawn back, and the most (m), since read.</summary>
+        public static int PressFrames;
+        public static float PressMost;
+        /// <summary>The same per kind of instrument (by LapTool), since read.</summary>
+        public static readonly int[] PressFramesBy = new int[16];
+        public static readonly float[] PressMostBy = new float[16];
+        (Vector3 tip, Vector3 pivot, Vector3 up, float roll) _want;
+        bool _placed;
+        float _appliedRetract;
+        Vector3 _placedAt;
+        Quaternion _placedRot;
+
+        static float ReadMm(string flag, float fallback)
+        {
+            string v = SurgeoCommandLine.Value(flag);
+            return (v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : fallback) / 1000f;
+        }
+
+        void PressOnGive()
+        {
+            if (!Press || Give == null || !Give.isActiveAndEnabled) { Retract = 0f; return; }
+            // Moved since by something else (put in through or drawn out of its port, set by hand): its last PlaceTip pose
+            // is stale, and placing it there again would snap it back into the body.
+            if (_placed && ((transform.position - _placedAt).sqrMagnitude > 1e-12f || Quaternion.Angle(transform.rotation, _placedRot) > 0.01f)) _placed = false;
+            if (!_placed) { Retract = 0f; return; }
+            float need = Give.NeedOf(this);
+            // An instrument at work keeps its reach ("-surgeo-tool-press-working" draws it back too): holding (drawing it back
+            // would drag the held tissue), burning, its jaws open on the tissue, or sent to a goal no clear way reaches
+            // (MustReach: the script's step needs it there). Drawn back from such goals, the chole's hook, clip applier and
+            // scissors never reached what they work on, and its tissue ended behind the lining 3 to 6 times as often (sq1, sq2).
+            if (!PressWorking && (Holding || Active || Jaw > 0.05f || MustReach)) need = 0f;
+            if (need > PressDepth) Retract = Mathf.Min(PressMaxRetract, Retract + Mathf.Min(need - PressDepth, PressStep));
+            else Retract = Mathf.Max(0f, Retract - PressStep);
+            if (Retract > 0f)
+            {
+                PressFrames++; PressMost = Mathf.Max(PressMost, Retract);
+                int k = (int)Tool & 15;
+                PressFramesBy[k]++; PressMostBy[k] = Mathf.Max(PressMostBy[k], Retract);
+            }
+            // The pose the script last asked for, drawn back by the new amount (a script that did not place it this frame).
+            if (_placed && Mathf.Abs(Retract - _appliedRetract) > 1e-5f) PlaceTip(_want.tip, _want.pivot, _want.up, _want.roll);
+        }
+
         void LateUpdate()
         {
             long fcStart = Surgeo.Runtime.FrameCost.Begin();
-            try { ApplyJaws(); }
+            try { PressOnGive(); ApplyJaws(); }
             finally { Surgeo.Runtime.FrameCost.End("Script LapInstrument LateUpdate", fcStart); }
         }
 
@@ -91,6 +152,16 @@ namespace Surgeo.Runtime
         /// </summary>
         public void PlaceTip(Vector3 tip, Vector3 pivot, Vector3 upHint, float roll = 0f)
         {
+            _want = (tip, pivot, upHint, roll);
+            _placed = true;
+            _appliedRetract = Retract;
+            if (Retract > 0f)
+            {
+                // Held back along the shaft (Press): the tip no deeper past the pivot than PressMinDepth for it.
+                Vector3 d = tip - pivot;
+                float depth = d.magnitude;
+                if (depth > PressMinDepth) tip = pivot + d * ((depth - Mathf.Min(Retract, depth - PressMinDepth)) / depth);
+            }
             Vector3 axis = tip - pivot;
             if (axis.sqrMagnitude < 1e-10f) axis = transform.forward;
             axis.Normalize();
@@ -99,6 +170,8 @@ namespace Surgeo.Runtime
             if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.forward, axis);
             Quaternion rot = Quaternion.AngleAxis(roll, axis) * Quaternion.LookRotation(axis, up.normalized);
             transform.SetPositionAndRotation(tip - rot * (Tip != null ? Tip.localPosition : Vector3.forward * TipDistance), rot);
+            _placedAt = transform.position;
+            _placedRot = transform.rotation;
         }
 
         /// <summary>

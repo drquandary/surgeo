@@ -251,6 +251,9 @@ namespace Surgeo.Core.Geometry
             return triangle >= 0 ? MathF.Sqrt(best) : float.MaxValue;
         }
 
+        /// <summary>Triangle t's winding normal, not unit (its length is twice the area): for a side, the sign of a dot with it.</summary>
+        public Vec3 TriangleNormal(int t) => Vec3.Cross(_b[t] - _a[t], _c[t] - _a[t]);
+
         /// <summary>The nearest point of triangle a, b, c to p (Ericson 5.1.5).</summary>
         public static Vec3 ClosestOnTriangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c)
         {

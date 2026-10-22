@@ -234,6 +234,7 @@ namespace Surgeo.Runtime
         private void OnDestroy()
         {
             if (_inFlight) FinishInFlight(false);
+            SoftContactWorld.Dispose();
             if (_instance == this) _instance = null;
             _bodies.Clear();
         }
@@ -274,6 +275,7 @@ namespace Surgeo.Runtime
                     float stepDt = Time.fixedDeltaTime;
                     int begun = 0;
                     s_Begin.Begin();
+                    if (SoftContactWorld.On) SoftContactWorld.Build(_bodies);
                     for (int i = 0; i < _bodies.Count; i++)
                     {
                         SoftBodyObject body = _bodies[i];
@@ -298,6 +300,7 @@ namespace Surgeo.Runtime
                 int active = 0;
                 s_Begin.Begin();
                 var beginProfile = CutProfiling.Measure(CutPhase.PhysicsBegin);
+                if (SoftContactWorld.On) SoftContactWorld.Build(_bodies);
                 // Pass 1: gather and begin (Burst bodies schedule, managed bodies step now).
                 for (int i = 0; i < _bodies.Count; i++)
                 {
@@ -335,6 +338,7 @@ namespace Surgeo.Runtime
         public void StepManually(float dt)
         {
             if (dt <= 0f) return;
+            if (SoftContactWorld.On) SoftContactWorld.Build(_bodies);
             for (int i = 0; i < _bodies.Count; i++) _bodies[i]?.BeginStep(dt, _colliderScratch);
             JobHandle.ScheduleBatchedJobs();
             bool stepped=false;

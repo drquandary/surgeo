@@ -157,6 +157,16 @@ namespace Surgeo.Runtime
         public int StepCapCut => _solver is BurstSolverBackend b ? b.CapCut : 0;
         public int StepCapChanged => _solver is BurstSolverBackend b ? b.CapChanged : 0;
         public void ClearStepCapCounts() { if (_solver is BurstSolverBackend b) { b.CapCut = 0; b.CapChanged = 0; b.LastWordMovedA = 0; b.LastWordMovedB = 0; } }
+        /// <summary>Soft against soft in the solver (SoftContactWorld): this body's surface is in the step's hash and its particles are kept off the other bodies' surfaces.</summary>
+        [System.NonSerialized] public bool SoftContact;
+        /// <summary>This body's place in the step's soft contact hash (-1: not in it).</summary>
+        [System.NonSerialized] public int ContactIndex = -1;
+        private SoftContactBinding _contact;
+        /// <summary>Particle pushes by the soft contact, and of them back through a surface, since the counts were last zeroed.</summary>
+        public int SoftContactPushed => _contact != null ? _contact.Pushed : 0;
+        public int SoftContactCrossed => _contact != null ? _contact.Crossed : 0;
+        public int SoftContactJoined => _contact != null ? _contact.Joined : 0;
+        public void ClearSoftContactCounts() { if (_contact != null) { _contact.Pushed = 0; _contact.Crossed = 0; } }
         /// <summary>After the substeps, before the step caps: a last push out of both static fields (Burst backend; the field last word, once a managed pass after the step).</summary>
         [System.NonSerialized] public bool LastWordInStep;
         /// <summary>Particle moves out of the organs' and the lining's fields by that push since the counts were last zeroed.</summary>
@@ -342,6 +352,8 @@ namespace Surgeo.Runtime
         {
             if (SoftBodyManager.HasInstance) SoftBodyManager.Instance.Unregister(this);
             _solver?.Dispose();
+            _contact?.Dispose();
+            _contact = null;
             _solver = null;
             _renderer = null;
             _collision = null;
@@ -443,6 +455,13 @@ namespace Surgeo.Runtime
                 burst.ProjectHolds = ProjectHoldTargets;
                 burst.StrainScale = WorldToSimScale;
                 burst.LastWord = LastWordInStep;
+                if (SoftContact && ContactIndex >= 0)
+                {
+                    _contact ??= new SoftContactBinding();
+                    _contact.SimToWorld = SimToWorld; _contact.WorldToSim = WorldToSim;
+                    burst.Contact = _contact; burst.ContactBody = this;
+                }
+                else { burst.Contact = null; burst.ContactBody = null; }
                 float ratio = Mathf.Max(1e-6f, dt) / 0.02f;
                 burst.CapMove = StepMoveCap > 0f ? StepMoveCap * ratio * WorldToSimScale : 0f;
                 burst.CapChange = StepChangeCap > 0f ? StepChangeCap * ratio * ratio * WorldToSimScale : 0f;

@@ -78,6 +78,9 @@ namespace Surgeo.Demo
         /// <summary>Moves inside that went round tissue, and moves with no clear way (their goal's shaft passes tissue), this run.</summary>
         public int MovesAround { get; private set; }
         public int MovesBlocked { get; private set; }
+        /// <summary>Goals moved to one the shaft reaches through the gas (InstrumentPath.ClearGoal; "-surgeo-lap-clear-goals": on).</summary>
+        public int GoalsShifted { get; private set; }
+        public static readonly bool ClearGoals = SurgeoCommandLine.Has("-surgeo-lap-clear-goals");
         /// <summary>The organs that give way to the instruments (OrganGive), when the scene has them.</summary>
         public OrganGive Give { get; private set; }
         readonly InstrumentPathSettings _pathSettings = new InstrumentPathSettings();
@@ -858,14 +861,35 @@ namespace Surgeo.Demo
                 var text = new System.Text.StringBuilder();
                 foreach (SoftBodyObject s in _fieldBodies)
                 {
-                    if (s == null || s.StepCapCut + s.LastWordMovedOrgans + s.LastWordMovedLining == 0) continue;
-                    text.Append(s.name).Append(' ').Append(s.StepCapCut).Append(" (").Append(s.StepCapChanged).Append(" by the change; the last word pushed ").Append(s.LastWordMovedOrgans).Append(" out of the organs, ").Append(s.LastWordMovedLining).Append(" out of the lining); ");
+                    if (s == null || s.StepCapCut + s.LastWordMovedOrgans + s.LastWordMovedLining + s.SoftContactPushed == 0) continue;
+                    text.Append(s.name).Append(' ').Append(s.StepCapCut).Append(" (").Append(s.StepCapChanged).Append(" by the change; the last word pushed ").Append(s.LastWordMovedOrgans).Append(" out of the organs, ").Append(s.LastWordMovedLining).Append(" out of the lining");
+                    if (s.SoftContact) text.Append("; soft contact pushed ").Append(s.SoftContactPushed).Append(", ").Append(s.SoftContactCrossed).Append(" of them back through").Append(", ").Append(s.SoftContactJoined).Append(" left out as joined");
+                    text.Append("); ");
                     s.ClearStepCapCounts();
+                    s.ClearSoftContactCounts();
                 }
+                if (LapInstrument.Press) text.Append("instruments drawn back off the organs in ").Append(LapInstrument.PressFrames).Append(" instrument frames, the most ").Append((LapInstrument.PressMost * 1000f).ToString("0.0")).Append(" mm; ");
+                if (LapInstrument.Press)
+                    for (int k = 0; k < LapInstrument.PressFramesBy.Length; k++)
+                    {
+                        if (LapInstrument.PressFramesBy[k] == 0) continue;
+                        text.Append(((LapTool)k).ToString()).Append(' ').Append(LapInstrument.PressFramesBy[k]).Append(" frames, most ").Append((LapInstrument.PressMostBy[k] * 1000f).ToString("0.0")).Append(" mm; ");
+                        LapInstrument.PressFramesBy[k] = 0; LapInstrument.PressMostBy[k] = 0f;
+                    }
+                LapInstrument.PressFrames = 0; LapInstrument.PressMost = 0f;
+                if (SoftContactWorld.On) text.Append("soft contact hash: ").Append(SoftContactWorld.BodyCount).Append(" bodies, ").Append(SoftContactWorld.TriangleCount).Append(" triangles, entries left out ").Append(SoftContactWorld.Dropped).Append("; ");
+                SoftContactWorld.Dropped = 0;
                 Debug.Log("[Surgeo] Solver step caps, step " + (_capPhase + 1) + ": particle moves cut to " + (StepCapMove * 1000f).ToString("0.0") + " mm a 20 ms step or to " + (StepCapChange * 1000f).ToString("0.0") + " mm from the step before's: " + (text.Length > 0 ? text.ToString() : "none."));
             }
             _capPhase = PhaseIndex;
         }
+
+        /// <summary>
+        /// How far past its as built depth a particle may lie in the organs' and the lining's fields (m; negative: kept that
+        /// far out). -surgeo-field-organ-tolerance-mm and -surgeo-field-lining-tolerance-mm (default 1 mm each).
+        /// </summary>
+        static readonly float OrganTolerance = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-field-organ-tolerance-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float oth) ? oth : 1f) / 1000f;
+        static readonly float LiningTolerance = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-field-lining-tolerance-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float lth) ? lth : 1f) / 1000f;
 
         void BindFields()
         {
@@ -877,11 +901,15 @@ namespace Surgeo.Demo
                 // The field last word in the step, before the caps (it was at 1001, before LapSpeedLimit's caps at 1005): after
                 // the caps, its pushes were drawn as jumps of 3.5 to 6.7 mm in steps 10 to 14 (run sc1).
                 s.LastWordInStep = FieldLast;
+                // Soft against soft (design Rule 6), not for a body on its way out (a specimen in its bag, going through the wall).
+                s.SoftContact = SoftContactWorld.On && !Leaving.Contains(s);
                 s.StaticField ??= new StaticFieldBinding();
                 s.StaticField.Field = _field;
+                s.StaticField.Tolerance = OrganTolerance;
                 s.StaticField.Enabled = !Leaving.Contains(s);
                 s.StaticLiningField ??= new StaticFieldBinding();
                 s.StaticLiningField.Field = _liningField;
+                s.StaticLiningField.Tolerance = LiningTolerance;
                 s.StaticLiningField.Enabled = !Leaving.Contains(s);
                 // With the baked fields, a particle held by an owner on its way out (a specimen in its bag) is let go by them:
                 // their lining is behind it as it goes through the wall (the old lining field counted that as gas), and the
@@ -2614,6 +2642,7 @@ namespace Surgeo.Demo
         /// </summary>
         List<Vector3> Way(LapInstrument inst, Trocar port, Vector3 from, Vector3 to)
         {
+            if (inst != null) inst.MustReach = false;
             if (StraightPaths || Director == null || Director.Clearance == null || Holding(inst)) return null;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return null;
@@ -2623,9 +2652,18 @@ namespace Surgeo.Demo
                 p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
             FrameCost.End("Instrument path", cost);
             if (kind == InstrumentPathKind.Straight) return null;
+            if (kind == InstrumentPathKind.Blocked && ClearGoals && InstrumentPath.ClearGoal(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.MaxGoalShift, out Vec3 shifted))
+            {
+                // The goal's own line from this port passes tissue: the nearest goal whose line does not, and the way to it.
+                GoalsShifted++;
+                kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), shifted, p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
+                Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal in '" + Phase + "' moved " + ((CoreConvert.ToVector3(shifted) - to).magnitude * 1000f).ToString("0.0") + " mm to one its shaft reaches through the gas (" + kind + ").");
+                if (kind == InstrumentPathKind.Straight) return new List<Vector3> { CoreConvert.ToVector3(shifted) };
+            }
             if (kind == InstrumentPathKind.Blocked)
             {
                 MovesBlocked++;
+                inst.MustReach = true;
                 InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
                 Vector3 atW = CoreConvert.ToVector3(at), atC = Patient != null ? Patient.InverseTransformPoint(atW) : atW, toC = Patient != null ? Patient.InverseTransformPoint(to) : to;
                 Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog); it goes straight.");

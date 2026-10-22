@@ -47,6 +47,14 @@ namespace Surgeo.Runtime
         public float Reach = 0.03f;
         [Tooltip("The most an organ is pushed (m; at 45 mm the hook's and the clip applier's shafts were left up to 15 mm in the hilum's vessels, c67).")]
         public float MaxPush = 0.06f;
+        /// <summary>The most the camera's line of sight pushes an organ (m; below 0: MaxPush). "-surgeo-give-sight-mm".</summary>
+        [System.NonSerialized] public float SightMaxPush = SightMm();
+
+        static float SightMm()
+        {
+            string v = SurgeoCommandLine.Value("-surgeo-give-sight-mm");
+            return v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f / 1000f : -1f;
+        }
         [Tooltip("How much more (m) a way that carries the surface into tissue (over a soft body; for the lining, out into the cavity) counts than its push: 1 m takes it only when every way would; with the laparoscopy's static boundary, which puts back the soft bodies a surface is pushed over, the surgeon sets 5 mm (the free ways round the hilum needed 15 to 18 mm more than the shafts could be given, c67).")]
         public float TissuePenalty = 1f;
         [Tooltip("How fast the push grows and comes back (per second; Grow 0: it grows at once).")]
@@ -1216,7 +1224,7 @@ namespace Surgeo.Runtime
             Vector3 ab = b - a;
             float l2 = Mathf.Max(1e-10f, ab.sqrMagnitude), len = Mathf.Sqrt(l2);
             Vector3 axis = ab / len;
-            float most = lining ? LiningMaxPush : MaxPush;
+            float most = lining ? LiningMaxPush : tool == _sightKey && SightMaxPush >= 0f ? SightMaxPush : MaxPush;
             float lim = r + most + 0.005f;
             float t0 = lining ? Mathf.Clamp01(LiningSkip / len) : 0f;
             if (t0 >= 1f) { NoPress(f, tool, c, a, b, lining); return; }
@@ -1907,6 +1915,15 @@ namespace Surgeo.Runtime
 
         public void ClearSight() => _sightOn = false;
 
+        /// <summary>The most an organ or the lining needs to give way to the instrument now (m; 0: none).</summary>
+        public float NeedOf(LapInstrument tool)
+        {
+            float most = _liningContacts.TryGetValue(tool, out Contact l) ? l.Need : 0f;
+            foreach (Pushed p in _pushed.Values)
+                if (p.Contacts.TryGetValue(tool, out Contact c)) most = Mathf.Max(most, c.Need);
+            return most;
+        }
+
         /// <summary>The line of sight is pushing an organ now.</summary>
         public bool SightPushing { get; private set; }
 
@@ -2093,7 +2110,9 @@ namespace Surgeo.Runtime
             LargestPush = LargestLeft = LargestLiningPush = LargestLiningLeft = 0f;
         }
 
-        void OnDisable() => ReleaseAll();
+        void OnEnable() => LapInstrument.Give = this;
+
+        void OnDisable() { if (LapInstrument.Give == this) LapInstrument.Give = null; ReleaseAll(); }
 
         void OnDestroy()
         {

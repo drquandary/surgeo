@@ -1170,6 +1170,9 @@ namespace Surgeo.Runtime
         /// After the substeps and before the step caps: Rounds of FieldPairJob out of both static fields, each move at most
         /// MaxStep (world m), positions only (the field last word, once a managed push after the step: SoftBodyObject.LastWordInStep).
         /// </summary>
+        /// <summary>Soft against soft after the substeps, before the field last word (SoftContactWorld; none: off) and the body it is for.</summary>
+        public SoftContactBinding Contact;
+        public SoftBodyObject ContactBody;
         public bool LastWord;
         public int LastWordRounds = 4;
         public float LastWordMaxStep = 0.002f;
@@ -1371,6 +1374,8 @@ namespace Surgeo.Runtime
                 VerifySweep(n, () => ScheduleSubsteps(false), () => ScheduleSubsteps(true));
             }
             JobHandle stepHandle = ScheduleSubsteps(sweep);
+            if (Contact != null && ContactBody != null)
+                stepHandle = SoftContactWorld.Schedule(ContactBody, Contact, b.Positions, b.Velocities, b.InvMass, n, 1f / dt, stepHandle);
             int lastN = field && field2 ? Math.Min(n, Math.Min(Field.Count, Field2.Count)) : 0;
             _lastOn = LastWord && lastN > 0;
             if (_lastOn)
@@ -1788,6 +1793,7 @@ namespace Surgeo.Runtime
             {
                 LastWordMovedA += _lastA[0]; LastWordMovedB += _lastB[0]; _lastA[0] = 0; _lastA[1] = 0; _lastB[0] = 0; _lastB[1] = 0;
             }
+            Contact?.Collect();
             if (_capOn && _capStats.IsCreated)
             {
                 CapCut += _capStats[0]; CapChanged += _capStats[1]; _capStats[0] = 0; _capStats[1] = 0;

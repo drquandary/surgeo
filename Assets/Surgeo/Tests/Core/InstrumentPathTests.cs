@@ -196,5 +196,20 @@ namespace Surgeo.Tests
                 Assert.AreEqual(0, inFront, "no gas in front of the lining or beside it");
             }
         }
+
+        [Test]
+        public void ABlockedGoalMovesToTheNearestClearOne()
+        {
+            var s = new InstrumentPathSettings();
+            // On the organ's far side, just past its rim seen from the pivot: its own shaft grazes the organ.
+            Vec3 goal = new Vec3(0.042f, 0f, 0.13f);
+            Assert.IsFalse(InstrumentPath.PoseClear(Pivot, goal, Clearance, s, s.TipSpare, out _));
+            Assert.IsTrue(InstrumentPath.ClearGoal(Pivot, goal, Clearance, s, s.MaxGoalShift, out Vec3 found));
+            Assert.IsTrue(InstrumentPath.PoseClear(Pivot, found, Clearance, s, s.TipSpare, out _));
+            Assert.LessOrEqual((found - goal).Length, s.MaxGoalShift + 1e-5f);
+            Assert.Greater(Clearance(found), 0f, "not in the organ");
+            // Straight behind the organ's middle: nothing within reach is clear.
+            Assert.IsFalse(InstrumentPath.ClearGoal(Pivot, new Vec3(0f, 0.005f, 0.2f), Clearance, s, s.MaxGoalShift, out _));
+        }
     }
 }

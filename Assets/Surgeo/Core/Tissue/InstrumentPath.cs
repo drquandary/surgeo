@@ -20,6 +20,10 @@ namespace Surgeo.Core.Tissue
         public float MinDepth = 0.035f;
         /// <summary>The depths tried for the move round tissue go down by this much (m) from the shallower end.</summary>
         public float DepthStep = 0.01f;
+        /// <summary>The shells ClearGoal looks on are this far apart (m).</summary>
+        public float ShiftStep = 0.002f;
+        /// <summary>A goal whose own shaft passes tissue is moved at most this far (m) to one whose shaft does not (ClearGoal).</summary>
+        public float MaxGoalShift = 0.012f;
     }
 
     /// <summary>How a planned move goes.</summary>
@@ -119,6 +123,31 @@ namespace Surgeo.Core.Tissue
         /// Straight when the straight move is clear; Around (drawn back to the deepest clear turning depth, turned,
         /// pushed in) when the goal's shaft is clear and a turn is; Blocked (straight) otherwise.
         /// </summary>
+        /// <summary>
+        /// The nearest point to goal (at most maxShift away, on shells ShiftStep apart, 26 ways each) whose shaft through
+        /// the pivot passes no tissue (PoseClear with TipSpare): the goal a surgeon would come at from this port when the
+        /// goal's own line passes an organ (the jaws still reach the tissue near it). False when none is.
+        /// </summary>
+        public static bool ClearGoal(Vec3 pivot, Vec3 goal, Func<Vec3, float> clearance, InstrumentPathSettings s, float maxShift, out Vec3 found)
+        {
+            found = goal;
+            if (PoseClear(pivot, goal, clearance, s, s.TipSpare, out _)) return true;
+            for (float r = s.ShiftStep; r <= maxShift + 1e-6f; r += s.ShiftStep)
+                for (int x = -1; x <= 1; x++)
+                    for (int y = -1; y <= 1; y++)
+                        for (int z = -1; z <= 1; z++)
+                        {
+                            if (x == 0 && y == 0 && z == 0) continue;
+                            Vec3 d = new Vec3(x, y, z);
+                            Vec3 p = goal + d * (r / (float)Math.Sqrt(d.LengthSq));
+                            if (clearance(p) <= 0f) continue;
+                            if (!PoseClear(pivot, p, clearance, s, s.TipSpare, out _)) continue;
+                            found = p;
+                            return true;
+                        }
+            return false;
+        }
+
         public static InstrumentPathKind Plan(Vec3 pivot, Vec3 from, Vec3 to, Func<Vec3, float> clearance, InstrumentPathSettings s, List<Vec3> waypoints)
         {
             waypoints.Clear();

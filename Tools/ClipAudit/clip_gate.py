@@ -9,7 +9,8 @@ Runs are not deterministic, so "no worse" allows max(--noise-abs, --noise-rel x 
 Frame times are noisy per step: two runs of the same code differed by up to 37 % in a step's median (lap chole
 step 2, 53.6 and 73.8 ms, runs cb1), so a step's median may be --frame-slack (1.25) times the baseline's, and the
 whole run's median and p99 must be no higher than the baseline's by --total-slack (1.05).
-Steps are matched by index; a step in the run missing from the baseline is checked against zero.
+Steps are matched by index; a step in the run missing from the baseline is checked against zero; a count the
+baseline's audit did not have (an older audit) is not gated.
 Exit code 0 pass, 1 fail. Prints one line per failure and a table of the totals.
 """
 import argparse
@@ -19,13 +20,17 @@ import sys
 COUNTS = [
     ("in_organ_new", "soft inside an organ, deeper than as built"),
     ("behind_lining_new", "soft behind the lining, deeper than as built"),
+    ("soft_in_soft_new", "soft inside another soft body, deeper than as built"),
+    ("soft_through_soft", "soft through another soft surface (other side than first seen)"),
     ("soft_in_tool", "soft in a shaft or cannula"),
     ("anatomy_in_tool", "anatomy in a shaft"),
     ("jumps", "drawn jumps"),
+    ("organ_push_frames_over_10mm", "frames an organ was pushed over 10 mm off an instrument"),
 ]
 GOAL_ONLY = [
     ("in_organ", "soft inside an organ (against zero)"),
     ("behind_lining", "soft behind the lining (against zero)"),
+    ("soft_in_soft", "soft inside another soft body (against zero)"),
 ]
 
 
@@ -73,6 +78,8 @@ def main():
         for key, label in checks:
             got = s.get(key, 0)
             allowed = 0
+            if b is not None and key not in b:
+                continue  # a count the baseline's audit did not have yet
             if b is not None:
                 allowed = b.get(key, 0) + max(args.noise_abs, args.noise_rel * b.get(key, 0))
             if got > allowed:
