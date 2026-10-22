@@ -270,6 +270,12 @@ namespace Surgeo.Runtime
 
         void Start()
         {
+            // "-surgeo-give-core-mm" and "-surgeo-give-reach-mm": a wider push, so a shaft moves a loop of bowel aside as a
+            // whole rather than denting it where it passes (a broad give, for trials).
+            string cm = SurgeoCommandLine.Value("-surgeo-give-core-mm"), rm = SurgeoCommandLine.Value("-surgeo-give-reach-mm");
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (cm != null && float.TryParse(cm, System.Globalization.NumberStyles.Float, inv, out float cv)) Core = cv / 1000f;
+            if (rm != null && float.TryParse(rm, System.Globalization.NumberStyles.Float, inv, out float rv)) Reach = rv / 1000f;
             // A mesh the wall dents work on is theirs: both copying it in turn cost a copy of it every frame. The lining's
             // push goes to its wall dent (added there).
             foreach (WallDent d in FindObjectsByType<WallDent>(FindObjectsInactive.Include, FindObjectsSortMode.None))

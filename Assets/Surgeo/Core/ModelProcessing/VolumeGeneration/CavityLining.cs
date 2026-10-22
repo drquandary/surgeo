@@ -23,6 +23,13 @@ namespace Surgeo.Core.Processing
         public float EdgeTuck = 0.002f;
         /// <summary>The lining keeps this far (m) from the bodies that move (soft bodies at rest).</summary>
         public float SoftClearance = 0.0015f;
+        /// <summary>
+        /// The moving bodies are cavity even where wall parts overlap them (an appendix in the iliac fossa's fat): the lining
+        /// runs behind them. Off, it ran through them along the wall's surface, and they lay partly behind the lining as built.
+        /// </summary>
+        public bool SoftOpensWall = true;
+        /// <summary>The cavity reaches this far (m) round the moving bodies (SoftOpensWall), so the lining lies behind a thin sheet (a mesoappendix), not through it.</summary>
+        public float SoftOpenReach = 0.004f;
         /// <summary>Boundary within this distance (m) of an organ is the organ's own surface: left out.</summary>
         public float OrganContact = 0.0045f;
         /// <summary>
@@ -125,6 +132,9 @@ namespace Surgeo.Core.Processing
             var solid = new bool[n];
             for (int i = 0; i < n; i++) solid[i] = organ[i] || (dW[i] < float.MaxValue && Math.Sqrt(dW[i]) * v <= coverAt[i]);
             bool[] closed = GapFill.Closing(solid, s.Nx, s.Ny, s.Nz, settings.CloseRadius / v);
+            if (hasSoft && settings.SoftOpensWall)
+                for (int i = 0; i < n; i++)
+                    if (!organ[i] && dS[i] < float.MaxValue && Math.Sqrt(dS[i]) * v <= settings.SoftOpenReach) closed[i] = false;
 
             // The cavity: open voxels reached from the seeds (6 connected); the border of the box is never cavity, so
             // the boundary is closed inside the box.

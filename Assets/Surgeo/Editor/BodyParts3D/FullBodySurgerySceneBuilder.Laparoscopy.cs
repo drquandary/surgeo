@@ -213,6 +213,11 @@ namespace Surgeo.Editor.BodyParts3D
             public abstract LapPortSpec[] WorkingPorts(LapContext x);
             /// <summary>Where the ports point (catalog frame): the middle of the work.</summary>
             public abstract Vector3 PortAim(LapContext x);
+            /// <summary>
+            /// Where the instruments and the scope work (catalog frame): the ways to them from every port are cleared of
+            /// the organs the table tilt moves (<see cref="OrganCorridors"/>, in the tilt blend). None: the tilt only slides.
+            /// </summary>
+            public virtual Vector3[] CorridorTargets(LapContext x) => Array.Empty<Vector3>();
             /// <summary>The drape's window over the abdomen (catalog x and y).</summary>
             public virtual Rect DrapeWindow => Rect.MinMaxRect(-0.15f, 0.79f, 0.15f, 1.10f);
             public abstract LapDirector.ScopeShot[] Shots(LapContext x);
@@ -433,7 +438,9 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- the organs that slide when the table is tilted for the operation (MeshBlend "Table tilt"), and the
             // case's other organ moves (a part moves in one blend only: the first that takes it)
             var movedFilters = new HashSet<MeshFilter>();
-            MeshBlend OrganBlend(string label, OrganSlide slide, Func<BodyPartEntry, bool> moves)
+            int corridorParts = 0, corridorVertices = 0;
+            float corridorMost = 0f;
+            MeshBlend OrganBlend(string label, OrganSlide slide, Func<BodyPartEntry, bool> moves, OrganCorridors ways = null)
             {
                 var blend = new GameObject(label).AddComponent<MeshBlend>();
                 blend.transform.SetParent(rootT, false);
@@ -455,6 +462,19 @@ namespace Surgeo.Editor.BodyParts3D
                         any = true;
                         v[i] += CoreConvert.ToVector3(sh);
                     }
+                    if (ways != null && ways.Ways.Count > 0)
+                    {
+                        // Then out of the instruments' and the scope's ways, the loop moved aside as a whole.
+                        var cv = new Vec3[v.Length];
+                        for (int i = 0; i < v.Length; i++) cv[i] = CoreConvert.ToVec3(v[i]);
+                        int cleared = ways.Clear(cv, from.triangles, out float most);
+                        if (cleared > 0)
+                        {
+                            any = true;
+                            for (int i = 0; i < v.Length; i++) v[i] = CoreConvert.ToVector3(cv[i]);
+                            corridorParts++; corridorVertices += cleared; corridorMost = Mathf.Max(corridorMost, most);
+                        }
+                    }
                     if (!any) continue;
                     Mesh to = UnityEngine.Object.Instantiate(from);
                     to.vertices = v;
@@ -469,7 +489,28 @@ namespace Surgeo.Editor.BodyParts3D
                 Debug.Log("Surgeo: " + label.ToLowerInvariant() + ": " + slidParts + " organ parts move, up to " + (slide.Distance * 1000f).ToString("0") + " mm.");
                 return blend;
             }
-            MeshBlend tilt = OrganBlend("Table tilt", c.TiltFor(x), c.Tilts);
+            // The ways from the ports (skin, domed; the scope's at the umbilicus) to the case's work, from 3 cm in (the wall)
+            // to 1.5 cm short of the target. Opt in (-surgeo-corridors): the shafts miss the bowel, but the lining then reaches
+            // the cleared wall and the soft bodies went behind it more (sd5 vs sd6).
+            OrganCorridors ways = null;
+            Vector3[] targets = c.CorridorTargets(x);
+            if (targets.Length > 0 && Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-corridors") >= 0)
+            {
+                ways = new OrganCorridors { Fallback = c.TiltFor(x).Direction, Radius = 0.02f };
+                var skins = new List<Vector3> { x.UmbilicusDomed };
+                foreach (LapPortSpec spec in c.WorkingPorts(x)) skins.Add(DomedFront(x.Front, x.Dome, spec.Skin.x, spec.Skin.y));
+                foreach (Vector3 skinPoint in skins)
+                    foreach (Vector3 target in targets)
+                    {
+                        Vector3 d = target - skinPoint;
+                        float len = d.magnitude;
+                        if (len < 0.06f) continue;
+                        d /= len;
+                        ways.Ways.Add((CoreConvert.ToVec3(skinPoint + d * 0.03f), CoreConvert.ToVec3(target - d * 0.015f)));
+                    }
+            }
+            MeshBlend tilt = OrganBlend("Table tilt", c.TiltFor(x), c.Tilts, ways);
+            if (ways != null) Debug.Log("Surgeo: table tilt: " + corridorParts + " organ parts (" + corridorVertices + " vertices) moved out of the " + ways.Ways.Count + " ways from the ports to the work, up to " + (corridorMost * 1000f).ToString("0") + " mm.");
             x.Tilt = tilt;
             var organBlends = new List<MeshBlend> { tilt };
             foreach (LapOrganMove move in c.Moves(x))
@@ -952,6 +993,8 @@ namespace Surgeo.Editor.BodyParts3D
             }
             var seeds = seedPoints.Select(sp => CoreConvert.ToVec3(sp)).ToList();
             var settings = new CavityLiningSettings();
+            // The lining as it was, through the soft bodies where wall parts overlap them (to compare).
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-through-soft") >= 0) settings.SoftOpensWall = false;
             CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox);
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
             if (res.Mesh == null) return null;

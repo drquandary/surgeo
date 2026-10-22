@@ -185,6 +185,29 @@ namespace Surgeo.Editor.BodyParts3D
 
             public override Vector3 PortAim(LapContext x) => _centre;
 
+            /// <summary>
+            /// The appendix's base (its vertex nearest the ileocaecal junction), its middle and its tip (the vertex farthest
+            /// from the base), and the junction (catalog, as built): the loops, the sealer and the scissors work along it.
+            /// </summary>
+            public override Vector3[] CorridorTargets(LapContext x)
+            {
+                var list = new List<Vector3>();
+                BodyPartEntry app = x.Catalog.Find(AppendixId), icj = x.Catalog.Find(IleocaecalJunctionId);
+                Vector3 junction = icj?.Mesh != null ? icj.Mesh.bounds.center : Vector3.zero;
+                if (icj?.Mesh != null) list.Add(junction);
+                if (app?.Mesh != null)
+                {
+                    Vector3[] v = app.Mesh.vertices;
+                    Vector3 centre = app.Mesh.bounds.center, from = icj?.Mesh != null ? junction : centre;
+                    Vector3 baseP = centre, tipP = centre;
+                    float near = float.MaxValue, far = -1f;
+                    foreach (Vector3 p in v) { float d = (p - from).sqrMagnitude; if (d < near) { near = d; baseP = p; } }
+                    foreach (Vector3 p in v) { float d = (p - baseP).sqrMagnitude; if (d > far) { far = d; tipP = p; } }
+                    list.Add(baseP); list.Add(centre); list.Add(tipP);
+                }
+                return list.ToArray();
+            }
+
             public override LapDirector.ScopeShot[] Shots(LapContext x) => new[]
             {
                 new LapDirector.ScopeShot { Name = "Right lower quadrant", Target = _base + new Vector3(0.01f, 0.01f, -0.02f), Distance = 0.09f },

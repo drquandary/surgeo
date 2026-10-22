@@ -2666,7 +2666,38 @@ namespace Surgeo.Demo
                 inst.MustReach = true;
                 InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
                 Vector3 atW = CoreConvert.ToVector3(at), atC = Patient != null ? Patient.InverseTransformPoint(atW) : atW, toC = Patient != null ? Patient.InverseTransformPoint(to) : to;
-                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog); it goes straight.");
+                Func<Vec3, float> clearOf = p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f);
+                float inTissue = InstrumentPath.BlockedLength(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), clearOf, _pathSettings, _pathSettings.TipSpare);
+                // The other ports a straight shaft would reach the goal from through the gas (an instrument may change ports).
+                var others = new System.Text.StringBuilder();
+                foreach (Trocar t in AllPorts())
+                {
+                    if (t == null || t == port) continue;
+                    Vec3 tp = CoreConvert.ToVec3(t.transform.position);
+                    float b = InstrumentPath.BlockedLength(tp, CoreConvert.ToVec3(to), clearOf, _pathSettings, _pathSettings.TipSpare);
+                    others.Append(others.Length > 0 ? ", " : "").Append(t.name).Append(' ').Append((b * 1000f).ToString("0")).Append(" mm");
+                }
+                // What the shaft passes, by organ (2 mm samples in or near tissue past the first point in the gas).
+                var byOrgan = new Dictionary<string, int>();
+                {
+                    Vector3 dir = (to - pivot).normalized;
+                    float len = Vector3.Distance(pivot, to) - _pathSettings.TipSpare;
+                    bool inGas = false;
+                    for (float s = 0f; s < len; s += 0.002f)
+                    {
+                        Vector3 q = pivot + dir * s;
+                        float c = clear.ToolClearance(q, 0.004f);
+                        if (!inGas) { if (c > _pathSettings.Margin) inGas = true; continue; }
+                        if (c > _pathSettings.Margin) continue;
+                        string organ = clear.ToolClearance(q, 0.004f, false) > _pathSettings.Margin ? "soft bodies" : clear.OrganAt(q);
+                        if (organ.Length == 0) organ = clear.Where(q) == 2 ? "behind the lining" : "organ surfaces";
+                        byOrgan[organ] = byOrgan.TryGetValue(organ, out int k) ? k + 1 : 1;
+                    }
+                }
+                var passes = new System.Text.StringBuilder();
+                foreach (var kv in byOrgan) passes.Append(passes.Length > 0 ? ", " : "").Append(kv.Key).Append(' ').Append(kv.Value * 2).Append(" mm");
+                Debug.LogWarning("[Surgeo] Lap surgeon: it passes " + passes + ".");
+                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog; " + (inTissue * 1000f).ToString("0") + " mm of its shaft in or near tissue; from the other ports: " + others + "); it goes straight.");
                 return null;
             }
             MovesAround++;

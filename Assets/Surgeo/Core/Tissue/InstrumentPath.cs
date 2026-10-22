@@ -53,6 +53,34 @@ namespace Surgeo.Core.Tissue
         /// leaves the wall (its first point in the cavity, at most MaxWall from the pivot) to spare (m) before the tip.
         /// at: the first blocked point.
         /// </summary>
+        /// <summary>
+        /// How much of the shaft (m) from pivot to spare short of the tip lies in tissue or within Margin of it, once inside the
+        /// cavity (as <see cref="PoseClear"/>): a shaft that grazes a surface has a few mm, one through an organ centimetres.
+        /// </summary>
+        public static float BlockedLength(Vec3 pivot, Vec3 tip, Func<Vec3, float> clearance, InstrumentPathSettings s, float spare)
+        {
+            Vec3 d = tip - pivot;
+            float length = d.Length;
+            float end = length - spare;
+            if (length < 1e-6f || end <= 0f) return 0f;
+            Vec3 dir = d / length;
+            bool inCavity = false;
+            int n = Math.Max(1, (int)Math.Ceiling(end / s.ShaftStep));
+            float blocked = 0f, step = end / n;
+            for (int i = 0; i <= n; i++)
+            {
+                float t = end * i / n;
+                float c = clearance(pivot + dir * t);
+                if (!inCavity)
+                {
+                    if (c > s.Margin) { inCavity = true; continue; }
+                    if (t < s.MaxWall) continue;
+                }
+                if (c <= s.Margin) blocked += step;
+            }
+            return blocked;
+        }
+
         public static bool PoseClear(Vec3 pivot, Vec3 tip, Func<Vec3, float> clearance, InstrumentPathSettings s, float spare, out Vec3 at)
         {
             at = tip;
