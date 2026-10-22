@@ -44,7 +44,7 @@ StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 
 int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _CompGroups, _AlsoPrev, _ProjectOut;
-float _H, _InvH, _InvH2, _Beta, _AC, _AE, _Damp, _MaxV, _ContactRadius;
+float _H, _InvH, _InvH2, _Beta, _AC, _AE, _Damp, _MaxV, _ContactRadius, _HoldOut;
 float3 _GravityH;
 float4 _InvAqq0, _InvAqq1, _InvAqq2;       // the whole body's inverse rest moment, columns
 int _HasA, _HasB, _BaseCountA, _BaseCountB;
@@ -475,5 +475,14 @@ void Output(uint3 id : SV_DispatchThreadID)
     // -surgeo-lsm-gpu-project N: the written particle also takes the shapes and fields N times (the lattice keeps its
     // place; a cell corner's correction is the mean of its particles', so a thin wall's particle can stay inside).
     if (_EmbInvW2[p] > 0) for (int i = 0; i < _ProjectOut; i++) x = Collide(p, x);
+    // -surgeo-lsm-gpu-hold-out C: a particle in a full point hold this stiff (compliance at most C) is written at its
+    // target. The lattice's regions keep their shape, so a body packed into a bag at 0.45 of its size (step 15) stays
+    // full size and goes through the wall as the bag is drawn out.
+    if (_HoldOut > 0)
+        for (int a = _AttStart[p], e = _AttStart[p + 1]; a < e; a++)
+        {
+            Att c = _Att[_AttItems[a]];
+            if (c.mode == 0 && c.nw.w >= 0.999 && c.tc.w <= _HoldOut) x = c.tc.xyz;
+        }
     _Out[p] = x; _Out[_Points + p] = v;
 }

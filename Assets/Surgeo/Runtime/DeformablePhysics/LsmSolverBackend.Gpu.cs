@@ -33,6 +33,8 @@ namespace Surgeo.Runtime
         public static readonly int GpuRepeat = Math.Max(1, ReadInt("-surgeo-lsm-gpu-repeat", 1));
         /// <summary>The written state particles also take the instrument shapes and static fields this many times after the step (-surgeo-lsm-gpu-project N; the lattice is not moved).</summary>
         public static readonly int GpuProject = Math.Max(0, ReadInt("-surgeo-lsm-gpu-project", 0));
+        /// <summary>A state particle in a full point hold at most this compliant is written at the hold's target (-surgeo-lsm-gpu-hold-out C; 0 off).</summary>
+        public static readonly float GpuHoldOut = Math.Max(0f, ReadFloat("-surgeo-lsm-gpu-hold-out", 0f));
 
         /// <summary>The step ran on the GPU.</summary>
         public bool UsesGpu => _gpuReady;
@@ -195,7 +197,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_GroupsX", gx);
             int compGroups = (_nodes + 255) / 256;
             cmd.SetComputeIntParam(cs, "_CompGroups", compGroups);
-            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_ProjectOut", GpuProject);
+            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_ProjectOut", GpuProject); cmd.SetComputeFloatParam(cs, "_HoldOut", GpuHoldOut);
             cmd.SetComputeFloatParam(cs, "_H", h); cmd.SetComputeFloatParam(cs, "_InvH", 1f / h); cmd.SetComputeFloatParam(cs, "_InvH2", 1f / (h * h));
             cmd.SetComputeFloatParam(cs, "_Beta", Beta); cmd.SetComputeFloatParam(cs, "_AC", AC); cmd.SetComputeFloatParam(cs, "_AE", AE);
             cmd.SetComputeFloatParam(cs, "_Damp", dampFactor); cmd.SetComputeFloatParam(cs, "_MaxV", settings.MaxVelocity); cmd.SetComputeFloatParam(cs, "_ContactRadius", contactRadius);
@@ -234,7 +236,7 @@ namespace Surgeo.Runtime
             Bind(_kGather, "_NodePtStart", _gNodePtStart); Bind(_kGather, "_NodePtItems", _gNodePtItems); Bind(_kGather, "_Dp", _gDp); Bind(_kGather, "_EmbW", _gEmbW); Bind(_kGather, "_X", _gX); Bind(_kGather, "_Prev", _gPrev);
             Bind(_kVelocity, "_X", _gX); Bind(_kVelocity, "_Prev", _gPrev); Bind(_kVelocity, "_V", _gV);
             Bind(_kOutput, "_EmbN", _gEmbN); Bind(_kOutput, "_EmbW", _gEmbW); Bind(_kOutput, "_X", _gX); Bind(_kOutput, "_V", _gV); Bind(_kOutput, "_Kind", _gKind); Bind(_kOutput, "_Kin", _gKin); Bind(_kOutput, "_Out", _gOut);
-            Bind(_kOutput, "_EmbInvW2", _gEmbInvW2); Bind(_kOutput, "_Shapes", _gShapes); Bind(_kOutput, "_BaseA", _gBaseA); Bind(_kOutput, "_BaseB", _gBaseB); Bind(_kOutput, "_DistA", _gDistA); Bind(_kOutput, "_DistB", _gDistB);
+            Bind(_kOutput, "_EmbInvW2", _gEmbInvW2); Bind(_kOutput, "_Shapes", _gShapes); Bind(_kOutput, "_BaseA", _gBaseA); Bind(_kOutput, "_BaseB", _gBaseB); Bind(_kOutput, "_DistA", _gDistA); Bind(_kOutput, "_DistB", _gDistB); Bind(_kOutput, "_AttStart", _gAttStart); Bind(_kOutput, "_Att", _gAtt); Bind(_kOutput, "_AttItems", _gAttItems);
 
             // The step.
             int nodeGroups = (_nodes + 63) / 64, pointGroups = (n + 63) / 64;
