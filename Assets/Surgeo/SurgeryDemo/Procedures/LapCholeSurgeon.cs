@@ -290,6 +290,7 @@ namespace Surgeo.Demo
             if (GallbladderSupport != null) { GallbladderSupport.FollowShape = true; GallbladderSupport.enabled = true; if (_supportCompliance > 0f) GallbladderSupport.Compliance = _supportCompliance; }
             _bedFade?.Set(0f);
             if (Calot != null && !Calot.gameObject.activeSelf) Calot.gameObject.SetActive(true);
+            HideSpecimen(false);
             SheetAnchors a = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
             if (a != null && _calotLinked != null && a.Follow != _calotFollow)
             {
@@ -693,9 +694,14 @@ namespace Surgeo.Demo
                     });
                     Hook.Active = false;
                     if (Smoke != null) Smoke.Stop();
-                    // The pouch drawn further out as the gall bladder comes away.
+                    // The pouch drawn further out as the gall bladder comes away, and the fundus with it (the pouch drawn
+                    // 36 mm from a fundus held still stretched the gall bladder into a sausage, video mv1, step 14;
+                    // -surgeo-lap-fundus-stays for that).
+                    Vector3 draw = -bedSide * 0.004f - Cranial * 0.002f;
                     if (GrasperMedial != null && PortMedial != null)
-                        StartCoroutine(MoveTip(GrasperMedial, PortMedial, GrasperMedial.Tip.position - bedSide * 0.004f - Cranial * 0.002f, 0.6f));
+                        StartCoroutine(MoveTip(GrasperMedial, PortMedial, GrasperMedial.Tip.position + draw, 0.6f));
+                    if (!FundusStays && GrasperLateral != null && PortLateral != null)
+                        StartCoroutine(MoveTip(GrasperLateral, PortLateral, GrasperLateral.Tip.position + draw, 0.6f));
                     if (i == strokes / 2) Moment("14a_half_off_the_bed");
                 }
                 if (Bed != null) Bed.Release(1f);
@@ -748,12 +754,19 @@ namespace Surgeo.Demo
                 }
                 int bagged = BagSpecimen();
                 Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
+                if (bagged > 0 && SoftBag) HideSpecimen(true);
                 // In the bag it is on its way out (the pouch lies against the wall at the epigastric port: packed, the gall
                 // bladder came 3.3 mm behind the lining there, c67).
                 if (bagged > 0 && Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
                 yield return Wait(0.6f);
-                // Drawn shut a little (to half, the pouch would be smaller than the gall bladder packed in it).
-                if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.85f, s)); }
+                // Drawn shut over it: the bag is opaque, so the specimen is hidden in it once packed (packed into a rigid cup it
+                // showed crushed, with strips of tissue through the cup's wall, video mv1), and the mouth is drawn in.
+                if (BagPouch != null)
+                {
+                    Vector3 s0 = BagPouch.localScale;
+                    Vector3 shut = SoftBag ? new Vector3(s0.x * 0.55f, s0.y * 0.9f, s0.z * 0.55f) : s0 * 0.85f;
+                    yield return Tween(0.8f, s => BagPouch.localScale = Vector3.Lerp(s0, shut, s));
+                }
                 if (Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
                 yield return Withdraw(Bag, 2.6f);
                 // The peritoneum that came off with it went out with it (switched off in the open bag, it vanished in
@@ -914,18 +927,42 @@ namespace Surgeo.Demo
             }
         }
 
+        /// <summary>
+        /// The bag closes over the specimen and hides it (-surgeo-lap-rigid-bag: packed to 40 % of its rest shape into the
+        /// open cup, as before). Packed at 40 % the gall bladder showed crushed in the cup, with strips through its wall.
+        /// </summary>
+        static readonly bool SoftBag = !SurgeoCommandLine.Has("-surgeo-lap-rigid-bag");
+        static readonly bool FundusStays = SurgeoCommandLine.Has("-surgeo-lap-fundus-stays");
+        readonly List<Renderer> _hidden = new List<Renderer>();
+
+        /// <summary>Hides the specimen's drawn meshes in the closed bag (true) or shows them again (false, a reset).</summary>
+        void HideSpecimen(bool hide)
+        {
+            if (!hide)
+            {
+                foreach (Renderer r in _hidden) if (r != null) r.enabled = true;
+                _hidden.Clear();
+                return;
+            }
+            foreach (LayeredTissueBody t in new[] { Gallbladder, Calot })
+            {
+                if (t == null) continue;
+                foreach (Renderer r in t.GetComponentsInChildren<Renderer>())
+                    if (r.enabled) { r.enabled = false; _hidden.Add(r); }
+            }
+        }
+
         int Pack(SoftBodyObject body, IReadOnlyList<int> particles, Vector3 centre)
         {
             if (particles.Count == 0) return 0;
             Matrix4x4 m = body.SimToWorld;
             Vector3 c = Vector3.zero;
-            foreach (int p in particles) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+            // Soft bag: its shape as it is now, at 70 % (it is hidden in the closed bag); rigid bag: its rest shape at 40 %.
+            Vector3 Shape(int p) => SoftBag ? body.GetParticleWorldPosition(p) : m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+            float scale = SoftBag ? 0.7f : 0.4f;
+            foreach (int p in particles) c += Shape(p);
             c /= particles.Count;
-            foreach (int p in particles)
-            {
-                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
-                body.AddAttachment(p, centre + (rest - c) * 0.4f, PackFrom, 1f, _ownerBag, 0f);
-            }
+            foreach (int p in particles) body.AddAttachment(p, centre + (Shape(p) - c) * scale, PackFrom, 1f, _ownerBag, 0f);
             AddHold(body, _ownerBag, BagPouch);
             return particles.Count;
         }
