@@ -984,7 +984,7 @@ namespace Surgeo.Demo
             {
                 int n = rec.SideA.Count;
                 if (n < 3) continue;
-                float restMean = 0f, restMost = 0f, nowMean = 0f, nowMost = 0f, len = 0f;
+                float restMean = 0f, restMost = 0f, nowMean = 0f, nowMost = 0f, len = 0f, nowLen = 0f;
                 for (int i = 1; i + 1 < n; i++)
                 {
                     int a = model.Node(rec.SideA[i - 1], 0), b = model.Node(rec.SideA[i], 0), c = model.Node(rec.SideA[i + 1], 0);
@@ -993,10 +993,11 @@ namespace Surgeo.Demo
                     restMean += r; nowMean += p;
                     restMost = Math.Max(restMost, r); nowMost = Math.Max(nowMost, p);
                     len += Vec3.Distance(s.RestPositions[a], s.RestPositions[b]);
+                    nowLen += Vec3.Distance(s.Positions[a], s.Positions[b]);
                 }
                 int m = n - 2;
                 sb.Append(" #").Append(rec.Id).Append(' ').Append(n).Append(" points over ").Append((len * 1000f).ToString("0.0"))
-                  .Append(" mm, teeth at rest mean ").Append((restMean / m * 1000f).ToString("0.00")).Append(" most ").Append((restMost * 1000f).ToString("0.00"))
+                  .Append(" mm at rest (").Append((nowLen * 1000f).ToString("0.0")).Append(" now), teeth at rest mean ").Append((restMean / m * 1000f).ToString("0.00")).Append(" most ").Append((restMost * 1000f).ToString("0.00"))
                   .Append(", now mean ").Append((nowMean / m * 1000f).ToString("0.00")).Append(" most ").Append((nowMost * 1000f).ToString("0.00")).Append(';');
             }
             Debug.Log(sb.ToString());
