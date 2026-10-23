@@ -1006,7 +1006,10 @@ namespace Surgeo.Editor.BodyParts3D
                 int at = Array.IndexOf(a, "-surgeo-lining-soft-reach-mm");
                 if (at >= 0 && at + 1 < a.Length && float.TryParse(a[at + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mm)) settings.SoftOpenReach = mm * 0.001f;
             }
-            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox);
+            // The vessels in the wall keep the lining over them where it opens round the soft bodies: the cystic duct and
+            // artery run along the portal vein and hepatic artery, and the 8 mm opening showed them bare and purple (mv1).
+            bool KeepCover(int k) => k >= 0 && k < parts.Count && (parts[k].part.Look == "Artery" || parts[k].part.Look == "Vein" || parts[k].part.Look == "Bile");
+            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox, KeepCover);
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
             if (res.Mesh == null) return null;
 

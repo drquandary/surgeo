@@ -100,11 +100,12 @@ namespace Surgeo.Core.Processing
     /// An optional predicate (allowed) limits where the cavity may be
     /// (voxels it rejects count as wall). Bodies that move (soft: the voxels of every shape they take) do not block the
     /// cavity: the lining runs on under them (the wall they lie on, the cover thinned there), moved back to keep
-    /// SoftClearance from them, so a body that moves away shows the lining under it, not an edge.
+    /// SoftClearance from them, so a body that moves away shows the lining under it, not an edge. Where wall parts overlap
+    /// a moving body the cavity opens round it (SoftOpensWall), except near the wall parts keepCover names (by label).
     /// </summary>
     public static class CavityLining
     {
-        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null, bool[] soft = null)
+        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null, bool[] soft = null, Func<int, bool> keepCover = null)
         {
             settings = settings ?? new CavityLiningSettings();
             var result = new CavityLiningResult();
@@ -134,7 +135,13 @@ namespace Surgeo.Core.Processing
             bool[] closed = GapFill.Closing(solid, s.Nx, s.Ny, s.Nz, settings.CloseRadius / v);
             if (hasSoft && settings.SoftOpensWall)
                 for (int i = 0; i < n; i++)
-                    if (!organ[i] && dS[i] < float.MaxValue && Math.Sqrt(dS[i]) * v <= settings.SoftOpenReach) closed[i] = false;
+                {
+                    if (organ[i] || dS[i] >= float.MaxValue || Math.Sqrt(dS[i]) * v > settings.SoftOpenReach) continue;
+                    // The wall parts that keep their cover (the vessels): the lining stays over them, so they never show bare.
+                    int w = nearestW[i];
+                    if (keepCover != null && wallLabel != null && w >= 0 && wallLabel[w] >= 0 && keepCover(wallLabel[w])) continue;
+                    closed[i] = false;
+                }
 
             // The cavity: open voxels reached from the seeds (6 connected); the border of the box is never cavity, so
             // the boundary is closed inside the box.
