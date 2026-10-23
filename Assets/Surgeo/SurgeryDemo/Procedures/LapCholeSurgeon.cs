@@ -542,6 +542,7 @@ namespace Surgeo.Demo
                     }
                 }
                 Debug.Log("[Surgeo] Lap surgeon: peritoneum over Calot's triangle cut " + cuts + " times" + (Calot.Model != null ? ", " + Calot.Model.Incisions.Incisions.Count + " incisions" : "") + ".");
+                LogIncisionTeeth(Calot, "after step 10");
                 yield return Withdraw(Hook, 1.6f);
             }
             Done("10_peritoneum_divided");
@@ -617,6 +618,7 @@ namespace Surgeo.Demo
                     yield return Jaws(Scissors, 0f, 0.25f);
                     yield return Withdraw(Scissors, 1.4f);
                     Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts, from " + (Vector3.Distance(q0, q1) * 1000f).ToString("0") + " mm of line).");
+                LogIncisionTeeth(Calot, "after the duct's peritoneum");
                 }
                 // The peritoneum and fat over the triangle, divided, go with the gall bladder (dissected off with it, as
                 // they are): the sheet lets go of its root and the duct and follows the gall bladder's neck.
@@ -965,6 +967,39 @@ namespace Surgeo.Demo
             foreach (int p in particles) body.AddAttachment(p, centre + (Shape(p) - c) * scale, PackFrom, 1f, _ownerBag, 0f);
             AddHold(body, _ownerBag, BagPouch);
             return particles.Count;
+        }
+
+        /// <summary>
+        /// How saw toothed the incisions in a layered body are: per incision, the mean and largest distance of a path point
+        /// (side A, top level) from the midpoint of its two neighbours, at rest and now (mm). Teeth at rest come from the cut
+        /// path itself; teeth only now come from how the tissue moved after the cut.
+        /// </summary>
+        private static void LogIncisionTeeth(LayeredTissueBody tissue, string when)
+        {
+            if (tissue == null || tissue.Model == null || tissue.Model.State == null) return;
+            LayeredTissueModel model = tissue.Model;
+            SoftBodyState s = model.State;
+            var sb = new System.Text.StringBuilder("[Surgeo] Lap surgeon: incision teeth " + when + " (" + tissue.name + "):");
+            foreach (IncisionRecord rec in model.Incisions.Incisions)
+            {
+                int n = rec.SideA.Count;
+                if (n < 3) continue;
+                float restMean = 0f, restMost = 0f, nowMean = 0f, nowMost = 0f, len = 0f;
+                for (int i = 1; i + 1 < n; i++)
+                {
+                    int a = model.Node(rec.SideA[i - 1], 0), b = model.Node(rec.SideA[i], 0), c = model.Node(rec.SideA[i + 1], 0);
+                    float r = Vec3.Distance(s.RestPositions[b], (s.RestPositions[a] + s.RestPositions[c]) * 0.5f);
+                    float p = Vec3.Distance(s.Positions[b], (s.Positions[a] + s.Positions[c]) * 0.5f);
+                    restMean += r; nowMean += p;
+                    restMost = Math.Max(restMost, r); nowMost = Math.Max(nowMost, p);
+                    len += Vec3.Distance(s.RestPositions[a], s.RestPositions[b]);
+                }
+                int m = n - 2;
+                sb.Append(" #").Append(rec.Id).Append(' ').Append(n).Append(" points over ").Append((len * 1000f).ToString("0.0"))
+                  .Append(" mm, teeth at rest mean ").Append((restMean / m * 1000f).ToString("0.00")).Append(" most ").Append((restMost * 1000f).ToString("0.00"))
+                  .Append(", now mean ").Append((nowMean / m * 1000f).ToString("0.00")).Append(" most ").Append((nowMost * 1000f).ToString("0.00")).Append(';');
+            }
+            Debug.Log(sb.ToString());
         }
     }
 }
