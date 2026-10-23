@@ -189,6 +189,9 @@ namespace Surgeo.Editor.BodyParts3D
             /// The appendix's base (its vertex nearest the ileocaecal junction), its middle and its tip (the vertex farthest
             /// from the base), and the junction (catalog, as built): the loops, the sealer and the scissors work along it.
             /// </summary>
+            /// <summary>8 mm: the lining lies behind the mesoappendix (43 % less soft behind the lining than 4 mm).</summary>
+            public override float LiningSoftReach => 0.008f;
+
             public override Vector3[] CorridorTargets(LapContext x)
             {
                 var list = new List<Vector3>();

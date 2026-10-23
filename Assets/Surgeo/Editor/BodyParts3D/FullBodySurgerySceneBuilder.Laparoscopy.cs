@@ -218,6 +218,8 @@ namespace Surgeo.Editor.BodyParts3D
             /// the organs the table tilt moves (<see cref="OrganCorridors"/>, in the tilt blend). None: the tilt only slides.
             /// </summary>
             public virtual Vector3[] CorridorTargets(LapContext x) => Array.Empty<Vector3>();
+            /// <summary>How far (m) the cavity opens round the soft bodies for the lining (CavityLiningSettings.SoftOpenReach).</summary>
+            public virtual float LiningSoftReach => 0.004f;
             /// <summary>The drape's window over the abdomen (catalog x and y).</summary>
             public virtual Rect DrapeWindow => Rect.MinMaxRect(-0.15f, 0.79f, 0.15f, 1.10f);
             public abstract LapDirector.ScopeShot[] Shots(LapContext x);
@@ -530,6 +532,7 @@ namespace Surgeo.Editor.BodyParts3D
             seeds.AddRange(c.CavitySeeds(x));
             // The lining is also written as an OBJ (catalog frame) next to the editor's logs, to look at views offline.
             string liningObj = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs", System.IO.Path.GetFileNameWithoutExtension(c.ScenePath) + "_lining.obj"));
+            s_LiningSoftReach = c.LiningSoftReach;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
             x.Lining = lining;
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);
@@ -931,6 +934,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// saw edge and no dark slit into the gap behind it. Added to the
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
+        static float s_LiningSoftReach = 0.004f;
+
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -993,8 +998,14 @@ namespace Surgeo.Editor.BodyParts3D
             }
             var seeds = seedPoints.Select(sp => CoreConvert.ToVec3(sp)).ToList();
             var settings = new CavityLiningSettings();
+            settings.SoftOpenReach = s_LiningSoftReach;
             // The lining as it was, through the soft bodies where wall parts overlap them (to compare).
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-through-soft") >= 0) settings.SoftOpensWall = false;
+            {
+                string[] a = Environment.GetCommandLineArgs();
+                int at = Array.IndexOf(a, "-surgeo-lining-soft-reach-mm");
+                if (at >= 0 && at + 1 < a.Length && float.TryParse(a[at + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mm)) settings.SoftOpenReach = mm * 0.001f;
+            }
             CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox);
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
             if (res.Mesh == null) return null;

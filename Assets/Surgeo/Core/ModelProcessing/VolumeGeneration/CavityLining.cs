@@ -28,7 +28,7 @@ namespace Surgeo.Core.Processing
         /// runs behind them. Off, it ran through them along the wall's surface, and they lay partly behind the lining as built.
         /// </summary>
         public bool SoftOpensWall = true;
-        /// <summary>The cavity reaches this far (m) round the moving bodies (SoftOpensWall), so the lining lies behind a thin sheet (a mesoappendix), not through it.</summary>
+        /// <summary>The cavity reaches this far (m) round the moving bodies (SoftOpensWall), so the lining lies behind a thin sheet (a mesoappendix), not through it. 8 mm left 43 % less soft behind it in the appendectomy, but the cholecystectomy went 49 % more into the organs (fuzz).</summary>
         public float SoftOpenReach = 0.004f;
         /// <summary>Boundary within this distance (m) of an organ is the organ's own surface: left out.</summary>
         public float OrganContact = 0.0045f;
