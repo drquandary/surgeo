@@ -38,6 +38,10 @@ namespace Surgeo.Runtime
         public static float Share = ReadFloat("-surgeo-soft-contact-share", 0.5f);
         public static float Join = ReadFloat("-surgeo-soft-contact-join-mm", 3f) / 1000f;
         public static readonly bool OneWay = SurgeoCommandLine.Has("-surgeo-soft-contact-one-way");
+        /// <summary>One way, and an open sheet (a peritoneum or a fold, edges with one triangle) always yields to a closed body.</summary>
+        public static readonly bool SheetsYield = SurgeoCommandLine.Has("-surgeo-soft-contact-sheets-yield");
+        /// <summary>A particle left out as joined takes part again once it is this far (world m) from every other body (0: never).</summary>
+        public static float Rearm = ReadFloat("-surgeo-soft-contact-rearm-mm", 0f) / 1000f;
         /// <summary>The most (world m) a particle is pushed in a step; the allowance's growth a step (world m).</summary>
         public static float MaxStep = 0.001f, Settle = 0.0001f;
         const int Buckets = SoftContactGrid.Buckets;
@@ -48,7 +52,25 @@ namespace Surgeo.Runtime
             return v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : fallback;
         }
 
-        sealed class Topology { public int Version = int.MinValue; public SoftBodyState State; public readonly List<int> Triangles = new List<int>(); }
+        sealed class Topology { public int Version = int.MinValue; public SoftBodyState State; public bool Open; public readonly List<int> Triangles = new List<int>(); }
+        static readonly Dictionary<long, int> s_EdgeUse = new Dictionary<long, int>();
+
+        /// <summary>True when a tenth or more of the edges have one triangle (a sheet, not a closed body with a cut).</summary>
+        static bool IsOpen(List<int> tris)
+        {
+            s_EdgeUse.Clear();
+            for (int k = 0; k + 2 < tris.Count; k += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = tris[k + e], b = tris[k + (e + 1) % 3];
+                    long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                    s_EdgeUse.TryGetValue(key, out int u);
+                    s_EdgeUse[key] = u + 1;
+                }
+            int single = 0;
+            foreach (int u in s_EdgeUse.Values) if (u == 1) single++;
+            return s_EdgeUse.Count > 0 && single * 10 >= s_EdgeUse.Count;
+        }
         static readonly Dictionary<SoftBodyObject, Topology> s_Topology = new Dictionary<SoftBodyObject, Topology>();
         static readonly List<SoftBodyObject> s_Bodies = new List<SoftBodyObject>();
         static readonly List<SoftBodyObject> s_Last = new List<SoftBodyObject>();
@@ -109,7 +131,8 @@ namespace Surgeo.Runtime
             Grow(ref s_Sim, particles);
             Grow(ref s_SimToWorld, s_Bodies.Count);
             Grow(ref s_Rank, s_Bodies.Count);
-            for (int i = 0; i < s_Bodies.Count; i++) s_Rank[i] = s_Bodies[i].State.ParticleCount * 64 + i;
+            for (int i = 0; i < s_Bodies.Count; i++)
+                s_Rank[i] = (SheetsYield && !s_Topology[s_Bodies[i]].Open ? 1 << 28 : 0) + s_Bodies[i].State.ParticleCount * 64 + i;
             if (dirty)
             {
                 s_Offsets.Clear();
@@ -191,7 +214,7 @@ namespace Surgeo.Runtime
                 SimToWorld = c.SimToWorld, WorldToSim = c.WorldToSim, Self = body.ContactIndex,
                 A = s_A, B = s_B, C = s_C, TriBody = s_TriBody, Start = s_Start, Entries = s_Entries,
                 Inv = 1f / Reach, Reach = Reach, Thickness = Thickness, Share = Share, MaxStep = MaxStep, Settle = Settle, InvDt = invDt,
-                Seed = seed, Join = Join, Rank = s_Rank, OneWay = OneWay ? 1 : 0
+                Seed = seed, Join = Join, Rearm = Rearm, Rank = s_Rank, OneWay = OneWay || SheetsYield ? 1 : 0
             }.Schedule(n, 128, JobHandle.CombineDependencies(after, Handle));
         }
 
@@ -207,6 +230,7 @@ namespace Surgeo.Runtime
                 topo.Triangles.Clear();
                 model.BuildRenderTopology(topo.Triangles, s_Sub, null);
                 topo.Version = model.Version; topo.State = b.State;
+                if (SheetsYield) topo.Open = IsOpen(topo.Triangles);
                 return true;
             }
             SoftBodyState s = b.State;
@@ -223,6 +247,7 @@ namespace Surgeo.Runtime
                 }
             }
             topo.Version = s.TopologyVersion; topo.State = s;
+            if (SheetsYield) topo.Open = IsOpen(topo.Triangles);
             return true;
         }
 
@@ -405,7 +430,7 @@ namespace Surgeo.Runtime
         public int Self;
         [ReadOnly] public NativeArray<float3> A, B, C;
         [ReadOnly] public NativeArray<int> TriBody, Start, Entries;
-        public float Inv, Reach, Thickness, Share, MaxStep, Settle, InvDt, Join;
+        public float Inv, Reach, Thickness, Share, MaxStep, Settle, InvDt, Join, Rearm;
         /// <summary>1 on the body's first contact step: particles within Join of another body are marked joined.</summary>
         public int Seed;
         [ReadOnly] public NativeArray<int> Rank;
@@ -413,7 +438,7 @@ namespace Surgeo.Runtime
 
         public unsafe void Execute(int i)
         {
-            if (InvMass[i] <= 0f || Side[i] == -1) return;
+            if (InvMass[i] <= 0f || (Side[i] == -1 && Rearm <= 0f)) return;
             Vec3 p = Positions[i];
             float3 w = math.transform(SimToWorld, new float3(p.x, p.y, p.z));
             int3 cell = (int3)math.floor(w * Inv);
@@ -429,6 +454,12 @@ namespace Surgeo.Runtime
                 float3 q = Closest(w, A[t], B[t], C[t]);
                 float d2 = math.lengthsq(w - q);
                 if (d2 < best) { best = d2; bestT = t; bestQ = q; }
+            }
+            if (Side[i] == -1)
+            {
+                // Joined as built: back in once clear of every other body (a cut sheet lifted off the duct it lay on).
+                if (bestT < 0 || best > Rearm * Rearm) Side[i] = 0;
+                return;
             }
             if (bestT < 0) { Side[i] = 0; return; }
             if (Seed != 0 && best < Join * Join)
