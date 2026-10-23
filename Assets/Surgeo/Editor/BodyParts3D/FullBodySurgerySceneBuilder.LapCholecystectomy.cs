@@ -408,9 +408,12 @@ namespace Surgeo.Editor.BodyParts3D
 
                 // ---- the peritoneum over Calot's triangle: a sheet of fat and peritoneum from the duct up to the liver's
                 // hilum, pinned at its root and at the junction, its free edge following the duct (and the neck).
+                // 32 by 12 quads (cells about 1.3 by 1 mm): at 16 by 6 the sheet's buckles showed as 2 to 3 mm facets and
+                // its cut strips as ragged, crinkled rims (the layered renderer draws the particles as they are).
+                const int CalotAlong = 32, CalotAcross = 12;
                 Vec3[] ductLine = line.Points.Take(line.Neck + 3).ToArray();
                 float[] ductRadii = line.Radii.Take(line.Neck + 3).ToArray();
-                MesoSheet.Result sheet = MesoSheet.Build(ductLine, ductRadii, new Vec3(0.15f, 1f, 0.35f).Normalized, s => 0.011f - 0.003f * s, 16, 6, 0.25f, new Vec3(0f, 0f, 1f), 0.002f, "CalotPeritoneum");
+                MesoSheet.Result sheet = MesoSheet.Build(ductLine, ductRadii, new Vec3(0.15f, 1f, 0.35f).Normalized, s => 0.011f - 0.003f * s, CalotAlong, CalotAcross, 0.25f, new Vec3(0f, 0f, 1f), 0.002f, "CalotPeritoneum");
                 var cSpec = new LayeredTissueSpec { Shell = false, PinRim = false, PinBottom = false, AllowThroughCut = true, RefineEdgeLength = 0.0012f, RefineRadius = 0.0012f, ContinueRadius = 0.0018f, MinCutAdvance = 0.0006f };
                 cSpec.Layers.Add(new TissueLayerSpec("Peritoneum", 0.0004f, 1, "Tendon", "Mucosa"));
                 cSpec.Layers.Add(new TissueLayerSpec("Fat", 0.002f, 1, "Fat", "Fat"));
@@ -426,7 +429,7 @@ namespace Surgeo.Editor.BodyParts3D
                 var pinned = new List<Vector3>();
                 var linked = new List<Vector3>();
                 var cuts = new List<Vector3>();
-                const int across = 6;
+                const int across = CalotAcross;
                 for (int i = 0; i < sheet.Mesh.VertexCount; i++)
                 {
                     Vec2 st = sheet.Params[i];
@@ -435,8 +438,8 @@ namespace Surgeo.Editor.BodyParts3D
                     else if (st.y < 0.001f) linked.Add(p);
                 }
                 // The hook's lines: along the sheet a third and two thirds of the way up, from the neck to the junction.
-                for (int k = 2; k <= 4; k += 2)
-                    for (int a = 16; a >= 1; a -= 3) cuts.Add(CoreConvert.ToVector3(sheet.Mesh.Positions[a * (across + 1) + k]));
+                for (int k = across / 3; k <= 2 * across / 3; k += across / 3)
+                    for (int a = CalotAlong; a >= 1; a -= 3 * CalotAlong / 16) cuts.Add(CoreConvert.ToVector3(sheet.Mesh.Positions[a * (across + 1) + k]));
                 cAnchors.Pinned = pinned.ToArray();
                 cAnchors.Linked = linked.ToArray();
                 _calotCuts = cuts.ToArray();
