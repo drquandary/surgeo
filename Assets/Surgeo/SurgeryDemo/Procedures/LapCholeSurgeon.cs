@@ -174,6 +174,18 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Strain limit: in the solver's last substep for the gall bladder: no stretch edge past " + ((1f + sl) * 100f).ToString("0") + " % of its rest length, no volume element under " + (share * 100f).ToString("0") + " % of its rest volume; grasped particles stay.");
             }
             else Debug.Log("[Surgeo] Lap surgeon: no strain limit for the gall bladder (-surgeo-lap-gb-no-strain-limit).");
+            // The peritoneum over Calot's triangle the same way: where the hook cut it, it was stretched 2 to 15 times its
+            // rest length (incision teeth log, run jg5), and its cut strips were drawn with saw toothed rims. At 150 % the
+            // longest incision was 1.7 times its rest length (was 12) and its largest tooth 1.4 mm (was 15), at no frame
+            // cost (jg6 against jg7). -surgeo-lap-calot-strain-limit strain (default 0.5, below 0 off; the inversion share
+            // is the gall bladder's).
+            float csl = 0.5f;
+            if (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-lap-calot-strain-limit"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cslArg)) csl = cslArg;
+            if (csl >= 0f)
+            {
+                _calotStrain = new SolverStrainLimit { MaximumStrain = csl, MinVolumeShare = share, GraspCompliance = HoldCompliance };
+                Debug.Log("[Surgeo] Strain limit: in the solver's last substep for the peritoneum over Calot's triangle: no stretch edge past " + ((1f + csl) * 100f).ToString("0") + " % of its rest length.");
+            }
             // One boss for the lining: the gall bladder does not meet the lining in its own step; the static boundary alone
             // keeps it out of the lining (its lining contact pushed fundus particles 16 mm that the boundary and the clearance
             // field put in the gas, and the fundus grasp drew them back, every frame: runs s3a, s3c). -surgeo-lap-gb-lining-contact
@@ -236,7 +248,7 @@ namespace Surgeo.Demo
         /// out; thin and with no reach, 404 contacts, 2.1 mm, 148 (census p1n, p1q, 2026-10-14). The static boundary
         /// still keeps it from going deeper into an organ than as built.
         /// </summary>
-        SolverStrainLimit _solverStrain;
+        SolverStrainLimit _solverStrain, _calotStrain;
         int _strainPhase = -1;
         bool _projectHolds;
 
@@ -251,6 +263,7 @@ namespace Surgeo.Demo
                 if (Duct != null && Duct.Body != null) Duct.Body.ProjectHoldTargets = true;
                 if (Artery != null && Artery.Body != null) Artery.Body.ProjectHoldTargets = true;
             }
+            if (_calotStrain != null && Calot != null && Calot.Body != null && Calot.Body.StrainLimit != _calotStrain) Calot.Body.StrainLimit = _calotStrain;
             if (_solverStrain == null) return;
             if (gb != null && gb.StrainLimit != _solverStrain) gb.StrainLimit = _solverStrain;
             if (PhaseIndex != _strainPhase)
