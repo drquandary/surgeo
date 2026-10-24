@@ -87,6 +87,8 @@ namespace Surgeo.Editor.BodyParts3D
 
             public override LapOrganMove[] Moves(LapContext x) => new[] { new LapOrganMove { Label = "Liver lift", Slide = LiverLift, Parts = LiverMoves } };
 
+            /// <summary>Off: opening the cavity 13 mm round the artery and duct (sd29) left the portal vein showing through ragged holes; they are built in front of the covered vessels instead (InFrontOfCover).</summary>
+            public override float LiningDeepReach => 0f;
             public override Rect DrapeWindow => Rect.MinMaxRect(-0.17f, 0.80f, 0.13f, 1.19f);
             public override Vector4 Prep(LapContext x) => new Vector4(x.Umbilicus.x - 0.02f, x.Umbilicus.y + 0.04f, x.Umbilicus.z, 0.24f);
 
@@ -281,6 +283,11 @@ namespace Surgeo.Editor.BodyParts3D
                 Vec3 onChd = Nearest(chd.Positions, far);
                 Vec3 junction = Centre(chd.Positions.Where(p => Vec3.Distance(p, onChd) < 0.004f));
                 BiliaryTree.Line line = BiliaryTree.Build(junction, gbLine, gbRadii, 0.0018f, 0.008f, new Vec3(0f, -0.3f, -1f), 0.004f, 0.002f);
+                // The duct up to the neck in front of the covered ducts and vessels (it lay 5.5 mm behind the lining).
+                {
+                    int nk = line.Neck;
+                    InFrontOfCover(x, line.Points, 0.0018f, 0.004f, 0.02f, i => (nk - 1 - i) / 3f, "cystic duct");
+                }
                 _line = line.Points.Select(p => CoreConvert.ToVector3(p)).ToArray();
                 _neckIndex = line.Neck;
                 _junction = _line[0];
@@ -346,6 +353,7 @@ namespace Surgeo.Editor.BodyParts3D
                 dAnchors.Linked = new[] { ductEnd, Vector3.Lerp(ductEnd, _ductLine[_ductLine.Length - 2], 0.6f) };
                 x.LayeredBodies.Add(_duct);
                 x.SoftRest.Add(ductWall);
+                x.SoftDeepRest.Add(ductWall);
 
                 // ---- its bed on the liver: the liver's surface within 6 mm of the gall bladder
                 var bed = new List<Vector3>();
@@ -382,6 +390,8 @@ namespace Surgeo.Editor.BodyParts3D
                 Vec3 haTop = haEntry?.Mesh != null ? Highest(CoreConvert.ToMeshData(haEntry.Mesh, "HA").Positions) : junction + new Vec3(0.01f, 0.025f, -0.01f);
                 Vec3 arteryEnd = CoreConvert.ToVec3(_neck) + new Vec3(0f, 0.005f, 0.004f);
                 Vec3[] arteryLine = BiliaryTree.Vessel(haTop, arteryEnd, new Vec3(0f, 0.3f, -1f), 0.004f, 0.0015f);
+                // In front of the hepatic artery and portal vein (it lay up to 12 mm behind the lining); its end in the neck stays.
+                InFrontOfCover(x, arteryLine, 0.0011f, 0.004f, 0.02f, i => (Vec3.Distance(arteryLine[i], arteryEnd) - 0.004f) / 0.004f, "cystic artery");
                 _arteryLine = arteryLine.Select(p => CoreConvert.ToVector3(p)).ToArray();
                 _arteryOrigin = _arteryLine[0];
                 var arteryRadii = Enumerable.Repeat(0.0011f, arteryLine.Length).ToArray();
@@ -405,6 +415,7 @@ namespace Surgeo.Editor.BodyParts3D
                 aAnchors.Linked = _arteryLine.Where(p => Vector3.Distance(p, CoreConvert.ToVector3(arteryEnd)) < 0.004f).ToArray();
                 x.LayeredBodies.Add(_artery);
                 x.SoftRest.Add(arteryWall);
+                x.SoftDeepRest.Add(arteryWall);
 
                 // ---- the peritoneum over Calot's triangle: a sheet of fat and peritoneum from the duct up to the liver's
                 // hilum, pinned at its root and at the junction, its free edge following the duct (and the neck).
@@ -413,7 +424,13 @@ namespace Surgeo.Editor.BodyParts3D
                 const int CalotAlong = 32, CalotAcross = 12;
                 Vec3[] ductLine = line.Points.Take(line.Neck + 3).ToArray();
                 float[] ductRadii = line.Radii.Take(line.Neck + 3).ToArray();
-                MesoSheet.Result sheet = MesoSheet.Build(ductLine, ductRadii, new Vec3(0.15f, 1f, 0.35f).Normalized, s => 0.011f - 0.003f * s, CalotAlong, CalotAcross, 0.25f, new Vec3(0f, 0f, 1f), 0.002f, "CalotPeritoneum");
+                // Up to the hilum level, not back into it: at (0.15, 1, 0.35) its root lay up to 25 mm behind the covered vessels
+                // and moving it in front stood the sheet up into the field as a crumpled clump (sd31). -surgeo-lap-calot-back: as was.
+                Vec3 calotUp = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lap-calot-back") >= 0 ? new Vec3(0.15f, 1f, 0.35f) : new Vec3(0.15f, 1f, 0f);
+                MesoSheet.Result sheet = MesoSheet.Build(ductLine, ductRadii, calotUp.Normalized, s => 0.011f - 0.003f * s, CalotAlong, CalotAcross, 0.25f, new Vec3(0f, 0f, 1f), 0.002f, "CalotPeritoneum");
+                // In front of the covered vessels like the duct and artery it covers (its root behind the lining took the
+                // sheet through it once they moved: behind_lining_new 3.5x, sd30).
+                InFrontOfCover(x, sheet.Mesh.Positions, sheet.Mesh.Triangles, 0.0012f, 0.004f, 0.02f, i => 1f, "Calot's peritoneum");
                 var cSpec = new LayeredTissueSpec { Shell = false, PinRim = false, PinBottom = false, AllowThroughCut = true, RefineEdgeLength = 0.0012f, RefineRadius = 0.0012f, ContinueRadius = 0.0018f, MinCutAdvance = 0.0006f };
                 cSpec.Layers.Add(new TissueLayerSpec("Peritoneum", 0.0004f, 1, "Tendon", "Mucosa"));
                 cSpec.Layers.Add(new TissueLayerSpec("Fat", 0.002f, 1, "Fat", "Fat"));

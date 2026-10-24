@@ -30,6 +30,12 @@ namespace Surgeo.Core.Processing
         public bool SoftOpensWall = true;
         /// <summary>The cavity reaches this far (m) round the moving bodies (SoftOpensWall), so the lining lies behind a thin sheet (a mesoappendix), not through it. 8 mm left 43 % less soft behind it in the appendectomy, but the cholecystectomy went 49 % more into the organs (fuzz).</summary>
         public float SoftOpenReach = 0.004f;
+        /// <summary>
+        /// The cavity reaches this far (m) round the deep soft bodies (Build's softDeep: the cystic artery and duct, which
+        /// lay up to 12 and 5.5 mm behind the lining as built and came out through it when clipped, mv22), past the wall
+        /// vessels keepCover names except those keepCoverDeep names (the veins). 0: off.
+        /// </summary>
+        public float SoftDeepReach = 0f;
         /// <summary>Boundary within this distance (m) of an organ is the organ's own surface: left out.</summary>
         public float OrganContact = 0.0045f;
         /// <summary>
@@ -69,6 +75,8 @@ namespace Surgeo.Core.Processing
     /// <summary>What <see cref="CavityLining.Build"/> made.</summary>
     public sealed class CavityLiningResult
     {
+        /// <summary>Voxels opened round the deep soft bodies (SoftDeepReach).</summary>
+        public int DeepOpened;
         /// <summary>The lining, its triangles facing into the cavity; null when there is no cavity.</summary>
         public MeshData Mesh;
         /// <summary>Per lining vertex: the label of the nearest wall voxel (what lies under the lining there), -1 none.</summary>
@@ -105,7 +113,7 @@ namespace Surgeo.Core.Processing
     /// </summary>
     public static class CavityLining
     {
-        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null, bool[] soft = null, Func<int, bool> keepCover = null)
+        public static CavityLiningResult Build(VoxelSpace s, bool[] wall, int[] wallLabel, bool[] organ, IList<Vec3> seeds, CavityLiningSettings settings = null, Func<Vec3, bool> allowed = null, bool[] soft = null, Func<int, bool> keepCover = null, bool[] softDeep = null, Func<int, bool> keepCoverDeep = null)
         {
             settings = settings ?? new CavityLiningSettings();
             var result = new CavityLiningResult();
@@ -142,6 +150,20 @@ namespace Surgeo.Core.Processing
                     if (keepCover != null && wallLabel != null && w >= 0 && wallLabel[w] >= 0 && keepCover(wallLabel[w])) continue;
                     closed[i] = false;
                 }
+            if (softDeep != null && softDeep.Length == n && settings.SoftDeepReach > 0f)
+            {
+                float[] dD = GapFill.DistanceSquared(softDeep, s.Nx, s.Ny, s.Nz);
+                int opened = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (organ[i] || !closed[i] || dD[i] >= float.MaxValue || Math.Sqrt(dD[i]) * v > settings.SoftDeepReach) continue;
+                    int w = nearestW[i];
+                    if (keepCoverDeep != null && wallLabel != null && w >= 0 && wallLabel[w] >= 0 && keepCoverDeep(wallLabel[w])) continue;
+                    closed[i] = false;
+                    opened++;
+                }
+                result.DeepOpened = opened;
+            }
 
             // The cavity: open voxels reached from the seeds (6 connected); the border of the box is never cavity, so
             // the boundary is closed inside the box.

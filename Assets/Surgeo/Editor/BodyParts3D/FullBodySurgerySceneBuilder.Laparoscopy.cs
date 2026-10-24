@@ -151,6 +151,8 @@ namespace Surgeo.Editor.BodyParts3D
             public readonly Dictionary<string, MeshBlend> Moves = new Dictionary<string, MeshBlend>();
             /// <summary>Rest meshes (catalog frame) of the soft bodies: the lining runs under them and keeps clear.</summary>
             public readonly List<MeshData> SoftRest = new List<MeshData>();
+            /// <summary>Rest meshes of the soft bodies the cavity opens deeper round (LapCase.LiningDeepReach), past the wall's arteries and ducts.</summary>
+            public readonly List<MeshData> SoftDeepRest = new List<MeshData>();
             public readonly List<SoftBodyObject> SoftBodies = new List<SoftBodyObject>();
             public readonly List<LayeredTissueBody> LayeredBodies = new List<LayeredTissueBody>();
             /// <summary>The organ the patient assembly treats as the main one.</summary>
@@ -220,6 +222,8 @@ namespace Surgeo.Editor.BodyParts3D
             public virtual Vector3[] CorridorTargets(LapContext x) => Array.Empty<Vector3>();
             /// <summary>How far (m) the cavity opens round the soft bodies for the lining (CavityLiningSettings.SoftOpenReach).</summary>
             public virtual float LiningSoftReach => 0.004f;
+            /// <summary>How far (m) the cavity opens round LapContext.SoftDeepRest (CavityLiningSettings.SoftDeepReach; 0: off).</summary>
+            public virtual float LiningDeepReach => 0f;
             /// <summary>The drape's window over the abdomen (catalog x and y).</summary>
             public virtual Rect DrapeWindow => Rect.MinMaxRect(-0.15f, 0.79f, 0.15f, 1.10f);
             public abstract LapDirector.ScopeShot[] Shots(LapContext x);
@@ -289,6 +293,119 @@ namespace Surgeo.Editor.BodyParts3D
         /// as a smooth fold with the fat's tint) instead of showing a flat yellow plate in the field.
         /// </summary>
         public static bool LapCoveredSheet(BodyPartEntry p) => p.Look == "Fat" && (p.Name ?? "").ToLowerInvariant().Contains("mesocolon");
+
+        /// <summary>
+        /// Moves the points of a soft tube's centre line toward the scope (the domed umbilicus) until the wall parts the
+        /// lining runs over (all but the open organs, as BuildLining sorts them) lie behind them, by clearance past the
+        /// tube's radius: a tube built behind them starts behind the lining and comes out through it when it moves (the
+        /// cystic artery 12 mm, the duct 5.5 mm, sd29). Along z only (sd31) left the artery up to 9 mm behind where the
+        /// lining faces down, and stood the sheet 24 mm forward. Reach: how far toward the scope a wall surface counts.
+        /// Weight (0 to 1, by point index): how much a point moves; the moves are smoothed after. Returns the largest (m).
+        /// </summary>
+        public static float InFrontOfCover(LapContext x, IList<Vec3> pts, float radius, float clearance, float reach, Func<int, float> weight, string label)
+            => InFrontOfCover(x, pts, null, radius, clearance, reach, weight, label);
+
+        /// <summary>The same for a sheet: its moves are smoothed over its triangles' edges (a line: over its neighbours).</summary>
+        public static float InFrontOfCover(LapContext x, IList<Vec3> pts, IList<int> triangles, float radius, float clearance, float reach, Func<int, float> weight, string label)
+        {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lap-no-front") >= 0 || x.StaticParts == null || pts.Count == 0) return 0f;
+            var lo = pts[0]; var hi = pts[0];
+            foreach (Vec3 q in pts) { lo = Vec3.Min(lo, q); hi = Vec3.Max(hi, q); }
+            float pad = radius + reach;
+            Vec3 eye = CoreConvert.ToVec3(x.UmbilicusDomed);
+            var moving = new HashSet<MeshFilter>(new[] { x.Insufflation, x.Tilt }.Concat(x.Moves.Values).Where(b => b != null).SelectMany(b => b.Entries).Select(e => e.Filter));
+            // The wall parts' triangles round the points (in the lining's final shape: domed and tilted).
+            var tris = new List<(Vec3 a, Vec3 b, Vec3 c)>();
+            Mesh Final(GameObject go)
+            {
+                var f = go.GetComponent<MeshFilter>();
+                foreach (MeshBlend b in new[] { x.Insufflation, x.Tilt }.Concat(x.Moves.Values))
+                    if (b != null) foreach (MeshBlend.Entry e in b.Entries) if (e.Filter == f) return e.To;
+                return f != null ? f.sharedMesh : null;
+            }
+            foreach (var (part, go) in x.StaticParts)
+            {
+                if (part == null || go == null || part.Look == "Hair") continue;
+                if (LapIsOrgan(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()))) continue;
+                Mesh m = Final(go);
+                if (m == null) continue;
+                Vector3[] v = m.vertices;
+                int[] t = m.triangles;
+                for (int k = 0; k + 2 < t.Length; k += 3)
+                {
+                    Vec3 a = CoreConvert.ToVec3(v[t[k]]), b = CoreConvert.ToVec3(v[t[k + 1]]), c = CoreConvert.ToVec3(v[t[k + 2]]);
+                    if (Math.Max(a.x, Math.Max(b.x, c.x)) < lo.x - pad || Math.Min(a.x, Math.Min(b.x, c.x)) > hi.x + pad) continue;
+                    if (Math.Max(a.y, Math.Max(b.y, c.y)) < lo.y - pad || Math.Min(a.y, Math.Min(b.y, c.y)) > hi.y + pad) continue;
+                    if (Math.Max(a.z, Math.Max(b.z, c.z)) < lo.z - pad || Math.Min(a.z, Math.Min(b.z, c.z)) > hi.z + pad) continue;
+                    tris.Add((a, b, c));
+                }
+            }
+            // The farthest wall surface between a point and the scope (rays at the centre and four points round it).
+            float Front(Vec3 p, Vec3 dir)
+            {
+                Vec3 side = Vec3.Cross(dir, Math.Abs(dir.y) < 0.9f ? new Vec3(0f, 1f, 0f) : new Vec3(1f, 0f, 0f)).Normalized, up = Vec3.Cross(dir, side);
+                float best = float.NegativeInfinity;
+                for (int r = 0; r < 5; r++)
+                {
+                    Vec3 o = p + (r == 1 ? side : r == 2 ? side * -1f : r == 3 ? up : r == 4 ? up * -1f : new Vec3(0f)) * radius;
+                    foreach (var (a, b, c) in tris)
+                    {
+                        Vec3 e1 = b - a, e2 = c - a, h = Vec3.Cross(dir, e2);
+                        float det = Vec3.Dot(e1, h);
+                        if (Math.Abs(det) < 1e-14f) continue;
+                        float inv = 1f / det;
+                        Vec3 sv = o - a;
+                        float u = Vec3.Dot(sv, h) * inv;
+                        if (u < 0f || u > 1f) continue;
+                        Vec3 qv = Vec3.Cross(sv, e1);
+                        float w = Vec3.Dot(dir, qv) * inv;
+                        if (w < 0f || u + w > 1f) continue;
+                        float tt = Vec3.Dot(e2, qv) * inv;
+                        if (tt < -radius || tt > reach) continue;
+                        if (tt > best) best = tt;
+                    }
+                }
+                return best;
+            }
+            int n = pts.Count;
+            var move = new float[n];
+            var dirs = new Vec3[n];
+            for (int i = 0; i < n; i++)
+            {
+                dirs[i] = (eye - pts[i]).Normalized;
+                float f = Front(pts[i], dirs[i]);
+                if (float.IsNegativeInfinity(f)) continue;
+                move[i] = Math.Max(0f, f + radius + clearance) * Mathf.Clamp01(weight(i));
+            }
+            // Smoothed (a bend no sharper than the neighbours'), never less than what each point needs.
+            var nb = new List<int>[n];
+            for (int i = 0; i < n; i++) nb[i] = new List<int>();
+            void Link(int a, int b) { if (a == b || nb[a].Contains(b)) return; nb[a].Add(b); nb[b].Add(a); }
+            if (triangles == null) for (int i = 0; i + 1 < n; i++) Link(i, i + 1);
+            else for (int k = 0; k + 2 < triangles.Count; k += 3) { Link(triangles[k], triangles[k + 1]); Link(triangles[k + 1], triangles[k + 2]); Link(triangles[k + 2], triangles[k]); }
+            var smooth = (float[])move.Clone();
+            for (int pass = 0; pass < (triangles == null ? 6 : 12); pass++)
+            {
+                var next = (float[])smooth.Clone();
+                for (int i = 0; i < n; i++)
+                {
+                    float s = smooth[i] * 2f, w = 2f;
+                    foreach (int j in nb[i]) { s += smooth[j]; w += 1f; }
+                    next[i] = Math.Max(move[i], s / w * Mathf.Clamp01(weight(i) * 4f));
+                }
+                smooth = next;
+            }
+            float most = 0f; int moved = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (smooth[i] <= 0f) continue;
+                Vec3 p = pts[i];
+                pts[i] = p + dirs[i] * smooth[i];
+                most = Math.Max(most, smooth[i]); moved++;
+            }
+            Debug.Log("Surgeo: " + label + " toward the scope past the lining's wall parts: " + moved + " of " + n + " points moved, up to " + (most * 1000f).ToString("0.0") + " mm (" + tris.Count + " wall triangles).");
+            return most;
+        }
 
         /// <summary>A catalog point inside the abdomen and pelvis (behind the front wall, in front of the spine).</summary>
         static bool InAbdomen(Vector3 p) => Mathf.Abs(p.x) < 0.2f && p.y > 0.72f && p.y < 1.25f && p.z > -0.2f && p.z < 0.02f;
@@ -533,9 +650,27 @@ namespace Surgeo.Editor.BodyParts3D
             // The lining is also written as an OBJ (catalog frame) next to the editor's logs, to look at views offline.
             string liningObj = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs", System.IO.Path.GetFileNameWithoutExtension(c.ScenePath) + "_lining.obj"));
             s_LiningSoftReach = c.LiningSoftReach;
+            s_LiningDeepReach = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-no-deep") >= 0 ? 0f : c.LiningDeepReach;
+            s_SoftDeepRest = x.SoftDeepRest;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
             x.Lining = lining;
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);
+            // The soft bodies' rest meshes next to the lining's OBJ (one object each), to measure them against it offline.
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                int baseIndex = 1;
+                foreach (MeshData m in x.SoftRest)
+                {
+                    sb.Append("o ").Append(string.IsNullOrEmpty(m.Name) ? "soft" : m.Name).Append('\n');
+                    foreach (Vec3 p in m.Positions) sb.Append("v ").Append(p.x.ToString("F5", ci)).Append(' ').Append(p.y.ToString("F5", ci)).Append(' ').Append(p.z.ToString("F5", ci)).Append('\n');
+                    for (int t = 0; t + 2 < m.Triangles.Length; t += 3) sb.Append("f ").Append(m.Triangles[t] + baseIndex).Append(' ').Append(m.Triangles[t + 1] + baseIndex).Append(' ').Append(m.Triangles[t + 2] + baseIndex).Append('\n');
+                    baseIndex += m.Positions.Length;
+                }
+                System.IO.File.WriteAllText(System.IO.Path.ChangeExtension(liningObj, null).Replace("_lining", "_soft") + ".obj", sb.ToString());
+            }
+            catch (Exception e) { Debug.LogWarning("Surgeo: the soft bodies' OBJ could not be written: " + e.Message); }
 
             // ---- patient assembly
             var assembly = root.AddComponent<PatientAssembly>();
@@ -935,6 +1070,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
         static float s_LiningSoftReach = 0.004f;
+        static float s_LiningDeepReach;
+        static List<MeshData> s_SoftDeepRest;
 
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
         {
@@ -988,6 +1125,16 @@ namespace Surgeo.Editor.BodyParts3D
                 MeshVoxels.MarkInside(m.Positions, m.Triangles, s, softVox, null, 0, out _);
                 MeshVoxels.MarkSurface(m.Positions, m.Triangles, s, softVox, null, 0);
             }
+            bool[] deepVox = null;
+            if (s_LiningDeepReach > 0f && s_SoftDeepRest != null && s_SoftDeepRest.Count > 0)
+            {
+                deepVox = new bool[s.Count];
+                foreach (MeshData m in s_SoftDeepRest)
+                {
+                    MeshVoxels.MarkInside(m.Positions, m.Triangles, s, deepVox, null, 0, out _);
+                    MeshVoxels.MarkSurface(m.Positions, m.Triangles, s, deepVox, null, 0);
+                }
+            }
             bool Allowed(Vec3 p)
             {
                 if (depthSpace.Sample(domedDepth, p) < LapMinWall) return false;
@@ -1009,7 +1156,11 @@ namespace Surgeo.Editor.BodyParts3D
             // The vessels in the wall keep the lining over them where it opens round the soft bodies: the cystic duct and
             // artery run along the portal vein and hepatic artery, and the 8 mm opening showed them bare and purple (mv1).
             bool KeepCover(int k) => k >= 0 && k < parts.Count && (parts[k].part.Look == "Artery" || parts[k].part.Look == "Vein" || parts[k].part.Look == "Bile");
-            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox, KeepCover);
+            // Round the deep soft bodies only the veins keep their cover (the hepatic artery and the bile ducts may show).
+            bool KeepCoverDeep(int k) => k >= 0 && k < parts.Count && parts[k].part.Look == "Vein";
+            settings.SoftDeepReach = s_LiningDeepReach;
+            CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox, KeepCover, deepVox, KeepCoverDeep);
+            if (deepVox != null) Debug.Log("Surgeo: lining opened round the deep soft bodies, " + (s_LiningDeepReach * 1000f).ToString("0") + " mm: " + res.DeepOpened + " voxels.");
             note = wallParts + " wall parts, " + organParts + " organ parts and " + softRest.Count + " soft bodies in " + s.Nx + " x " + s.Ny + " x " + s.Nz + " voxels of " + (LapVoxel * 1000f).ToString("0.0") + " mm (" + odd + " columns with an odd crossing count): " + res.Note;
             if (res.Mesh == null) return null;
 
