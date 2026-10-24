@@ -562,7 +562,7 @@ namespace Surgeo.Demo
 
             // 11. The critical view of safety: the triangle open, two structures (duct and artery) going into the gall bladder.
             Enter(11);
-            Scope(Vector3.Lerp(DuctNow(0.6f, out _), TubeNow(Artery, ArteryLine, 0.6f, out _, 0.0012f, 0.004f), 0.5f) + Anterior * 0.003f, 0.05f);
+            Scope(Vector3.Lerp(DuctNow(0.6f, out _), TubeNow(Artery, ArteryLine, 0.6f, out _, 0.0012f, 0.004f), 0.5f) + Anterior * 0.003f, 0.065f);
             yield return Wait(3.0f);
             Done("11_critical_view");
 
@@ -830,7 +830,9 @@ namespace Surgeo.Demo
             Vector3 squeeze = Vector3.Cross(shaft, axis);
             if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
             squeeze.Normalize();
-            Scope(centre + Anterior * 0.003f, 0.05f);
+            // 7 cm back (5 cm before): with the artery and duct built in front of the lining the scope sat right behind
+            // the applier's shaft, a grey blur over half the view (mv33).
+            Scope(centre + Anterior * 0.003f, 0.07f);
             if (Clip != null) Clip.gameObject.SetActive(true);
             yield return Jaws(ClipApplier, 1f, 0.3f);
             // Slowly (4.0 s and 2.0 s; 1.0 s and 0.6 s before): the applier's shaft presses the lining by the hilum aside,
