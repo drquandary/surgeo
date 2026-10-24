@@ -75,6 +75,9 @@ namespace Surgeo.Editor.BodyParts3D
             {
                 case "chole":
                 case "cholecystectomy": return new LapCholecystectomyCase();
+                case "dx":
+                case "biopsy":
+                case "diagnostic": return new LapDiagnosticCase();
                 default: return new LapAppendectomyCase();
             }
         }
@@ -84,6 +87,9 @@ namespace Surgeo.Editor.BodyParts3D
 
         [MenuItem("Surgeo/BodyParts3D/Create Laparoscopic Cholecystectomy Scene", priority = 76)]
         public static void CreateLapCholeMenu() => CreateLapCase(new LapCholecystectomyCase());
+
+        [MenuItem("Surgeo/BodyParts3D/Create Diagnostic Laparoscopy Scene", priority = 77)]
+        public static void CreateLapDiagnosticMenu() => CreateLapCase(new LapDiagnosticCase());
 
         static void CreateLapCase(LapCase c)
         {
@@ -95,7 +101,7 @@ namespace Surgeo.Editor.BodyParts3D
 
         /// <summary>
         /// Batch mode: -executeMethod Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine
-        /// [-surgeo-lap-case appendectomy|cholecystectomy] (appendectomy by default).
+        /// [-surgeo-lap-case appendectomy|cholecystectomy|diagnostic] (appendectomy by default).
         /// </summary>
         public static void BuildLapFromCommandLine()
         {
@@ -210,6 +216,8 @@ namespace Surgeo.Editor.BodyParts3D
             public virtual Vector4 Prep(LapContext x) => new Vector4(x.Umbilicus.x, x.Umbilicus.y - 0.03f, x.Umbilicus.z, 0.2f);
             /// <summary>The case's soft bodies (fill SoftRest, SoftBodies, LayeredBodies, MainOrgan).</summary>
             public abstract void BuildSoft(LapContext x);
+            /// <summary>Soft bodies that lie on the lining (made after it, in its final shape; same lists as BuildSoft).</summary>
+            public virtual void AfterLining(LapContext x) { }
             /// <summary>Points in the gas filled cavity (catalog frame) the lining's flood starts from, besides under the umbilicus.</summary>
             public abstract IEnumerable<Vector3> CavitySeeds(LapContext x);
             public abstract LapPortSpec[] WorkingPorts(LapContext x);
@@ -654,6 +662,7 @@ namespace Surgeo.Editor.BodyParts3D
             s_SoftDeepRest = x.SoftDeepRest;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
             x.Lining = lining;
+            c.AfterLining(x);
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);
             // The soft bodies' rest meshes next to the lining's OBJ (one object each), to measure them against it offline.
             try
