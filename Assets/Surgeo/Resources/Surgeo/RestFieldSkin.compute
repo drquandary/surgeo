@@ -21,12 +21,12 @@ StructuredBuffer<uint> _NodeTets;
 StructuredBuffer<float> _NodeInvVol;
 RWStructuredBuffer<float3x3> _NodeF;
 StructuredBuffer<PointRec> _Points;
-RWByteAddressBuffer _VB;                // stream 0: float3 position, float3 normal, float4 tangent (40 bytes)
+RWByteAddressBuffer _VB;                // stream 0, interleaved: position at 0, normal, tangent (float4) at _NrmOff, _TanOff
 uint _TetCount, _NodeCount, _PointCount;
 float4x4 _SimToDraw;                    // sim space to the draw object's local space (uniform scale)
 float _SplatRadius;
 
-#define VSTRIDE 40
+uint _Stride, _NrmOff, _TanOff;      // the mesh's vertex layout (RestFieldDraw sets it from the Mesh)
 
 [numthreads(64, 1, 1)]
 void TetF(uint3 id : SV_DispatchThreadID)
@@ -62,8 +62,8 @@ void Store(uint v, float3 p, float3 n, float3 t)
     p = mul(_SimToDraw, float4(p, 1)).xyz;
     n = normalize(mul((float3x3)_SimToDraw, n));
     t = normalize(mul((float3x3)_SimToDraw, t));
-    uint o = v * VSTRIDE;
-    _VB.Store3(o, asuint(p)); _VB.Store3(o + 12, asuint(n)); _VB.Store4(o + 24, asuint(float4(t, 1)));
+    uint o = v * _Stride;
+    _VB.Store3(o, asuint(p)); _VB.Store3(o + _NrmOff, asuint(n)); _VB.Store4(o + _TanOff, asuint(float4(t, 1)));
 }
 
 [numthreads(64, 1, 1)]

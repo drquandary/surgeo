@@ -190,6 +190,8 @@ namespace Surgeo.Runtime
             Matrix4x4 simToLocal = transform.worldToLocalMatrix * Body.SimToWorld;
             for (int i = 0; i < pts.Length; i++) ToSimRest(ref pts[i], rest, Mode == DrawMode.Mesh, simToLocal, out restLocal[i], out restNormalLocal[i]);
             _pointCount = pts.Length;
+            Debug.Log("Surgeo: rest field: " + s_Clamped + " of " + pts.Length + " points more than " + (MaxOffset * 1000f).ToString("0.00") + " mm outside their tet, pulled in to that.");
+            s_Clamped = 0;
 
             _pos = new ComputeBuffer(n, 12);
             _tets = new ComputeBuffer(_tetCount, 16); _tets.SetData(tets);
@@ -202,8 +204,13 @@ namespace Surgeo.Runtime
             _nodeF = new ComputeBuffer(n, 36);
             _points = new ComputeBuffer(_pointCount, 68); _points.SetData(pts);
 
-            _mesh = Mode == DrawMode.Mesh ? BuildFieldMesh(pts.Length, idx, restLocal, restNormalLocal) : BuildSplatMesh(pts.Length, restLocal, restNormalLocal);
+            _mesh = Mode == DrawMode.Mesh ? BuildFieldMesh(pts, levels, idx, restLocal, restNormalLocal) : BuildSplatMesh(pts.Length, restLocal, restNormalLocal);
             _vb = _mesh.GetVertexBuffer(0);
+            int stride = _mesh.GetVertexBufferStride(0), nOff = _mesh.GetVertexAttributeOffset(VertexAttribute.Normal), tOff = _mesh.GetVertexAttributeOffset(VertexAttribute.Tangent);
+            _cs.SetInt("_Stride", stride); _cs.SetInt("_NrmOff", nOff); _cs.SetInt("_TanOff", tOff);
+            Debug.Log("Surgeo: rest field mesh layout: " + _mesh.vertexBufferCount + " stream(s), stride " + stride + ", position " + _mesh.GetVertexAttributeOffset(VertexAttribute.Position) +
+                      ", normal " + nOff + ", tangent " + tOff + ", colour " + _mesh.GetVertexAttributeOffset(VertexAttribute.Color) + " (stream " + _mesh.GetVertexAttributeStream(VertexAttribute.Color) + "), uv0 " +
+                      _mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord0) + ", uv3 " + _mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord3) + "; first colour " + _mesh.colors32[0] + ".");
 
             _drawObject = new GameObject("Rest field draw (" + Mode + ")");
             _drawObject.transform.SetParent(transform, false);
@@ -252,6 +259,7 @@ namespace Surgeo.Runtime
             Vec3 x0 = rest[q.P0];
             Matrix3 dm = Matrix3.FromColumns(rest[q.P1] - x0, rest[q.P2] - x0, rest[q.P3] - x0);
             Vector3 off = dm.Mul(q.Off);
+            if (off.magnitude > MaxOffset) { off = off.normalized * MaxOffset; s_Clamped++; }
             Vector3 n, a, b;
             if (meshRecord)
             {
@@ -269,6 +277,7 @@ namespace Surgeo.Runtime
             q.Off = off; q.A = a; q.B = b;
         }
 
+        private static int s_Clamped;
         private static Vector3 ToV(Vec3 v) => new Vector3(v.x, v.y, v.z);
 
         private static double RestFitError(Vector3[] bake, Vec3[] rest, int n, out double scale)
@@ -290,54 +299,85 @@ namespace Surgeo.Runtime
             new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 3, 0),
             new VertexAttributeDescriptor(VertexAttribute.Normal, VertexAttributeFormat.Float32, 3, 0),
             new VertexAttributeDescriptor(VertexAttribute.Tangent, VertexAttributeFormat.Float32, 4, 0),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2, 1),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2, 1),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 3, 1),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 3, 1),
+            new VertexAttributeDescriptor(VertexAttribute.Color, VertexAttributeFormat.UNorm8, 4, 0),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2, 0),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2, 0),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 3, 0),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 3, 0),
         };
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-        private struct Stream1 { public Vector2 Uv0, RestZ; public Vector3 RestPos, RestNormal; }
+        private struct Stream1 { public Color32 Colour; public Vector2 Uv0, RestZ; public Vector3 RestPos, RestNormal; }
+
+        /// <summary>
+        /// The vertex colour TissueBleeding writes on unbled tissue (blood signature b 0.251, a 0.749; red 1 = no blood,
+        /// green 0.502 = no coagulation). Without a colour stream Surgeo/TissueHDRP read garbage there and drew the
+        /// wall as coagulated and charred in blotches (first PC run). Blood and burns are not carried over yet.
+        /// </summary>
+        private static readonly Color32 NeutralColour = new Color32(255, 128, 64, 191);
 
         private Mesh NewMesh(int vertexCount, Vector3[] restLocal, Vector3[] restNormalLocal, Func<int, int> restOf, Func<int, Vector2> uv0)
         {
             var m = new Mesh { name = Body.name + " rest field " + Mode, indexFormat = vertexCount > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16 };
             m.vertexBufferTarget |= GraphicsBuffer.Target.Raw;
             m.SetVertexBufferParams(vertexCount, FieldLayout);
-            var s0 = new float[vertexCount * 10];
-            var s1 = new Stream1[vertexCount];
+            // One interleaved stream, filled through the Mesh setters so every attribute lands where Unity laid it out
+            // (two streams with SetVertexBufferData drew the colour from the wrong bytes: blood and char in blotches).
+            // The compute shader gets the stride and offsets from the mesh (SetLayout).
+            var pos = new Vector3[vertexCount]; var nrm = new Vector3[vertexCount]; var tan = new Vector4[vertexCount];
+            var col = new Color32[vertexCount]; var u0 = new Vector2[vertexCount]; var rz = new Vector2[vertexCount];
+            var rp = new Vector3[vertexCount]; var rn = new Vector3[vertexCount];
             for (int v = 0; v < vertexCount; v++)
             {
                 int i = restOf(v);
                 Vector3 p = restLocal[i], nn = restNormalLocal[i];
-                s0[v * 10] = p.x; s0[v * 10 + 1] = p.y; s0[v * 10 + 2] = p.z; s0[v * 10 + 3] = nn.x; s0[v * 10 + 4] = nn.y; s0[v * 10 + 5] = nn.z; s0[v * 10 + 9] = 1f;
-                s1[v] = new Stream1 { Uv0 = uv0(v), RestZ = new Vector2(p.z, nn.z), RestPos = p, RestNormal = nn };
+                pos[v] = p; nrm[v] = nn; tan[v] = new Vector4(0f, 0f, 0f, 1f); col[v] = NeutralColour;
+                u0[v] = uv0(v); rz[v] = new Vector2(p.z, nn.z); rp[v] = p; rn[v] = nn;
             }
-            m.SetVertexBufferData(s0, 0, 0, s0.Length, 0);
-            m.SetVertexBufferData(s1, 0, 0, s1.Length, 1);
+            m.SetVertices(pos); m.SetNormals(nrm); m.SetTangents(tan); m.SetColors(col);
+            m.SetUVs(0, u0); m.SetUVs(1, rz); m.SetUVs(2, rp); m.SetUVs(3, rn);
             m.MarkDynamic();
             return m;
         }
 
-        private Mesh BuildFieldMesh(int nv, int[] idx, Vector3[] restLocal, Vector3[] restNormalLocal)
+        /// <summary>
+        /// The offset of a point outside the tet it is bound to is cut to this length (the smoothed surface lies up to
+        /// 3 mm outside the physics wall in places; carried by a stretched or crushed tet's F such offsets drew as shards
+        /// in the first PC run). Cutting rather than dropping keeps the surface closed. "-surgeo-sdf-max-off" in mm.
+        /// </summary>
+        public static float MaxOffset = float.TryParse(SurgeoCommandLine.Value("-surgeo-sdf-max-off"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mm) ? mm * 0.001f : 0.0005f;
+
+        private Mesh BuildFieldMesh(PointRec[] pts, int levels, int[] idx, Vector3[] restLocal, Vector3[] restNormalLocal)
         {
-            Mesh m = NewMesh(nv, restLocal, restNormalLocal, v => v, v => new Vector2(restLocal[v].x, restLocal[v].y));
-            // Two submeshes: the outer wall (serosa) and the lumen (mucosa), by which way the rest normal faces from the
-            // wall's middle (the particles' mean of the two halves is not needed: the lumen side faces the centre line).
-            Vector3 centre = Vector3.zero;
-            foreach (Vector3 p in restLocal) centre += p;
-            centre /= Math.Max(1, restLocal.Length);
+            int nv = pts.Length;
+            // UV0 stays zero as on the BodyParts3D source meshes: Surgeo/TissueHDRP samples the base map with it, and rest xy
+            // there tiled the bile texture over the wall as brown blotches (second PC run).
+            Mesh m = NewMesh(nv, restLocal, restNormalLocal, v => v, v => new Vector2(restLocal[v].x, restLocal[v].z));   // as LayeredTissueRenderer: the rest position on the patch plane
+            // Two submeshes: the outer wall (serosa) and the lumen (mucosa). A vertex is on the outer side when its
+            // weights lie more on the top level's particles (level = particle id % levels, the LayeredTissueModel order)
+            // than on the bottom level's. (Splitting by the rest normal against the organ's centre put lumen material on
+            // much of the outer wall in the first PC run.)
+            var outerV = new bool[nv];
+            for (int v = 0; v < nv; v++)
+            {
+                PointRec q = pts[v];
+                float top = 0f, bottom = 0f;
+                Acc(q.P0, q.W0); Acc(q.P1, q.W1); Acc(q.P2, q.W2); Acc(q.P3, q.W3);
+                outerV[v] = top >= bottom;
+                void Acc(int p, float w) { int l = p % levels; if (l == 0) top += w; else if (l == levels - 1) bottom += w; }
+            }
             var outer = new List<int>(idx.Length); var inner = new List<int>(idx.Length / 2);
             for (int t = 0; t + 2 < idx.Length; t += 3)
             {
-                Vector3 c = (restLocal[idx[t]] + restLocal[idx[t + 1]] + restLocal[idx[t + 2]]) / 3f;
-                Vector3 nn = restNormalLocal[idx[t]] + restNormalLocal[idx[t + 1]] + restNormalLocal[idx[t + 2]];
-                (Vector3.Dot(nn, c - centre) >= 0f ? outer : inner).AddRange(new[] { idx[t], idx[t + 1], idx[t + 2] });
+                int a = idx[t], b = idx[t + 1], c = idx[t + 2];
+                int votes = (outerV[a] ? 1 : 0) + (outerV[b] ? 1 : 0) + (outerV[c] ? 1 : 0);
+                (votes >= 2 ? outer : inner).AddRange(new[] { a, b, c });
             }
+            Debug.Log("Surgeo: rest field mesh: " + outer.Count / 3 + " outer and " + inner.Count / 3 + " lumen triangles.");
             m.subMeshCount = 2;
             m.SetIndices(outer, MeshTopology.Triangles, 0, false);
             m.SetIndices(inner, MeshTopology.Triangles, 1, false);
-            m.bounds = new Bounds(centre, Vector3.one * 0.3f);
+            m.bounds = new Bounds(nv > 0 ? restLocal[0] : Vector3.zero, Vector3.one * 0.3f);
             return m;
         }
 
