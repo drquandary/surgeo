@@ -1,0 +1,95 @@
+// Surgeo v2 phase 1: skins the gall bladder's rest-space render field through its XPBD tets every frame.
+// Draw only: nothing reads these buffers back to the CPU (no GPU read back waits, see the v2 plan).
+//   TetF      per tet: F = Ds * Dm^-1, stored times the tet's rest volume
+//   NodeF     per particle: volume weighted mean F of the tets round it (the smooth frame; per tet F shows facets)
+//   SkinMesh  per field mesh vertex: position = sum(w x) + Fs off, normal = cof(Fs) n0, tangent = Fs t0
+//   SkinSplat per surfel: the 4 corners of a quad centre +- r Fs u0 +- r Fs v0
+#pragma kernel TetF
+#pragma kernel NodeF
+#pragma kernel SkinMesh
+#pragma kernel SkinSplat
+
+struct PointRec { int4 p; float4 w; float3 off; float3 a; float3 b; };   // 68 bytes, see RestFieldDraw.PointRec
+
+StructuredBuffer<float3> _Pos;          // particle positions, sim space
+StructuredBuffer<int4> _Tets;
+StructuredBuffer<float3x3> _TetDmInv;   // row major
+StructuredBuffer<float> _TetVol;
+RWStructuredBuffer<float3x3> _TetFV;
+StructuredBuffer<uint> _NodePtr;
+StructuredBuffer<uint> _NodeTets;
+StructuredBuffer<float> _NodeInvVol;
+RWStructuredBuffer<float3x3> _NodeF;
+StructuredBuffer<PointRec> _Points;
+RWByteAddressBuffer _VB;                // stream 0: float3 position, float3 normal, float4 tangent (40 bytes)
+uint _TetCount, _NodeCount, _PointCount;
+float4x4 _SimToDraw;                    // sim space to the draw object's local space (uniform scale)
+float _SplatRadius;
+
+#define VSTRIDE 40
+
+[numthreads(64, 1, 1)]
+void TetF(uint3 id : SV_DispatchThreadID)
+{
+    uint t = id.x; if (t >= _TetCount) return;
+    int4 q = _Tets[t];
+    float3 a = _Pos[q.x];
+    float3x3 DsT = float3x3(_Pos[q.y] - a, _Pos[q.z] - a, _Pos[q.w] - a);   // rows = edge vectors
+    _TetFV[t] = mul(transpose(DsT), _TetDmInv[t]) * _TetVol[t];
+}
+
+[numthreads(64, 1, 1)]
+void NodeF(uint3 id : SV_DispatchThreadID)
+{
+    uint v = id.x; if (v >= _NodeCount) return;
+    float3x3 acc = 0;
+    for (uint s = _NodePtr[v]; s < _NodePtr[v + 1]; s++) acc += _TetFV[_NodeTets[s]];
+    _NodeF[v] = acc * _NodeInvVol[v];
+}
+
+float3x3 SmoothF(PointRec r)
+{
+    return _NodeF[r.p.x] * r.w.x + _NodeF[r.p.y] * r.w.y + _NodeF[r.p.z] * r.w.z + _NodeF[r.p.w] * r.w.w;
+}
+
+float3 SkinPos(PointRec r, float3x3 F)
+{
+    return _Pos[r.p.x] * r.w.x + _Pos[r.p.y] * r.w.y + _Pos[r.p.z] * r.w.z + _Pos[r.p.w] * r.w.w + mul(F, r.off);
+}
+
+void Store(uint v, float3 p, float3 n, float3 t)
+{
+    p = mul(_SimToDraw, float4(p, 1)).xyz;
+    n = normalize(mul((float3x3)_SimToDraw, n));
+    t = normalize(mul((float3x3)_SimToDraw, t));
+    uint o = v * VSTRIDE;
+    _VB.Store3(o, asuint(p)); _VB.Store3(o + 12, asuint(n)); _VB.Store4(o + 24, asuint(float4(t, 1)));
+}
+
+[numthreads(64, 1, 1)]
+void SkinMesh(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x; if (i >= _PointCount) return;
+    PointRec r = _Points[i];
+    float3x3 F = SmoothF(r);
+    float3 c0 = float3(F._m00, F._m10, F._m20), c1 = float3(F._m01, F._m11, F._m21), c2 = float3(F._m02, F._m12, F._m22);
+    float3 n = r.a.x * cross(c1, c2) + r.a.y * cross(c2, c0) + r.a.z * cross(c0, c1);   // cof(F) n0
+    if (dot(n, n) < 1e-30) n = r.a;
+    Store(i, SkinPos(r, F), n, mul(F, r.b));
+}
+
+[numthreads(64, 1, 1)]
+void SkinSplat(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x; if (i >= _PointCount) return;
+    PointRec r = _Points[i];
+    float3x3 F = SmoothF(r);
+    float3 c = SkinPos(r, F);
+    float3 u = mul(F, r.a) * _SplatRadius, w = mul(F, r.b) * _SplatRadius;
+    float3 n = cross(u, w);
+    if (dot(n, n) < 1e-30) n = cross(r.a, r.b);
+    Store(i * 4 + 0, c - u - w, n, u);
+    Store(i * 4 + 1, c + u - w, n, u);
+    Store(i * 4 + 2, c + u + w, n, u);
+    Store(i * 4 + 3, c - u + w, n, u);
+}
