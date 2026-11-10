@@ -71,6 +71,8 @@ namespace Surgeo.Runtime
         private int _cutStamps; private double _cutMs;
 
         private static readonly List<CtSplatOrgan> s_All = new List<CtSplatOrgan>();
+        private static string s_ShotDir;
+        private static int s_ShotsAt = -1;
         private static int s_Pending, s_Total, s_Frames, s_GpuFrames, s_LastFrame = -1, s_TestCutAt = -1;
         private static double s_MainMs, s_GpuMs;
         private static CustomSampler s_Sampler; private static Recorder s_Recorder;
@@ -81,9 +83,9 @@ namespace Surgeo.Runtime
         // the CT layers and the English names the CT patient catalog gives their parts
         private static readonly (string layer, string english)[] Layers =
         {
-            ("liver", "Liver (CT"), ("gallbladder", "Gallbladder (CT"), ("stomach", "Stomach (CT"), ("duodenum", "Duodenum (CT"),
-            ("pancreas", "Pancreas (CT"), ("spleen", "Spleen (CT"), ("kidney_left", "Kidney left (CT"), ("kidney_right", "Kidney right (CT"),
-            ("adrenal_gland_left", "Adrenal gland left (CT"), ("adrenal_gland_right", "Adrenal gland right (CT"),
+            ("liver", "Liver (CT"), ("gallbladder", "Gall bladder (hollow organ wall)"), ("stomach", "Stomach (CT"), ("duodenum", "Duodenum (CT"),
+            ("pancreas", "Pancreas (CT"), ("spleen", "Spleen (CT"), ("kidney_left", "Left kidney (CT"), ("kidney_right", "Right kidney (CT"),
+            ("adrenal_gland_left", "Left adrenal gland (CT"), ("adrenal_gland_right", "Right adrenal gland (CT"),
         };
 
         // tissue palette (sRGB), index = material id of ct2splat.py
@@ -121,6 +123,7 @@ namespace Surgeo.Runtime
             {
                 if (s_Pending > 0 && --s_Pending == 0) TryAttach();
                 if (s_TestCutAt >= 0 && Time.frameCount >= s_TestCutAt) { s_TestCutAt = -1; TestCut(); }
+                if (s_ShotsAt >= 0 && Time.frameCount >= s_ShotsAt) { s_ShotsAt = -1; StartCoroutine(Shots()); }
             }
             private void LateUpdate() => FrameAll();
         }
@@ -164,6 +167,8 @@ namespace Surgeo.Runtime
             }
             float tc = Arg("-surgeo-ct-splat-test-cut", 0f);
             if (tc > 0f) s_TestCutAt = Time.frameCount + 90;
+            string shots = SurgeoCommandLine.RawValue("-surgeo-ct-splat-shots");
+            if (!string.IsNullOrEmpty(shots) && !shots.StartsWith("-")) { s_ShotDir = shots; s_ShotsAt = Time.frameCount + 120; }
             Debug.Log("Surgeo: CT splats: " + made + " of " + Layers.Length + " CT organs drawn from the CT volume, " + s_Total + " splats.");
         }
 
@@ -490,6 +495,94 @@ namespace Surgeo.Runtime
             Vector3 b = liver.ToRest(liver.transform.InverseTransformPoint(hit + side * 0.015f + inW), cur);
             liver.CutCapsuleRest(a, b, depth * 0.6f);
             Debug.Log("Surgeo: CT splats: test cut " + depth + " mm into the liver at " + hit.ToString("F4") + ", " + liver._live + " splats now.");
+        }
+
+        // ------------------------------------------------------------------ shots (-surgeo-ct-splat-shots DIR)
+
+        /// <summary>Portraits of the CT organs drawn alone (the scope camera, culling only their splats), whole and then
+        /// with a cut through the side facing the camera, so the inside shows; PNGs in DIR; quits after when
+        /// -surgeo-ct-splat-shots-quit is given. The cuts stay (a look check, not a surgery run).</summary>
+        private static System.Collections.IEnumerator Shots()
+        {
+            Camera cam = Camera.main;
+            if (cam == null) { Debug.LogWarning("Surgeo: CT splats: shots need a main camera."); yield break; }
+            Directory.CreateDirectory(s_ShotDir);
+            const int Layer = 31;
+            var organs = s_All.FindAll(o => o != null && o._active);
+            var keep = new Dictionary<CtSplatOrgan, int>();
+            foreach (var o in organs) keep[o] = o._drawObject.layer;
+            Vector3 scopeAt = cam.transform.position;
+            Bounds all = new Bounds(organs[0]._renderer.bounds.center, Vector3.zero);
+            foreach (var o in organs) all.Encapsulate(o._renderer.bounds);
+            Vector3 view = (all.center - scopeAt).normalized;
+            if (view.sqrMagnitude < 0.5f) view = Vector3.forward;
+            yield return Shot(cam, organs, all, view, "all_whole");
+            foreach (var o in organs)
+            {
+                yield return Shot(cam, new List<CtSplatOrgan> { o }, o._renderer.bounds, view, o._layer + "_whole");
+                o.CutFront(view, cam.transform.up);
+                yield return null; yield return null;   // the splats of the cut go up and get skinned
+                yield return Shot(cam, new List<CtSplatOrgan> { o }, o._renderer.bounds, view, o._layer + "_cut");
+            }
+            yield return Shot(cam, organs, all, view, "all_cut");
+            foreach (var kv in keep) if (kv.Key != null) kv.Key._drawObject.layer = kv.Value;
+            Debug.Log("Surgeo: CT splats: shots written to " + s_ShotDir);
+            if (SurgeoCommandLine.Has("-surgeo-ct-splat-shots-quit")) Application.Quit();
+        }
+
+        private static System.Collections.IEnumerator Shot(Camera cam, List<CtSplatOrgan> show, Bounds b, Vector3 view, string file)
+        {
+            yield return new WaitForEndOfFrame();
+            const int Layer = 31;
+            var before = new Dictionary<CtSplatOrgan, int>();
+            foreach (var o in s_All) if (o != null) { before[o] = o._drawObject.layer; o._drawObject.layer = show.Contains(o) ? Layer : before[o] == Layer ? 0 : before[o]; }
+            Vector3 p0 = cam.transform.position; Quaternion r0 = cam.transform.rotation; int mask0 = cam.cullingMask; RenderTexture t0 = cam.targetTexture;
+            float fov = cam.fieldOfView, near = cam.nearClipPlane, far = cam.farClipPlane;
+            float dist = b.extents.magnitude / Mathf.Tan(0.5f * Mathf.Deg2Rad * 40f) * 1.05f;
+            cam.transform.position = b.center - view * dist;
+            cam.transform.rotation = Quaternion.LookRotation(view, Mathf.Abs(Vector3.Dot(view, Vector3.up)) < 0.95f ? Vector3.up : Vector3.forward);
+            cam.cullingMask = 1 << Layer; cam.fieldOfView = 40f; cam.nearClipPlane = 0.002f; cam.farClipPlane = dist + 2f * b.extents.magnitude + 0.1f;
+            var rt = new RenderTexture(1600, 1200, 24, RenderTextureFormat.ARGB32);
+            cam.targetTexture = rt;
+            cam.Render(); cam.Render();
+            RenderTexture.active = rt;
+            var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0); tex.Apply();
+            RenderTexture.active = null;
+            File.WriteAllBytes(Path.Combine(s_ShotDir, file + ".png"), tex.EncodeToPNG());
+            cam.targetTexture = t0; cam.transform.SetPositionAndRotation(p0, r0); cam.cullingMask = mask0; cam.fieldOfView = fov; cam.nearClipPlane = near; cam.farClipPlane = far;
+            Destroy(tex); rt.Release(); Destroy(rt);
+            foreach (var kv in before) if (kv.Key != null) kv.Key._drawObject.layer = kv.Value;
+        }
+
+        /// <summary>Cuts away the part of the organ in front of a plane 15 % of its size in front of its centre (as seen
+        /// along viewW), so the face shows the organ's inside: the cut field takes the half space, all splats remade.</summary>
+        private void CutFront(Vector3 viewW, Vector3 upW)
+        {
+            var w = Stopwatch.StartNew();
+            Bounds b = _renderer.bounds;
+            Vector3 pW = b.center - viewW * (0.15f * b.extents.magnitude);
+            Vector3 pMm = LocalToMm(transform.InverseTransformPoint(pW));
+            Vector3 nL = transform.InverseTransformDirection(viewW);
+            Vector3 nMm = new Vector3(nL.x, nL.z, nL.y).normalized;       // local (catalog) axes to mm axes
+            _cut ??= Fill(new float[_nx * _ny * _nz], 1e6f);
+            for (int k = 0; k < _nz; k++) for (int j = 0; j < _ny; j++) for (int i = 0; i < _nx; i++)
+            {
+                float d = Vector3.Dot(VoxToMm(new Vector3(i, j, k)) - pMm, nMm);   // < 0 in front of the plane: cut away
+                int v = Vi(i, j, k);
+                if (d < _cut[v]) _cut[v] = d;
+            }
+            foreach (var kv in _slotOf) { _cpu[kv.Value].Flags = 0; _free.Push(kv.Value); Dirty(kv.Value); }
+            s_Total -= _live; _live = 0; _slotOf.Clear();
+            var list = new List<(int key, Splat s)>(1 << 16);
+            Extract(0, 0, 0, _sx - 1, _sy - 1, _sz - 1, list);
+            int dropped = 0;
+            foreach (var (key, sp) in list)
+            {
+                if (_free.Count == 0) { dropped++; continue; }
+                int slot = _free.Pop(); _cpu[slot] = sp; _slotOf[key] = slot; _live++; s_Total++; Dirty(slot);
+            }
+            Debug.Log("Surgeo: CT splats '" + name + "': cut open facing the camera, " + _live + " splats (" + dropped + " over capacity), " + w.ElapsedMilliseconds + " ms.");
         }
 
         // ------------------------------------------------------------------ drawing
