@@ -85,6 +85,15 @@ namespace Surgeo.Demo
         public OrganGive Give { get; private set; }
         readonly InstrumentPathSettings _pathSettings = new InstrumentPathSettings();
         readonly List<Vec3> _way = new List<Vec3>(32);
+        /// <summary>The agent's planning of the instruments' ways ("-surgeo-agent": on): <see cref="Surgeo.Core.Tissue.PivotPathPlanner"/> before the old plan.</summary>
+        public static readonly bool AgentPlan = SurgeoCommandLine.Has("-surgeo-agent");
+        /// <summary>The shaft's radius (m) the agent plans with ("-surgeo-agent-radius-mm", 2.5).</summary>
+        public static readonly float AgentRadius = 0.001f * (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-agent-radius-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float agentRadius) && agentRadius >= 0f ? agentRadius : 2.5f);
+        readonly Surgeo.Core.Tissue.PivotPathPlanner _agentPath = new Surgeo.Core.Tissue.PivotPathPlanner { Settings = new Surgeo.Core.Tissue.PivotPlanSettings { AngleStep = 0.052f, DepthStep = 0.008f, Greed = 2.5f } };
+        /// <summary>The agent's plans this run, their time in all and the longest (ms).</summary>
+        public int AgentPlans { get; private set; }
+        public double AgentMs { get; private set; }
+        public double AgentWorstMs { get; private set; }
 
         /// <summary>Titles of the steps: 0 ready, 1 skin incision, 2 Veress and gas, 3 camera port, 4 scope and survey, then the case's.</summary>
         protected abstract string[] Titles { get; }
@@ -2648,8 +2657,39 @@ namespace Surgeo.Demo
             if (!clear.GasKnown) return null;
             long cost = FrameCost.Begin();
             Vector3 pivot = port.transform.position;
-            InstrumentPathKind kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
-                p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
+            InstrumentPathKind kind = InstrumentPathKind.Blocked;
+            bool agent = false;
+            if (AgentPlan)
+            {
+                // The agent's search (PivotPathPlanner): every pose the port allows, the wall as long as it is on this
+                // line (not 6 cm, which took an organ under the port for wall), first with the shaft's thickness, then
+                // as a line; what it cannot do is left to the old plan below.
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                float maxWall = _pathSettings.MaxWall;
+                _pathSettings.MaxWall = Mathf.Min(maxWall, WallEnd(clear, pivot, (to - pivot).normalized) + 0.01f);
+                _agentPath.Settings.Path = _pathSettings;
+                float radius = AgentRadius;
+                kind = _agentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
+                    p => clear.ToolClearance(CoreConvert.ToVector3(p), radius + 0.006f) - radius, _way);
+                string how = "thick";
+                int samples = _agentPath.Stats.Samples;
+                if (kind == InstrumentPathKind.Blocked)
+                {
+                    kind = _agentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
+                        p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.006f), _way);
+                    how = "line";
+                    samples += _agentPath.Stats.Samples;
+                }
+                _pathSettings.MaxWall = maxWall;
+                agent = kind != InstrumentPathKind.Blocked;
+                AgentPlans++;
+                AgentMs += watch.Elapsed.TotalMilliseconds;
+                AgentWorstMs = Math.Max(AgentWorstMs, watch.Elapsed.TotalMilliseconds);
+                Debug.Log("[Surgeo] Lap agent: " + inst.name + " in '" + Phase + "': " + (agent ? kind + " (" + how + ")" : "no way, the old plan") + ", " + samples + " samples, " + watch.Elapsed.TotalMilliseconds.ToString("0.00") + " ms (wall " + (WallEnd(clear, pivot, (to - pivot).normalized) * 1000f).ToString("0") + " mm).");
+            }
+            if (!agent)
+                kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
+                    p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
             FrameCost.End("Instrument path", cost);
             if (kind == InstrumentPathKind.Straight) return null;
             if (kind == InstrumentPathKind.Blocked && ClearGoals && InstrumentPath.ClearGoal(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.MaxGoalShift, out Vec3 shifted))
