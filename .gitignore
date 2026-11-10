@@ -28,3 +28,8 @@ SampleModels/BodyParts3D/BP3D_4.0/*
 !SampleModels/BodyParts3D/BP3D_4.0/README.md
 # Meshes imported from it (one asset per part)
 Assets/Surgeo/Generated/BodyParts3D/Meshes/
+
+# CT patients converted by Tools/CtPatient/ct_case_to_surgeo.py (see Docs/CtPatients.md)
+SampleModels/CtPatients/
+# Patient catalogs built from them
+Assets/Surgeo/Generated/Patients/
