@@ -4,7 +4,9 @@
 //   LatScatter  per mesh vertex: its displacement (current - rest) splatted into the 8 lattice nodes round its rest position
 //   LatFix      nodes with vertex weight take the weighted mean (fixed); the others keep last frame's value (warm start)
 //   LatJacobi   free nodes take the mean of their 6 neighbours (harmonic fill of the organ's inside), ping pong
-//   SkinCt      per splat: rest + lattice displacement, quad axes and normal by F = I + grad u (cofactor for the normal)
+//   SkinCt      per splat: rest + lattice displacement, quad axes and normal by F = I + grad u (cofactor for the normal);
+//               glue splats (flags 2) stretched more than _Tear times are dropped (torn)
+// LatScatter runs once per driving mesh (an organ has one; a glue its two organs, the wall the skin and the muscle).
 #pragma kernel LatClear
 #pragma kernel LatScatter
 #pragma kernel LatFix
@@ -29,10 +31,11 @@ int _SrcStride, _SrcPosOff, _VertCount, _SplatCount;
 int _Stride, _OffNormal, _OffColor, _OffUV0, _OffUV1, _OffUV2, _OffUV3;
 int4 _LatDim;              // x, y, z, node count
 float4 _LatOrigin;         // xyz origin (local), w = 1 / cell
-float _LatCell, _FixQ, _Half;
+float _LatCell, _FixQ, _Half, _Tear;
+float4x4 _SrcToLocal;     // the source mesh's frame to the organ's (identity for the organ's own mesh)
 
 int Node(int3 g) { g = clamp(g, 0, _LatDim.xyz - 1); return g.x + _LatDim.x * (g.y + _LatDim.y * g.z); }
-float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
+float3 SrcPos(int i) { return mul(_SrcToLocal, float4(asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)), 1.0)).xyz; }
 
 [numthreads(128, 1, 1)]
 void LatClear(uint id : SV_DispatchThreadID)
@@ -137,6 +140,17 @@ void SkinCt(uint id : SV_DispatchThreadID)
     float3 t = normalize(cross(n, ax));
     float3 b = cross(n, t);
     float3 tt = c0 * t.x + c1 * t.y + c2 * t.z, bb = c0 * b.x + c1 * b.y + c2 * b.z;
+    // glue (flags 2): torn where it is stretched more than _Tear times (the organs it joins pulled apart)
+    if ((r.flags & 2u) != 0 && _Tear > 0)
+    {
+        float3 fn = c0 * n.x + c1 * n.y + c2 * n.z;
+        float st = max(max(length(tt), length(bb)), length(fn));
+        if (st > _Tear)
+        {
+            for (uint kk = 0; kk < 4; kk++) WriteVertex(4 * q + kk, r.rest, float3(0, 1, 0), 0u, 0, 0, 0, 0);
+            return;
+        }
+    }
     // cofactor(F) n: normal of the deformed surface
     float3 nn = cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z;
     float ln = length(nn); nn = ln > 1e-8 ? nn / ln : n;

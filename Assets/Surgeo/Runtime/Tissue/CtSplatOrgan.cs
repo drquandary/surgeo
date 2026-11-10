@@ -30,6 +30,12 @@ namespace Surgeo.Runtime
     ///                                      where an active tip touches a CT organ (default 1.2, 0 = off)
     ///   -surgeo-ct-splat-test-cut mm       a test cut this deep, 30 mm long, into the liver where the scope looks at
     ///                                      frame 90 after attaching (shows the inside; off by default)
+    ///   -surgeo-ct-splat-tear f            glue splats go when stretched more than f times (default 2.5)
+    ///   -surgeo-ct-splat-wall-sub n        splats per voxel edge of the abdominal wall (default 1)
+    /// Besides the organs, volumes that two meshes drive (the lattice takes both): the glue where two organs attach
+    /// (CT connective tissue between them, torn where it stretches) and the abdominal wall (skin, fat and muscle between
+    /// the skin and the trunk wall muscles, moved by the insufflation dome; it has splats only on cut faces, as its
+    /// surfaces are drawn by the skin and the lining).
     /// Logged: "Surgeo: CT splats ..." per organ and every 300 frames (main thread, GPU, splat counts, cuts).
     /// </summary>
     [DisallowMultipleComponent]
@@ -37,7 +43,7 @@ namespace Surgeo.Runtime
     public sealed class CtSplatOrgan : MonoBehaviour
     {
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-        private struct Splat { public Vector3 Rest; public uint Color; public Vector3 N; public uint Flags; }   // 32 bytes
+        private struct Splat { public Vector3 Rest; public uint Color; public Vector3 N; public uint Flags; }   // 32 bytes; Flags 1 live, 2 tears
 
         // ---- the volume (BodyParts3D source frame, mm)
         private int _nx, _ny, _nz, _primary;
@@ -61,9 +67,25 @@ namespace Surgeo.Runtime
         private MeshFilter _filter; private MeshRenderer _renderer;
         private ComputeShader _cs;
         private int _kClear, _kScatter, _kFix, _kJacobi, _kSkin;
-        private GraphicsBuffer _splats, _vb, _restVerts, _srcVb, _latAcc, _latA, _latB, _latFixed;
-        private Mesh _mesh, _source; private int _srcStride, _srcPosOff;
-        private Vector3[] _restLocal;
+        private GraphicsBuffer _splats, _vb, _latAcc, _latA, _latB, _latFixed;
+        private Mesh _mesh;
+        private Vector3[] _restLocal;   // the primary source's rest vertices (organ frame)
+
+        /// <summary>A mesh that drives the lattice: its vertices' displacement (drawn now less at rest) in the organ frame.</summary>
+        private sealed class Src
+        {
+            public MeshFilter F; public MeshRenderer R;
+            public Vector3[] Rest;               // rest vertices, organ frame
+            public Matrix4x4 ToLocal;            // the source's frame to the organ's
+            public GraphicsBuffer RestBuf, Vb; public Mesh Bound; public int Stride, PosOff;
+            public bool Soft; public int LastVersion = int.MinValue;
+        }
+        private readonly List<Src> _srcs = new List<Src>();
+        private enum Kind { Organ, Glue, Wall }
+        private Kind _kind;
+        private bool _cutOnly, _alwaysSkin;
+        private float _tintGain = TintGain, _tear;
+        private Bounds _volLocal;                // the volume's box, organ frame
         private int _latX, _latY, _latZ, _latN; private Vector3 _latOrigin; private float _latCell, _fixQ;
         private GameObject _drawObject, _shadowObject; private MeshFilter _shadowFilter;
         private bool _active; private int _lastVersion = int.MinValue, _iters;
@@ -86,7 +108,18 @@ namespace Surgeo.Runtime
             ("liver", "Liver (CT"), ("gallbladder", "Gall bladder (hollow organ wall)"), ("stomach", "Stomach (CT"), ("duodenum", "Duodenum (CT"),
             ("pancreas", "Pancreas (CT"), ("spleen", "Spleen (CT"), ("kidney_left", "Left kidney (CT"), ("kidney_right", "Right kidney (CT"),
             ("adrenal_gland_left", "Left adrenal gland (CT"), ("adrenal_gland_right", "Right adrenal gland (CT"),
+            ("colon", "Colon (CT"), ("small_bowel", "Small bowel (CT"),
         };
+        private static string English(string layer) { foreach (var (l, e) in Layers) if (l == layer) return e; return null; }
+        // volumes two meshes drive: glue between two organs (layer names), the abdominal wall between the skin and the trunk wall muscles
+        private static readonly (string layer, string a, string b)[] Glues =
+        {
+            ("glue_liver_gallbladder", "liver", "gallbladder"), ("glue_gallbladder_colon", "gallbladder", "colon"), ("glue_liver_stomach", "liver", "stomach"),
+            ("glue_liver_colon", "liver", "colon"), ("glue_liver_kidney_right", "liver", "kidney_right"), ("glue_stomach_pancreas", "stomach", "pancreas"),
+            ("glue_duodenum_pancreas", "duodenum", "pancreas"), ("glue_colon_small_bowel", "colon", "small_bowel"), ("glue_spleen_kidney_left", "spleen", "kidney_left"),
+            ("glue_kidney_left_small_bowel", "kidney_left", "small_bowel"),
+        };
+        private const string WallSkin = "Skin (CT", WallMuscle = "Trunk wall muscles (CT";
 
         // tissue palette (sRGB), index = material id of ct2splat.py
         private static readonly Color32[] Palette =
@@ -144,32 +177,73 @@ namespace Surgeo.Runtime
             var ctNames = new List<string>();
             foreach (MeshRenderer r in renderers) if (r.name.Contains("(CT")) ctNames.Add(r.name);
             Debug.Log("Surgeo: CT splats: renderers with a CT part: " + string.Join(" | ", ctNames));
-            int made = 0;
-            foreach (var (layer, english) in Layers)
+            int made = 0, tried = 0;
+            MeshRenderer Find(string english)
             {
-                TextAsset data = Resources.Load<TextAsset>("Surgeo/CtSplat/" + ctCase + "/CT_" + layer);
-                if (data == null) { Debug.LogWarning("Surgeo: CT splats: no volume for " + layer + " in Resources/Surgeo/CtSplat/" + ctCase); continue; }
                 string key = Norm(english);
                 MeshRenderer best = null;
                 foreach (MeshRenderer r in renderers)
                 {
-                    if (r == null || !r.enabled || r.name.EndsWith("(splats)") || r.name.EndsWith("(shadow)")) continue;
+                    if (r == null || !r.enabled || r.name.EndsWith("(splats)") || r.name.EndsWith("(shadow)") || r.name.Contains("(CT glue") || r.name.Contains("(CT wall")) continue;
                     var f = r.GetComponent<MeshFilter>();
                     if (f == null || f.sharedMesh == null) continue;
                     if (!Norm(r.name).Contains(key)) continue;
                     // the largest one (a part can have helper renderers under it)
                     if (best == null || f.sharedMesh.vertexCount > best.GetComponent<MeshFilter>().sharedMesh.vertexCount) best = r;
                 }
+                return best;
+            }
+            TextAsset Volume(string layer)
+            {
+                TextAsset data = Resources.Load<TextAsset>("Surgeo/CtSplat/" + ctCase + "/CT_" + layer);
+                if (data == null) Debug.Log("Surgeo: CT splats: no volume for " + layer + " in Resources/Surgeo/CtSplat/" + ctCase + ".");
+                return data;
+            }
+            foreach (var (layer, english) in Layers)
+            {
+                TextAsset data = Volume(layer); if (data == null) continue;
+                tried++;
+                MeshRenderer best = Find(english);
                 if (best == null) { Debug.LogWarning("Surgeo: CT splats: no renderer named like '" + english + "' for " + layer + "."); continue; }
                 if (best.GetComponent<CtSplatOrgan>() != null) continue;
                 var o = best.gameObject.AddComponent<CtSplatOrgan>();
-                if (o.Build(data.bytes, layer)) made++; else Destroy(o);
+                if (o.Build(data.bytes, layer, Kind.Organ, best, null)) made++; else Destroy(o);
+            }
+            foreach (var (layer, a, b) in Glues)
+            {
+                TextAsset data = Volume(layer); if (data == null) continue;
+                tried++;
+                MeshRenderer ra = Find(English(a)), rb = Find(English(b));
+                if (ra == null || rb == null) { Debug.LogWarning("Surgeo: CT splats: glue " + layer + " needs both organs (" + a + " " + (ra != null) + ", " + b + " " + (rb != null) + ")."); continue; }
+                if (Attach(data.bytes, layer, Kind.Glue, ra, rb)) made++;
+            }
+            {
+                TextAsset data = Volume("abdominal_wall");
+                if (data != null)
+                {
+                    tried++;
+                    MeshRenderer skin = Find(WallSkin), mus = Find(WallMuscle);
+                    if (skin == null || mus == null) Debug.LogWarning("Surgeo: CT splats: the abdominal wall needs the CT skin and the trunk wall muscles (" + (skin != null) + ", " + (mus != null) + ").");
+                    else if (Attach(data.bytes, "abdominal_wall", Kind.Wall, mus, skin)) made++;
+                }
             }
             float tc = Arg("-surgeo-ct-splat-test-cut", 0f);
             if (tc > 0f) s_TestCutAt = Time.frameCount + 90;
             string shots = SurgeoCommandLine.RawValue("-surgeo-ct-splat-shots");
             if (!string.IsNullOrEmpty(shots) && !shots.StartsWith("-")) { s_ShotDir = shots; s_ShotsAt = Time.frameCount + 120; }
-            Debug.Log("Surgeo: CT splats: " + made + " of " + Layers.Length + " CT organs drawn from the CT volume, " + s_Total + " splats.");
+            Debug.Log("Surgeo: CT splats: " + made + " of " + tried + " CT volumes drawn (organs, glue, wall), " + s_Total + " splats.");
+        }
+
+        /// <summary>A volume two meshes drive, on its own object under the first mesh (same frame).</summary>
+        private static bool Attach(byte[] bytes, string layer, Kind kind, MeshRenderer a, MeshRenderer b)
+        {
+            var go = new GameObject(a.name + " (CT " + (kind == Kind.Glue ? "glue " : "wall ") + layer + ")");
+            go.transform.SetParent(a.transform, false);
+            go.layer = a.gameObject.layer;
+            var o = go.AddComponent<CtSplatOrgan>();
+            if (o.Build(bytes, layer, kind, a, b)) return true;
+            Destroy(go);
+            return false;
         }
 
         // ------------------------------------------------------------------ volume
@@ -225,18 +299,20 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ build
 
-        private bool Build(byte[] bytes, string layer)
+        private bool Build(byte[] bytes, string layer, Kind kind, MeshRenderer primary, MeshRenderer second)
         {
             var watch = Stopwatch.StartNew();
-            _layer = layer;
-            _filter = GetComponent<MeshFilter>(); _renderer = GetComponent<MeshRenderer>();
+            _layer = layer; _kind = kind;
+            _renderer = primary; _filter = primary.GetComponent<MeshFilter>();
             Mesh src = _filter.sharedMesh;
             _cs = Resources.Load<ComputeShader>("Surgeo/CtSplat");
             if (_cs == null || !SystemInfo.supportsComputeShaders) { Debug.LogError("Surgeo: CT splats: CtSplat compute shader missing."); return false; }
             if (!src.isReadable) { Debug.LogWarning("Surgeo: CT splats: '" + name + "' mesh is not readable."); return false; }
             if (!Read(bytes)) { Debug.LogError("Surgeo: CT splats: bad volume for " + layer); return false; }
             _cs = Instantiate(_cs);
-            _sub = Mathf.Max(1, (int)Arg("-surgeo-ct-splat-sub", 2f));
+            _sub = Mathf.Max(1, (int)Arg(kind == Kind.Wall ? "-surgeo-ct-splat-wall-sub" : "-surgeo-ct-splat-sub", kind == Kind.Wall ? 1f : 2f));
+            _cutOnly = kind == Kind.Wall;
+            _tear = kind == Kind.Glue ? Arg("-surgeo-ct-splat-tear", 2.5f) : 0f;
             _hs = _h / _sub;
             _band = Arg("-surgeo-ct-splat-band", 1.6f);
             _size = Arg("-surgeo-ct-splat-size", 1.15f);
@@ -244,19 +320,36 @@ namespace Surgeo.Runtime
             _cutR = Arg("-surgeo-ct-splat-cut-mm", 1.2f);
             _sx = (_nx - 1) * _sub + 1; _sy = (_ny - 1) * _sub + 1; _sz = (_nz - 1) * _sub + 1;
 
-            // the mesh frame: fit scale and offset of the catalog frame onto the mesh (bounds), then check the fit
+            // the mesh frame: fit scale and offset of the catalog frame onto the mesh (bounds), then check the fit; a glue
+            // takes its first organ's fit, the wall the catalog frame as it is
             _restLocal = src.vertices;
-            if (!FitFrame(src, out float fitMm, out float fitUsed)) return false;
+            float fitMm = 0f, fitUsed = 1f;
+            if (kind == Kind.Organ) { if (!FitFrame(src, out fitMm, out fitUsed)) return false; }
+            else
+            {
+                CtSplatOrgan host = primary.GetComponent<CtSplatOrgan>();
+                if (host != null && host._kind == Kind.Organ && host._active) { _s = host._s; _t = host._t; fitUsed = _s; }
+                else { _s = 1f; _t = Vector3.zero; }
+            }
+            _srcs.Add(MakeSrc(primary));
+            if (second != null) _srcs.Add(MakeSrc(second));
+            foreach (Src q in _srcs) _alwaysSkin |= q.Soft;
 
-            // base colour of the organ's material (linear) for the tint ratios
+            // base colour (linear) of the material drawn with, for the tint ratios: the organ's own; for a glue the lighter
+            // of its two organs'; for the wall the muscle's
             Material m0 = _renderer.sharedMaterial;
+            if (kind == Kind.Glue && second != null && Lum(second.sharedMaterial) > Lum(m0)) m0 = second.sharedMaterial;
+            _drawMaterial = m0;
             if (m0 != null && m0.HasProperty("_BaseColor")) { Color c = m0.GetColor("_BaseColor").linear; _baseLin = new Vector3(Mathf.Max(0.02f, c.r), Mathf.Max(0.02f, c.g), Mathf.Max(0.02f, c.b)); }
+            _tintGain = GainFor();
+            Vector3 vlo = MmToLocal(VoxToMm(Vector3.zero)), vhi = MmToLocal(VoxToMm(new Vector3(_nx - 1, _ny - 1, _nz - 1)));
+            _volLocal = new Bounds((vlo + vhi) * 0.5f, Vector3.zero); _volLocal.Encapsulate(vlo); _volLocal.Encapsulate(vhi);
 
             // extract the shell
             var list = new List<(int key, Splat s)>(1 << 16);
             Extract(0, 0, 0, _sx - 1, _sy - 1, _sz - 1, list);
-            if (list.Count == 0) { Debug.LogWarning("Surgeo: CT splats: '" + name + "' has no splats."); return false; }
-            _capacity = list.Count + Mathf.Max(list.Count / 2, 40000);
+            if (list.Count == 0 && !_cutOnly) { Debug.LogWarning("Surgeo: CT splats: '" + name + "' has no splats."); return false; }
+            _capacity = _cutOnly ? (int)Arg("-surgeo-ct-splat-wall-max", 150000f) : list.Count + Mathf.Max(list.Count / 2, 40000);
             _cpu = new Splat[_capacity];
             for (int i = 0; i < list.Count; i++) { _cpu[i] = list[i].s; _slotOf[list[i].key] = i; }
             for (int i = _capacity - 1; i >= list.Count; i--) _free.Push(i);
@@ -264,10 +357,9 @@ namespace Surgeo.Runtime
 
             // GPU: splats, lattice, rest vertices
             _splats = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _capacity, 32); _splats.SetData(_cpu);
-            _restVerts = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _restLocal.Length, 12); _restVerts.SetData(_restLocal);
             float scale = Mathf.Max(1e-6f, (transform.lossyScale.x + transform.lossyScale.y + transform.lossyScale.z) / 3f);
             _latCell = Arg("-surgeo-ct-splat-lattice", 4f) * 1e-3f / scale;
-            Bounds lb = src.bounds;
+            Bounds lb = kind == Kind.Organ ? src.bounds : _volLocal;
             foreach (var p in list) lb.Encapsulate(p.s.Rest);
             lb.Expand(2.5f * _latCell);
             _latOrigin = lb.min;
@@ -283,8 +375,9 @@ namespace Surgeo.Runtime
             BuildDrawObject();
             _active = true;
             s_All.Add(this);
-            Debug.Log("Surgeo: CT splats '" + name + "' (" + layer + "): " + _live + " splats " + _hs.ToString("0.##") + " mm apart from a " + _nx + "x" + _ny + "x" + _nz +
-                      " CT volume, lattice " + _latX + "x" + _latY + "x" + _latZ + ", frame fit " + fitMm.ToString("0.00") + " mm (" + fitUsed.ToString("0.###") + " scale), built in " + watch.ElapsedMilliseconds + " ms.");
+            Debug.Log("Surgeo: CT splats '" + name + "' (" + layer + ", " + kind + (_cutOnly ? ", splats on cut faces only" : "") + "): " + _live + " splats " + _hs.ToString("0.##") + " mm apart from a " + _nx + "x" + _ny + "x" + _nz +
+                      " CT volume, lattice " + _latX + "x" + _latY + "x" + _latZ + ", " + _srcs.Count + " meshes (" + string.Join(", ", _srcs.ConvertAll(q => q.F.name + " " + q.Rest.Length + (q.Soft ? " soft" : ""))) + "), frame fit " +
+                      fitMm.ToString("0.00") + " mm (" + fitUsed.ToString("0.###") + " scale), tint gain " + _tintGain.ToString("0.0") + ", built in " + watch.ElapsedMilliseconds + " ms.");
             return true;
         }
 
@@ -327,6 +420,76 @@ namespace Surgeo.Runtime
             return true;
         }
 
+        private Material _drawMaterial;
+        private static float Lum(Material m)
+        {
+            if (m == null || !m.HasProperty("_BaseColor")) return 0f;
+            Color c = m.GetColor("_BaseColor"); return 0.3f * c.r + 0.59f * c.g + 0.11f * c.b;
+        }
+
+        /// <summary>The tint gain that holds the largest colour ratio of the volume's tissues against the base colour.</summary>
+        private float GainFor()
+        {
+            var seen = new bool[256];
+            for (int v = 0; v < _mat.Length; v += 7) seen[_mat[v]] = true;
+            float most = 1f;
+            for (int m = 1; m < 256; m++)
+            {
+                if (!seen[m] || m == _primary || m >= Palette.Length) continue;
+                Color32 p = Palette[m];
+                most = Mathf.Max(most, Mathf.GammaToLinearSpace(p.r / 255f) / _baseLin.x, Mathf.GammaToLinearSpace(p.g / 255f) / _baseLin.y, Mathf.GammaToLinearSpace(p.b / 255f) / _baseLin.z);
+            }
+            return Mathf.Clamp(most * 1.15f, TintGain, 32f);
+        }
+
+        private Src MakeSrc(MeshRenderer r)
+        {
+            var f = r.GetComponent<MeshFilter>();
+            var q = new Src { F = f, R = r, ToLocal = transform.worldToLocalMatrix * r.transform.localToWorldMatrix, Soft = r.GetComponentInParent<SoftBodyObject>() != null };
+            Vector3[] v = f.sharedMesh.vertices;
+            for (int i = 0; i < v.Length; i++) v[i] = q.ToLocal.MultiplyPoint3x4(v[i]);
+            q.Rest = v;
+            q.RestBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Mathf.Max(1, v.Length), 12); q.RestBuf.SetData(v);
+            return q;
+        }
+
+        /// <summary>The volume's box in world space.</summary>
+        private Bounds WorldBounds
+        {
+            get
+            {
+                var b = new Bounds(transform.TransformPoint(_volLocal.center), Vector3.zero);
+                for (int k = 0; k < 8; k++)
+                    b.Encapsulate(transform.TransformPoint(new Vector3((k & 1) == 0 ? _volLocal.min.x : _volLocal.max.x, (k & 2) == 0 ? _volLocal.min.y : _volLocal.max.y, (k & 4) == 0 ? _volLocal.min.z : _volLocal.max.z)));
+                return b;
+            }
+        }
+
+        /// <summary>The organ's own distance and the cut's at a point (voxel units), trilinear.</summary>
+        private void Parts(float x, float y, float z, out float organ, out float cut)
+        {
+            x = Mathf.Clamp(x, 0, _nx - 1); y = Mathf.Clamp(y, 0, _ny - 1); z = Mathf.Clamp(z, 0, _nz - 1);
+            int i = Mathf.Min((int)x, _nx - 2), j = Mathf.Min((int)y, _ny - 2), k = Mathf.Min((int)z, _nz - 2);
+            float fx = x - i, fy = y - j, fz = z - k;
+            float S(int a, int b, int c) => _sdf[Vi(a, b, c)] * (_h / 16f);
+            float C(int a, int b, int c) => _cut == null ? 1e6f : _cut[Vi(a, b, c)];
+            float T(Func<int, int, int, float> g) =>
+                Mathf.Lerp(Mathf.Lerp(Mathf.Lerp(g(i, j, k), g(i + 1, j, k), fx), Mathf.Lerp(g(i, j + 1, k), g(i + 1, j + 1, k), fx), fy),
+                           Mathf.Lerp(Mathf.Lerp(g(i, j, k + 1), g(i + 1, j, k + 1), fx), Mathf.Lerp(g(i, j + 1, k + 1), g(i + 1, j + 1, k + 1), fx), fy), fz);
+            organ = T(S); cut = T(C);
+        }
+
+        /// <summary>The CT shade at a point (voxel units), trilinear (the nearest voxel's showed the 1.5 mm grid as mottling).</summary>
+        private float ShadeAt(Vector3 u)
+        {
+            float x = Mathf.Clamp(u.x, 0, _nx - 1), y = Mathf.Clamp(u.y, 0, _ny - 1), z = Mathf.Clamp(u.z, 0, _nz - 1);
+            int i = Mathf.Min((int)x, _nx - 2), j = Mathf.Min((int)y, _ny - 2), k = Mathf.Min((int)z, _nz - 2);
+            float fx = x - i, fy = y - j, fz = z - k;
+            float G(int a, int b, int c) => _shade[Vi(a, b, c)];
+            return Mathf.Lerp(Mathf.Lerp(Mathf.Lerp(G(i, j, k), G(i + 1, j, k), fx), Mathf.Lerp(G(i, j + 1, k), G(i + 1, j + 1, k), fx), fy),
+                              Mathf.Lerp(Mathf.Lerp(G(i, j, k + 1), G(i + 1, j, k + 1), fx), Mathf.Lerp(G(i, j + 1, k + 1), G(i + 1, j + 1, k + 1), fx), fy), fz) / 255f;
+        }
+
         /// <summary>Splats at the sub points of the box (sub grid indices, inclusive) where the cut organ's distance is near zero.</summary>
         private void Extract(int i0, int j0, int k0, int i1, int j1, int k1, List<(int, Splat)> outList)
         {
@@ -346,19 +509,24 @@ namespace Surgeo.Runtime
                     if (coarse > skip || coarse < -skip) continue;
                     float d = Dist(x, y, z);
                     if (d > 0.5f * _hs || d < -bandMm) continue;
-                    float e = 0.5f * inv;
+                    // the normal over a voxel either side (half a sub step showed the int8 distance's steps as facets
+                    // that each caught their own highlight: the pebbled cut faces)
+                    const float e = 0.75f;
                     Vector3 g = new Vector3(Dist(x + e, y, z) - Dist(x - e, y, z), Dist(x, y + e, z) - Dist(x, y - e, z), Dist(x, y, z + e) - Dist(x, y, z - e));
                     if (g.sqrMagnitude < 1e-12f) continue;
                     Vector3 nmm = g.normalized;    // outward, mm frame (voxel axes = mm axes)
                     Vector3 u = new Vector3(x, y, z) - nmm * (d / _h);
+                    if (_cutOnly)
+                    {
+                        // only the faces of cuts (the wall's own surfaces are drawn by the skin and the lining)
+                        Parts(u.x, u.y, u.z, out float od, out float cd);
+                        if (_cut == null || -cd < od - 0.35f * _h) continue;
+                    }
                     // the tissue just inside
                     int m = MatAt(u - nmm * 0.6f); if (m == 0) m = MatAt(u - nmm * 0.3f); if (m == 0) m = MatAt(u - nmm * 1.2f); if (m == 0) m = _primary;
-                    int vi = Vi(Mathf.Clamp(Mathf.RoundToInt(u.x), 0, _nx - 1), Mathf.Clamp(Mathf.RoundToInt(u.y), 0, _ny - 1), Mathf.Clamp(Mathf.RoundToInt(u.z), 0, _nz - 1));
-                    float shade = 0.85f + 0.3f * (_shade[vi] / 255f - 0.5f);
-                    // a little per splat noise (the CT is 1.5 mm; the sub splats should not show the voxel steps in colour)
-                    float jit = 0.94f + 0.12f * Hash(i, j, k);
+                    float shade = 0.88f + 0.24f * (ShadeAt(u - nmm * 0.5f) - 0.5f);
                     Vector3 nl = DirMmToLocal(nmm).normalized;
-                    var s = new Splat { Rest = MmToLocal(VoxToMm(u)), N = nl, Flags = 1u, Color = Tint(m, shade * jit) };
+                    var s = new Splat { Rest = MmToLocal(VoxToMm(u)), N = nl, Flags = _tear > 0f ? 3u : 1u, Color = Tint(m, shade) };
                     outList.Add((i + _sx * (j + _sy * k), s));
                 }
             }
@@ -374,12 +542,12 @@ namespace Surgeo.Runtime
         private uint Tint(int m, float k)
         {
             Vector3 c;
-            if (m == _primary) c = Vector3.one * (k / TintGain);
+            if (m == _primary && _kind == Kind.Organ) c = Vector3.one * (k / _tintGain);
             else
             {
                 Color32 p = Palette[Mathf.Clamp(m, 0, Palette.Length - 1)];
                 var lin = new Vector3(Mathf.GammaToLinearSpace(p.r / 255f), Mathf.GammaToLinearSpace(p.g / 255f), Mathf.GammaToLinearSpace(p.b / 255f));
-                c = new Vector3(lin.x / _baseLin.x, lin.y / _baseLin.y, lin.z / _baseLin.z) * (k / TintGain);
+                c = new Vector3(lin.x / _baseLin.x, lin.y / _baseLin.y, lin.z / _baseLin.z) * (k / _tintGain);
             }
             uint r = (uint)Mathf.Clamp(Mathf.RoundToInt(c.x * 255f), 0, 255), g = (uint)Mathf.Clamp(Mathf.RoundToInt(c.y * 255f), 0, 255), b = (uint)Mathf.Clamp(Mathf.RoundToInt(c.z * 255f), 0, 255);
             return r | (g << 8) | (b << 16) | (255u << 24);
@@ -432,36 +600,49 @@ namespace Surgeo.Runtime
 
         /// <summary>A point of the drawn (moved) organ, local frame, back to its rest position: minus the displacement of
         /// the nearest mesh vertices (inverse distance weights of the 6 nearest).</summary>
-        private Vector3 ToRest(Vector3 local, Vector3[] cur)
+        private Vector3 ToRest(Vector3 local, List<Vector3[]> cur)
         {
             const int K = 6;
-            var bi = new int[K]; var bd = new float[K];
+            var bs = new int[K]; var bi = new int[K]; var bd = new float[K];
             for (int q = 0; q < K; q++) { bi[q] = -1; bd[q] = float.MaxValue; }
-            int n = Mathf.Min(cur.Length, _restLocal.Length);
-            for (int v = 0; v < n; v++)
+            for (int si = 0; si < _srcs.Count; si++)
             {
-                float d = (cur[v] - local).sqrMagnitude;
-                if (d >= bd[K - 1]) continue;
-                int at = K - 1; while (at > 0 && bd[at - 1] > d) { bd[at] = bd[at - 1]; bi[at] = bi[at - 1]; at--; }
-                bd[at] = d; bi[at] = v;
+                Src src = _srcs[si]; Vector3[] c = cur[si]; Matrix4x4 m = src.ToLocal;
+                int n = Mathf.Min(c.Length, src.Rest.Length);
+                for (int v = 0; v < n; v++)
+                {
+                    float d = (m.MultiplyPoint3x4(c[v]) - local).sqrMagnitude;
+                    if (d >= bd[K - 1]) continue;
+                    int at = K - 1; while (at > 0 && bd[at - 1] > d) { bd[at] = bd[at - 1]; bi[at] = bi[at - 1]; bs[at] = bs[at - 1]; at--; }
+                    bd[at] = d; bi[at] = v; bs[at] = si;
+                }
             }
             Vector3 disp = Vector3.zero; float ws = 0f;
-            for (int q = 0; q < K; q++) { if (bi[q] < 0) continue; float w = 1f / (Mathf.Sqrt(bd[q]) + 1e-5f); disp += w * (cur[bi[q]] - _restLocal[bi[q]]); ws += w; }
+            for (int q = 0; q < K; q++)
+            {
+                if (bi[q] < 0) continue;
+                Src src = _srcs[bs[q]];
+                float w = 1f / (Mathf.Sqrt(bd[q]) + 1e-5f);
+                disp += w * (src.ToLocal.MultiplyPoint3x4(cur[bs[q]][bi[q]]) - src.Rest[bi[q]]); ws += w;
+            }
             return ws > 0f ? local - disp / ws : local;
         }
+
+        private List<Vector3[]> Current() { var l = new List<Vector3[]>(_srcs.Count); foreach (Src q in _srcs) l.Add(q.F.sharedMesh.vertices); return l; }
 
         private void CutByTools()
         {
             if (_cutR <= 0f) return;
-            Vector3[] cur = null;
+            List<Vector3[]> cur = null;
+            Bounds box = WorldBounds;
             foreach (LapInstrument tool in LapInstrumentCache.All())
             {
                 if (tool == null || tool.Tip == null) continue;
                 bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Scissors || tool.Tool == LapTool.Sealer || tool.Tool == LapTool.Scalpel;
                 if (!energy || !tool.Active) { _lastTip.Remove(tool); continue; }
                 Vector3 tipW = tool.Tip.position;
-                if (!_renderer.bounds.Contains(tipW) && (_renderer.bounds.ClosestPoint(tipW) - tipW).sqrMagnitude > 1e-4f) { _lastTip.Remove(tool); continue; }
-                cur ??= _filter.sharedMesh.vertices;
+                if (!box.Contains(tipW) && (box.ClosestPoint(tipW) - tipW).sqrMagnitude > 1e-4f) { _lastTip.Remove(tool); continue; }
+                cur ??= Current();
                 Vector3 rest = ToRest(transform.InverseTransformPoint(tipW), cur);
                 Vector3 u = MmToVox(LocalToMm(rest));
                 float d = Dist(u.x, u.y, u.z);
@@ -479,7 +660,7 @@ namespace Surgeo.Runtime
             Camera cam = Camera.main;
             if (liver == null || cam == null) { Debug.LogWarning("Surgeo: CT splats: test cut needs the CT liver and a main camera."); return; }
             // the liver point nearest the view ray (rest = drawn at this point: test cut on the mesh as drawn)
-            Vector3[] cur = liver._filter.sharedMesh.vertices;
+            List<Vector3[]> curL = liver.Current(); Vector3[] cur = curL[0];
             Ray ray = cam.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
             float best = float.MaxValue; Vector3 hit = Vector3.zero;
             for (int v = 0; v < cur.Length; v++)
@@ -491,8 +672,8 @@ namespace Surgeo.Runtime
             }
             Vector3 side = Vector3.Cross(ray.direction, cam.transform.up).normalized;
             Vector3 inW = ray.direction * (depth * 1e-3f * 0.5f);
-            Vector3 a = liver.ToRest(liver.transform.InverseTransformPoint(hit - side * 0.015f + inW), cur);
-            Vector3 b = liver.ToRest(liver.transform.InverseTransformPoint(hit + side * 0.015f + inW), cur);
+            Vector3 a = liver.ToRest(liver.transform.InverseTransformPoint(hit - side * 0.015f + inW), curL);
+            Vector3 b = liver.ToRest(liver.transform.InverseTransformPoint(hit + side * 0.015f + inW), curL);
             liver.CutCapsuleRest(a, b, depth * 0.6f);
             Debug.Log("Surgeo: CT splats: test cut " + depth + " mm into the liver at " + hit.ToString("F4") + ", " + liver._live + " splats now.");
         }
@@ -512,19 +693,20 @@ namespace Surgeo.Runtime
             var keep = new Dictionary<CtSplatOrgan, int>();
             foreach (var o in organs) keep[o] = o._drawObject.layer;
             Vector3 scopeAt = cam.transform.position;
-            Bounds all = new Bounds(organs[0]._renderer.bounds.center, Vector3.zero);
-            foreach (var o in organs) all.Encapsulate(o._renderer.bounds);
+            var organs0 = organs.FindAll(o => o._kind == Kind.Organ);
+            Bounds all = new Bounds(organs0[0].WorldBounds.center, Vector3.zero);
+            foreach (var o in organs0) all.Encapsulate(o.WorldBounds);
             Vector3 view = (all.center - scopeAt).normalized;
             if (view.sqrMagnitude < 0.5f) view = Vector3.forward;
-            yield return Shot(cam, organs, all, view, "all_whole");
+            yield return Shot(cam, organs0, all, view, "all_whole");
             foreach (var o in organs)
             {
-                yield return Shot(cam, new List<CtSplatOrgan> { o }, o._renderer.bounds, view, o._layer + "_whole");
+                yield return Shot(cam, new List<CtSplatOrgan> { o }, o.WorldBounds, view, o._layer + "_whole");
                 o.CutFront(view, cam.transform.up);
                 yield return null; yield return null;   // the splats of the cut go up and get skinned
-                yield return Shot(cam, new List<CtSplatOrgan> { o }, o._renderer.bounds, view, o._layer + "_cut");
+                yield return Shot(cam, new List<CtSplatOrgan> { o }, o.WorldBounds, view, o._layer + "_cut");
             }
-            yield return Shot(cam, organs, all, view, "all_cut");
+            yield return Shot(cam, organs0, all, view, "all_cut");
             foreach (var kv in keep) if (kv.Key != null) kv.Key._drawObject.layer = kv.Value;
             Debug.Log("Surgeo: CT splats: shots written to " + s_ShotDir);
             if (SurgeoCommandLine.Has("-surgeo-ct-splat-shots-quit")) Application.Quit();
@@ -560,7 +742,7 @@ namespace Surgeo.Runtime
         private void CutFront(Vector3 viewW, Vector3 upW)
         {
             var w = Stopwatch.StartNew();
-            Bounds b = _renderer.bounds;
+            Bounds b = WorldBounds;
             Vector3 pW = b.center - viewW * (0.15f * b.extents.magnitude);
             Vector3 pMm = LocalToMm(transform.InverseTransformPoint(pW));
             Vector3 nL = transform.InverseTransformDirection(viewW);
@@ -596,7 +778,7 @@ namespace Surgeo.Runtime
             var mr = _drawObject.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = _renderer.receiveShadows;
-            if (_renderer.shadowCastingMode != ShadowCastingMode.Off)
+            if (_kind == Kind.Organ && _renderer.shadowCastingMode != ShadowCastingMode.Off)
             {
                 _shadowObject = new GameObject(name + " (shadow)");
                 _shadowObject.transform.SetParent(transform, false);
@@ -607,10 +789,10 @@ namespace Surgeo.Runtime
                 sr.sharedMaterials = _renderer.sharedMaterials;
                 sr.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
             }
-            mr.sharedMaterial = DissectSplatRenderer.SplatMaterial(_renderer.sharedMaterial);
+            mr.sharedMaterial = DissectSplatRenderer.SplatMaterial(_drawMaterial != null ? _drawMaterial : _renderer.sharedMaterial);
             var block = new MaterialPropertyBlock();
             block.SetFloat("_SurgeoSplat", 2f);
-            block.SetVector("_SurgeoTint", new Vector4(1f, TintGain, 0f, 0f));
+            block.SetVector("_SurgeoTint", new Vector4(1f, _tintGain, 0f, 0f));
             mr.SetPropertyBlock(block);
 
             _mesh = new Mesh { name = name + "_ctsplats", indexFormat = IndexFormat.UInt32 };
@@ -630,7 +812,7 @@ namespace Surgeo.Runtime
             _mesh.SetIndexBufferData(idx, 0, 0, idx.Length, flags);
             _mesh.subMeshCount = 1;
             _mesh.SetSubMesh(0, new SubMeshDescriptor(0, idx.Length), flags);
-            Bounds b = _filter.sharedMesh.bounds; b.Expand(0.02f / Mathf.Max(1e-6f, transform.lossyScale.x));
+            Bounds b = _kind == Kind.Organ ? _filter.sharedMesh.bounds : _volLocal; b.Expand(0.02f / Mathf.Max(1e-6f, transform.lossyScale.x));
             _mesh.bounds = b;
             mf.sharedMesh = _mesh;
             _vb = _mesh.GetVertexBuffer(0);
@@ -643,34 +825,35 @@ namespace Surgeo.Runtime
             _cs.SetInt("_OffUV2", _mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord2));
             _cs.SetInt("_OffUV3", _mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord3));
             _cs.SetInt("_SplatCount", _capacity);
-            _cs.SetInt("_VertCount", _restLocal.Length);
+
             _cs.SetFloat("_Half", _size * _hs * 0.001f * _s);
             _cs.SetInts("_LatDim", _latX, _latY, _latZ, _latN);
             _cs.SetVector("_LatOrigin", new Vector4(_latOrigin.x, _latOrigin.y, _latOrigin.z, 1f / _latCell));
             _cs.SetFloat("_LatCell", _latCell);
             _cs.SetFloat("_FixQ", _fixQ);
             _cs.SetBuffer(_kClear, "_LatAcc", _latAcc);
-            _cs.SetBuffer(_kScatter, "_LatAcc", _latAcc); _cs.SetBuffer(_kScatter, "_RestVerts", _restVerts);
+            _cs.SetBuffer(_kScatter, "_LatAcc", _latAcc);
+            _cs.SetFloat("_Tear", _tear);
             _cs.SetBuffer(_kFix, "_LatAcc", _latAcc); _cs.SetBuffer(_kFix, "_LatA", _latA); _cs.SetBuffer(_kFix, "_LatFixed", _latFixed);
             _cs.SetBuffer(_kJacobi, "_LatFixed", _latFixed);
             _cs.SetBuffer(_kSkin, "_LatA", _latA); _cs.SetBuffer(_kSkin, "_Splats", _splats); _cs.SetBuffer(_kSkin, "_Vertices", _vb);
-            _renderer.forceRenderingOff = true;
+            if (_kind == Kind.Organ) _renderer.forceRenderingOff = true;
         }
 
-        private bool BindSource()
+        private bool BindSource(Src q)
         {
-            Mesh m = _filter.sharedMesh;
+            Mesh m = q.F.sharedMesh;
             if (m == null) return false;
-            if (m == _source && _srcVb != null) return true;
-            _srcVb?.Dispose(); _srcVb = null; _source = m;
-            if (m.vertexCount != _restLocal.Length) { Debug.LogWarning("Surgeo: CT splats '" + name + "': drawn mesh has " + m.vertexCount + " vertices, rest " + _restLocal.Length + "; splats stay still."); return false; }
+            if (m == q.Bound && q.Vb != null) return true;
+            q.Vb?.Dispose(); q.Vb = null; q.Bound = m;
+            if (m.vertexCount != q.Rest.Length) { Debug.LogWarning("Surgeo: CT splats '" + name + "': drawn mesh " + q.F.name + " has " + m.vertexCount + " vertices, rest " + q.Rest.Length + "; it no longer moves the splats."); return false; }
             if ((m.vertexBufferTarget & GraphicsBuffer.Target.Raw) == 0) m.vertexBufferTarget |= GraphicsBuffer.Target.Raw;
             int stream = m.GetVertexAttributeStream(VertexAttribute.Position);
             if (m.GetVertexAttributeFormat(VertexAttribute.Position) != VertexAttributeFormat.Float32) return false;
-            _srcVb = m.GetVertexBuffer(stream);
-            _srcStride = m.GetVertexBufferStride(stream);
-            _srcPosOff = m.GetVertexAttributeOffset(VertexAttribute.Position);
-            return _srcVb != null;
+            q.Vb = m.GetVertexBuffer(stream);
+            q.Stride = m.GetVertexBufferStride(stream);
+            q.PosOff = m.GetVertexAttributeOffset(VertexAttribute.Position);
+            return q.Vb != null;
         }
 
         private static void FrameAll()
@@ -711,29 +894,43 @@ namespace Surgeo.Runtime
                 if (_shadowObject.activeSelf != shown) _shadowObject.SetActive(shown);
                 if (_shadowFilter.sharedMesh != _filter.sharedMesh) _shadowFilter.sharedMesh = _filter.sharedMesh;
             }
-            if (!_renderer.forceRenderingOff) _renderer.forceRenderingOff = true;
+            if (_kind == Kind.Organ && !_renderer.forceRenderingOff) _renderer.forceRenderingOff = true;
             bool changed = _dirtyHi >= 0;
             if (changed)
             {
                 _splats.SetData(_cpu, _dirtyLo, _dirtyLo, _dirtyHi - _dirtyLo + 1);
                 _dirtyLo = int.MaxValue; _dirtyHi = -1;
             }
-            Mesh m = _filter.sharedMesh;
-            bool swapped = m != _source;
-            if (!BindSource()) return false;
-            int version = MeshBlend.VersionOf(m);
-            if (!swapped && !refresh && !changed && version == _lastVersion && !(GetComponentInParent<SoftBodyObject>() != null)) return false;
-            _lastVersion = version;
+            bool moved = false, bound = false;
+            foreach (Src q in _srcs)
+            {
+                Mesh qm = q.F.sharedMesh;
+                bool swapped = qm != q.Bound;
+                if (!BindSource(q)) continue;
+                bound = true;
+                int version = MeshBlend.VersionOf(qm);
+                if (swapped || version != q.LastVersion) moved = true;
+                q.LastVersion = version;
+            }
+            if (!bound) return false;
+            if (!moved && !refresh && !changed && !_alwaysSkin) return false;
             int gN = (_latN + 127) / 128;
-            cmd.SetComputeIntParam(_cs, "_SrcStride", _srcStride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", _srcPosOff);
             cmd.SetComputeIntParams(_cs, "_LatDim", _latX, _latY, _latZ, _latN);
             cmd.SetComputeVectorParam(_cs, "_LatOrigin", new Vector4(_latOrigin.x, _latOrigin.y, _latOrigin.z, 1f / _latCell));
             cmd.SetComputeFloatParam(_cs, "_LatCell", _latCell); cmd.SetComputeFloatParam(_cs, "_FixQ", _fixQ);
-            cmd.SetComputeIntParam(_cs, "_VertCount", _restLocal.Length); cmd.SetComputeIntParam(_cs, "_SplatCount", _capacity);
+            cmd.SetComputeIntParam(_cs, "_SplatCount", _capacity); cmd.SetComputeFloatParam(_cs, "_Tear", _tear);
             cmd.SetComputeFloatParam(_cs, "_Half", _size * _hs * 0.001f * _s);
             cmd.DispatchCompute(_cs, _kClear, gN, 1, 1);
-            cmd.SetComputeBufferParam(_cs, _kScatter, "_SrcVerts", _srcVb);
-            cmd.DispatchCompute(_cs, _kScatter, (_restLocal.Length + 127) / 128, 1, 1);
+            foreach (Src q in _srcs)
+            {
+                if (q.Vb == null || q.Rest.Length == 0) continue;
+                cmd.SetComputeIntParam(_cs, "_SrcStride", q.Stride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", q.PosOff);
+                cmd.SetComputeIntParam(_cs, "_VertCount", q.Rest.Length);
+                cmd.SetComputeMatrixParam(_cs, "_SrcToLocal", q.ToLocal);
+                cmd.SetComputeBufferParam(_cs, _kScatter, "_SrcVerts", q.Vb);
+                cmd.SetComputeBufferParam(_cs, _kScatter, "_RestVerts", q.RestBuf);
+                cmd.DispatchCompute(_cs, _kScatter, (q.Rest.Length + 127) / 128, 1, 1);
+            }
             cmd.DispatchCompute(_cs, _kFix, gN, 1, 1);
             for (int it = 0; it < _iters; it++)
             {
@@ -743,19 +940,20 @@ namespace Surgeo.Runtime
                 cmd.DispatchCompute(_cs, _kJacobi, gN, 1, 1);
             }
             cmd.DispatchCompute(_cs, _kSkin, (_capacity + 127) / 128, 1, 1);
-            Bounds bb = m.bounds; bb.Expand(0.02f / Mathf.Max(1e-6f, transform.lossyScale.x));
+            Bounds bb = _kind == Kind.Organ ? _filter.sharedMesh.bounds : _volLocal; bb.Expand((_kind == Kind.Organ ? 0.02f : 0.06f) / Mathf.Max(1e-6f, transform.lossyScale.x));
             _mesh.bounds = bb;
             return true;
         }
 
         private void OnDestroy()
         {
-            _splats?.Dispose(); _vb?.Dispose(); _restVerts?.Dispose(); _srcVb?.Dispose();
+            _splats?.Dispose(); _vb?.Dispose();
+            foreach (Src q in _srcs) { q.RestBuf?.Dispose(); q.Vb?.Dispose(); }
             _latAcc?.Dispose(); _latA?.Dispose(); _latB?.Dispose(); _latFixed?.Dispose();
             if (_drawObject != null) Destroy(_drawObject);
             if (_shadowObject != null) Destroy(_shadowObject);
             if (_mesh != null) Destroy(_mesh);
-            if (_renderer != null) _renderer.forceRenderingOff = false;
+            if (_renderer != null && _kind == Kind.Organ) _renderer.forceRenderingOff = false;
             if (_active) { s_Total -= _live; s_All.Remove(this); }
         }
     }

@@ -122,7 +122,7 @@ namespace Surgeo.Editor.BodyParts3D
 
             var notes = new List<string>();
             List<CtAnatomyMap.Replacement> plan = CtAnatomyMap.Plan(c, bodyParts3D.Parts.Where(p => p != null).Select(p => (p.Id, p.Look)).ToList(), allowUnusable, notes);
-            var byId = plan.Where(r => r.Removed.Count == 0).ToDictionary(r => r.PartId, StringComparer.OrdinalIgnoreCase);
+            var byId = plan.Where(r => r.Removed.Count == 0 && !r.IsNew).ToDictionary(r => r.PartId, StringComparer.OrdinalIgnoreCase);
 
             string name = SurgeoEditorUtil.SafeName(Path.GetFileName(caseFolder.TrimEnd('/', '\\')));
             string dir = Folder + "/" + name, meshDir = dir + "/Meshes";
@@ -160,11 +160,42 @@ namespace Surgeo.Editor.BodyParts3D
                 notes.Add("liver: " + n + " BodyParts3D vessels and ducts inside the liver left out");
             }
 
+            // A whole torso case: the BodyParts3D parts in the CT body go (the CT has the torso), but for the vessels and
+            // ducts of the liver's hilum, which move with the CT.
+            var shifted = new Dictionary<string, Mesh>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(c.TorsoMask))
+            {
+                TorsoMask mask = TorsoMask.Read(Path.Combine(caseFolder, c.TorsoMask));
+                BodyPartEntry near = string.IsNullOrEmpty(c.KeepNear) ? null : bodyParts3D.Find(c.KeepNear);
+                Vector3 nearMm = near != null ? ToMm(near.Bounds.center) : new Vector3(1e9f, 1e9f, 1e9f);
+                var d = new Vector3(c.KeepShiftMm.x, c.KeepShiftMm.z, c.KeepShiftMm.y) * 0.001f;   // mm to catalog axes
+                int gone = 0, kept = 0;
+                foreach (BodyPartEntry p in bodyParts3D.Parts)
+                {
+                    if (p == null || p.Mesh == null || removed.Contains(p.Id) || byId.ContainsKey(p.Id) || p.Look == "Skin" || p.Look == "Hair") continue;
+                    Vector3 mm = ToMm(p.Bounds.center);
+                    if (!mask.Inside(mm)) continue;
+                    bool hilum = (p.Look == "Bile" || p.Look == "Artery" || p.Look == "Vein") && (mm - nearMm).magnitude <= c.KeepNearMm;
+                    if (!hilum) { removed.Add(p.Id); gone++; continue; }
+                    Mesh copy = UnityEngine.Object.Instantiate(p.Mesh);
+                    Vector3[] v = copy.vertices;
+                    for (int i = 0; i < v.Length; i++) v[i] += d;
+                    copy.vertices = v; copy.RecalculateBounds();
+                    string assetPath = meshDir + "/" + SurgeoEditorUtil.SafeName(p.Id) + "_moved.asset";
+                    if (AssetDatabase.LoadAssetAtPath<Mesh>(assetPath) != null) AssetDatabase.DeleteAsset(assetPath);
+                    AssetDatabase.CreateAsset(copy, assetPath);
+                    shifted[p.Id] = copy; kept++;
+                }
+                notes.Add("torso: " + gone + " BodyParts3D parts in the CT body left out; " + kept + " hilum vessels and ducts within " + c.KeepNearMm.ToString("0") +
+                          " mm of " + c.KeepNear + " kept, moved " + c.KeepShiftMm.x.ToString("0.0") + ", " + c.KeepShiftMm.y.ToString("0.0") + ", " + c.KeepShiftMm.z.ToString("0.0") + " mm with the CT");
+            }
+
             int replaced = 0, left = 0;
             foreach (BodyPartEntry p in bodyParts3D.Parts)
             {
                 if (p == null) continue;
                 if (removed.Contains(p.Id)) { left++; continue; }
+                if (shifted.TryGetValue(p.Id, out Mesh sm)) { BodyPartEntry e = Copy(p); e.Mesh = sm; e.Bounds = sm.bounds; cat.Parts.Add(e); continue; }
                 if (byId.TryGetValue(p.Id, out CtAnatomyMap.Replacement r) && meshes.TryGetValue(r.PartId, out Mesh m))
                 {
                     cat.Parts.Add(FromCt(p, r, m, caseFolder));
@@ -172,7 +203,7 @@ namespace Surgeo.Editor.BodyParts3D
                 }
                 else cat.Parts.Add(Copy(p));
             }
-            foreach (CtAnatomyMap.Replacement r in plan.Where(r => r.Removed.Count > 0))
+            foreach (CtAnatomyMap.Replacement r in plan.Where(r => r.Removed.Count > 0 || r.IsNew))
             {
                 if (!meshes.TryGetValue(r.PartId, out Mesh m)) continue;
                 BodyPartEntry template = bodyParts3D.Find(r.TemplateId);
@@ -206,6 +237,34 @@ namespace Surgeo.Editor.BodyParts3D
             e.LookRule = "ct:" + r.Layer.Name;
             e.InPartOf = false;
             return e;
+        }
+
+        /// <summary>Catalog frame (m; x, z, y of the BodyParts3D frame) to BodyParts3D millimetres.</summary>
+        static Vector3 ToMm(Vector3 c) => new Vector3(c.x, c.z, c.y) * 1000f;
+
+        /// <summary>
+        /// The CT body of a whole torso case as voxels (Tools/CtSplat/ct_body.py): b'CTMK', int32 nx, ny, nz, float32
+        /// origin[3] (BodyParts3D mm, centre of voxel 0), float32 spacing (mm), then nx*ny*nz bytes (1 inside), x fastest.
+        /// </summary>
+        sealed class TorsoMask
+        {
+            int _nx, _ny, _nz; Vector3 _o; float _h; byte[] _v;
+            public static TorsoMask Read(string path)
+            {
+                using var br = new BinaryReader(File.OpenRead(path));
+                if (new string(br.ReadChars(4)) != "CTMK") throw new FormatException(path + ": not a torso mask");
+                var m = new TorsoMask { _nx = br.ReadInt32(), _ny = br.ReadInt32(), _nz = br.ReadInt32() };
+                m._o = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()); m._h = br.ReadSingle();
+                m._v = br.ReadBytes(m._nx * m._ny * m._nz);
+                return m;
+            }
+            public bool Inside(Vector3 mm)
+            {
+                Vector3 u = (mm - _o) / _h;
+                int i = Mathf.RoundToInt(u.x), j = Mathf.RoundToInt(u.y), k = Mathf.RoundToInt(u.z);
+                if (i < 0 || j < 0 || k < 0 || i >= _nx || j >= _ny || k >= _nz) return false;
+                return _v[i + _nx * (j + _ny * k)] != 0;
+            }
         }
 
         static BodyPartEntry Copy(BodyPartEntry p) => new BodyPartEntry

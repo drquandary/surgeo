@@ -42,6 +42,16 @@ namespace Surgeo.Core.Anatomy
         /// <summary>The translation applied after the RAS to BodyParts3D turn (mm).</summary>
         public Vec3 ShiftMm;
         public readonly List<CtPatientLayer> Layers = new List<CtPatientLayer>();
+        /// <summary>
+        /// A whole torso case (header "torso"): a voxel mask of the CT body (file in the case folder, see
+        /// CtPatientCatalogBuilder.ReadTorsoMask); every BodyParts3D part whose centre lies in it is left out (the CT has
+        /// the torso), except the vessels and ducts within KeepNearMm of the KeepNear part (the hilum of the liver, which
+        /// the case's soft bodies are built from), which are moved by KeepShiftMm with the CT.
+        /// </summary>
+        public string TorsoMask;
+        public string KeepNear;
+        public float KeepNearMm;
+        public Vec3 KeepShiftMm;
 
         public CtPatientLayer Find(string name)
         {
@@ -79,6 +89,8 @@ namespace Surgeo.Core.Anatomy
                         case "source": c.Source = At(h, 1); break;
                         case "anchor": c.AnchorLayer = At(h, 1); c.AnchorPartId = At(h, 2); break;
                         case "shift_mm": c.ShiftMm = new Vec3(F(At(h, 1)), F(At(h, 2)), F(At(h, 3))); break;
+                        case "torso": c.TorsoMask = At(h, 1); break;
+                        case "keep_near": c.KeepNear = At(h, 1); c.KeepNearMm = F(At(h, 2)); c.KeepShiftMm = new Vec3(F(At(h, 3)), F(At(h, 4)), F(At(h, 5))); break;
                     }
                     continue;
                 }
@@ -120,6 +132,9 @@ namespace Surgeo.Core.Anatomy
             /// <summary>Parts replaced by look (every part with it), when set.</summary>
             public string Look;
             public string Name;
+            /// <summary>A CT part BodyParts3D has no counterpart of (the trunk wall, the skeleton of a whole torso case):
+            /// added as a new part with this Look (its preset and side from the first part of that look).</summary>
+            public bool New;
         }
 
         /// <summary>The organs TotalSegmentator delivers whole and BodyParts3D has as parts of their own.</summary>
@@ -135,7 +150,27 @@ namespace Surgeo.Core.Anatomy
             new Rule { Layer = "kidney_right", Ids = new[] { "FJ3147" }, Name = "Right kidney" },
             new Rule { Layer = "adrenal_gland_left", Ids = new[] { "FJ3129" }, Name = "Left adrenal gland" },
             new Rule { Layer = "adrenal_gland_right", Ids = new[] { "FJ3130" }, Name = "Right adrenal gland" },
+            // whole bowel and torso (case s1086_body: Tools/CtSplat/ct_body.py)
+            new Rule { Layer = "colon", Ids = new[] { "FJ2565", "FJ2566", "FJ2567", "FJ2571", "FJ2572", "FJ2568", "FJ2569", "FJ2570", "FJ3398" }, Name = "Colon" },
+            new Rule { Layer = "small_bowel", Ids = SmallBowelIds(), Name = "Small bowel" },
+            new Rule { Layer = "skin", Ids = new[] { "FJ2810" }, Name = "Skin" },
+            new Rule { Layer = "trunk_wall", Look = "Muscle", New = true, Name = "Trunk wall muscles" },
+            new Rule { Layer = "thorax", Look = "Muscle", New = true, Name = "Thorax and diaphragm" },
+            new Rule { Layer = "skeleton", Look = "Bone", New = true, Name = "Skeleton of the trunk" },
+            new Rule { Layer = "aorta", Look = "Artery", New = true, Name = "Aorta and iliac arteries" },
+            new Rule { Layer = "vena_cava", Look = "Vein", New = true, Name = "Inferior vena cava and iliac veins" },
+            new Rule { Layer = "urinary_bladder", Look = "Gland", New = true, Name = "Urinary bladder" },
+            new Rule { Layer = "prostate", Look = "Gland", New = true, Name = "Prostate" },
         };
+
+        /// <summary>The BodyParts3D ileum, jejunum, ileocecal junction (FJ2574 to FJ2628) and the mesentery of the small intestine.</summary>
+        static string[] SmallBowelIds()
+        {
+            var ids = new List<string>();
+            for (int i = 2574; i <= 2628; i++) ids.Add("FJ" + i);
+            ids.Add("FJ3396");
+            return ids.ToArray();
+        }
 
         /// <summary>
         /// A BodyParts3D vessel or duct inside the liver (hepatic veins, segmental branches and tributaries, the biliary
@@ -169,6 +204,8 @@ namespace Surgeo.Core.Anatomy
             /// <summary>The replaced part whose look, preset and side the CT organ takes (null for a new part).</summary>
             public string TemplateId;
             public readonly List<string> Removed = new List<string>();
+            /// <summary>A part BodyParts3D has no counterpart of (Rule.New).</summary>
+            public bool IsNew;
         }
 
         /// <summary>
@@ -184,6 +221,16 @@ namespace Surgeo.Core.Anatomy
                 Rule rule = RuleFor(layer.Name);
                 if (rule == null) { notes?.Add(layer.Name + ": no BodyParts3D counterpart, left out"); continue; }
                 if (!layer.Usable && !allowUnusable) { notes?.Add(layer.Name + ": not usable (" + layer.Note + "), BodyParts3D kept"); continue; }
+                if (rule.New)
+                {
+                    string template = null;
+                    foreach (var p in parts) if (p.look == rule.Look) { template = p.id; break; }
+                    if (template == null) { notes?.Add(layer.Name + ": no BodyParts3D part of look " + rule.Look + " to take a preset from, left out"); continue; }
+                    var nr = new Replacement { Layer = layer, Name = rule.Name + " (CT " + c.CaseId + ")", PartId = "CT_" + layer.Name, TemplateId = template, Look = rule.Look, IsNew = true };
+                    result.Add(nr);
+                    notes?.Add(layer.Name + ": new part " + nr.PartId + " (" + rule.Look + "), " + layer.VolumeCm3.ToString("0.0", CultureInfo.InvariantCulture) + " cm3");
+                    continue;
+                }
                 var matched = new List<(string id, string look)>();
                 foreach (var p in parts)
                 {

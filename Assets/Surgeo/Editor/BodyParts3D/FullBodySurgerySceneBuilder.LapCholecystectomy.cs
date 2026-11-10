@@ -68,6 +68,7 @@ namespace Surgeo.Editor.BodyParts3D
             {
                 string n = (p.Name ?? "").ToLowerInvariant();
                 return LapIsSmallBowel(p) || n.Contains("transverse colon") || n.Contains("colic flexure") || n.Contains("ascending colon") || n.Contains("mesocolon")
+                    || n.StartsWith("colon (ct")
                     || n.Contains("duodenum") || n.Contains("stomach") || n.Contains("pylor");
             }
 

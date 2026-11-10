@@ -247,7 +247,7 @@ namespace Surgeo.Editor.BodyParts3D
         public static bool LapIsSmallBowel(BodyPartEntry p)
         {
             string n = (p.Name ?? "").ToLowerInvariant();
-            return n.Contains("ileum") || n.Contains("jejun") || n.Contains("mesentery of small") || n.Contains("ileal") || n.Contains("jejunal") || n.Contains("superior mesenteric");
+            return n.Contains("ileum") || n.Contains("jejun") || n.Contains("mesentery of small") || n.Contains("ileal") || n.Contains("jejunal") || n.Contains("superior mesenteric") || n.StartsWith("small bowel (ct");
         }
 
         /// <summary>The insufflated shape of the abdomen (catalog frame), centred between the pubis and the costal margin.</summary>
@@ -780,6 +780,11 @@ namespace Surgeo.Editor.BodyParts3D
                     GameObjectUtility.SetStaticEditorFlags(go, flags & ~StaticEditorFlags.BatchingStatic);
                 }
             }
+            // The CT patient's parts are drawn as CT splats (CtSplatOrgan), which read their meshes each frame: not batched (a
+            // batched mesh is not readable in the player).
+            foreach (var (part, go) in staticParts)
+                if (go != null && go.name.Contains("(CT "))
+                    GameObjectUtility.SetStaticEditorFlags(go, GameObjectUtility.GetStaticEditorFlags(go) & ~StaticEditorFlags.BatchingStatic);
             Debug.Log("Surgeo: organs that give way to the instruments: " + give.Organs.Count + "; the lining " + (liningFilter != null ? "too" : "not (none)") + ", with " + give.Wall.Count + " parts of the wall behind it.");
 
             var layers = root.AddComponent<AnatomyLayers>();
