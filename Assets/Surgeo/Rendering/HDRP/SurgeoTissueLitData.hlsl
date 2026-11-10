@@ -241,6 +241,11 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
 
     ApplyDoubleSidedFlipOrMirror(input, doubleSidedConstants); // Apply double sided flip on the vertex normal
 
+    // Surgeo organ splats: UV0 carries the quad corner (-1..1) for the disk; the maps get the rest position (x, z) instead,
+    // as the organ meshes' UV0 (a per disk corner value there sampled the base map differently on every disk).
+    float2 splatDisk = input.texCoord0.xy;
+    if (_SurgeoSplat > 0.5) input.texCoord0.xy = _SurgeoSplat > 1.5 ? float2(0.0, 0.0) : float2(input.texCoord2.x, input.texCoord1.x);   // 2: static organs (BodyParts3D meshes carry UV0 = 0)
+
     LayerTexCoord layerTexCoord;
     ZERO_INITIALIZE(LayerTexCoord, layerTexCoord);
     GetLayerTexCoord(input, layerTexCoord);
@@ -269,6 +274,16 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     #else
     float alphaCutoff = _AlphaCutoff;
     #endif
+
+    // Surgeo organ splats (DissectSplatRenderer): each quad is a round disk (UV0 = quad corner, -1..1), tested
+    // against a per pixel dither so TAA/DLSS blends overlapping disks instead of showing hard edges.
+    if (_SurgeoSplat > 0.5)
+    {
+        float splatR = length(splatDisk);
+        alphaValue = saturate((1.0 - splatR) * (1.0 / 0.25));   // solid to r 0.75, dithered edge beyond
+        float2 splatPx = floor(posInput.positionSS.xy);
+        alphaCutoff = 0.02 + 0.96 * frac(52.9829189 * frac(dot(splatPx, float2(0.06711056, 0.00583715))));
+    }
 
     GENERIC_ALPHA_TEST(alphaValue, alphaCutoff);
 #endif

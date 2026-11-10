@@ -1,0 +1,186 @@
+// Surgeo organ splats (DissectSplatRenderer): the Dissectible Anatomy way of drawing a cuttable organ.
+//   CopyMatrices      per tetrahedron copy: F = Ds * DmInv (same as VolumetricDeform.compute)
+//   ParticleMatrices  per particle: mean F of the copies that use it (weighted by their volume share): the smooth frame
+//   SkinSplats        per splat: signed distance = max(distance to the organ surface, distance to the cut faces of its
+//                     own piece); splats in a thin shell at the zero level are pushed onto it and written as a quad
+//                     (stretched by the smooth F) into the outer or the cut submesh; every other quad collapses.
+#pragma kernel CopyMatrices
+#pragma kernel ParticleMatrices
+#pragma kernel SkinSplats
+#pragma kernel SkinStatic
+#pragma target 5.0
+
+struct M3 { float3 r0; float3 r1; float3 r2; };
+struct SplatRest { float3 pos; float d0; float3 n0; float sub; };   // sub > 0.5: drawn with the second material (lumen)
+struct SplatBind { int slot; float4 w; float dc; float3 nc; };
+
+StructuredBuffer<float3> _Positions;
+StructuredBuffer<int> _CopyParticles;
+StructuredBuffer<M3> _DmInv;
+StructuredBuffer<float> _CopyWeight;
+RWStructuredBuffer<M3> _CopyF;
+StructuredBuffer<int> _Used;
+StructuredBuffer<int> _Start;
+StructuredBuffer<int> _CopyList;
+RWStructuredBuffer<M3> _ParticleF;
+StructuredBuffer<SplatRest> _Rest;
+StructuredBuffer<SplatBind> _Bind;
+RWByteAddressBuffer _Vertices;
+
+int _CopyCount, _UsedCount, _SplatCount;
+int _Stride, _OffNormal, _OffColor, _OffUV0, _OffUV1, _OffUV2, _OffUV3;
+float _Spacing, _Half, _Band;
+float4 _ToLocal0, _ToLocal1, _ToLocal2;
+float4 _Normal0, _Normal1, _Normal2;
+
+M3 Identity() { M3 m; m.r0 = float3(1, 0, 0); m.r1 = float3(0, 1, 0); m.r2 = float3(0, 0, 1); return m; }
+float3 Mul(M3 m, float3 v) { return float3(dot(m.r0, v), dot(m.r1, v), dot(m.r2, v)); }
+
+[numthreads(128, 1, 1)]
+void CopyMatrices(uint id : SV_DispatchThreadID)
+{
+    int c = (int)id;
+    if (c >= _CopyCount) return;
+    if (_CopyWeight[c] <= 0) { _CopyF[c] = Identity(); return; }
+    float3 x0 = _Positions[_CopyParticles[4 * c]], x1 = _Positions[_CopyParticles[4 * c + 1]];
+    float3 x2 = _Positions[_CopyParticles[4 * c + 2]], x3 = _Positions[_CopyParticles[4 * c + 3]];
+    float3 a = x1 - x0, b = x2 - x0, e = x3 - x0;
+    M3 d = _DmInv[c];
+    // F = [a b e] * D (D given by rows)
+    M3 f;
+    f.r0 = float3(a.x * d.r0.x + b.x * d.r1.x + e.x * d.r2.x, a.x * d.r0.y + b.x * d.r1.y + e.x * d.r2.y, a.x * d.r0.z + b.x * d.r1.z + e.x * d.r2.z);
+    f.r1 = float3(a.y * d.r0.x + b.y * d.r1.x + e.y * d.r2.x, a.y * d.r0.y + b.y * d.r1.y + e.y * d.r2.y, a.y * d.r0.z + b.y * d.r1.z + e.y * d.r2.z);
+    f.r2 = float3(a.z * d.r0.x + b.z * d.r1.x + e.z * d.r2.x, a.z * d.r0.y + b.z * d.r1.y + e.z * d.r2.y, a.z * d.r0.z + b.z * d.r1.z + e.z * d.r2.z);
+    float det = dot(f.r0, cross(f.r1, f.r2));
+    if (!(abs(det) >= 1e-12)) f = Identity();
+    _CopyF[c] = f;
+}
+
+[numthreads(128, 1, 1)]
+void ParticleMatrices(uint id : SV_DispatchThreadID)
+{
+    int u = (int)id;
+    if (u >= _UsedCount) return;
+    float3 s0 = 0, s1 = 0, s2 = 0; float sw = 0;
+    [loop] for (int k = _Start[u]; k < _Start[u + 1]; k++)
+    {
+        int c = _CopyList[k]; float w = max(0.05, _CopyWeight[c]); M3 m = _CopyF[c];
+        s0 += m.r0 * w; s1 += m.r1 * w; s2 += m.r2 * w; sw += w;
+    }
+    float inv = sw > 0 ? 1.0 / sw : 0;
+    M3 r; r.r0 = s0 * inv; r.r1 = s1 * inv; r.r2 = s2 * inv;
+    _ParticleF[_Used[u]] = r;
+}
+
+float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, dot(_ToLocal1.xyz, x) + _ToLocal1.w, dot(_ToLocal2.xyz, x) + _ToLocal2.w); }
+float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
+
+void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
+{
+    uint o = v * (uint)_Stride;
+    _Vertices.Store3(o, asuint(p));
+    _Vertices.Store3(o + _OffNormal, asuint(n));
+    // the colour TissueBleeding writes on unbled tissue (no blood, no coagulation); TissueHDRP reads blood from it
+    _Vertices.Store(o + _OffColor, 0xBF4080FFu);
+    _Vertices.Store2(o + _OffUV0, asuint(uv0));
+    _Vertices.Store2(o + _OffUV1, asuint(uv1));
+    _Vertices.Store2(o + _OffUV2, asuint(uv2));
+    _Vertices.Store2(o + _OffUV3, asuint(uv3));
+}
+
+void Collapse(uint quad, float3 p)
+{
+    for (uint k = 0; k < 4; k++) WriteVertex(4 * quad + k, p, float3(0, 1, 0), 0, 0, 0, 0);
+}
+
+[numthreads(128, 1, 1)]
+void SkinSplats(uint id : SV_DispatchThreadID)
+{
+    int s = (int)id;
+    if (s >= _SplatCount) return;
+    SplatRest r = _Rest[s];
+    SplatBind b = _Bind[s];
+    uint outerQuad = (uint)s, cutQuad = (uint)(s + _SplatCount);
+    float3 anchor = ToLocal(r.pos);
+    if (b.slot < 0) { Collapse(outerQuad, anchor); Collapse(cutQuad, anchor); return; }
+
+    int p0 = _CopyParticles[4 * b.slot], p1 = _CopyParticles[4 * b.slot + 1], p2 = _CopyParticles[4 * b.slot + 2], p3 = _CopyParticles[4 * b.slot + 3];
+    float3 x = _Positions[p0] * b.w.x + _Positions[p1] * b.w.y + _Positions[p2] * b.w.z + _Positions[p3] * b.w.w;
+    if (any(isnan(x))) { Collapse(outerQuad, anchor); Collapse(cutQuad, anchor); return; }
+
+    // signed distances (negative inside): the organ surface and the cut faces of this splat's piece
+    float phiSurface = r.d0;
+    float phiCut = -b.dc;
+    bool onCut = phiCut > phiSurface;
+    float phi = max(phiSurface, phiCut);
+    float3 n = onCut ? b.nc : r.n0;
+    if (phi < -_Band || phi > 0.5 * _Spacing) { Collapse(outerQuad, x); Collapse(cutQuad, x); return; }
+
+    M3 F0 = _ParticleF[p0], F1 = _ParticleF[p1], F2 = _ParticleF[p2], F3 = _ParticleF[p3];
+    M3 F;
+    F.r0 = F0.r0 * b.w.x + F1.r0 * b.w.y + F2.r0 * b.w.z + F3.r0 * b.w.w;
+    F.r1 = F0.r1 * b.w.x + F1.r1 * b.w.y + F2.r1 * b.w.z + F3.r1 * b.w.w;
+    F.r2 = F0.r2 * b.w.x + F1.r2 * b.w.y + F2.r2 * b.w.z + F3.r2 * b.w.w;
+
+    // onto the zero level (rest frame offset carried through F), as the demo's mesh shader does
+    float3 restOffset = -phi * n;
+    float3 c = x + Mul(F, restOffset);
+    float3 restC = r.pos + restOffset;
+
+    // quad axes in the rest tangent plane, through F (normal = Ft x Fb = cof(F) n)
+    float3 a = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
+    float3 t = normalize(cross(n, a));
+    float3 bt = cross(n, t);
+    // t x bt = n, so corners (-,-) (+,-) (+,+) (-,+) wound with indices 0 1 2, 0 2 3 face along n
+    float3 ft = Mul(F, t) * _Half, fb = Mul(F, bt) * _Half;
+    float3 nw = cross(Mul(F, t), Mul(F, bt));
+    if (dot(nw, nw) < 1e-24) nw = n;
+
+    float3 cl = ToLocal(c);
+    float3 ul = ToLocal(c + ft) - cl, vl = ToLocal(c + fb) - cl;
+    float3 nl = NormalToLocal(nw); float ln = length(nl); nl = ln > 1e-20 ? nl / ln : float3(0, 1, 0);
+    // rest position per corner (the rest tangent plane through the splat), so the rest frame mapping, the wet film and
+    // the relief vary across a disk the way they do across the surface, instead of one value per disk (sparkle)
+    float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
+    float3 th = t * _Half, bh = bt * _Half;
+    float3 r0 = ToLocal(restC - th - bh), r1 = ToLocal(restC + th - bh), r2 = ToLocal(restC + th + bh), r3 = ToLocal(restC - th + bh);
+    uint second = (onCut || r.sub > 0.5) ? 1u : 0u;
+    uint q = second != 0 ? cutQuad : outerQuad;
+    WriteVertex(4 * q + 0, cl - ul - vl, nl, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
+    WriteVertex(4 * q + 1, cl + ul - vl, nl, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
+    WriteVertex(4 * q + 2, cl + ul + vl, nl, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);
+    WriteVertex(4 * q + 3, cl - ul + vl, nl, float2(-1, 1), float2(r3.z, rn.z), r3.xy, rn.xy);
+    Collapse(second != 0 ? outerQuad : cutQuad, cl);
+}
+
+// ---- static organs (StaticSplatRenderer): splats of a smoothed distance field round a static mesh, each bound to the
+// mesh triangle nearest to it (barycentric weights and an offset in the mesh's frame), so they follow the vertices
+// OrganGive and the like write into the mesh. Everything is in the organ's local frame.
+struct StaticSplat { int tri; float u; float v; float sub; float3 off; float pad; float3 n; float pad2; float3 rest; float pad3; };
+StructuredBuffer<StaticSplat> _Static;
+StructuredBuffer<int> _SrcTris;
+ByteAddressBuffer _SrcVerts;
+int _SrcStride, _SrcPosOff, _StaticCount, _StaticFirst;
+
+float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
+
+[numthreads(128, 1, 1)]
+void SkinStatic(uint id : SV_DispatchThreadID)
+{
+    int s = (int)id;
+    if (s >= _StaticCount) return;
+    StaticSplat r = _Static[s];
+    float3 a = SrcPos(_SrcTris[3 * r.tri]), b = SrcPos(_SrcTris[3 * r.tri + 1]), c = SrcPos(_SrcTris[3 * r.tri + 2]);
+    float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
+    float3 n = r.n;
+    float3 ax = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
+    float3 t = normalize(cross(n, ax));
+    float3 bt = cross(n, t);
+    float3 th = t * _Half, bh = bt * _Half;
+    float3 r0 = r.rest - th - bh, r1 = r.rest + th - bh, r2 = r.rest + th + bh, r3 = r.rest - th + bh;
+    uint q = (uint)(_StaticFirst + s);
+    WriteVertex(4 * q + 0, x - th - bh, n, float2(-1, -1), float2(r0.z, n.z), r0.xy, n.xy);
+    WriteVertex(4 * q + 1, x + th - bh, n, float2(1, -1), float2(r1.z, n.z), r1.xy, n.xy);
+    WriteVertex(4 * q + 2, x + th + bh, n, float2(1, 1), float2(r2.z, n.z), r2.xy, n.xy);
+    WriteVertex(4 * q + 3, x - th + bh, n, float2(-1, 1), float2(r3.z, n.z), r3.xy, n.xy);
+}

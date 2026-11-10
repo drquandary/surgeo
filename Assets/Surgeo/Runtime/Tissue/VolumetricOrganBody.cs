@@ -100,6 +100,7 @@ namespace Surgeo.Runtime
             Debug.Log("Surgeo: organ '" + name + "': " + Model.Mesh.AliveTetCount + " tetrahedra, " + Body.State.ParticleCount + " particles, rest volume " +
                       (Model.RestVolume * 1e6f).ToString("0.0") + " cm3 (simulation space), drawn with " + TissueRenderer.VertexCount + " vertices, built in " +
                       BuildMilliseconds.ToString("0") + " ms.");
+            DissectSplatRenderer.AttachIfRequested(this);
         }
 
         /// <summary>

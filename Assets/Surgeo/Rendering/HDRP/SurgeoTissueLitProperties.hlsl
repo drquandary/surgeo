@@ -108,6 +108,7 @@ CBUFFER_START(UnityPerMaterial)
 
 // shared constant between lit and layered lit
 float _AlphaCutoff;
+float _SurgeoSplat;   // Surgeo: 1 on organ splat materials (round disk alpha test, SurgeoTissueLitData.hlsl)
 float _UseShadowThreshold;
 float _AlphaCutoffShadow;
 float _AlphaCutoffPrepass;
