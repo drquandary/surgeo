@@ -58,6 +58,7 @@ StructuredBuffer<Shape> _Shapes;
 StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<uint> _GridCount;
 RWStructuredBuffer<int> _GridSlots;        // 4 a cell
+StructuredBuffer<float3> _Drive;           // where the table's tilt has taken each particle's place (zero for most)
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 RWStructuredBuffer<M3> _NodeF;
@@ -73,7 +74,7 @@ int4 _GridDims;
 int _HasA, _HasB, _StatsShapes;
 float4 _OriginA, _OriginB;                 // xyz origin, w cell
 int4 _DimsA, _DimsB;
-float _TolA, _TolB, _MaxStepA, _MaxStepB, _DeepSkip;
+float _TolA, _TolB, _MaxStepA, _MaxStepB, _DeepSkip, _PullMax;
 int _SplatFirst, _SplatCount, _Stride, _OffNormal, _OffColor, _OffUV0, _OffUV1, _OffUV2, _OffUV3;
 float _Half;
 float4 _ToLocal0, _ToLocal1, _ToLocal2, _Normal0, _Normal1, _Normal2;
@@ -118,7 +119,7 @@ void Predict(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
-    if (Pinned(i)) { float3 r = _Rest[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
+    if (Pinned(i)) { float3 r = _Rest[i] + _Drive[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
     float3 x = _X[i];
     _Prev[i] = x;
     _X[i] = x + (_V[i] + _GravityH) * _H;
@@ -199,7 +200,15 @@ void Goal(uint3 id : SV_DispatchThreadID)
     }
     if (ws <= 0) return;
     float3 x = _X[i];
-    _X[i] = x + _AE * (goal / ws - x);
+    x += _AE * (goal / ws - x);
+    if ((_Info[i] & 512) != 0)
+    {
+        // a body the table's tilt slides: drawn to its place there, no faster than the ceiling (it still collides)
+        float3 e = r + _Drive[i] - x;
+        float l = length(e);
+        if (l > 1e-7) x += e * (min(l, _PullMax) / l);
+    }
+    _X[i] = x;
 }
 
 // Each embedded particle at its lattice place takes its holds; its correction goes to Dp, already divided by its sum of
@@ -457,7 +466,7 @@ void Collide(uint3 id : SV_DispatchThreadID)
             float depth = two - len;
             float3 u = len > 1e-7 ? d / len : normalize(dr);
             if (!pinned) dx += _Omega * (Pinned(k) ? 1.0 : 0.5) * depth * u;
-            if (_StatsOn != 0 && i < k && Group(k) != gi)
+            if (_StatsOn != 0 && i < k && (Group(k) != gi || ((_Info[k] >> 10) & 63) != ((_Info[i] >> 10) & 63)))
             {
                 if (depth > 0.25 * _Radius) InterlockedAdd(_Stats[0], 1);
                 if (depth > 0.5 * _Radius) InterlockedAdd(_Stats[1], 1);
@@ -468,7 +477,7 @@ void Collide(uint3 id : SV_DispatchThreadID)
         }
     }
     if (_StatsOn != 0 && !(dot(x, x) < 1e12)) InterlockedAdd(_Stats[8], 1);      // not a number, or flown off
-    else if (_StatsOn != 0) InterlockedMax(_Stats[gi == 1 ? 7 : 6], (uint)min(4.0e9, length(x - ri) * 1e6));   // farthest from its rest place, micrometres
+    else if (_StatsOn != 0) InterlockedMax(_Stats[gi == 1 ? 7 : 6], (uint)min(4.0e9, length(x - ri - _Drive[i]) * 1e6));   // farthest from its rest place, micrometres
     _Dx[i] = dx;
 }
 

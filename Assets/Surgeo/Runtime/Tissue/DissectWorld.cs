@@ -59,12 +59,62 @@ namespace Surgeo.Runtime
             return s_OrganParts;
         }
 
+        static string[][] s_More;
+
+        /// <summary>
+        /// The other organs in the world, each entry a body of its own (names joined by + are one body, e.g. the stomach
+        /// and the duodenum): -surgeo-dissect-world-more "A+B;C" ("none" for only the liver and the gall bladder). A name
+        /// is the part's name without its FJ number, whole; one ending in * may lie anywhere in it.
+        /// </summary>
+        static string[][] MoreParts()
+        {
+            if (s_More != null) return s_More;
+            string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-more");
+            if (string.IsNullOrEmpty(s) || s.StartsWith("-")) s = "Stomach+Duodenum;Transverse colon+Ascending colon";
+            var list = new List<string[]>();
+            if (!string.Equals(s.Trim(), "none", StringComparison.OrdinalIgnoreCase))
+                foreach (string e in s.Split(';'))
+                {
+                    var names = new List<string>();
+                    foreach (string nm in e.Split('+')) if (nm.Trim().Length > 0) names.Add(nm.Trim());
+                    if (names.Count > 0) list.Add(names.ToArray());
+                }
+            s_More = list.ToArray();
+            return s_More;
+        }
+
+        static string Bare(string name)
+        {
+            if (name.Length > 3 && name[0] == 'F' && name[1] == 'J' && char.IsDigit(name[2])) { int sp = name.IndexOf(' '); if (sp > 0) return name.Substring(sp + 1).Trim(); }
+            return name.Trim();
+        }
+
+        static bool LiverPart(string name)
+        {
+            foreach (string p in OrganParts()) if (p.Trim().Length > 0 && name.IndexOf(p.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        /// <summary>The body a static part belongs to: 1 the liver (the gall bladder is glued to it), 2 and up the others, 0 not in the world.</summary>
+        static int ClassOf(string name)
+        {
+            if (LiverPart(name)) return 1;
+            string bare = Bare(name);
+            string[][] more = MoreParts();
+            for (int c = 0; c < more.Length && c < 60; c++)
+                foreach (string part in more[c])
+                {
+                    if (part.EndsWith("*")) { if (bare.IndexOf(part.TrimEnd('*').Trim(), StringComparison.OrdinalIgnoreCase) >= 0) return c + 2; }
+                    else if (string.Equals(bare, part, StringComparison.OrdinalIgnoreCase)) return c + 2;
+                }
+            return 0;
+        }
+
         /// <summary>A static organ the world simulates and draws (StaticSplatRenderer leaves it alone).</summary>
         public static bool ClaimsStatic(string name)
         {
             if (!On || string.IsNullOrEmpty(name)) return false;
-            foreach (string p in OrganParts()) if (p.Trim().Length > 0 && name.IndexOf(p.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            return false;
+            return ClassOf(name) > 0;
         }
 
         /// <summary>A soft body the world simulates and draws (SoftBodySplatRenderer leaves it alone).</summary>
@@ -99,6 +149,7 @@ namespace Surgeo.Runtime
             public MeshFilter Filter;
             public SoftBodyObject Body;
             public int Group;
+            public int Class = 1;         // the body it belongs to (ClassOf); blocks, splats and anchors keep to one
             public Vector3[] V;          // world, as built
             public int[] Tris, TriSub;
             public int SubCount = 1;
@@ -140,7 +191,7 @@ namespace Surgeo.Runtime
         int _kPredict, _kRegion, _kGoal, _kEmbed, _kGather, _kShapes, _kClear, _kInsert, _kCollide, _kApply, _kVelocity, _kOutput, _kNodeF, _kSkin;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,
             _gEmbN, _gEmbW, _gEmbInvW2, _gKind, _gKin, _gDp, _gNodePtStart, _gNodePtItems, _gAtt, _gAttStart, _gAttItems, _gShapes, _gDistA, _gDistB, _gBaseA, _gBaseB,
-            _gGridCount, _gGridSlots, _gStats, _gOut, _gNodeF, _gSplats, _gPtOff;
+            _gGridCount, _gGridSlots, _gStats, _gOut, _gNodeF, _gSplats, _gPtOff, _gDrive;
         CommandBuffer _cmd;
         Vector3 _gridOrigin; int _gx, _gy, _gz;
         int[] _kind; Vector3[] _kin;
@@ -152,6 +203,7 @@ namespace Surgeo.Runtime
         int _othersVersion = int.MinValue, _liningVersion = int.MinValue, _fieldFrame, _fieldBuilds;
         long _fieldHash;
         OrganGive _give;
+        MeshBlend[] _driveBlends = new MeshBlend[0]; Vector3[][] _driveD; float[] _driveW; Vector3[] _drive; float _pullMax;
         readonly List<MeshFilter> _otherMeshes = new List<MeshFilter>();
         readonly List<Vector3> _corners = new List<Vector3>(1 << 16), _fronts = new List<Vector3>(1 << 14), _vertsScratch = new List<Vector3>(1 << 14);
         readonly List<int> _ids = new List<int>(1 << 16);
@@ -200,7 +252,7 @@ namespace Surgeo.Runtime
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
-            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff);
+            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
             {
@@ -249,6 +301,7 @@ namespace Surgeo.Runtime
             _splatMm = Arg("-surgeo-dissect-world-splat", 1.0f); _bodySplatMm = Arg("-surgeo-dissect-world-body-splat", 0.4f);
             _fieldEvery = SurgeoCommandLine.RawValue("-surgeo-dissect-world-field-every") == "0" ? 0 : (int)Arg("-surgeo-dissect-world-field-every", 150f);
             _repeat = Mathf.Max(1, (int)Arg("-surgeo-dissect-world-repeat", 1f));
+            _pullMax = Arg("-surgeo-dissect-world-pull", 0.1f) * 1e-3f;
             _give = give; _body = body;
 
             // ---- the organs: the body first, then the static ones
@@ -277,7 +330,7 @@ namespace Surgeo.Runtime
                 if (f == null || f.sharedMesh == null || !ClaimsStatic(f.name)) continue;
                 Mesh m = f.sharedMesh;
                 if (!m.isReadable) { Debug.LogWarning("[Surgeo] Dissect world: '" + f.name + "' mesh is not readable; left out."); continue; }
-                var o = new Organ { Name = f.name, T = f.transform, Renderer = f.GetComponent<MeshRenderer>(), Filter = f, Group = 2 };
+                var o = new Organ { Name = f.name, T = f.transform, Renderer = f.GetComponent<MeshRenderer>(), Filter = f, Group = 2, Class = ClassOf(f.name) };
                 Vector3[] v = m.vertices;
                 Matrix4x4 l2w = f.transform.localToWorldMatrix;
                 o.V = new Vector3[v.Length];
@@ -313,6 +366,44 @@ namespace Surgeo.Runtime
                 Voxelize(_organs[oi].V, _organs[oi].Tris, votes);
                 for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2 && _owner[c] == 0) _owner[c] = oi + 1;
             }
+            // A body of several parts (the liver's segments) is also filled as one: a part whose own surface is not closed
+            // (segments VI and VIII had 48 and 223 particles in run dw4, the liver was hollow there) gets its cells from
+            // the whole, each given to the part that owns the nearest cell.
+            int unionFilled = 0;
+            {
+                int topClass = 1;
+                foreach (Organ o in _organs) topClass = Mathf.Max(topClass, o.Class);
+                for (int cl = 1; cl <= topClass; cl++)
+                {
+                    var vs = new List<Vector3>(); var ts = new List<int>(); int partsIn = 0;
+                    for (int oi = 1; oi < _organs.Count; oi++)
+                    {
+                        if (_organs[oi].Class != cl) continue;
+                        int b0 = vs.Count; vs.AddRange(_organs[oi].V);
+                        foreach (int t in _organs[oi].Tris) ts.Add(b0 + t);
+                        partsIn++;
+                    }
+                    if (partsIn < 2) continue;
+                    Array.Clear(votes, 0, votes.Length);
+                    Voxelize(vs.ToArray(), ts.ToArray(), votes);
+                    var queue = new Queue<int>();
+                    for (int c = 0; c < votes.Length; c++) if (_owner[c] > 1 && _organs[_owner[c] - 1].Class == cl) queue.Enqueue(c);
+                    int nxy = _nx * _ny;
+                    while (queue.Count > 0)
+                    {
+                        int c = queue.Dequeue(); int i = c % _nx, j = (c / _nx) % _ny, k = c / nxy;
+                        for (int q = 0; q < 6; q++)
+                        {
+                            int ii = i + (q == 0 ? 1 : q == 1 ? -1 : 0), jj = j + (q == 2 ? 1 : q == 3 ? -1 : 0), kk = k + (q == 4 ? 1 : q == 5 ? -1 : 0);
+                            if (ii < 0 || jj < 0 || kk < 0 || ii >= _nx || jj >= _ny || kk >= _nz) continue;
+                            int c2 = Idx(ii, jj, kk);
+                            if (_owner[c2] != 0 || votes[c2] < 2) continue;
+                            _owner[c2] = _owner[c]; unionFilled++;
+                            queue.Enqueue(c2);
+                        }
+                    }
+                }
+            }
             Array.Copy(_owner, ownerBefore, _owner.Length);
             Array.Clear(votes, 0, votes.Length);
             Voxelize(_bodyOrgan.V, _bodyOrgan.Tris, votes);
@@ -338,7 +429,7 @@ namespace Surgeo.Runtime
                 _rest[a] = _origin + new Vector3(i, j, k) * h;
                 Organ o = _organs[_owner[c] - 1];
                 o.Nodes++;
-                _info[a] = o.Group | ((_owner[c] - 1) << 16);
+                _info[a] = o.Group | (o.Class << 10) | ((_owner[c] - 1) << 16);
                 cellOf[a] = c;
             }
 
@@ -364,18 +455,64 @@ namespace Surgeo.Runtime
             var regAlt = new List<int>(whole * 2 + 128);
             var regOn = new List<int>(whole + 64);
             var crossOf = new List<int>();
+            // A block holds one body's particles only: where two bodies meet in one (the stomach against the liver), each
+            // gets its own block there, so they are not welded and only collide. The gall bladder and the liver are one
+            // body here (class 1): their shared blocks are the glue, split below when the bed is released.
+            var tmp64 = new int[64];
+            var multi = new List<int>();
+            int splitBlocks = 0;
             for (int r = 0; r < whole; r++)
             {
                 Vector3Int b = blockOrigin[r];
-                bool g1 = false, g2 = false;
+                int first = -1; bool many = false;
                 for (int q = 0; q < 64; q++)
                 {
                     int i = b.x + (q & 3), j = b.y + ((q >> 2) & 3), k = b.z + (q >> 4);
                     int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
-                    regNodes.Add(a);
-                    if (a >= 0) { if ((_info[a] & 255) == 1) g1 = true; else g2 = true; }
+                    tmp64[q] = a;
+                    if (a < 0) continue;
+                    int cl = (_info[a] >> 10) & 63;
+                    if (first < 0) first = cl; else if (cl != first) many = true;
                 }
+                for (int q = 0; q < 64; q++) regNodes.Add(tmp64[q] >= 0 && ((_info[tmp64[q]] >> 10) & 63) == first ? tmp64[q] : -1);
                 regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
+                if (many) multi.Add(r);
+            }
+            foreach (int r in multi)
+            {
+                Vector3Int b = blockOrigin[r];
+                int first = -1;
+                for (int q = 0; q < 64; q++)
+                {
+                    int i = b.x + (q & 3), j = b.y + ((q >> 2) & 3), k = b.z + (q >> 4);
+                    int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
+                    tmp64[q] = a;
+                    if (a >= 0 && first < 0) first = (_info[a] >> 10) & 63;
+                }
+                var seen = new List<int> { first };
+                for (int q = 0; q < 64; q++)
+                {
+                    if (tmp64[q] < 0) continue;
+                    int cl = (_info[tmp64[q]] >> 10) & 63;
+                    if (seen.Contains(cl)) continue;
+                    seen.Add(cl);
+                    int id = regOn.Count;
+                    for (int q2 = 0; q2 < 64; q2++)
+                    {
+                        int a2 = tmp64[q2];
+                        bool mine = a2 >= 0 && ((_info[a2] >> 10) & 63) == cl;
+                        regNodes.Add(mine ? a2 : -1);
+                        if (mine) for (int sl = 0; sl < 8; sl++) if (nodeReg[8 * a2 + sl] == r) nodeReg[8 * a2 + sl] = id;
+                    }
+                    regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
+                    splitBlocks++;
+                }
+            }
+            int solid = regOn.Count;
+            for (int r = 0; r < solid; r++)
+            {
+                bool g1 = false, g2 = false;
+                for (int q = 0; q < 64; q++) { int a = regNodes[r * 64 + q]; if (a >= 0) { if ((_info[a] & 255) == 1) g1 = true; else g2 = true; } }
                 if (g1 && g2) crossOf.Add(r);
             }
             foreach (int r in crossOf)
@@ -510,6 +647,10 @@ namespace Surgeo.Runtime
             // anchors: a static organ's particle whose free side is tissue behind the lining (not another organ) stays
             var pin = new bool[n];
             int surface = 0;
+            int maxClass = 1;
+            foreach (Organ o in _organs) maxClass = Mathf.Max(maxClass, o.Class);
+            var pinnedC = new int[maxClass + 1]; var surfaceC = new int[maxClass + 1]; var nodesC = new int[maxClass + 1];
+            for (int a = 0; a < n; a++) if ((_info[a] & 255) != 1) nodesC[(_info[a] >> 10) & 63]++;
             if (_lining != null)
                 for (int a = 0; a < n; a++)
                 {
@@ -527,26 +668,92 @@ namespace Surgeo.Runtime
                         if (StaticDistanceField.Sample(_others.Dist, _others.Origin, _others.Dims, _others.Cell, w, out float dorg) && dorg < 0.2f * h) continue;
                         pin[a] = true;
                     }
-                    if (edge) surface++;
-                    if (pin[a]) pinned++;
+                    if (edge) { surface++; surfaceC[(_info[a] >> 10) & 63]++; }
+                    if (pin[a]) { pinned++; pinnedC[(_info[a] >> 10) & 63]++; }
                 }
             string pinHow = "their free side behind the lining";
             int staticNodes = n - _bodyOrgan.Nodes;
-            if (pinned < Mathf.Max(8, surface / 50))
+            for (int cl = 1; cl <= maxClass; cl++)
             {
-                // none found that way: the fifth of the static organs' particles farthest from the body stays
+                if (nodesC[cl] == 0 || pinnedC[cl] >= Mathf.Max(8, surfaceC[cl] / 50)) continue;
+                // none found that way: the fifth of this body's particles farthest from the gall bladder stays
                 Vector3 cb = Vector3.zero, cs = Vector3.zero; int nb = 0, ns = 0;
-                for (int a = 0; a < n; a++) { if ((_info[a] & 255) == 1) { cb += _rest[a]; nb++; } else { cs += _rest[a]; ns++; } }
+                for (int a = 0; a < n; a++)
+                {
+                    if ((_info[a] & 255) == 1) { cb += _rest[a]; nb++; }
+                    else if (((_info[a] >> 10) & 63) == cl) { cs += _rest[a]; ns++; }
+                }
                 cb /= Mathf.Max(1, nb); cs /= Mathf.Max(1, ns);
                 Vector3 dir = (cs - cb).normalized;
                 var along = new List<float>(ns);
-                for (int a = 0; a < n; a++) if ((_info[a] & 255) != 1) along.Add(Vector3.Dot(_rest[a] - cb, dir));
+                for (int a = 0; a < n; a++) if ((_info[a] & 255) != 1 && ((_info[a] >> 10) & 63) == cl) along.Add(Vector3.Dot(_rest[a] - cb, dir));
                 along.Sort();
                 float cut = along.Count > 0 ? along[(int)(along.Count * 0.8f)] : 0f;
-                pinned = 0;
-                for (int a = 0; a < n; a++) { pin[a] = (_info[a] & 255) != 1 && Vector3.Dot(_rest[a] - cb, dir) >= cut; if (pin[a]) pinned++; }
-                pinHow = "the fifth farthest from the body (only " + pinned + " lay with their free side behind the lining)";
+                int got = 0;
+                for (int a = 0; a < n; a++)
+                {
+                    if ((_info[a] & 255) == 1 || ((_info[a] >> 10) & 63) != cl) continue;
+                    pin[a] = Vector3.Dot(_rest[a] - cb, dir) >= cut;
+                    if (pin[a]) got++;
+                }
+                pinHow += "; body " + cl + ": the fifth farthest from the gall bladder (" + got + "; only " + pinnedC[cl] + " lay with their free side behind the lining)";
+                pinnedC[cl] = got;
             }
+            pinned = 0;
+            for (int a = 0; a < n; a++) if (pin[a]) pinned++;
+
+            // ---- the bodies the table's tilt slides (the colon, the stomach): the tilt's blend gives each particle the
+            // way it goes; the anchors go all of it, the rest are drawn that way gently (a pull with a ceiling, standing in
+            // for gravity on the tilted table) and collide as they go
+            var driveBlends = new List<MeshBlend>(); var driveD = new List<Vector3[]>();
+            int driven = 0;
+            {
+                var byFilter = new Dictionary<MeshFilter, int>();
+                for (int oi = 1; oi < _organs.Count; oi++) if (_organs[oi].Filter != null && _organs[oi].Class > 1) byFilter[_organs[oi].Filter] = oi;
+                if (byFilter.Count > 0)
+                    foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
+                    {
+                        Vector3[] d = null;
+                        foreach (MeshBlend.Entry e in bl.Entries)
+                        {
+                            if (e.Filter == null || !byFilter.TryGetValue(e.Filter, out int oi) || e.From == null || e.To == null || !e.From.isReadable || !e.To.isReadable) continue;
+                            Organ o = _organs[oi];
+                            Vector3[] from = e.From.vertices, to = e.To.vertices;
+                            if (from.Length != to.Length || from.Length != o.V.Length) { Debug.LogWarning("[Surgeo] Dissect world: '" + o.Name + "' in blend '" + bl.Label + "' has other vertices than its mesh; not moved by it."); continue; }
+                            Matrix4x4 l2w = o.T.localToWorldMatrix;
+                            float cell = 2f * h;
+                            var grid = new Dictionary<long, List<int>>();
+                            for (int v = 0; v < o.V.Length; v++)
+                            {
+                                Vector3 g = (o.V[v] - _origin) / cell;
+                                long key = ((long)(Mathf.FloorToInt(g.x) + 1024) << 42) | ((long)(Mathf.FloorToInt(g.y) + 1024) << 21) | (long)(Mathf.FloorToInt(g.z) + 1024);
+                                if (!grid.TryGetValue(key, out List<int> l)) { l = new List<int>(4); grid[key] = l; }
+                                l.Add(v);
+                            }
+                            if (d == null) d = new Vector3[n];
+                            for (int a = 0; a < n; a++)
+                            {
+                                if ((_info[a] >> 16) != oi) continue;
+                                Vector3 g = (_rest[a] - _origin) / cell;
+                                int gi = Mathf.FloorToInt(g.x), gj = Mathf.FloorToInt(g.y), gk = Mathf.FloorToInt(g.z);
+                                int best = -1; float bd = float.MaxValue;
+                                for (int ring = 1; ring <= 6 && best < 0; ring++)
+                                    for (int kk = gk - ring; kk <= gk + ring; kk++) for (int jj = gj - ring; jj <= gj + ring; jj++) for (int ii = gi - ring; ii <= gi + ring; ii++)
+                                    {
+                                        long key = ((long)(ii + 1024) << 42) | ((long)(jj + 1024) << 21) | (long)(kk + 1024);
+                                        if (!grid.TryGetValue(key, out List<int> l)) continue;
+                                        foreach (int v in l) { float dd = (o.V[v] - _rest[a]).sqrMagnitude; if (dd < bd) { bd = dd; best = v; } }
+                                    }
+                                if (best < 0) for (int v = 0; v < o.V.Length; v++) { float dd = (o.V[v] - _rest[a]).sqrMagnitude; if (dd < bd) { bd = dd; best = v; } }
+                                if (best < 0) continue;
+                                d[a] = l2w.MultiplyVector(to[best] - from[best]);
+                                if ((_info[a] & 512) == 0) { _info[a] |= 512; driven++; }
+                            }
+                        }
+                        if (d != null) { driveBlends.Add(bl); driveD.Add(d); }
+                    }
+            }
+            _driveBlends = driveBlends.ToArray(); _driveD = driveD.ToArray(); _driveW = new float[_driveBlends.Length]; _drive = new Vector3[n];
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
             // ---- the old body's particles ride in the lattice
@@ -587,7 +794,8 @@ namespace Surgeo.Runtime
                 {
                     int here = OwnerAt(o.SplatAt[s]);
                     int beyond = OwnerAt(o.SplatAt[s] + o.SplatN[s] * h);
-                    bool drop = here == 1 || (beyond > 1 && beyond != oi + 1 && OwnerAt(o.SplatAt[s] + o.SplatN[s] * (2f * h)) > 1);
+                    int far = OwnerAt(o.SplatAt[s] + o.SplatN[s] * (2f * h));
+                    bool drop = here == 1 || (beyond > 1 && beyond != oi + 1 && _organs[beyond - 1].Class == o.Class && far > 1 && _organs[far - 1].Class == o.Class);
                     if (drop) { culledInside++; continue; }
                     o.SplatAt[keep] = o.SplatAt[s]; o.SplatN[keep] = o.SplatN[s]; o.SplatSub[keep] = o.SplatSub[s]; keep++;
                 }
@@ -605,7 +813,7 @@ namespace Surgeo.Runtime
                     int i = Mathf.RoundToInt(g.x), j = Mathf.RoundToInt(g.y), k = Mathf.RoundToInt(g.z);
                     if (i < 0 || j < 0 || k < 0 || i >= _nx || j >= _ny || k >= _nz) continue;
                     int was = ownerBefore[Idx(i, j, k)];
-                    if (was <= 1) continue;
+                    if (was <= 1 || _organs[was - 1].Class != 1) continue;
                     Organ o = _organs[was - 1];
                     o.SplatAt.Add(p); o.SplatN.Add(-_bodyOrgan.SplatN[s]); o.SplatSub.Add(0);
                     bedSplats++;
@@ -624,7 +832,7 @@ namespace Surgeo.Runtime
                 int sub = 0;
                 foreach (int s in order)
                 {
-                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0)) { unbound++; continue; }
+                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class)) { unbound++; continue; }
                     while (sub < o.SplatSub[s]) _subStarts[o][++sub] = splats.Count - o.SplatFirst;
                     splats.Add(new WSplat
                     {
@@ -648,11 +856,11 @@ namespace Surgeo.Runtime
             _gEmbN = Make(embN, 4); _gEmbW = Make(embW, 4); _gEmbInvW2 = Make(embInvW2, 4); _gKind = Make(_kind, 4); _gKin = Make(_kin, 12); _gDp = Make(new Vector3[P], 12);
             _gNodePtStart = Make(perNode, 4); _gNodePtItems = Make(nodePtItems, 4); _gPtOff = Make(ptOff, 12);
             _gAtt = new ComputeBuffer(_att.Length, 48); _gAttStart = new ComputeBuffer(P + 1, 4); _gAttItems = new ComputeBuffer(_attItems.Length, 4); _gShapes = new ComputeBuffer(_shapes.Length, 96);
-            _gBaseA = Make(baseA, 4); _gBaseB = Make(baseB, 4);
+            _gBaseA = Make(baseA, 4); _gBaseB = Make(baseB, 4); _gDrive = Make(_drive, 12);
             _gDistA = new ComputeBuffer(1, 4); _gDistB = new ComputeBuffer(1, 4);
             float margin = 0.04f;
-            _gridOrigin = _origin - Vector3.one * margin;
-            _gx = _nx + Mathf.CeilToInt(2f * margin / h); _gy = _ny + Mathf.CeilToInt(2f * margin / h); _gz = _nz + Mathf.CeilToInt(2f * margin / h);
+            _gridOrigin = _origin - Vector3.one * (Mathf.Ceil(margin / h) * h + 0.5f * h);   // particles at rest in the middle of their cells (on a cell face they fell either side: 2,000 in cells over full at 2 mm, run dw7)
+            _gx = _nx + 2 * Mathf.CeilToInt(margin / h) + 2; _gy = _ny + 2 * Mathf.CeilToInt(margin / h) + 2; _gz = _nz + 2 * Mathf.CeilToInt(margin / h) + 2;
             int gridCells = _gx * _gy * _gz;
             _gGridCount = new ComputeBuffer(gridCells, 4); _gGridSlots = new ComputeBuffer(gridCells * 4, 4);
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
@@ -677,7 +885,8 @@ namespace Surgeo.Runtime
                 .Append(_substeps).Append(" substeps, ").Append(_iters).Append(" shape passes, ").Append(_collide).Append(" collision passes, a_e ").Append(_ae).Append(", beta ").Append(_beta).Append(", omega ").Append(_omega)
                 .Append(", damping ").Append(_damp).Append(", gravity ").Append(_gravity).Append(_repeat > 1 ? ", solver passes recorded " + _repeat + " times a step (bench)" : "").Append(".");
             Debug.Log(sb.ToString());
-            foreach (Organ o in _organs) Debug.Log("[Surgeo] Dissect world: organ '" + o.Name + "': " + o.Nodes + " particles, " + o.SplatCount + " splats.");
+            foreach (Organ o in _organs) Debug.Log("[Surgeo] Dissect world: organ '" + o.Name + "' (body " + o.Class + "): " + o.Nodes + " particles, " + o.SplatCount + " splats.");
+            Debug.Log("[Surgeo] Dissect world: bodies " + maxClass + " (1 the liver with the gall bladder glued on); " + unionFilled + " particles filled in from a body taken whole; " + splitBlocks + " blocks made where two bodies meet (each its own, not welded); " + driven + " particles of " + _driveBlends.Length + " blends slide with the table (pull ceiling " + (_pullMax * 1e3f).ToString("0.00") + " mm a substep); anchors: " + pinHow + ".");
         }
 
         readonly Dictionary<Organ, int[]> _subStarts = new Dictionary<Organ, int[]>();
@@ -742,7 +951,7 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The 8 lattice particles round a point that belong to group (1: the body; else: any other) and their weights (summing to 1); the nearest within two cells when none of the 8 does.</summary>
-        bool Bind(Vector3 p, int group, int[] nodes, float[] weights, int at)
+        bool Bind(Vector3 p, int group, int[] nodes, float[] weights, int at, int cls = 1)
         {
             Vector3 g = (p - _origin) / _h;
             int i0 = Mathf.FloorToInt(g.x), j0 = Mathf.FloorToInt(g.y), k0 = Mathf.FloorToInt(g.z);
@@ -751,7 +960,7 @@ namespace Surgeo.Runtime
             {
                 int i = i0 + (q & 1), j = j0 + ((q >> 1) & 1), k = k0 + (q >> 2);
                 int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
-                if (a >= 0 && ((_info[a] & 255) == 1) != (group == 1)) a = -1;
+                if (a >= 0 && (((_info[a] & 255) == 1) != (group == 1) || ((_info[a] >> 10) & 63) != cls)) a = -1;
                 float w = ((q & 1) != 0 ? fx : 1f - fx) * (((q >> 1) & 1) != 0 ? fy : 1f - fy) * ((q >> 2) != 0 ? fz : 1f - fz);
                 if (a < 0 || w <= 1e-6f) { nodes[at + q] = -1; weights[at + q] = 0f; continue; }
                 nodes[at + q] = a; weights[at + q] = w; sum += w;
@@ -764,7 +973,7 @@ namespace Surgeo.Runtime
             {
                 if (i < 0 || j < 0 || k < 0 || i >= _nx || j >= _ny || k >= _nz) continue;
                 int a = _nodeAt[Idx(i, j, k)];
-                if (a < 0 || ((_info[a] & 255) == 1) != (group == 1)) continue;
+                if (a < 0 || ((_info[a] & 255) == 1) != (group == 1) || ((_info[a] >> 10) & 63) != cls) continue;
                 float d = (_rest[a] - p).sqrMagnitude;
                 if (d < bd) { bd = d; best = a; }
             }
@@ -1088,6 +1297,25 @@ namespace Surgeo.Runtime
             if (na > 0) { cmd.SetBufferData(_gAtt, _att, 0, 0, na); cmd.SetBufferData(_gAttItems, _attItems, 0, 0, na); }
             cmd.SetBufferData(_gAttStart, _attStart, 0, 0, P + 1);
             if (shapeCount > 0) cmd.SetBufferData(_gShapes, _shapes, 0, 0, shapeCount);
+            {
+                bool moved = false;
+                for (int b = 0; b < _driveBlends.Length; b++)
+                {
+                    float w = _driveBlends[b] != null ? _driveBlends[b].Weight : 0f;
+                    if (Mathf.Abs(w - _driveW[b]) > 1e-5f) { _driveW[b] = w; moved = true; }
+                }
+                if (moved)
+                {
+                    Array.Clear(_drive, 0, _drive.Length);
+                    for (int b = 0; b < _driveBlends.Length; b++)
+                    {
+                        float w = _driveW[b]; if (w == 0f) continue;
+                        Vector3[] d = _driveD[b];
+                        for (int a = 0; a < _drive.Length; a++) _drive[a] += w * d[a];
+                    }
+                    cmd.SetBufferData(_gDrive, _drive);
+                }
+            }
             cmd.SetBufferData(_gStats, _zero);
 
             float h = dt / _substeps;
@@ -1106,7 +1334,7 @@ namespace Surgeo.Runtime
             int gridCells = _gx * _gy * _gz;
             cmd.SetComputeIntParams(cs, "_GridDims", _gx, _gy, _gz, gridCells);
             bool fa = _others != null && _others.Ready && _othersVersion == _others.Version, fb = _lining != null && _lining.Ready && _liningVersion == _lining.Version;
-            cmd.SetComputeFloatParam(cs, "_DeepSkip", 0.0075f); cmd.SetComputeIntParam(cs, "_HasA", fa ? 1 : 0); cmd.SetComputeIntParam(cs, "_HasB", fb ? 1 : 0);
+            cmd.SetComputeFloatParam(cs, "_DeepSkip", 0.0075f); cmd.SetComputeFloatParam(cs, "_PullMax", _pullMax); cmd.SetComputeIntParam(cs, "_HasA", fa ? 1 : 0); cmd.SetComputeIntParam(cs, "_HasB", fb ? 1 : 0);
             if (fa)
             {
                 cmd.SetComputeVectorParam(cs, "_OriginA", new Vector4(_others.Origin.x, _others.Origin.y, _others.Origin.z, _others.Cell));
@@ -1121,18 +1349,18 @@ namespace Surgeo.Runtime
             }
 
             void B(int k, string name, ComputeBuffer b) => cmd.SetComputeBufferParam(cs, k, name, b);
-            B(_kPredict, "_X", _gX); B(_kPredict, "_Prev", _gPrev); B(_kPredict, "_V", _gV); B(_kPredict, "_Rest", _gRest); B(_kPredict, "_Info", _gInfo);
+            B(_kPredict, "_X", _gX); B(_kPredict, "_Drive", _gDrive); B(_kPredict, "_Prev", _gPrev); B(_kPredict, "_V", _gV); B(_kPredict, "_Rest", _gRest); B(_kPredict, "_Info", _gInfo);
             B(_kRegion, "_RegNodes", _gRegNodes); B(_kRegion, "_X", _gX); B(_kRegion, "_RegMass", _gRegMass); B(_kRegion, "_Rest", _gRest); B(_kRegion, "_RegOn", _gRegOn);
             B(_kRegion, "_RegRestMean", _gRegRestMean); B(_kRegion, "_RegInvAqq", _gRegInvAqq); B(_kRegion, "_RegQ", _gRegQ); B(_kRegion, "_RegF", _gRegF); B(_kRegion, "_RegXMean", _gRegXMean);
             B(_kGoal, "_Rest", _gRest); B(_kGoal, "_NodeReg", _gNodeReg); B(_kGoal, "_RegF", _gRegF); B(_kGoal, "_RegRestMean", _gRegRestMean); B(_kGoal, "_RegXMean", _gRegXMean);
-            B(_kGoal, "_X", _gX); B(_kGoal, "_Info", _gInfo); B(_kGoal, "_RegOn", _gRegOn); B(_kGoal, "_RegAlt", _gRegAlt);
+            B(_kGoal, "_X", _gX); B(_kGoal, "_Drive", _gDrive); B(_kGoal, "_Info", _gInfo); B(_kGoal, "_RegOn", _gRegOn); B(_kGoal, "_RegAlt", _gRegAlt);
             B(_kEmbed, "_EmbInvW2", _gEmbInvW2); B(_kEmbed, "_Dp", _gDp); B(_kEmbed, "_EmbN", _gEmbN); B(_kEmbed, "_EmbW", _gEmbW); B(_kEmbed, "_X", _gX); B(_kEmbed, "_Kind", _gKind);
             B(_kEmbed, "_Kin", _gKin); B(_kEmbed, "_AttStart", _gAttStart); B(_kEmbed, "_Att", _gAtt); B(_kEmbed, "_AttItems", _gAttItems); B(_kEmbed, "_NodeFRead", _gNodeF); B(_kEmbed, "_PtOff", _gPtOff);
             B(_kGather, "_NodePtStart", _gNodePtStart); B(_kGather, "_NodePtItems", _gNodePtItems); B(_kGather, "_Dp", _gDp); B(_kGather, "_EmbW", _gEmbW); B(_kGather, "_X", _gX); B(_kGather, "_Info", _gInfo);
             B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
             B(_kClear, "_GridCount", _gGridCount);
             B(_kInsert, "_X", _gX); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats);
-            B(_kCollide, "_X", _gX); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
+            B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
             B(_kApply, "_X", _gX); B(_kApply, "_Dx", _gDx);
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
