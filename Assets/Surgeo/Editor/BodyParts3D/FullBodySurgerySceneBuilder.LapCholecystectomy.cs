@@ -510,6 +510,10 @@ namespace Surgeo.Editor.BodyParts3D
                 // from higher sites (1.13, 1.075, 1.01) the instruments' shafts went through its segments IV and V
                 // (offline over the instruments' goals: 17 and 7 mm of shaft in the liver on average, 46 of 52 and 8 of 8
                 // goals; from these, 0 mm, 2 of 52 and 1 of 8, and the anterior axillary 1 of 7).
+                // "-surgeo-agent-ports" (at the scene's build): the working port where the agent's port planning put it
+                // (AccessPlanner.ChooseSites over the tasks, offline on the baked fields, 2026-11-09): 2 cm further right
+                // and 1 cm higher, clear of segment IV on every task's line.
+                SurgeoCommandLine.Has("-surgeo-agent-ports") ? new LapPortSpec("Epigastric port 10 mm", -0.030f, 1.08f, 0.010f) { Incision = 0.012f } :
                 new LapPortSpec("Epigastric port 10 mm", -0.012f, 1.07f, 0.010f) { Incision = 0.012f },
                 new LapPortSpec("Right midclavicular port 5 mm", -0.071f, 1.015f, 0.005f) { Incision = 0.007f },
                 new LapPortSpec("Right anterior axillary port 5 mm", -0.116f, 0.99f, 0.005f) { Incision = 0.007f },
