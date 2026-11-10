@@ -135,6 +135,7 @@ namespace Surgeo.Demo
             _ownerFundus = GrabOwnerIds.Next();
             _ownerPouch = GrabOwnerIds.Next();
             _ownerBag = GrabOwnerIds.Next();
+            Debug.Log("[Surgeo] Lap surgeon hold owners: fundus " + _ownerFundus + ", pouch " + _ownerPouch + ", bag " + _ownerBag + ".");
             if (GallbladderSupport != null) { GallbladderSupport.FollowShape = true; _supportCompliance = GallbladderSupport.Compliance; } // see ResetCase
             GraspSupportRelease = 0.012f;
             // The support round a grasp lets go over 1.5 s, not at once (at once about 600 particles round the pouch's grasp

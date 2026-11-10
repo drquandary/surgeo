@@ -147,7 +147,7 @@ namespace Surgeo.Runtime
             var targets = new List<MeshFilter>();
             var seen = new HashSet<MeshFilter>();
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
-                foreach (MeshFilter f in g.Organs) if (f != null && seen.Add(f)) targets.Add(f);
+                foreach (MeshFilter f in g.Organs) if (f != null && !DissectWorld.ClaimsStatic(f.name) && seen.Add(f)) targets.Add(f);   // the dissect world draws its own organs
             if (targets.Count == 0)
             {
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
@@ -306,7 +306,7 @@ namespace Surgeo.Runtime
             return true;
         }
 
-        private static Vector3[] Taubin(Vector3[] p, int[] tris, int passes)
+        internal static Vector3[] Taubin(Vector3[] p, int[] tris, int passes)
         {
             int n = p.Length;
             if (passes <= 0) return p;
@@ -334,7 +334,7 @@ namespace Surgeo.Runtime
             return p;
         }
 
-        private static Vector3 Closest(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out float u, out float v, out float w)
+        internal static Vector3 Closest(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out float u, out float v, out float w)
         {
             Vector3 ab = b - a, ac = c - a, ap = p - a;
             float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);

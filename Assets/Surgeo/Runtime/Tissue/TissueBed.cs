@@ -57,6 +57,9 @@ namespace Surgeo.Runtime
         [NonSerialized] public Func<Vector3, bool> InsideOrgan;
         public int PlacesOutOfOrgans { get; private set; }
 
+        /// <summary>Another owner holds the body in its bed (DissectWorld): this bed's holds are taken off and none are made; Release still records how far it is released.</summary>
+        [NonSerialized] public bool Suspended;
+        bool _suspendedDone;
         public int HeldCount { get; private set; }
         public float Released { get; private set; }
         /// <summary>Held places on the surfaces, and how far (m) the most was moved out of them as built.</summary>
@@ -81,6 +84,14 @@ namespace Surgeo.Runtime
             {
                 SoftBodyObject body = B;
                 if (body == null || body.State == null) return;
+                if (Suspended)
+                {
+                    // the dissect world holds the body in its bed (blocks of particles the two organs share); Release still counts
+                    if (_owners != null && !_suspendedDone) { foreach (int o in _owners) body.RemoveAttachments(o); HeldCount = 0; }
+                    _suspendedDone = true;
+                    return;
+                }
+                _suspendedDone = false;
                 if (!ReferenceEquals(_state, body.State)) Setup(body);
                 if (_items.Count == 0) return;
                 float w = Follow != null ? Follow.Weight : 0f;

@@ -1,0 +1,599 @@
+// Surgeo dissect world (DissectWorld.cs, -surgeo-dissect-world): every organ in it is a lattice of particles in ONE
+// solver, after McGraw and Myers, "Real-Time Dissectible Deformable Models Using High-Performance Breakable Shape
+// Constraints" (github.com/temcgraw/dissectible_anatomy):
+//   Predict                      x += (v + g h) h
+//   Region, Goal                 lattice shape matching: each 4x4x4 block's best fit F = beta A + (1 - beta) R, each
+//                                particle to the mean of its blocks' goals (x += a_e (goal - x)). A block that spans two
+//                                organs glues them; broken (_RegOn 0), each organ's part of it goes on alone (_RegAlt).
+//   Embed, Gather                the old soft body's particles ride in the lattice; their holds (grasps) go back to it
+//   NodeShapes                   instrument shapes and the anatomy that is not in the world yet (two distance fields)
+//   GridClear, GridInsert,       particle against particle through a uniform grid, the paper's rule: any two particles
+//   Collide, Apply               nearer than 2 r are pushed apart, dx += omega 0.5 (2 r - d) u (Jacobi)
+//   Velocity, Output             v = (x - prev) / h damped; the embedded particles' positions and velocities read back
+//   NodeF, SkinWorld             each particle's deformation, each splat carried and stretched by its 8 particles
+// Layouts: float3 12 bytes, M3 three 12-byte columns, quaternion float4 xyzw. Everything is in world metres.
+#pragma kernel Predict
+#pragma kernel Region
+#pragma kernel Goal
+#pragma kernel Embed
+#pragma kernel Gather
+#pragma kernel NodeShapes
+#pragma kernel GridClear
+#pragma kernel GridInsert
+#pragma kernel Collide
+#pragma kernel Apply
+#pragma kernel Velocity
+#pragma kernel Output
+#pragma kernel NodeF
+#pragma kernel SkinWorld
+#pragma target 5.0
+
+struct M3 { float3 c0; float3 c1; float3 c2; };
+struct Shape { float4 a; float4 b; float4 c; float4 axis; float4 he; float4 rot; };   // a: centre, type; b: P1, radius
+struct Att { float4 tc; float4 nw; int mode; int3 pad; };                            // target, compliance; normal, weight
+struct WSplat { float3 rest; float sub; float3 n; float pad; int4 n0; int4 n1; float4 w0; float4 w1; };   // 96 bytes
+
+RWStructuredBuffer<float3> _X, _Prev, _V, _Dx;
+StructuredBuffer<float3> _Rest;
+StructuredBuffer<int> _Info;               // bits 0-7 group (1 the old soft body's organ, 2.. others), bit 8 pinned
+StructuredBuffer<int> _NodeReg;            // 8 a particle
+StructuredBuffer<int> _RegNodes;           // 64 a block
+StructuredBuffer<float3> _RegRestMean;
+StructuredBuffer<float> _RegMass;
+StructuredBuffer<M3> _RegInvAqq;
+StructuredBuffer<int> _RegOn;
+StructuredBuffer<int> _RegAlt;             // 2 a block: its part in group 1, its part in the other groups (-1 none)
+RWStructuredBuffer<float3> _RegXMean;
+RWStructuredBuffer<M3> _RegF;
+RWStructuredBuffer<float4> _RegQ;
+StructuredBuffer<int> _EmbN;
+StructuredBuffer<float> _EmbW, _EmbInvW2;
+StructuredBuffer<int> _Kind;
+StructuredBuffer<float3> _Kin, _PtOff;   // _PtOff: an embedded particle's rest place less the weighted mean of its lattice particles' rest places
+RWStructuredBuffer<float3> _Dp;
+StructuredBuffer<int> _NodePtStart, _NodePtItems;
+StructuredBuffer<Att> _Att;
+StructuredBuffer<int> _AttStart, _AttItems;
+StructuredBuffer<Shape> _Shapes;
+StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
+RWStructuredBuffer<uint> _GridCount;
+RWStructuredBuffer<int> _GridSlots;        // 4 a cell
+RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
+RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
+RWStructuredBuffer<M3> _NodeF;
+StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
+StructuredBuffer<WSplat> _Splats;
+RWByteAddressBuffer _Vertices;
+
+int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _StatsOn, _Leaving;   // _Leaving: group 1 is on its way out (a specimen in its bag): the fields let it go and it may be packed
+float _H, _InvH, _InvH2, _Beta, _AE, _Damp, _MaxV, _Radius, _Omega, _RestSkip;
+float3 _GravityH;
+float4 _GridOrigin;                        // xyz origin, w cell
+int4 _GridDims;
+int _HasA, _HasB, _StatsShapes;
+float4 _OriginA, _OriginB;                 // xyz origin, w cell
+int4 _DimsA, _DimsB;
+float _TolA, _TolB, _MaxStepA, _MaxStepB, _DeepSkip;
+int _SplatFirst, _SplatCount, _Stride, _OffNormal, _OffColor, _OffUV0, _OffUV1, _OffUV2, _OffUV3;
+float _Half;
+float4 _ToLocal0, _ToLocal1, _ToLocal2, _Normal0, _Normal1, _Normal2;
+
+float3 MulM(M3 m, float3 v) { return m.c0 * v.x + m.c1 * v.y + m.c2 * v.z; }
+M3 MulMM(M3 a, M3 b) { M3 r; r.c0 = MulM(a, b.c0); r.c1 = MulM(a, b.c1); r.c2 = MulM(a, b.c2); return r; }
+M3 Identity() { M3 m; m.c0 = float3(1, 0, 0); m.c1 = float3(0, 1, 0); m.c2 = float3(0, 0, 1); return m; }
+float4 QMul(float4 a, float4 b) { return float4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+float3 QRotate(float4 q, float3 v) { float3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+M3 QToM3(float4 q)
+{
+    float x = q.x, y = q.y, z = q.z, w = q.w;
+    M3 r;
+    r.c0 = float3(1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y));
+    r.c1 = float3(2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x));
+    r.c2 = float3(2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y));
+    return r;
+}
+
+// Rotation of A by the torque iteration (Mueller et al. 2016), warm started.
+float4 ExtractRotation(M3 a, float4 q, int iterations)
+{
+    for (int i = 0; i < iterations; i++)
+    {
+        M3 r = QToM3(q);
+        float3 omega = cross(r.c0, a.c0) + cross(r.c1, a.c1) + cross(r.c2, a.c2);
+        float denom = abs(dot(r.c0, a.c0) + dot(r.c1, a.c1) + dot(r.c2, a.c2)) + 1e-9;
+        omega /= denom;
+        float w = length(omega);
+        if (w < 1e-9) break;
+        float s, c; sincos(0.5 * w, s, c);
+        q = normalize(QMul(float4(omega / w * s, c), q));
+    }
+    return q;
+}
+
+bool Pinned(int i) { return (_Info[i] & 256) != 0; }
+int Group(int i) { return _Info[i] & 255; }
+
+[numthreads(64, 1, 1)]
+void Predict(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    if (Pinned(i)) { float3 r = _Rest[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
+    float3 x = _X[i];
+    _Prev[i] = x;
+    _X[i] = x + (_V[i] + _GravityH) * _H;
+}
+
+// One block's best fit, a group a block, a thread a particle of its 4x4x4.
+groupshared float3 gr0[64], gr1[64], gr2[64];
+
+void Reduce1(uint gi)
+{
+    for (uint s = 32; s > 0; s >>= 1) { if (gi < s) gr0[gi] += gr0[gi + s]; GroupMemoryBarrierWithGroupSync(); }
+}
+
+void Reduce3(uint gi)
+{
+    for (uint s = 32; s > 0; s >>= 1)
+    {
+        if (gi < s) { gr0[gi] += gr0[gi + s]; gr1[gi] += gr1[gi + s]; gr2[gi] += gr2[gi + s]; }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(64, 1, 1)]
+void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    int r = (int)(gid.y * (uint)_GroupsX + gid.x);
+    bool live = r < _Regions;
+    if (live) live = _RegOn[r] != 0;
+    int k = live ? _RegNodes[r * 64 + gi] : -1;
+    float m = k >= 0 ? 1.0 : 0.0;
+    float3 x = k >= 0 ? _X[k] : 0;
+    gr0[gi] = m * x;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce1(gi);
+    float3 xm = live ? gr0[0] / _RegMass[r] : 0;
+    GroupMemoryBarrierWithGroupSync();
+    float3 dx = m * (x - xm), dr = k >= 0 ? _Rest[k] - _RegRestMean[r] : 0;
+    gr0[gi] = dx * dr.x; gr1[gi] = dx * dr.y; gr2[gi] = dx * dr.z;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce3(gi);
+    if (gi != 0 || !live) return;
+    M3 apq; apq.c0 = gr0[0]; apq.c1 = gr1[0]; apq.c2 = gr2[0];
+    M3 a = MulMM(apq, _RegInvAqq[r]);
+    float4 q = ExtractRotation(a, _RegQ[r], 5);
+    _RegQ[r] = q;
+    M3 rot = QToM3(q), f;
+    f.c0 = _Beta * a.c0 + (1 - _Beta) * rot.c0;
+    f.c1 = _Beta * a.c1 + (1 - _Beta) * rot.c1;
+    f.c2 = _Beta * a.c2 + (1 - _Beta) * rot.c2;
+    _RegF[r] = f;
+    _RegXMean[r] = xm;
+}
+
+// The block a particle reads in slot j: the block itself, or once it is broken its own organ's part of it (-1 none).
+int LiveRegion(int i, int j)
+{
+    int reg = _NodeReg[i * 8 + j];
+    if (reg < 0) return -1;
+    if (_RegOn[reg] != 0) return reg;
+    reg = _RegAlt[reg * 2 + (Group(i) == 1 ? 0 : 1)];
+    if (reg < 0) return -1;
+    return _RegOn[reg] != 0 ? reg : -1;
+}
+
+[numthreads(64, 1, 1)]
+void Goal(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes || Pinned(i)) return;
+    float3 r = _Rest[i];
+    float3 goal = 0; float ws = 0;
+    for (int j = 0; j < 8; j++)
+    {
+        int reg = LiveRegion(i, j);
+        if (reg < 0) continue;
+        goal += MulM(_RegF[reg], r - _RegRestMean[reg]) + _RegXMean[reg];
+        ws += 1;
+    }
+    if (ws <= 0) return;
+    float3 x = _X[i];
+    _X[i] = x + _AE * (goal / ws - x);
+}
+
+// Each embedded particle at its lattice place takes its holds; its correction goes to Dp, already divided by its sum of
+// squared weights.
+[numthreads(64, 1, 1)]
+void Embed(uint3 id : SV_DispatchThreadID)
+{
+    int p = (int)id.x;
+    if (p >= _Points) return;
+    float inv = _EmbInvW2[p];
+    if (inv <= 0) { _Dp[p] = 0; return; }
+    float3 x = 0, c0 = 0, c1 = 0, c2 = 0;
+    for (int q = 0; q < 8; q++)
+    {
+        int k = _EmbN[p * 8 + q];
+        if (k < 0) continue;
+        float w = _EmbW[p * 8 + q];
+        M3 fk = _NodeFRead[k];
+        x += w * _X[k]; c0 += w * fk.c0; c1 += w * fk.c1; c2 += w * fk.c2;
+    }
+    float3 off = _PtOff[p];
+    x += c0 * off.x + c1 * off.y + c2 * off.z;     // the deformation is the last step's (NodeF runs once a step)
+    float3 y = x;
+    if (_Kind[p] == 1) y = _Kin[p];
+    else
+    {
+        for (int a = _AttStart[p], e = _AttStart[p + 1]; a < e; a++)
+        {
+            Att c = _Att[_AttItems[a]];
+            float3 t = c.tc.xyz, nrm = c.nw.xyz;
+            float alpha = c.tc.w * _InvH2, weight = c.nw.w;
+            if (weight <= 0) continue;
+            if (c.mode == 0)
+            {
+                float3 d = y - t;
+                float len = length(d);
+                if (!(len >= 1e-9) || !isfinite(len)) continue;
+                float dl = -len / (1 + alpha);
+                y += d * (dl * weight / len);
+            }
+            else
+            {
+                float cc = dot(y - t, nrm);
+                if (!isfinite(cc)) continue;
+                if (c.mode == 1 && !(cc < 0)) continue;       // a plane contact only pushes
+                float dl = -cc / (1 + alpha);
+                y += nrm * (dl * weight);
+            }
+        }
+    }
+    _Dp[p] = (y - x) * inv;
+}
+
+// Each lattice particle moved by the mean of the corrections of the embedded particles round it (Jacobi).
+[numthreads(64, 1, 1)]
+void Gather(uint3 id : SV_DispatchThreadID)
+{
+    int k = (int)id.x;
+    if (k >= _Nodes || Pinned(k)) return;
+    float3 sum = 0; int c = 0;
+    for (int i = _NodePtStart[k], e = _NodePtStart[k + 1]; i < e; i++)
+    {
+        int item = _NodePtItems[i];
+        float3 d = _Dp[item >> 3];
+        if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+        sum += _EmbW[item] * d; c++;
+    }
+    if (c == 0) return;
+    _X[k] = _X[k] + sum / c;
+}
+
+// ---------------------------------------------------------------- instrument shapes and the anatomy not in the world
+
+float SphereLike(float3 centre, float radius, float3 p, out float3 n)
+{
+    float3 d = p - centre;
+    float len = length(d);
+    n = len > 1e-9 ? d / len : float3(0, 1, 0);
+    return len - radius;
+}
+
+float ShapeDistance(Shape s, float3 p, out float3 n)
+{
+    int type = (int)s.a.w;
+    n = float3(0, 1, 0);
+    if (type == 0) return SphereLike(s.a.xyz, s.b.w, p, n);
+    if (type == 1)
+    {
+        float3 ab = s.b.xyz - s.a.xyz;
+        float l2 = dot(ab, ab);
+        float t = l2 < 1e-12 ? 0 : saturate(dot(p - s.a.xyz, ab) / l2);
+        return SphereLike(s.a.xyz + ab * t, s.b.w, p, n);
+    }
+    if (type == 2)
+    {
+        float4 inv = float4(-s.rot.xyz, s.rot.w);
+        float3 local = QRotate(inv, p - s.a.xyz), he = s.he.xyz;
+        float3 q = abs(local) - he;
+        if (q.x <= 0 && q.y <= 0 && q.z <= 0)
+        {
+            float3 nl; float signedD;
+            if (q.x >= q.y && q.x >= q.z) { nl = float3(local.x >= 0 ? 1 : -1, 0, 0); signedD = q.x; }
+            else if (q.y >= q.z) { nl = float3(0, local.y >= 0 ? 1 : -1, 0); signedD = q.y; }
+            else { nl = float3(0, 0, local.z >= 0 ? 1 : -1); signedD = q.z; }
+            n = QRotate(s.rot, nl);
+            return signedD;
+        }
+        float3 d = local - clamp(local, -he, he);
+        float len = length(d);
+        n = QRotate(s.rot, len > 1e-9 ? d / len : float3(0, 1, 0));
+        return len;
+    }
+    return 3.0e38;
+}
+
+float LoadDist(int which, int i) { return which == 0 ? _DistA[i] : _DistB[i]; }
+
+bool SampleField(int which, float3 origin, int3 dims, float cell, float3 w, bool unsignedD, out float d)
+{
+    float3 g = (w - origin) / cell;
+    int3 i0 = (int3)floor(g);
+    d = 0;
+    if (any(i0 < 0) || any(i0 >= dims - 1)) return false;
+    float3 f = g - i0;
+    int sy = dims.x, sz = dims.x * dims.y;
+    int b = i0.x + i0.y * sy + i0.z * sz;
+    float c000 = LoadDist(which, b), c100 = LoadDist(which, b + 1), c010 = LoadDist(which, b + sy), c110 = LoadDist(which, b + 1 + sy);
+    float c001 = LoadDist(which, b + sz), c101 = LoadDist(which, b + 1 + sz), c011 = LoadDist(which, b + sy + sz), c111 = LoadDist(which, b + 1 + sy + sz);
+    if (unsignedD) { c000 = abs(c000); c100 = abs(c100); c010 = abs(c010); c110 = abs(c110); c001 = abs(c001); c101 = abs(c101); c011 = abs(c011); c111 = abs(c111); }
+    float c00 = lerp(c000, c100, f.x), c10 = lerp(c010, c110, f.x), c01 = lerp(c001, c101, f.x), c11 = lerp(c011, c111, f.x);
+    d = lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
+    return true;
+}
+
+// StaticDistanceField.SampleGradient, with its sign seam fallback (gradient over 1.5 long).
+bool SampleGradient(int which, float3 origin, int3 dims, float cell, float3 w, out float d, out float3 grad)
+{
+    grad = 0;
+    if (!SampleField(which, origin, dims, cell, w, false, d)) return false;
+    float e = 0.5 * cell, xp, xm, yp, ym, zp, zm;
+    SampleField(which, origin, dims, cell, w + float3(e, 0, 0), false, xp); SampleField(which, origin, dims, cell, w - float3(e, 0, 0), false, xm);
+    SampleField(which, origin, dims, cell, w + float3(0, e, 0), false, yp); SampleField(which, origin, dims, cell, w - float3(0, e, 0), false, ym);
+    SampleField(which, origin, dims, cell, w + float3(0, 0, e), false, zp); SampleField(which, origin, dims, cell, w - float3(0, 0, e), false, zm);
+    grad = float3(xp - xm, yp - ym, zp - zm) / (2 * e);
+    if (dot(grad, grad) <= 1.5 * 1.5) return true;
+    float3 g = (w - origin) / cell;
+    int3 nr = clamp((int3)round(g), 0, dims - 1);
+    float s = LoadDist(which, nr.x + nr.y * dims.x + nr.z * dims.x * dims.y) < 0 ? -1 : 1;
+    float u;
+    if (!SampleField(which, origin, dims, cell, w, true, u)) return true;
+    SampleField(which, origin, dims, cell, w + float3(e, 0, 0), true, xp); SampleField(which, origin, dims, cell, w - float3(e, 0, 0), true, xm);
+    SampleField(which, origin, dims, cell, w + float3(0, e, 0), true, yp); SampleField(which, origin, dims, cell, w - float3(0, e, 0), true, ym);
+    SampleField(which, origin, dims, cell, w + float3(0, 0, e), true, zp); SampleField(which, origin, dims, cell, w - float3(0, 0, e), true, zm);
+    d = s * u;
+    grad = s * float3(xp - xm, yp - ym, zp - zm) / (2 * e);
+    return true;
+}
+
+bool Push(int which, float3 origin, int3 dims, float cell, float limit, float maxStep, inout float3 w)
+{
+    float d; float3 g;
+    if (!SampleGradient(which, origin, dims, cell, w, d, g)) return false;
+    if (d >= limit) return false;
+    if (d < -_DeepSkip) return false;     // past the field's band its values are not distances (the lining's reads gas there)
+    float gl = length(g);
+    if (gl < 1e-4) return false;
+    w += g / gl * min(limit - d, maxStep);
+    return true;
+}
+
+[numthreads(64, 1, 1)]
+void NodeShapes(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes || Pinned(i)) return;
+    float3 y = _X[i];
+    for (int s = 0; s < _ShapeCount; s++)
+    {
+        float3 n;
+        float depth = _Radius - ShapeDistance(_Shapes[s], y, n);
+        if (depth > 0 && depth < 1.0) y += n * depth;
+    }
+    // no deeper in the anatomy that is not in the world yet (and behind the lining) than this particle lay as built
+    if (_Leaving != 0 && Group(i) == 1) { _X[i] = y; return; }
+    bool pa = false, pb = false;
+    if (_HasA != 0) pa = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[i] + _TolA), _MaxStepA, y);
+    if (_HasB != 0) pb = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[i] + _TolB), _MaxStepB, y);
+    if (_StatsShapes != 0)
+    {
+        if (pa) InterlockedAdd(_Stats[9], 1);
+        if (pb) InterlockedAdd(_Stats[10], 1);
+    }
+    _X[i] = y;
+}
+
+// ---------------------------------------------------------------- particle against particle
+
+int CellOf(float3 x)
+{
+    int3 c = (int3)floor((x - _GridOrigin.xyz) / _GridOrigin.w);
+    if (any(c < 0) || any(c >= _GridDims.xyz)) return -1;
+    return c.x + _GridDims.x * (c.y + _GridDims.y * c.z);
+}
+
+[numthreads(64, 1, 1)]
+void GridClear(uint3 id : SV_DispatchThreadID)
+{
+    if ((int)id.x < _GridDims.w) _GridCount[id.x] = 0;
+}
+
+[numthreads(64, 1, 1)]
+void GridInsert(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    int c = CellOf(_X[i]);
+    if (c < 0) return;
+    uint at;
+    InterlockedAdd(_GridCount[c], 1, at);
+    if (at < 4) _GridSlots[c * 4 + at] = i;
+    else if (_StatsOn != 0) InterlockedAdd(_Stats[5], 1);
+}
+
+[numthreads(64, 1, 1)]
+void Collide(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 x = _X[i];
+    float3 dx = 0;
+    int3 c = (int3)floor((x - _GridOrigin.xyz) / _GridOrigin.w);
+    bool pinned = Pinned(i);
+    int gi = Group(i);
+    float3 ri = _Rest[i];
+    float two = 2.0 * _Radius;
+    for (int oz = -1; oz <= 1; oz++)
+    for (int oy = -1; oy <= 1; oy++)
+    for (int ox = -1; ox <= 1; ox++)
+    {
+        int3 cc = c + int3(ox, oy, oz);
+        if (any(cc < 0) || any(cc >= _GridDims.xyz)) continue;
+        int cell = cc.x + _GridDims.x * (cc.y + _GridDims.y * cc.z);
+        int count = (int)min(_GridCount[cell], 4u);
+        for (int s = 0; s < count; s++)
+        {
+            int k = _GridSlots[cell * 4 + s];
+            if (k == i) continue;
+            if (_Leaving != 0 && gi == 1 && Group(k) == 1) continue;
+            float3 rk = _Rest[k];
+            float3 dr = ri - rk;
+            if (dot(dr, dr) < _RestSkip * _RestSkip) continue;
+            float3 d = x - _X[k];
+            float len = length(d);
+            if (len >= two) continue;
+            float depth = two - len;
+            float3 u = len > 1e-7 ? d / len : normalize(dr);
+            if (!pinned) dx += _Omega * (Pinned(k) ? 1.0 : 0.5) * depth * u;
+            if (_StatsOn != 0 && i < k && Group(k) != gi)
+            {
+                if (depth > 0.25 * _Radius) InterlockedAdd(_Stats[0], 1);
+                if (depth > 0.5 * _Radius) InterlockedAdd(_Stats[1], 1);
+                if (depth > 1.0 * _Radius) InterlockedAdd(_Stats[2], 1);
+                if (depth > 1.5 * _Radius) InterlockedAdd(_Stats[3], 1);
+                InterlockedMax(_Stats[4], (uint)(depth * 1e6));
+            }
+        }
+    }
+    if (_StatsOn != 0 && !(dot(x, x) < 1e12)) InterlockedAdd(_Stats[8], 1);      // not a number, or flown off
+    else if (_StatsOn != 0) InterlockedMax(_Stats[gi == 1 ? 7 : 6], (uint)min(4.0e9, length(x - ri) * 1e6));   // farthest from its rest place, micrometres
+    _Dx[i] = dx;
+}
+
+[numthreads(64, 1, 1)]
+void Apply(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    _X[i] = _X[i] + _Dx[i];
+}
+
+[numthreads(64, 1, 1)]
+void Velocity(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    if (Pinned(i)) { _V[i] = 0; return; }
+    float3 v = (_X[i] - _Prev[i]) * _InvH * _Damp;
+    float l2 = dot(v, v);
+    if (!(l2 < 1e12)) v = 0;
+    else if (_MaxV > 0 && l2 > _MaxV * _MaxV) v *= _MaxV / sqrt(l2);
+    _V[i] = v;
+}
+
+[numthreads(64, 1, 1)]
+void Output(uint3 id : SV_DispatchThreadID)
+{
+    int p = (int)id.x;
+    if (p >= _Points) return;
+    float3 x = 0, v = 0, c0 = 0, c1 = 0, c2 = 0; float ws = 0;
+    for (int q = 0; q < 8; q++)
+    {
+        int k = _EmbN[p * 8 + q];
+        if (k < 0) continue;
+        float w = _EmbW[p * 8 + q];
+        M3 fk = _NodeFRead[k];
+        x += w * _X[k]; v += w * _V[k]; ws += w; c0 += w * fk.c0; c1 += w * fk.c1; c2 += w * fk.c2;
+    }
+    if (ws <= 0 || _Kind[p] == 1) { _Out[p] = _Kin[p]; _Out[_Points + p] = 0; return; }
+    float3 off = _PtOff[p];
+    x += c0 * off.x + c1 * off.y + c2 * off.z;
+    _Out[p] = x; _Out[_Points + p] = v;
+}
+
+// ---------------------------------------------------------------- splats
+
+[numthreads(64, 1, 1)]
+void NodeF(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 c0 = 0, c1 = 0, c2 = 0; float ws = 0;
+    for (int j = 0; j < 8; j++)
+    {
+        int reg = LiveRegion(i, j);
+        if (reg < 0) continue;
+        M3 f = _RegF[reg];
+        c0 += f.c0; c1 += f.c1; c2 += f.c2; ws += 1;
+    }
+    M3 r = Identity();
+    if (ws > 0) { r.c0 = c0 / ws; r.c1 = c1 / ws; r.c2 = c2 / ws; }
+    if (any(isnan(r.c0)) || any(isnan(r.c1)) || any(isnan(r.c2))) r = Identity();
+    _NodeF[i] = r;
+}
+
+float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, dot(_ToLocal1.xyz, x) + _ToLocal1.w, dot(_ToLocal2.xyz, x) + _ToLocal2.w); }
+float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
+
+void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
+{
+    uint o = v * (uint)_Stride;
+    _Vertices.Store3(o, asuint(p));
+    _Vertices.Store3(o + _OffNormal, asuint(n));
+    // the colour TissueBleeding writes on unbled tissue (no blood, no coagulation); TissueHDRP reads blood from it
+    _Vertices.Store(o + _OffColor, 0xBF4080FFu);
+    _Vertices.Store2(o + _OffUV0, asuint(uv0));
+    _Vertices.Store2(o + _OffUV1, asuint(uv1));
+    _Vertices.Store2(o + _OffUV2, asuint(uv2));
+    _Vertices.Store2(o + _OffUV3, asuint(uv3));
+}
+
+// Each splat of one organ (its own vertex buffer, quads 0.._SplatCount-1): carried by its 8 lattice particles, each
+// taking it along with its own deformation (x = sum w (X_k + F_k (rest - Rest_k))), stretched by their mean F. The
+// drawn positions are in the world (the draw object has no transform); the rest places for the shading are in the
+// organ's own frame, as its mesh has them.
+[numthreads(64, 1, 1)]
+void SkinWorld(uint3 id : SV_DispatchThreadID)
+{
+    int s = (int)id.x;
+    if (s >= _SplatCount) return;
+    WSplat r = _Splats[_SplatFirst + s];
+    float3 x = 0, f0 = 0, f1 = 0, f2 = 0; float ws = 0;
+    int nn[8] = { r.n0.x, r.n0.y, r.n0.z, r.n0.w, r.n1.x, r.n1.y, r.n1.z, r.n1.w };
+    float wn[8] = { r.w0.x, r.w0.y, r.w0.z, r.w0.w, r.w1.x, r.w1.y, r.w1.z, r.w1.w };
+    for (int q = 0; q < 8; q++)
+    {
+        int k = nn[q];
+        if (k < 0) continue;
+        float w = wn[q];
+        M3 fk = _NodeFRead[k];
+        x += w * (_X[k] + MulM(fk, r.rest - _Rest[k]));
+        f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
+    }
+    uint quad = (uint)s;
+    if (ws <= 0 || any(isnan(x)))
+    {
+        for (uint k4 = 0; k4 < 4; k4++) WriteVertex(4 * quad + k4, r.rest, float3(0, 1, 0), 0, 0, 0, 0);
+        return;
+    }
+    x /= ws;
+    M3 F; F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
+    float3 n = r.n;
+    float3 a = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
+    float3 t = normalize(cross(n, a));
+    float3 bt = cross(n, t);
+    float3 ft = MulM(F, t), fb = MulM(F, bt);
+    float3 nw = cross(ft, fb);
+    float ln = length(nw);
+    nw = ln > 1e-12 ? nw / ln : n;
+    float3 u = ft * _Half, v = fb * _Half;
+    float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
+    float3 th = t * _Half, bh = bt * _Half;
+    float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);
+    WriteVertex(4 * quad + 0, x - u - v, nw, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
+    WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
+    WriteVertex(4 * quad + 2, x + u + v, nw, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);
+    WriteVertex(4 * quad + 3, x - u + v, nw, float2(-1, 1), float2(r3.z, rn.z), r3.xy, rn.xy);
+}

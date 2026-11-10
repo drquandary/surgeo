@@ -1271,6 +1271,10 @@ namespace Surgeo.Runtime
         public StaticFieldBinding Field;
         /// <summary>A second field kept out of the same way (the lining's, apart from the organs': in one field the organs packed behind the lining set the sign there, p15).</summary>
         public StaticFieldBinding Field2;
+        /// <summary>The body's splat contact points, kept out of both fields with the particles (none: not used).</summary>
+        public SplatFieldContact SplatContact;
+        private SplatFieldContact _splatUsed, _splatOn;
+        private int _splatPasses;
         private bool _usedFallback;
         private bool _skipped;
         private SolverSettings _settings;
@@ -1354,6 +1358,17 @@ namespace Surgeo.Runtime
             if (field) { Field.Stats[0] = 0; Field.Stats[1] = 0; }
             bool field2 = Field2 != null && Field2.Active;
             if (field2) { Field2.Stats[0] = 0; Field2.Stats[1] = 0; }
+            if (_splatUsed != null && _splatUsed != SplatContact && _splatUsed.Retired) { _splatUsed.Dispose(); _splatUsed = null; }
+            SplatFieldContact splat = SplatContact != null && (field || field2) && SplatContact.Ready(n, state.TopologyVersion) ? SplatContact : null;
+            if (splat != null)
+            {
+                splat.EnsureBase(field ? Field : null, field2 ? Field2 : null);
+                if (!splat.HasBase(field ? Field : null, field2 ? Field2 : null)) splat = null;
+                else { splat.Used = true; _splatUsed = splat; }
+            }
+            _splatOn = splat;
+            _splatPasses = splat == null || !SplatFieldContact.Apply ? 0 : (SplatFieldContact.LastOnly ? 1 : substeps) + (LastWord ? 1 : 0);
+            StaticFieldBinding splatA = field ? Field : null, splatB = field2 ? Field2 : null;
             _capOn = CapMove > 0f;
             bool known = false;
             if (_capOn)
@@ -1387,6 +1402,8 @@ namespace Surgeo.Runtime
                     BaseA = Field.Base, DistA = Field.Field.Dist, StatsA = _lastA, OriginA = Field.Field.Origin, DimsA = Field.Field.Dims, CellA = Field.Field.Cell, ToleranceA = Field.Tolerance, MaxStepA = LastWordMaxStep,
                     BaseB = Field2.Base, DistB = Field2.Field.Dist, StatsB = _lastB, OriginB = Field2.Field.Origin, DimsB = Field2.Field.Dims, CellB = Field2.Field.Cell, ToleranceB = Field2.Tolerance, MaxStepB = LastWordMaxStep
                 }.Schedule(lastN, 256, stepHandle);
+                if (splat != null && SplatFieldContact.Apply)
+                    stepHandle = splat.Schedule(b.Positions, b.InvMass, n, splatA, splatB, true, false, stepHandle);
             }
             if (_capOn)
             {
@@ -1396,6 +1413,9 @@ namespace Surgeo.Runtime
                     LastKnown = known, Move = CapMove, Change = CapChange, InvDt = 1f / dt
                 }.Schedule(n, BatchSize, stepHandle);
             }
+            // Where the splat points end the step (what is drawn), in both modes (measure only: the control).
+            if (splat != null)
+                stepHandle = splat.Schedule(b.Positions, b.InvMass, n, splatA, splatB, false, true, stepHandle);
 
             JobHandle ScheduleSubsteps(bool useSweep)
             {
@@ -1425,6 +1445,8 @@ namespace Surgeo.Runtime
                     BaseB = fb.Base, DistB = fb.Field.Dist, OriginB = fb.Field.Origin, DimsB = fb.Field.Dims, CellB = fb.Field.Cell, ToleranceB = fb.Tolerance
                 }.Schedule(b.AttachmentCount, 64, handle);
             }
+            if (splat != null && SplatFieldContact.Apply && b.AttachmentCount > 0)
+                handle = splat.ScheduleHolds(b.Positions, b.InvMass, n, splatA, splatB, b.Attachments, b.AttachmentCount, TieOwners, HoldStiff, handle);
             _sweepContactMass = contactMass;
             if (useSweep) BuildSweepPhases(b, n, iterations, substeps, n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1);
             int threads = n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1;
@@ -1627,6 +1649,10 @@ namespace Surgeo.Runtime
                     }
                 }
 
+                // The splat contact points, after the particles: the surface between them out of both fields too.
+                if (splat != null && SplatFieldContact.Apply && (last || !SplatFieldContact.LastOnly))
+                    handle = splat.Schedule(b.Positions, b.InvMass, n, splatA, splatB, true, false, handle);
+
                 handle = new UpdateVelocitiesJob
                 {
                     Positions = b.Positions, PrevPositions = b.PrevPositions, InvMass = b.InvMass, Velocities = b.Velocities,
@@ -1794,6 +1820,8 @@ namespace Surgeo.Runtime
                 LastWordMovedA += _lastA[0]; LastWordMovedB += _lastB[0]; _lastA[0] = 0; _lastA[1] = 0; _lastB[0] = 0; _lastB[1] = 0;
             }
             Contact?.Collect();
+            if (_splatOn != null && _splatOn.Tet.IsCreated)
+                _splatOn.Collect(b.Positions, b.InvMass, state.ParticleCount, Field != null && Field.Active ? Field : null, Field2 != null && Field2.Active ? Field2 : null, _splatPasses, b.Attachments, b.AttachmentCount);
             if (_capOn && _capStats.IsCreated)
             {
                 CapCut += _capStats[0]; CapChanged += _capStats[1]; _capStats[0] = 0; _capStats[1] = 0;

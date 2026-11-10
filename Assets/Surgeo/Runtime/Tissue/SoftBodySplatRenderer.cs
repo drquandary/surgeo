@@ -88,6 +88,7 @@ namespace Surgeo.Runtime
             foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
             {
                 if (b.GetComponent<SoftBodySplatRenderer>() != null || b.GetComponent<VolumetricOrganBody>() != null) continue;
+                if (DissectWorld.ClaimsBody(b.name)) continue;   // the dissect world draws it from its own particles
                 bool match = false;
                 foreach (string p in prefixes) if (p.Length > 0 && b.name.StartsWith(p.Trim(), StringComparison.Ordinal)) match = true;
                 if (!match) continue;
@@ -159,6 +160,48 @@ namespace Surgeo.Runtime
             if (_mesh != null) Destroy(_mesh);
             _drawObject = null; _mesh = null;
             if (_oldRenderer != null) _oldRenderer.forceRenderingOff = false;
+            if (_contact != null)
+            {
+                if (Body != null && Body.SplatContact == _contact) Body.SplatContact = null;
+                _contact.Retire();
+                _contact = null;
+            }
+        }
+
+        private SplatFieldContact _contact;
+
+        /// <summary>
+        /// The contact points (-surgeo-splat-contact): the outer shell splats (first submesh, within half a spacing of the
+        /// rest surface), one a cube of the contact spacing (the nearest the surface), with their tets and weights.
+        /// </summary>
+        private void BuildContact(SoftBodyState st, List<SplatRest> restList, List<SplatBind> bindList, float h)
+        {
+            float cell = SplatFieldContact.SpacingWorld * Body.WorldToSimScale;
+            var best = new Dictionary<long, int>(1 << 14);
+            for (int s = 0; s < restList.Count; s++)
+            {
+                SplatRest r = restList[s];
+                if (r.Sub > 0.5f || Math.Abs(r.D0) > 0.5f * h) continue;
+                long key = Key((int)Math.Floor(r.Pos.x / cell) + 100000, (int)Math.Floor(r.Pos.y / cell) + 100000, (int)Math.Floor(r.Pos.z / cell) + 100000);
+                if (best.TryGetValue(key, out int was) && Math.Abs(restList[was].D0) <= Math.Abs(r.D0)) continue;
+                best[key] = s;
+            }
+            int n = best.Count;
+            var tet = new int[4 * n]; var w = new float[4 * n]; var pos = new Vector3[n];
+            int k = 0;
+            foreach (int s in best.Values)
+            {
+                SplatBind bd = bindList[s];
+                VolumeConstraintData c = st.Volume.Items[bd.Slot];
+                tet[4 * k] = c.A; tet[4 * k + 1] = c.B; tet[4 * k + 2] = c.C; tet[4 * k + 3] = c.D;
+                w[4 * k] = bd.W0; w[4 * k + 1] = bd.W1; w[4 * k + 2] = bd.W2; w[4 * k + 3] = bd.W3;
+                pos[k] = restList[s].Pos;
+                k++;
+            }
+            _contact = new SplatFieldContact(tet, w, pos, st.ParticleCount, st.TopologyVersion);
+            Body.SplatContact = _contact;
+            Debug.Log("Surgeo: splat contact '" + Body.name + "': " + n + " points " + (SplatFieldContact.SpacingWorld * 1e3f).ToString("0.###") + " mm apart from the outer shell splats, " +
+                      (SplatFieldContact.Apply ? "kept out of the static fields in " + (SplatFieldContact.LastOnly ? "the last substep" : "every substep") : "measure only") + ".");
         }
 
         // ------------------------------------------------------------------ bake
@@ -293,6 +336,7 @@ namespace Surgeo.Runtime
                 bindList.Add(new SplatBind { Slot = t, W0 = 1f - bc.x - bc.y - bc.z, W1 = bc.x, W2 = bc.y, W3 = bc.z, Dc = 1e9f, Nc = Vector3.up });
             }
             _count = restList.Count;
+            if (SplatFieldContact.On && _count > 0) BuildContact(st, restList, bindList, h);
             if (_count == 0) throw new InvalidOperationException("no splats near the surface (spacing " + (SpacingWorld * 1e3f) + " mm)");
 
             // particle -> tets (CSR) for the smooth F
@@ -503,6 +547,7 @@ namespace Surgeo.Runtime
             {
                 Debug.Log("Surgeo: body splats '" + Body.name + "': " + _count + " splats, main thread " + (_mainMs / _frames).ToString("0.000") + " ms a frame, GPU skin " +
                           (_gpuFrames > 0 ? (_gpuMs / _gpuFrames).ToString("0.000") + " ms" : "n/a") + ", bakes " + _bakes + " (last " + _bakeMs.ToString("0") + " ms).");
+                if (_contact != null) Debug.Log("Surgeo: splat contact '" + Body.name + "': " + _contact.Report() + ".");
                 _mainMs = _gpuMs = 0; _frames = _gpuFrames = 0;
             }
         }

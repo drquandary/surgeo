@@ -140,6 +140,8 @@ namespace Surgeo.Runtime
         [System.NonSerialized] public StaticFieldBinding StaticField;
         /// <summary>The lining's field, kept apart from the organs' (see BurstSolverBackend.Field2).</summary>
         [System.NonSerialized] public StaticFieldBinding StaticLiningField;
+        /// <summary>Contact points from the body's splats, kept out of both fields in the solver (SoftBodySplatRenderer sets it; none: not used).</summary>
+        [System.NonSerialized] public SplatFieldContact SplatContact;
         /// <summary>The strain and inversion limit in the solver's last substep (Burst backend only; none: not used).</summary>
         [System.NonSerialized] public SolverStrainLimit StrainLimit;
         /// <summary>Owners of holds that tie particles into or against the anatomy on purpose (a tube's joined end in the organ it goes on into, a loop or clip): their targets are not put out of the static fields (the first 8).</summary>
@@ -450,6 +452,7 @@ namespace Surgeo.Runtime
                 burst.Field = StaticField;
                 if (StaticLiningField != null) StaticLiningField.Refresh(State, SimToWorld, WorldToSim);
                 burst.Field2 = StaticLiningField;
+                burst.SplatContact = SplatContact;
                 burst.Strain = StrainLimit;
                 burst.TieOwners = AnatomyTieOwners;
                 burst.ProjectHolds = ProjectHoldTargets;
