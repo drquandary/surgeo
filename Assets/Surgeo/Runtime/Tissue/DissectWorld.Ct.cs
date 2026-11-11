@@ -47,7 +47,8 @@ namespace Surgeo.Runtime
         void CtColour(Organ o, CtWorldColours c, int i)
         {
             WSplat s = _splatsA[i];
-            if (s.N0.x < 0 && s.N1.x < 0) { _splatColA[i] = 0xFFFFFFFFu; return; }
+            // every splat gets its colour (run cw4b: splats whose first particle slots were empty kept a plain white, which
+            // the tint's gain blew out into white patches on the gall bladder)
             bool spare = o.SpareCount > 0 && i >= o.SpareFirst && i < o.SpareFirst + o.SpareCount;
             bool surface = !spare;      // the insides too (run cw3: inside splats poking through the skin showed bile and vessels as patches); only the faces a cut bares show the tissue there
             _splatColA[i] = c.ColourAt(o.ToLocal.MultiplyPoint3x4(s.Rest), o.ToLocal.MultiplyVector(s.N), surface);
