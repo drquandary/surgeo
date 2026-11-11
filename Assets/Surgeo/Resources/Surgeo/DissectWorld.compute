@@ -66,6 +66,8 @@ RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 StructuredBuffer<WSplat> _Splats;
+StructuredBuffer<uint> _SplatCol;          // the CT patient's colour of each splat (DissectWorld.Ct.cs), used when _UseCol
+int _UseCol;
 RWByteAddressBuffer _Vertices;
 
 int _Nodes, _Regions, _GroupsX, _Points, _ShapeCount, _StatsOn, _Leaving;   // _Leaving: group 1 is on its way out (a specimen in its bag): the fields let it go and it may be packed
@@ -642,13 +644,14 @@ float4 _Eye;
 float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, dot(_ToLocal1.xyz, x) + _ToLocal1.w, dot(_ToLocal2.xyz, x) + _ToLocal2.w); }
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
+static uint g_Col = 0xBF4080FFu;
 void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
 {
     uint o = v * (uint)_Stride;
     _Vertices.Store3(o, asuint(p));
     _Vertices.Store3(o + _OffNormal, asuint(n));
     // the colour TissueBleeding writes on unbled tissue (no blood, no coagulation); TissueHDRP reads blood from it
-    _Vertices.Store(o + _OffColor, 0xBF4080FFu);
+    _Vertices.Store(o + _OffColor, g_Col);
     _Vertices.Store2(o + _OffUV0, asuint(uv0));
     _Vertices.Store2(o + _OffUV1, asuint(uv1));
     _Vertices.Store2(o + _OffUV2, asuint(uv2));
@@ -665,6 +668,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     int s = (int)id.x;
     if (s >= _SplatCount) return;
     WSplat r = _Splats[_SplatFirst + s];
+    g_Col = _UseCol != 0 ? _SplatCol[_SplatFirst + s] : 0xBF4080FFu;
     float3 x = 0, f0 = 0, f1 = 0, f2 = 0; float ws = 0;
     float3 p0 = 0; bool first = true; float spread = 0, spacing = 1; bool tears = false;
     int nn[8] = { r.n0.x, r.n0.y, r.n0.z, r.n0.w, r.n1.x, r.n1.y, r.n1.z, r.n1.w };
