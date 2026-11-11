@@ -1071,6 +1071,10 @@ namespace Surgeo.Runtime
             var nb8 = new int[8]; var w8 = new float[8];
             int unbound = 0;
             int fillPer = Mathf.Clamp((int)Arg("-surgeo-dissect-world-fill", 2f), 0, 4), fillMade = 0, fillSkipped = 0, oIndex = 0;
+            // -surgeo-dissect-world-shell 0: no surface layer, the organs drawn by their volume's splats only (the paper's
+            // way; run cw4: the inside splats poking through the surface layer, lit and turned differently, showed as
+            // patches of a second colour). The volume's splats then reach the surface itself.
+            bool shell = SurgeoCommandLine.RawValue("-surgeo-dissect-world-shell") != "0" || fillPer == 0;
             var nodesOf = new List<int>[_organs.Count];
             _organNodes = nodesOf;
             for (int fa0 = 0; fa0 < n; fa0++)
@@ -1089,6 +1093,7 @@ namespace Surgeo.Runtime
                 int sub = 0;
                 foreach (int s in order)
                 {
+                    if (!shell && !o.Lining && nodesOf[oIndex] != null) break;
                     if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class, o.Fine)) { unbound++; continue; }
                     while (sub < o.SplatSub[s]) _subStarts[o][++sub] = splats.Count - o.SplatFirst;
                     splats.Add(new WSplat
@@ -1124,7 +1129,7 @@ namespace Surgeo.Runtime
                                 if (!surf.TryGetValue(Key(fPw + new Vector3(fx, fy, fz) * cellS), out List<int> fl2)) continue;
                                 foreach (int fs2 in fl2) { float fd2 = (o.SplatAt[fs2] - fPw).sqrMagnitude; if (fd2 < fBest) { fBest = fd2; fBs = fs2; } }
                             }
-                            if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > -0.5f * fSt) { fillSkipped++; continue; }
+                            if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > (shell ? -0.5f * fSt : 0f)) { fillSkipped++; continue; }
                             splats.Add(new WSplat { Rest = fPw, Sub = o.SubCount - 1, N = fBs >= 0 ? o.SplatN[fBs] : ((fPw - fMid).sqrMagnitude > 1e-12f ? (fPw - fMid).normalized : Vector3.up), Pad = 0.8f * fSt, N0 = new int4(fa, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) });
                             fillMade++;
                         }
