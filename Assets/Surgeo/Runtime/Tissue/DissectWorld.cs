@@ -1939,6 +1939,10 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ step
 
+        int _linksLeft = -1;
+        readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
+        bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
+
         void Step(float dt)
         {
             if (_body == null || _body.State == null) return;
@@ -1953,6 +1957,7 @@ namespace Surgeo.Runtime
             if (_att.Length < na) { _att = new GpuAtt[na + na / 2]; _attItems = new int[na + na / 2]; }
             if (_attOwner.Length < na) _attOwner = new int[na + na / 2];
             Array.Clear(_attFill, 0, _attFill.Length);
+            int linksLeft = 0;
             int ai = 0;
             foreach (BodyRef br in _bodies)
             {
@@ -1994,6 +1999,8 @@ namespace Surgeo.Runtime
                     float nl = nrm.magnitude; if (nl > 1e-12f) nrm /= nl;
                     _att[ai] = new GpuAtt { Tc = new float4(t.x, t.y, t.z, a.Compliance), Nw = new float4(nrm.x, nrm.y, nrm.z, a.Weight), Mode = (int)a.Mode };
                     int gp = (uint)a.Particle < (uint)pb ? br.First + a.Particle : -1;
+                    // a link to another body of this world: the shared blocks join the two, and the link's target is a frame or two late
+                    if (gp >= 0 && !_keepLinks && SheetAnchors.LinkAnchors.TryGetValue(a.Owner, out SheetAnchors sa) && sa != null && Holds(sa.Follow)) { gp = -1; linksLeft++; }
                     _attOwner[ai] = gp;
                     if (gp >= 0) _attFill[gp + 1]++;
                 }
@@ -2002,6 +2009,7 @@ namespace Surgeo.Runtime
             Array.Copy(_attFill, _attStart, P + 1);
             for (int i = 0; i < na; i++) { int p = _attOwner[i]; if (p >= 0) _attItems[_attFill[p]++] = i; }
             _attCount = na;
+            if (linksLeft != _linksLeft) { _linksLeft = linksLeft; Debug.Log($"[Surgeo] Dissect world: {linksLeft} links between two bodies of the world left to the shared blocks (step {_step})."); }
             if (_gAtt.count < _att.Length) { _gAtt.Release(); _gAtt = new ComputeBuffer(_att.Length, 48); _gAttItems.Release(); _gAttItems = new ComputeBuffer(_attItems.Length, 4); }
 
             // on its way out (the specimen in its bag): the fields let it go and it may be packed
