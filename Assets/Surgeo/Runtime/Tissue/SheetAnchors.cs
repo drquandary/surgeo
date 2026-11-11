@@ -38,6 +38,12 @@ namespace Surgeo.Runtime
         /// <summary>The owner id of the pinned particles' attachments.</summary>
         public int PinOwner => _ownerPin;
         public int LinkedCount { get; private set; }
+        /// <summary>The anchors by the owner id of their links' attachments. The dissect world leaves out the links between two
+        /// bodies it holds: both are particles of its one solver and the shared blocks join them, and a link's target is where
+        /// the partner was when the solver was last read back, a frame or two late, so the two chased each other and the
+        /// tissue flipped between two places on alternate frames (run dw26).</summary>
+        public static readonly Dictionary<int, SheetAnchors> LinkAnchors = new Dictionary<int, SheetAnchors>();
+        void OnDestroy() { LinkAnchors.Remove(_ownerLink); }
 
         struct Link { public int Sheet, Follow, A, B; public Vector3 Offset; }
 
@@ -55,6 +61,7 @@ namespace Surgeo.Runtime
         {
             _ownerPin = GrabOwnerIds.Next();
             _ownerLink = GrabOwnerIds.Next();
+            LinkAnchors[_ownerLink] = this;
         }
 
         Vector3 W(Vector3 local) => Space != null ? Space.TransformPoint(local) : local;
