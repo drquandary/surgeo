@@ -118,6 +118,10 @@ float4 ExtractRotation(M3 a, float4 q, int iterations)
 
 bool Pinned(int i) { return (_Info[i] & 256) != 0; }
 int Group(int i) { return _Info[i] & 255; }
+// On its way out: a particle of the specimen in its bag (bit 28, set as it is bagged). Before run dw28 all of group 1 was,
+// and the stumps left behind let go of the fields and of each other with it.
+int _BagMarks;
+bool Out(int i) { return _Leaving != 0 && (_Info[i] & 255) == 1 && (_BagMarks == 0 || (_Info[i] & 0x10000000) != 0); }
 bool Fine(int i) { return (_Info[i] & 0x20000000) != 0; }      // a particle of the fine lattice (the thin tissues)
 float RadiusOf(int i) { return Fine(i) ? _RadiusF : _Radius; }
 
@@ -427,7 +431,7 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
         if (depth > 0 && depth < 1.0) y += n * depth;
     }
     // no deeper in the anatomy that is not in the world yet (and behind the lining) than this particle lay as built
-    if (_Leaving != 0 && Group(i) == 1) { _X[i] = y; return; }
+    if (Out(i)) { _X[i] = y; return; }
     bool pa = false, pb = false;
     if (_HasA != 0) pa = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[i] + _TolA), _MaxStepA, y);
     if (_HasB != 0) pb = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[i] + _TolB), _MaxStepB, y);
@@ -482,7 +486,7 @@ void GridInsert(uint3 id : SV_DispatchThreadID)
 void Visit(int i, int k, float3 x, float3 ri, bool fineI, bool pinned, int gi, inout float3 dx)
 {
     if (k == i) return;
-    if (_Leaving != 0 && gi == 1 && Group(k) == 1) return;
+    if (Out(i) && Out(k)) return;
     // the lining's particles leave alone the organs that slide with the table (those are placed, and were piled up
     // against the lining and drawn full of holes: run dw17)
     if ((gi == 3 && (_Info[k] & 512) != 0) || (Group(k) == 3 && (_Info[i] & 512) != 0)) return;
@@ -594,7 +598,7 @@ void Velocity(uint3 id : SV_DispatchThreadID)
         if (_MaxV > 0) cap = min(cap, _MaxV);
         // the specimen on its way out is drawn faster than that by its holds, and the limit left the rest of it behind
         // (run dw24: the gall bladder stretched 92 mm in its bag); nothing is left for it to fall through there
-        if (_Leaving != 0 && Group(i) == 1 && _MaxV > 0) cap = _MaxV;
+        if (Out(i) && _MaxV > 0) cap = _MaxV;
         if (l2 > cap * cap) v *= cap / sqrt(l2);
     }
     _V[i] = v;

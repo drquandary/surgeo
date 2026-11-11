@@ -1153,7 +1153,7 @@ namespace Surgeo.Runtime
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
             _splatNode0 = new int[_splatsA.Length];
             for (int i = 0; i < _splatsA.Length; i++) _splatNode0[i] = _splatsA[i].N0.x >= 0 ? _splatsA[i].N0.x : _splatsA[i].N1.x;
-            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n];
+            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagCount = 0; _bagNew = false;
             _kerf = Arg("-surgeo-dissect-world-kerf", 0.2f) * 1e-3f;
             _gNodeReg = Make(nodeReg, 4); _gRegNodes = Make(_regNodesA, 4); _gRegRestMean = Make(regRestMean, 12); _gRegMass = Make(regMass, 4);
             _gRegInvAqq = Make(regInvAqq, 36); _gRegOn = Make(_regOn, 4); _gRegAlt = Make(_regAltA, 4); _gRegXMean = Make(regXMean, 12); _gRegF = Make(regF, 36); _gRegQ = Make(regQ, 16);
@@ -2021,6 +2021,7 @@ namespace Surgeo.Runtime
             UploadField(_lining, ref _gDistB, ref _liningVersion);
             BedRelease();
             CutUpkeep();
+            BagUpkeep();
             Diagnose();      // every step: a readback's data lasts a frame
 
             ComputeShader cs = _cs; CommandBuffer cmd = _cmd;
@@ -2071,7 +2072,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_Nodes", nodes); cmd.SetComputeIntParam(cs, "_Regions", _regions); cmd.SetComputeIntParam(cs, "_Points", bodyOn ? P : 0);
             int rx = Mathf.Min(Mathf.Max(1, _regions), 4096), ry = (_regions + rx - 1) / rx;
             cmd.SetComputeIntParam(cs, "_GroupsX", rx);
-            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_StatsOn", 0); cmd.SetComputeIntParam(cs, "_StatsShapes", 0); cmd.SetComputeIntParam(cs, "_Leaving", _leaving);
+            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_StatsOn", 0); cmd.SetComputeIntParam(cs, "_StatsShapes", 0); cmd.SetComputeIntParam(cs, "_Leaving", _leaving); cmd.SetComputeIntParam(cs, "_BagMarks", _bagCount > 0 ? 1 : 0);
             cmd.SetComputeFloatParam(cs, "_H", h); cmd.SetComputeFloatParam(cs, "_InvH", 1f / h); cmd.SetComputeFloatParam(cs, "_InvH2", 1f / (h * h));
             cmd.SetComputeFloatParam(cs, "_Beta", _beta); cmd.SetComputeFloatParam(cs, "_AE", _ae); cmd.SetComputeFloatParam(cs, "_Damp", _damp);
             cmd.SetComputeFloatParam(cs, "_MaxV", 1f); cmd.SetComputeFloatParam(cs, "_Radius", _radius); cmd.SetComputeFloatParam(cs, "_Omega", _omega);
@@ -2355,6 +2356,135 @@ namespace Surgeo.Runtime
             }
             _gRegOn.SetData(_regOn);
             Debug.Log("[Surgeo] Dissect world: the bed released to " + released.ToString("0.00") + ": " + broke + " shared blocks broken, " + left + " still hold the body.");
+        }
+
+        // ------------------------------------------------------------------ the specimen in its bag
+
+        const int BagBit = 1 << 28;     // _Info bit: a particle of the specimen in its bag
+        bool[] _bagged; bool _bagNew; int _bagCount;
+        readonly bool _bagOff = Arg("-surgeo-dissect-world-bag", 1f) < 0.5f;
+
+        /// <summary>The particles of an old body that were packed into the specimen bag. The world's particles they ride on
+        /// are the specimen from here on: the blocks that held them and tissue that stays (the duct's and the artery's
+        /// stumps, the liver under the peritoneum) let go of one side, and only they leave the fields and each other alone
+        /// on the way out. Before run dw28 the bag's holds drew the stumps out with the specimen through those blocks.</summary>
+        public void Bagged(SoftBodyObject body, IReadOnlyList<int> particles)
+        {
+            if (!_built || _bagOff || body == null || particles == null || _organNodes == null) return;
+            int bi = -1;
+            for (int i = 0; i < _bodies.Count; i++) if (ReferenceEquals(_bodies[i].Body, body)) { bi = i; break; }
+            if (bi < 0 || bi >= _organNodes.Length || _organNodes[bi] == null) return;
+            BodyRef br = _bodies[bi];
+            if (_bagged == null) _bagged = new bool[_nodes];
+            int before = _bagCount;
+            if (particles.Count >= br.Count)
+            {
+                foreach (int a in _organNodes[bi]) if (!_bagged[a]) { _bagged[a] = true; _bagCount++; }
+            }
+            else
+            {
+                foreach (int lp in particles)
+                {
+                    if ((uint)lp >= (uint)br.Count) continue;
+                    int p = br.First + lp;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q];
+                        if (a < 0 || _embWA[8 * p + q] <= 0f || _bagged[a] || ((_info[a] >> 16) & 0xFFF) != bi) continue;
+                        _bagged[a] = true; _bagCount++;
+                    }
+                }
+            }
+            Debug.Log("[Surgeo] Dissect world: bagged '" + body.name + "': " + particles.Count + " of " + br.Count + " old particles, " + (_bagCount - before) + " of " + _organNodes[bi].Count + " particles of the world.");
+            _bagNew = true;
+        }
+
+        void BagUpkeep()
+        {
+            if (!_bagNew || _sweeps.Count > 0 || _cutReading) return;
+            _bagNew = false;
+            long t0 = Stopwatch.GetTimestamp();
+            _stamp++;
+            _candRegions.Clear();
+            for (int a = 0; a < _nodes; a++)
+            {
+                if (!_bagged[a] || (_info[a] & Loose) != 0) continue;
+                if ((_info[a] & BagBit) == 0) { _info[a] |= BagBit; _dirtyInfo.Add(a); }
+                for (int sl = 0; sl < NR; sl++)
+                {
+                    int r = _nodeRegA[NR * a + sl];
+                    if (r < 0) continue;
+                    if (_regStamp[r] != _stamp) { _regStamp[r] = _stamp; _candRegions.Add(r); }
+                    for (int part = 0; part < 2; part++)
+                    {
+                        int alt = _regAltA[2 * r + part];
+                        if (alt >= 0 && _regStamp[alt] != _stamp) { _regStamp[alt] = _stamp; _candRegions.Add(alt); }
+                    }
+                }
+            }
+            int parted = 0, letGo = 0, letGoStay = 0;
+            foreach (int r in _candRegions)
+            {
+                int cb = 0, cn = 0, fb = 0, fn = 0;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a < 0) continue;
+                    bool fine = (_info[a] & FineBit) != 0;
+                    if (_bagged[a]) { if (fine) fb++; else cb++; } else { if (fine) fn++; else cn++; }
+                }
+                if (cb + fb == 0 || cn + fn == 0) continue;
+                // the block stays with the organ whose block it is (the world lattice's particles in it), a block of thin tissue alone with most of it
+                bool keepBagged = cb + cn > 0 ? cb > cn : fb > fn;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a < 0 || _bagged[a] == keepBagged) continue;
+                    _regNodesA[r * 64 + q] = -1; letGo++;
+                    if (!_bagged[a]) letGoStay++;
+                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+                }
+                parted++;
+                Vector3 mean = Vector3.zero; int left = 0;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0) { mean += _rest[a]; left++; } }
+                if (left > 0) mean /= left;
+                float3x3 aqq = float3x3.zero;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q]; if (a < 0) continue;
+                    float3 d = _rest[a] - mean;
+                    aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+                }
+                _regRestMeanA[r] = mean; _regMassA[r] = Mathf.Max(1, left); _regInvAqqA[r] = PseudoInverse(aqq);
+                _dirtyRegions.Add(r);
+            }
+            int gone = 0, goneStay = 0;
+            for (int i = 0; i < _dirtyNodes.Count; i++)
+            {
+                int a = _dirtyNodes[i];
+                if ((_info[a] & Loose) != 0) continue;
+                bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) { _info[a] |= Loose; _dirtyInfo.Add(a); _cutLoose++; gone++; if (!_bagged[a]) goneStay++; }
+            }
+            // what stays of the bodies, and what still holds it
+            var sb = new System.Text.StringBuilder();
+            for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
+            {
+                if (_organNodes[o] == null) continue;
+                int stay = 0, own = 0, other = 0, none = 0;
+                foreach (int a in _organNodes[o])
+                {
+                    if (_bagged[a] || (_info[a] & Loose) != 0) continue;
+                    stay++;
+                    bool o1 = false, o2 = false;
+                    for (int sl = 0; sl < NR; sl++) { if (_nodeRegA[NR * a + sl] < 0) continue; if (sl < 8) o1 = true; else o2 = true; }
+                    if (o2) other++; else if (o1) own++; else none++;
+                }
+                if (stay > 0) sb.Append(" '" + _organs[o].Name + "' " + stay + " stay (" + other + " in blocks of the organ they lie on, " + own + " in their own blocks only)");
+            }
+            FlushCut();
+            Debug.Log("[Surgeo] Dissect world: the specimen bagged at step " + _step + ": " + _bagCount + " particles; " + parted + " blocks held both it and tissue that stays and let go of " + letGo + " particles (" + letGoStay + " that stay), " + gone + " left in no block and taken away (" + goneStay + " that stay);" + sb + " in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
         }
 
         // ------------------------------------------------------------------ the old body's state, from the GPU

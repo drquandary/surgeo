@@ -982,6 +982,7 @@ namespace Surgeo.Demo
             c /= particles.Count;
             foreach (int p in particles) body.AddAttachment(p, centre + (Shape(p) - c) * scale, PackFrom, 1f, _ownerBag, 0f);
             AddHold(body, _ownerBag, BagPouch);
+            if (DissectWorld.Instance != null) DissectWorld.Instance.Bagged(body, particles);     // the world's particles they ride on are the specimen
             return particles.Count;
         }
 
