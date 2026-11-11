@@ -240,6 +240,7 @@ namespace Surgeo.Editor.BodyParts3D
         {
             string n = (p.Name ?? "").ToLowerInvariant();
             if (p.Look == "Bowel" || p.Look == "Liver" || p.Look == "Spleen" || p.Look == "Bile" || p.Look == "Fat" || n.Contains("taenia")) return true;
+            if (n.Contains("(ct ") && (n.StartsWith("pancreas") || n.Contains("kidney"))) return true;      // the CT patient's pancreas and kidneys: particles of the dissect world too (behind the lining)
             return (p.Look == "Artery" || p.Look == "Vein") && LapOrganVessels.Any(k => n.Contains(k)) && !n.Contains("inferior mesenteric") && !n.Contains("epigastric");
         }
 

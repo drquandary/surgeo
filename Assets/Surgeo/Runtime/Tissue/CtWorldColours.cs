@@ -97,7 +97,9 @@ namespace Surgeo.Runtime
             int m;
             if (surface)
             {
-                m = MatAt(u - nv * 0.6f); if (m == 0) m = MatAt(u - nv * 0.3f); if (m == 0) m = MatAt(u - nv * 1.2f);
+                // the organ's own tissue on its outside (run cw2: the bile and vessels just under the surface showed through as
+                // blocks, a maze on the gall bladder and specks on the liver); what lies inside shows on the insides and cut faces
+                m = _primary;
             }
             else m = MatAt(u);
             if (m == 0) m = NearestMat(u);
