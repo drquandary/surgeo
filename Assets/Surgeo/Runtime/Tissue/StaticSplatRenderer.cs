@@ -34,6 +34,9 @@ namespace Surgeo.Runtime
         public float SpacingWorld = 0.0008f;
         public float SplatSize = 1.0f;
         public float Band = 1.5f;
+        /// <summary>A sheet seen from inside (the wall's lining): its splats face the eye and it casts no shadow of its own.</summary>
+        public bool Inward;
+        static Camera s_Eye;
         public int SmoothPasses = 3;
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -146,10 +149,12 @@ namespace Surgeo.Runtime
             s_Budget = (int)Arg("-surgeo-static-splat-max", 1_500_000f);
             var targets = new List<MeshFilter>();
             var seen = new HashSet<MeshFilter>();
+            var linings = new HashSet<MeshFilter>();
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
                 foreach (MeshFilter f in g.Organs) if (f != null && !DissectWorld.ClaimsStatic(f.name) && seen.Add(f)) targets.Add(f);   // the dissect world draws its own organs
             // the wall's lining too (it was the last thing left drawn as a mesh): its splats ride its triangles, so they go with the gas and the dents
-            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && seen.Add(g.Lining)) targets.Add(g.Lining);
+            if (SurgeoCommandLine.RawValue("-surgeo-static-splat-lining") != "0")
+                foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && seen.Add(g.Lining)) { targets.Add(g.Lining); linings.Add(g.Lining); }
             if (targets.Count == 0)
             {
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
@@ -170,6 +175,7 @@ namespace Surgeo.Runtime
                 if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null || f.sharedMesh == null) continue;
                 var r = f.gameObject.AddComponent<StaticSplatRenderer>();
                 r.SpacingWorld = mm * 1e-3f;
+                r.Inward = linings.Contains(f);
                 r.SplatSize = Arg("-surgeo-static-splat-size", 1.0f);
                 r.Band = Arg("-surgeo-static-splat-band", 1.5f);
                 r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
@@ -304,6 +310,7 @@ namespace Surgeo.Runtime
             BuildDrawObject(starts, subCount);
             _active = true;
             s_All.Add(this);
+            if (Inward) Debug.Log("Surgeo: static splats: lining '" + name + "': renderer enabled " + _renderer.enabled + ", casts shadows " + _renderer.shadowCastingMode + ", materials " + string.Join(", ", System.Array.ConvertAll(_renderer.sharedMaterials, mm0 => mm0 == null ? "null" : mm0.name + " (" + (mm0.shader != null ? mm0.shader.name : "?") + (mm0.HasProperty("_DoubleSidedEnable") ? ", two sided " + mm0.GetFloat("_DoubleSidedEnable") : "") + ")")) + ".");
             Debug.Log("Surgeo: static splats '" + name + "': " + count + " splats " + (SpacingWorld * 1e3f).ToString("0.###") + " mm apart from " + nt + " triangles, baked in " + watch.ElapsedMilliseconds + " ms.");
             return true;
         }
@@ -370,7 +377,7 @@ namespace Surgeo.Runtime
             // run sp4). The organ's own mesh casts them instead, from a shadows only copy of its renderer.
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = _renderer.receiveShadows;
-            if (_renderer.shadowCastingMode != ShadowCastingMode.Off)
+            if (_renderer.shadowCastingMode != ShadowCastingMode.Off && !Inward)
             {
                 _shadowObject = new GameObject(name + " (shadow)");
                 _shadowObject.transform.SetParent(transform, false);
@@ -461,9 +468,20 @@ namespace Surgeo.Runtime
             bool swapped = m != _source;
             if (!BindSource()) return false;
             int version = MeshBlend.VersionOf(m);
-            if (!swapped && !refresh && version == _lastVersion) return false;
+            if (!swapped && !refresh && version == _lastVersion && !(Inward && (Time.frameCount & 3) == 0)) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
+            if (Inward)
+            {
+                if (s_Eye == null || !s_Eye.isActiveAndEnabled || (Time.frameCount & 63) == 0)
+                {
+                    s_Eye = null; float eyeTop = float.NegativeInfinity;
+                    foreach (Camera eyeC in Camera.allCameras) if (eyeC.isActiveAndEnabled && eyeC.depth > eyeTop) { eyeTop = eyeC.depth; s_Eye = eyeC; }
+                }
+                Vector3 eyeL = s_Eye != null ? transform.InverseTransformPoint(s_Eye.transform.position) : m.bounds.center;
+                cmd.SetComputeVectorParam(_cs, "_FaceEye", new Vector4(eyeL.x, eyeL.y, eyeL.z, 1f));
+            }
+            else cmd.SetComputeVectorParam(_cs, "_FaceEye", Vector4.zero);
             cmd.SetComputeIntParam(_cs, "_SrcStride", _srcStride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", _srcPosOff);
             cmd.SetComputeBufferParam(_cs, _kStatic, "_SrcVerts", _srcVb);
             cmd.DispatchCompute(_cs, _kStatic, (_count + 127) / 128, 1, 1);

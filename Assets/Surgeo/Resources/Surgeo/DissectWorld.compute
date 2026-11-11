@@ -594,6 +594,9 @@ void Velocity(uint3 id : SV_DispatchThreadID)
         // peritoneum 8 to 12 m off).
         float cap = max(RadiusOf(i), 0.5 * _Radius) * _InvH;
         if (_MaxV > 0) cap = min(cap, _MaxV);
+        // the specimen on its way out is drawn faster than that by its holds, and the limit left the rest of it behind
+        // (run dw24: the gall bladder stretched 92 mm in its bag); nothing is left for it to fall through there
+        if (_Leaving != 0 && Group(i) == 1 && _MaxV > 0) cap = _MaxV;
         if (l2 > cap * cap) v *= cap / sqrt(l2);
     }
     _V[i] = v;
