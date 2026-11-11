@@ -208,6 +208,9 @@ namespace Surgeo.Runtime
         readonly List<Organ> _organs = new List<Organ>();
         SoftBodyObject _body;
         Organ _bodyOrgan;
+        List<int>[] _organNodes;      // each organ's particles (the cuts scan only the cut tissue's)
+        float3x3[] _fCutBuf;
+        Camera _eyeCam;      // the splats of the insides turn to it
         sealed class BodyRef { public SoftBodyObject Body; public Organ Organ; public int First, Count, Cap; }   // Cap: room for the particles a cut makes
         readonly List<BodyRef> _bodies = new List<BodyRef>();   // the main one first; organs [0, _bodyCount) are theirs
         int _bodyCount = 1;
@@ -1067,6 +1070,15 @@ namespace Surgeo.Runtime
             var splats = new List<WSplat>(1 << 18);
             var nb8 = new int[8]; var w8 = new float[8];
             int unbound = 0;
+            int fillPer = Mathf.Clamp((int)Arg("-surgeo-dissect-world-fill", 2f), 0, 4), fillMade = 0, fillSkipped = 0, oIndex = 0;
+            var nodesOf = new List<int>[_organs.Count];
+            _organNodes = nodesOf;
+            for (int fa0 = 0; fa0 < n; fa0++)
+                {
+                    int fo0 = (_info[fa0] >> 16) & 0xFFF;
+                    if (fo0 >= _organs.Count) continue;
+                    (nodesOf[fo0] ??= new List<int>(1024)).Add(fa0);
+                }
             foreach (Organ o in _organs)
             {
                 // by submesh, so each is one range of the index buffer
@@ -1086,6 +1098,39 @@ namespace Surgeo.Runtime
                         W0 = new float4(w8[0], w8[1], w8[2], w8[3]), W1 = new float4(w8[4], w8[5], w8[6], w8[7])
                     });
                 }
+                // The inside (the paper's way: splats through the whole volume, on the particles): each particle of the
+                // organ carries fill x fill x fill splats over its own cell, turned to the eye when drawn. Those at or past
+                // the organ's surface are left to the surface's own splats. (Run dw18: the organs were drawn as skins.)
+                if (fillPer > 0 && !o.Lining && nodesOf[oIndex] != null)
+                {
+                    int per = o.Body != null ? fillPer : 1;      // the tissues that are cut: finer; the large organs: one a particle
+                    float sMm = (o.Fine && _fine != null ? _fine.H : _h) / per;
+                    float cellS = Mathf.Max(o.Half * 2f, sMm) * 1.5f;
+                    var surf = new Dictionary<long, List<int>>(o.SplatAt.Count / 2 + 1);
+                    long Key(Vector3 kq) { return ((long)(Mathf.FloorToInt(kq.x / cellS) + 100000) << 42) | ((long)(Mathf.FloorToInt(kq.y / cellS) + 100000) << 21) | (long)(Mathf.FloorToInt(kq.z / cellS) + 100000); }
+                    for (int fs = 0; fs < o.SplatAt.Count; fs++) { long fk = Key(o.SplatAt[fs]); if (!surf.TryGetValue(fk, out List<int> fl)) surf[fk] = fl = new List<int>(4); fl.Add(fs); }
+                    Vector3 fMid = Vector3.zero; foreach (int fm in nodesOf[oIndex]) fMid += _rest[fm]; fMid /= nodesOf[oIndex].Count;
+                    foreach (int fa in nodesOf[oIndex])
+                    {
+                        float fSpc = (_info[fa] & FineBit) != 0 && _fine != null ? _fine.H : _h;
+                        float fSt = fSpc / per;
+                        for (int iz = 0; iz < per; iz++) for (int iy = 0; iy < per; iy++) for (int ix = 0; ix < per; ix++)
+                        {
+                            Vector3 fPw = _rest[fa] + new Vector3((ix + 0.5f) * fSt - 0.5f * fSpc, (iy + 0.5f) * fSt - 0.5f * fSpc, (iz + 0.5f) * fSt - 0.5f * fSpc);
+                            // inside by half a fill spacing of the nearest piece of the surface, or not drawn
+                            float fBest = float.MaxValue; int fBs = -1;
+                            for (int fz = -1; fz <= 1; fz++) for (int fy = -1; fy <= 1; fy++) for (int fx = -1; fx <= 1; fx++)
+                            {
+                                if (!surf.TryGetValue(Key(fPw + new Vector3(fx, fy, fz) * cellS), out List<int> fl2)) continue;
+                                foreach (int fs2 in fl2) { float fd2 = (o.SplatAt[fs2] - fPw).sqrMagnitude; if (fd2 < fBest) { fBest = fd2; fBs = fs2; } }
+                            }
+                            if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > -0.5f * fSt) { fillSkipped++; continue; }
+                            splats.Add(new WSplat { Rest = fPw, Sub = o.SubCount - 1, N = fBs >= 0 ? o.SplatN[fBs] : ((fPw - fMid).sqrMagnitude > 1e-12f ? (fPw - fMid).normalized : Vector3.up), Pad = 0.8f * fSt, N0 = new int4(fa, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) });
+                            fillMade++;
+                        }
+                    }
+                }
+                oIndex++;
                 if (o.Body != null)
                 {
                     // room for the faces a cut bares (ApplySweep)
@@ -1097,6 +1142,7 @@ namespace Surgeo.Runtime
                 while (sub < o.SubCount) _subStarts[o][++sub] = o.SplatCount;
             }
 
+            Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
             _kPredict = _cs.FindKernel("Predict"); _kRegion = _cs.FindKernel("Region"); _kGoal = _cs.FindKernel("Goal"); _kEmbed = _cs.FindKernel("Embed");
             _kGather = _cs.FindKernel("Gather"); _kShapes = _cs.FindKernel("NodeShapes"); _kClear = _cs.FindKernel("GridClear"); _kInsert = _cs.FindKernel("GridInsert");
@@ -1136,7 +1182,7 @@ namespace Surgeo.Runtime
                 if ((long)_fgx * _fgy * _fgz > 24_000_000) throw new InvalidOperationException("the fine particles' grid would have " + (long)_fgx * _fgy * _fgz + " cells");
                 fineCells = _fgx * _fgy * _fgz;
             }
-            _gGridCount = new ComputeBuffer(gridCells + fineCells, 4); _gGridSlots = new ComputeBuffer((gridCells + fineCells) * 4, 4);
+            _gGridCount = new ComputeBuffer(gridCells + fineCells, 4); _gGridSlots = new ComputeBuffer((gridCells + fineCells) * 8, 4);
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
@@ -1614,7 +1660,7 @@ namespace Surgeo.Runtime
                             if (!_cutReadF.hasError)
                             {
                                 NativeArray<float3x3> fn = _cutReadF.GetData<float3x3>();
-                                if (fn.Length >= _nodes) { _fCut = new float3x3[fn.Length]; fn.CopyTo(_fCut); }
+                                if (fn.Length >= _nodes) { if (_fCutBuf == null || _fCutBuf.Length != fn.Length) _fCutBuf = new float3x3[fn.Length]; fn.CopyTo(_fCutBuf); _fCut = _fCutBuf; }
                             }
                             long t0 = Stopwatch.GetTimestamp();
                             int left0 = _cutLeft, reg0 = _cutRegions, sp0 = _cutSplats, pt0 = _cutPoints;
@@ -1669,7 +1715,9 @@ namespace Surgeo.Runtime
             }
             _stamp++;
             _candRegions.Clear();
-            for (int a = 0; a < _nodes; a++)
+            List<int> cutNodes = _organNodes != null && w.Organ < _organNodes.Length ? _organNodes[w.Organ] : null;      // all 406,000 were scanned here, twice a sweep
+            if (cutNodes == null) return;
+            foreach (int a in cutNodes)
             {
                 Vector3 xa = x[a];
                 if ((xa - c).sqrMagnitude > reach2) continue;
@@ -1735,8 +1783,9 @@ namespace Surgeo.Runtime
             if (fo.SpareCount > 0 && _fCut != null && nl > 1e-12f)
             {
                 Vector3 t1 = Vector3.Cross(nAvg, Mathf.Abs(nAvg.x) < 0.9f ? Vector3.right : Vector3.up).normalized, t2 = Vector3.Cross(nAvg, t1);
-                for (int a = 0; a < _nodes && fo.SpareUsed < fo.SpareCount; a++)
+                foreach (int a in cutNodes)
                 {
+                    if (fo.SpareUsed >= fo.SpareCount) break;
                     if (_nearStamp[a] != _stamp || _faced[a] || ((_info[a] >> 16) & 0xFFF) != w.Organ || (_info[a] & Loose) != 0) continue;
                     float spc = (_info[a] & FineBit) != 0 && _fine != null ? _fine.H : _h;
                     Vector3 xa = x[a];
@@ -1964,6 +2013,7 @@ namespace Surgeo.Runtime
             UploadField(_lining, ref _gDistB, ref _liningVersion);
             BedRelease();
             CutUpkeep();
+            Diagnose();      // every step: a readback's data lasts a frame
 
             ComputeShader cs = _cs; CommandBuffer cmd = _cmd;
             cmd.Clear();
@@ -2114,6 +2164,13 @@ namespace Surgeo.Runtime
             if (bodyOn && P > 0) cmd.DispatchCompute(cs, _kOutput, pointGroups, 1, 1);
 
             // the splats, from the particles as they are now
+            if (_eyeCam == null || !_eyeCam.isActiveAndEnabled || (Time.frameCount & 31) == 0)
+            {
+                _eyeCam = null; float eyeTop = float.NegativeInfinity;
+                foreach (Camera eyeC in Camera.allCameras) if (eyeC.isActiveAndEnabled && eyeC.depth > eyeTop) { eyeTop = eyeC.depth; _eyeCam = eyeC; }
+                if (_eyeCam == null) _eyeCam = Camera.main;
+            }
+            Vector4 eyeAt = _eyeCam != null ? (Vector4)_eyeCam.transform.position : Vector4.zero;
             foreach (Organ o in _organs)
             {
                 if (o.Draw == null) continue;
@@ -2126,6 +2183,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_Normal0", nm.GetRow(0)); cmd.SetComputeVectorParam(cs, "_Normal1", nm.GetRow(1)); cmd.SetComputeVectorParam(cs, "_Normal2", nm.GetRow(2));
                 cmd.SetComputeIntParam(cs, "_SplatFirst", o.SplatFirst); cmd.SetComputeIntParam(cs, "_SplatCount", o.SplatCount);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
+                cmd.SetComputeVectorParam(cs, "_Eye", eyeAt);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));
                 cmd.SetComputeIntParam(cs, "_OffColor", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Color));
@@ -2151,8 +2209,58 @@ namespace Surgeo.Runtime
             if (_frames >= 150) Report();
         }
 
+        AsyncGPUReadbackRequest _diagRead; bool _diagReading; Vector3[] _diagX;
+
+        /// <summary>Which particles are far from where they were built, by organ, with what holds the farthest (runs dw18, dw19:
+        /// the body's farthest particle read metres and nothing said which).</summary>
+        void Diagnose()
+        {
+            if (_diagReading && _diagRead.done)
+            {
+                _diagReading = false;
+                if (!_diagRead.hasError)
+                {
+                    NativeArray<Vector3> xn = _diagRead.GetData<Vector3>();
+                    if (xn.Length >= _nodes)
+                    {
+                        if (_diagX == null || _diagX.Length != xn.Length) _diagX = new Vector3[xn.Length];
+                        xn.CopyTo(_diagX);
+                        int no = _organs.Count;
+                        var far = new int[no]; var top = new float[no]; var topAt = new int[no]; var all = new int[no]; var sum = new double[no];
+                        for (int o = 0; o < no; o++) topAt[o] = -1;
+                        for (int a = 0; a < _nodes; a++)
+                        {
+                            int o = (_info[a] >> 16) & 0xFFF;
+                            if (o >= no) continue;
+                            float d = (_diagX[a] - _rest[a]).magnitude;
+                            if (!(d < 1e9f)) d = 1e9f;
+                            all[o]++; sum[o] += Math.Min(d, 10f);
+                            bool body = (_info[a] & 255) == 1;
+                            if (d > (body ? 0.03f : 0.08f)) far[o]++;
+                            if (d > top[o]) { top[o] = d; topAt[o] = a; }
+                        }
+                        var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: far from rest at step " + _step + ":");
+                        for (int o = 0; o < no; o++)
+                        {
+                            if (far[o] == 0 || topAt[o] < 0) continue;
+                            int a = topAt[o];
+                            int live = 0; float least = float.MaxValue;
+                            for (int sl = 0; sl < NR; sl++) { int rg = _nodeRegA[NR * a + sl]; if (rg >= 0) { live++; least = Mathf.Min(least, _regMassA[rg]); } }
+                            sb.Append(" '" + _organs[o].Name + "' " + far[o] + " of " + all[o] + " (mean " + (sum[o] / Math.Max(1, all[o]) * 1e3).ToString("0.0") + " mm), farthest " + (top[o] * 1e3f).ToString("0") + " mm: particle " + a +
+                                      ((_info[a] & 256) != 0 ? " pinned" : "") + ((_info[a] & 512) != 0 ? " tilt" : "") + ((_info[a] & FineBit) != 0 ? " fine" : "") + ((_info[a] & Loose) != 0 ? " loose" : "") +
+                                      ", " + live + " blocks" + (live > 0 ? " (least " + least.ToString("0") + " particles)" : "") + ";");
+                        }
+                        Debug.Log(sb.ToString());
+                    }
+                }
+            }
+        }
+
+        void DiagnoseAsk() { if (!_diagReading && _gX != null) { _diagRead = AsyncGPUReadback.Request(_gX); _diagReading = true; } }
+
         void Report()
         {
+            DiagnoseAsk();
             float r = _radius * 1e3f;
             int st = Mathf.Max(1, _statSteps);
             Debug.Log("[Surgeo] Dissect world: step " + _step + ", " + _nodes + " particles, main thread " + (_mainMs / _frames).ToString("0.000") + " ms a step (apply " + (_applyMs / _frames).ToString("0.000") +
