@@ -49,7 +49,7 @@ namespace Surgeo.Runtime
             WSplat s = _splatsA[i];
             if (s.N0.x < 0 && s.N1.x < 0) { _splatColA[i] = 0xFFFFFFFFu; return; }
             bool spare = o.SpareCount > 0 && i >= o.SpareFirst && i < o.SpareFirst + o.SpareCount;
-            bool surface = s.Pad <= 0f && !spare;
+            bool surface = !spare;      // the insides too (run cw3: inside splats poking through the skin showed bile and vessels as patches); only the faces a cut bares show the tissue there
             _splatColA[i] = c.ColourAt(o.ToLocal.MultiplyPoint3x4(s.Rest), o.ToLocal.MultiplyVector(s.N), surface);
         }
 
