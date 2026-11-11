@@ -36,7 +36,8 @@ struct WSplat { float3 rest; float sub; float3 n; float pad; int4 n0; int4 n1; f
 RWStructuredBuffer<float3> _X, _Prev, _V, _Dx;
 StructuredBuffer<float3> _Rest;
 StructuredBuffer<int> _Info;               // bits 0-7 group (1 the old soft body's organ, 2.. others), bit 8 pinned
-StructuredBuffer<int> _NodeReg;            // 8 a particle
+#define NR 12
+StructuredBuffer<int> _NodeReg;            // NR a particle (8 blocks of its own lattice, 4 more for a fine particle in the blocks of the organ it lies on)
 StructuredBuffer<int> _RegNodes;           // 64 a block
 StructuredBuffer<float3> _RegRestMean;
 StructuredBuffer<float> _RegMass;
@@ -71,7 +72,10 @@ float _H, _InvH, _InvH2, _Beta, _AE, _Damp, _MaxV, _Radius, _Omega, _RestSkip;
 float3 _GravityH;
 float4 _GridOrigin;                        // xyz origin, w cell
 int4 _GridDims;
-int _HasA, _HasB, _StatsShapes;
+int _HasA, _HasB, _StatsShapes, _ClearRow, _GridTotal, _FineOnly;
+float4 _GridOriginF;                       // the fine particles' grid: xyz origin, w cell
+int4 _GridDimsF;                           // xyz cells (0: none), w its first cell in the grid buffers
+float _RadiusF, _RestSkipF, _Break;
 float4 _OriginA, _OriginB;                 // xyz origin, w cell
 int4 _DimsA, _DimsB;
 float _TolA, _TolB, _MaxStepA, _MaxStepB, _DeepSkip, _PullMax;
@@ -113,6 +117,8 @@ float4 ExtractRotation(M3 a, float4 q, int iterations)
 
 bool Pinned(int i) { return (_Info[i] & 256) != 0; }
 int Group(int i) { return _Info[i] & 255; }
+bool Fine(int i) { return (_Info[i] & 0x20000000) != 0; }      // a particle of the fine lattice (the thin tissues)
+float RadiusOf(int i) { return Fine(i) ? _RadiusF : _Radius; }
 
 [numthreads(64, 1, 1)]
 void Predict(uint3 id : SV_DispatchThreadID)
@@ -169,6 +175,17 @@ void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     f.c0 = _Beta * a.c0 + (1 - _Beta) * rot.c0;
     f.c1 = _Beta * a.c1 + (1 - _Beta) * rot.c1;
     f.c2 = _Beta * a.c2 + (1 - _Beta) * rot.c2;
+    // A block a cut has left a few particles has no fit worth the name (its rest moment is all but flat: the fit grows a
+    // thousandfold, and the particles riding on it and its splats were thrown metres, runs dw14 and dw15): it turns
+    // only. No block stretches more than 2.5 times.
+    float l0 = length(f.c0), l1 = length(f.c1), l2 = length(f.c2);
+    if (_RegMass[r] < 6.5 || !(l0 + l1 + l2 < 1e6)) f = rot;
+    else
+    {
+        if (l0 > 2.5) f.c0 *= 2.5 / l0;
+        if (l1 > 2.5) f.c1 *= 2.5 / l1;
+        if (l2 > 2.5) f.c2 *= 2.5 / l2;
+    }
     _RegF[r] = f;
     _RegXMean[r] = xm;
 }
@@ -176,7 +193,7 @@ void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 // The block a particle reads in slot j: the block itself, or once it is broken its own organ's part of it (-1 none).
 int LiveRegion(int i, int j)
 {
-    int reg = _NodeReg[i * 8 + j];
+    int reg = _NodeReg[i * NR + j];
     if (reg < 0) return -1;
     if (_RegOn[reg] != 0) return reg;
     reg = _RegAlt[reg * 2 + (Group(i) == 1 ? 0 : 1)];
@@ -189,13 +206,20 @@ void Goal(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes || Pinned(i)) return;
+    if (_FineOnly != 0 && !Fine(i)) return;      // the fine particles' extra passes (their blocks are a quarter the size: a pull crosses them a quarter as fast)
     float3 r = _Rest[i];
+    float3 x0 = _X[i];
     float3 goal = 0; float ws = 0;
-    for (int j = 0; j < 8; j++)
+    for (int j = 0; j < NR; j++)
     {
         int reg = LiveRegion(i, j);
         if (reg < 0) continue;
-        goal += MulM(_RegF[reg], r - _RegRestMean[reg]) + _RegXMean[reg];
+        float3 gk = MulM(_RegF[reg], r - _RegRestMean[reg]) + _RegXMean[reg];
+        // a block whose place for this particle is far off has come apart (its other particles have gone with a
+        // specimen: liver particles were drawn 449 mm after the gall bladder in run dw14): not followed
+        float3 off = gk - x0;
+        if (dot(off, off) > _Break * _Break) continue;
+        goal += gk;
         ws += 1;
     }
     if (ws <= 0) return;
@@ -268,6 +292,7 @@ void Gather(uint3 id : SV_DispatchThreadID)
 {
     int k = (int)id.x;
     if (k >= _Nodes || Pinned(k)) return;
+    if (_FineOnly != 0 && !Fine(k)) return;
     float3 sum = 0; int c = 0;
     for (int i = _NodePtStart[k], e = _NodePtStart[k + 1]; i < e; i++)
     {
@@ -385,10 +410,11 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes || Pinned(i)) return;
     float3 y = _X[i];
+    float rad = RadiusOf(i);
     for (int s = 0; s < _ShapeCount; s++)
     {
         float3 n;
-        float depth = _Radius - ShapeDistance(_Shapes[s], y, n);
+        float depth = rad - ShapeDistance(_Shapes[s], y, n);
         if (depth > 0 && depth < 1.0) y += n * depth;
     }
     // no deeper in the anatomy that is not in the world yet (and behind the lining) than this particle lay as built
@@ -416,7 +442,8 @@ int CellOf(float3 x)
 [numthreads(64, 1, 1)]
 void GridClear(uint3 id : SV_DispatchThreadID)
 {
-    if ((int)id.x < _GridDims.w) _GridCount[id.x] = 0;
+    uint i = id.y * (uint)_ClearRow + id.x;      // rows: one row of groups holds at most 65,535 (run dw8: 4.4 million cells, never cleared)
+    if ((int)i < _GridTotal) _GridCount[i] = 0;
 }
 
 [numthreads(64, 1, 1)]
@@ -424,12 +451,62 @@ void GridInsert(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
-    int c = CellOf(_X[i]);
+    if ((_Info[i] & 0x40000000) != 0) return;      // a sliver cut loose: taken away
+    int c;
+    if (Fine(i))
+    {
+        int3 cf = (int3)floor((_X[i] - _GridOriginF.xyz) / _GridOriginF.w);
+        if (any(cf < 0) || any(cf >= _GridDimsF.xyz)) return;
+        c = _GridDimsF.w + cf.x + _GridDimsF.x * (cf.y + _GridDimsF.y * cf.z);
+    }
+    else c = CellOf(_X[i]);
     if (c < 0) return;
     uint at;
     InterlockedAdd(_GridCount[c], 1, at);
     if (at < 4) _GridSlots[c * 4 + at] = i;
     else if (_StatsOn != 0) InterlockedAdd(_Stats[5], 1);
+}
+
+// One neighbour of particle i. Two of one lattice: the paper's rule. A fine particle against one of the world's lattice:
+// the fine one takes all of it (thin tissue against an organ), and they are never pushed farther apart than they lay
+// as built (the thin tissues lie on the organs).
+void Visit(int i, int k, float3 x, float3 ri, bool fineI, bool pinned, int gi, inout float3 dx)
+{
+    if (k == i) return;
+    if (_Leaving != 0 && gi == 1 && Group(k) == 1) return;
+    // the lining's particles leave alone the organs that slide with the table (those are placed, and were piled up
+    // against the lining and drawn full of holes: run dw17)
+    if ((gi == 3 && (_Info[k] & 512) != 0) || (Group(k) == 3 && (_Info[i] & 512) != 0)) return;
+    bool fineK = Fine(k);
+    float3 dr = ri - _Rest[k];
+    float two;
+    float share = 0.5;
+    if (fineI == fineK)
+    {
+        float skip = fineI ? _RestSkipF : _RestSkip;
+        if (dot(dr, dr) < skip * skip) return;
+        two = 2.0 * (fineI ? _RadiusF : _Radius);
+        if (gi == 3 || Group(k) == 3) two = min(two, length(dr));      // the lining's particles: no farther off than as built
+    }
+    else
+    {
+        two = min(_RadiusF + _Radius, length(dr));
+        share = fineI ? 1.0 : 0.0;
+    }
+    float3 d = x - _X[k];
+    float len = length(d);
+    if (len >= two) return;
+    float depth = two - len;
+    float3 u = len > 1e-7 ? d / len : normalize(dr);
+    if (!pinned) dx += _Omega * (Pinned(k) ? 1.0 : share) * depth * u;
+    if (_StatsOn != 0 && i < k && fineI == fineK && gi != 3 && Group(k) != 3 && (Group(k) != gi || ((_Info[k] >> 10) & 63) != ((_Info[i] >> 10) & 63)))
+    {
+        if (depth > 0.25 * _Radius) InterlockedAdd(_Stats[0], 1);
+        if (depth > 0.5 * _Radius) InterlockedAdd(_Stats[1], 1);
+        if (depth > 1.0 * _Radius) InterlockedAdd(_Stats[2], 1);
+        if (depth > 1.5 * _Radius) InterlockedAdd(_Stats[3], 1);
+        InterlockedMax(_Stats[4], (uint)(depth * 1e6));
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -439,41 +516,37 @@ void Collide(uint3 id : SV_DispatchThreadID)
     if (i >= _Nodes) return;
     float3 x = _X[i];
     float3 dx = 0;
-    int3 c = (int3)floor((x - _GridOrigin.xyz) / _GridOrigin.w);
+    if ((_Info[i] & 0x40000000) != 0) { _Dx[i] = 0; return; }
     bool pinned = Pinned(i);
+    bool fineI = Fine(i);
     int gi = Group(i);
     float3 ri = _Rest[i];
-    float two = 2.0 * _Radius;
-    for (int oz = -1; oz <= 1; oz++)
-    for (int oy = -1; oy <= 1; oy++)
-    for (int ox = -1; ox <= 1; ox++)
+    int ox, oy, oz, s;
+    // the world's particles round it
+    int3 c = (int3)floor((x - _GridOrigin.xyz) / _GridOrigin.w);
+    for (oz = -1; oz <= 1; oz++)
+    for (oy = -1; oy <= 1; oy++)
+    for (ox = -1; ox <= 1; ox++)
     {
         int3 cc = c + int3(ox, oy, oz);
         if (any(cc < 0) || any(cc >= _GridDims.xyz)) continue;
         int cell = cc.x + _GridDims.x * (cc.y + _GridDims.y * cc.z);
         int count = (int)min(_GridCount[cell], 4u);
-        for (int s = 0; s < count; s++)
+        for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * 4 + s], x, ri, fineI, pinned, gi, dx);
+    }
+    // a fine particle: the fine ones round it too
+    if (fineI)
+    {
+        int3 cf = (int3)floor((x - _GridOriginF.xyz) / _GridOriginF.w);
+        for (oz = -1; oz <= 1; oz++)
+        for (oy = -1; oy <= 1; oy++)
+        for (ox = -1; ox <= 1; ox++)
         {
-            int k = _GridSlots[cell * 4 + s];
-            if (k == i) continue;
-            if (_Leaving != 0 && gi == 1 && Group(k) == 1) continue;
-            float3 rk = _Rest[k];
-            float3 dr = ri - rk;
-            if (dot(dr, dr) < _RestSkip * _RestSkip) continue;
-            float3 d = x - _X[k];
-            float len = length(d);
-            if (len >= two) continue;
-            float depth = two - len;
-            float3 u = len > 1e-7 ? d / len : normalize(dr);
-            if (!pinned) dx += _Omega * (Pinned(k) ? 1.0 : 0.5) * depth * u;
-            if (_StatsOn != 0 && i < k && (Group(k) != gi || ((_Info[k] >> 10) & 63) != ((_Info[i] >> 10) & 63)))
-            {
-                if (depth > 0.25 * _Radius) InterlockedAdd(_Stats[0], 1);
-                if (depth > 0.5 * _Radius) InterlockedAdd(_Stats[1], 1);
-                if (depth > 1.0 * _Radius) InterlockedAdd(_Stats[2], 1);
-                if (depth > 1.5 * _Radius) InterlockedAdd(_Stats[3], 1);
-                InterlockedMax(_Stats[4], (uint)(depth * 1e6));
-            }
+            int3 cc = cf + int3(ox, oy, oz);
+            if (any(cc < 0) || any(cc >= _GridDimsF.xyz)) continue;
+            int cell = _GridDimsF.w + cc.x + _GridDimsF.x * (cc.y + _GridDimsF.y * cc.z);
+            int count = (int)min(_GridCount[cell], 4u);
+            for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * 4 + s], x, ri, fineI, pinned, gi, dx);
         }
     }
     if (_StatsOn != 0 && !(dot(x, x) < 1e12)) InterlockedAdd(_Stats[8], 1);      // not a number, or flown off
@@ -530,7 +603,7 @@ void NodeF(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes) return;
     float3 c0 = 0, c1 = 0, c2 = 0; float ws = 0;
-    for (int j = 0; j < 8; j++)
+    for (int j = 0; j < NR; j++)
     {
         int reg = LiveRegion(i, j);
         if (reg < 0) continue;
@@ -570,16 +643,22 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     if (s >= _SplatCount) return;
     WSplat r = _Splats[_SplatFirst + s];
     float3 x = 0, f0 = 0, f1 = 0, f2 = 0; float ws = 0;
+    float3 p0 = 0; bool first = true; float spread = 0, spacing = 1; bool tears = false;
     int nn[8] = { r.n0.x, r.n0.y, r.n0.z, r.n0.w, r.n1.x, r.n1.y, r.n1.z, r.n1.w };
     float wn[8] = { r.w0.x, r.w0.y, r.w0.z, r.w0.w, r.w1.x, r.w1.y, r.w1.z, r.w1.w };
     for (int q = 0; q < 8; q++)
     {
         int k = nn[q];
         if (k < 0) continue;
+        if ((_Info[k] & 0x40000000) != 0) continue;      // a sliver cut loose: not drawn
         float w = wn[q];
+        if (w <= 0) continue;
         M3 fk = _NodeFRead[k];
-        x += w * (_X[k] + MulM(fk, r.rest - _Rest[k]));
+        float3 pk = _X[k] + MulM(fk, r.rest - _Rest[k]);
+        x += w * pk;
         f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
+        if (first) { p0 = pk; first = false; spacing = 2.0 * RadiusOf(k); tears = Group(k) == 1; }
+        else spread = max(spread, length(pk - p0));
     }
     uint quad = (uint)s;
     if (ws <= 0 || any(isnan(x)))
@@ -588,12 +667,22 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
         return;
     }
     x /= ws;
+    // its particles no longer agree where it is (they have come apart: torn tissue): not drawn, where it was drawn as a
+    // spike or a streak between them (run dw14)
+    if (tears && spread > 1.5 * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
+    {
+        for (uint k5 = 0; k5 < 4; k5++) WriteVertex(4 * quad + k5, x, float3(0, 1, 0), 0, 0, 0, 0);
+        return;
+    }
     M3 F; F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
     float3 n = r.n;
     float3 a = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
     float3 t = normalize(cross(n, a));
     float3 bt = cross(n, t);
     float3 ft = MulM(F, t), fb = MulM(F, bt);
+    float lt = length(ft), lb = length(fb);       // drawn no more than twice its size
+    if (lt > 2.0) ft *= 2.0 / lt;
+    if (lb > 2.0) fb *= 2.0 / lb;
     float3 nw = cross(ft, fb);
     float ln = length(nw);
     nw = ln > 1e-12 ? nw / ln : n;

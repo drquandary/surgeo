@@ -25,6 +25,8 @@ namespace Surgeo.Runtime
         public bool DebugBoundaries = false;
 
         public event Action<CutEvent> Cut;
+        /// <summary>Every blade sweep offered to a body, in the world, before the body's own cutter (the dissect world breaks its particle blocks along it).</summary>
+        public static event Action<SoftBodyObject, BladeSweep> AnySweep;
 
         public int CutCount { get; private set; }
         public CutEvent LastEvent { get; private set; }
@@ -68,6 +70,7 @@ namespace Surgeo.Runtime
             SoftBodyObject body = Body;
             result = null;
             if (body == null || !body.IsReady || body.IsRigid) { LastReason = "body not ready"; return false; }
+            AnySweep?.Invoke(body, worldSweep);
             BladeSweep sweep = worldSweep;
             if (force > 0f) sweep.Force = force;
             body.CutRenderMesh = CutRenderMesh;

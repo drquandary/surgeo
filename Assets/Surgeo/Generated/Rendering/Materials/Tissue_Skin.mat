@@ -262,6 +262,7 @@ Material:
     - _SurgeoBloodEdgeNoise: 0.45
     - _SurgeoBloodFeather: 0.05
     - _SurgeoBloodSmoothness: 0.92
+    - _SurgeoSplat: 0
     - _TexWorldScale: 1
     - _TexWorldScaleEmissive: 1
     - _TextureScale: 14
@@ -309,7 +310,10 @@ Material:
     - _SurgeoPrepArea: {r: 0, g: 0, b: 0, a: 0}
     - _SurgeoPrepNoise: {r: 60, g: 0.5, b: 0.48, a: 0}
     - _SurgeoSkin: {r: 0.00004, g: 1400, b: 0.000012, a: 1}
-    - _SurgeoWet: {r: 0, g: 0.86, b: 450, a: 0}
+    - _SurgeoTint: {r: 0, g: 1, b: 0, a: 0}
+    - _SurgeoVesselColor: {r: 0.5, g: 0.016, b: 0.014, a: 0}
+    - _SurgeoVessels: {r: 0, g: 0, b: 0, a: 0}
+    - _SurgeoWet: {r: 0, g: 0.88, b: 450, a: 0}
     - _ThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _TransmissionColor: {r: 1, g: 0.22, b: 0.1, a: 1}
     - _TransmittanceColor: {r: 1, g: 1, b: 1, a: 1}

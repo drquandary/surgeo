@@ -224,8 +224,8 @@ Material:
     - _RefractionModel: 0
     - _ScatterWrap: 0.55
     - _Smoothness: 0.5
-    - _SmoothnessRemapMax: 0.53
-    - _SmoothnessRemapMin: 0.22999999
+    - _SmoothnessRemapMax: 0.62
+    - _SmoothnessRemapMin: 0.32
     - _SmoothnessVariation: 0.3
     - _SpecularAAScreenSpaceVariance: 0.1
     - _SpecularAAThreshold: 0.2
@@ -247,6 +247,7 @@ Material:
     - _SurgeoBloodEdgeNoise: 0.45
     - _SurgeoBloodFeather: 0.05
     - _SurgeoBloodSmoothness: 0.92
+    - _SurgeoSplat: 0
     - _TexWorldScale: 1
     - _TexWorldScaleEmissive: 1
     - _TextureScale: 14
@@ -294,7 +295,10 @@ Material:
     - _SurgeoPrepArea: {r: 0, g: 0, b: 0, a: 0}
     - _SurgeoPrepNoise: {r: 60, g: 0.5, b: 0.48, a: 0}
     - _SurgeoSkin: {r: 0, g: 1400, b: 0, a: 0}
-    - _SurgeoWet: {r: 0.595, g: 0.86, b: 450, a: 0.00002}
+    - _SurgeoTint: {r: 0, g: 1, b: 0, a: 0}
+    - _SurgeoVesselColor: {r: 0.5, g: 0.016, b: 0.014, a: 0}
+    - _SurgeoVessels: {r: 0.15, g: 40, b: 0.0003, a: 2.3}
+    - _SurgeoWet: {r: 0.85, g: 0.88, b: 450, a: 0.00003}
     - _ThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _TransmissionColor: {r: 0.7, g: 0.09, b: 0.04, a: 1}
     - _TransmittanceColor: {r: 1, g: 1, b: 1, a: 1}
