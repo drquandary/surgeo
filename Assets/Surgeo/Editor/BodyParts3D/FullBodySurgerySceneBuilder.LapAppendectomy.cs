@@ -27,8 +27,8 @@ namespace Surgeo.Editor.BodyParts3D
         {
             public override string Key => "appendectomy";
             public override string Title => "Laparoscopic appendectomy";
-            public override string ScenePath => LapScenePath;
-            public override string AssetFolder => LapAssetFolder;
+            public override string ScenePath => PatientSource.ScenePath(LapScenePath);
+            public override string AssetFolder => PatientSource.AssetFolder(LapAssetFolder);
             public override string LoggerName => "fullbody_lap_appendectomy";
             public override string Instructions =>
                 "Laparoscopic appendectomy on the full body patient (all BodyParts3D parts on the table). P plays the operation, Backspace resets.\n" +

@@ -1,0 +1,165 @@
+// Surgeo CT splat organs (CtSplatOrgan): splats extracted from a CT tissue volume (every voxel filled), moved by a
+// displacement lattice that the drawn organ mesh drives, so interior splats revealed by a cut move with the organ.
+//   LatClear    clears the lattice accumulators
+//   LatScatter  per mesh vertex: its displacement (current - rest) splatted into the 8 lattice nodes round its rest position
+//   LatFix      nodes with vertex weight take the weighted mean (fixed); the others keep last frame's value (warm start)
+//   LatJacobi   free nodes take the mean of their 6 neighbours (harmonic fill of the organ's inside), ping pong
+//   SkinCt      per splat: rest + lattice displacement, quad axes and normal by F = I + grad u (cofactor for the normal);
+//               glue splats (flags 2) stretched more than _Tear times are dropped (torn)
+// LatScatter runs once per driving mesh (an organ has one; a glue its two organs, the wall the skin and the muscle).
+#pragma kernel LatClear
+#pragma kernel LatScatter
+#pragma kernel LatFix
+#pragma kernel LatJacobi
+#pragma kernel SkinCt
+#pragma target 5.0
+
+struct CtSplat { float3 rest; uint color; float3 n; uint flags; };
+
+RWStructuredBuffer<int> _LatAcc;        // 4 ints a node: dx, dy, dz (fixed point), w
+RWStructuredBuffer<float3> _LatA;
+RWStructuredBuffer<float3> _LatB;
+StructuredBuffer<float3> _LatIn;
+RWStructuredBuffer<float3> _LatOut;
+RWStructuredBuffer<int> _LatFixed;
+StructuredBuffer<float3> _RestVerts;
+ByteAddressBuffer _SrcVerts;
+StructuredBuffer<CtSplat> _Splats;
+RWByteAddressBuffer _Vertices;
+
+int _SrcStride, _SrcPosOff, _VertCount, _SplatCount;
+int _Stride, _OffNormal, _OffColor, _OffUV0, _OffUV1, _OffUV2, _OffUV3;
+int4 _LatDim;              // x, y, z, node count
+float4 _LatOrigin;         // xyz origin (local), w = 1 / cell
+float _LatCell, _FixQ, _Half, _Tear;
+float4x4 _SrcToLocal;     // the source mesh's frame to the organ's (identity for the organ's own mesh)
+
+int Node(int3 g) { g = clamp(g, 0, _LatDim.xyz - 1); return g.x + _LatDim.x * (g.y + _LatDim.y * g.z); }
+float3 SrcPos(int i) { return mul(_SrcToLocal, float4(asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)), 1.0)).xyz; }
+
+[numthreads(128, 1, 1)]
+void LatClear(uint id : SV_DispatchThreadID)
+{
+    int n = (int)id; if (n >= _LatDim.w) return;
+    _LatAcc[4 * n] = 0; _LatAcc[4 * n + 1] = 0; _LatAcc[4 * n + 2] = 0; _LatAcc[4 * n + 3] = 0;
+}
+
+[numthreads(128, 1, 1)]
+void LatScatter(uint id : SV_DispatchThreadID)
+{
+    int v = (int)id; if (v >= _VertCount) return;
+    float3 r = _RestVerts[v];
+    float3 d = SrcPos(v) - r;
+    if (any(isnan(d)) || dot(d, d) > 1e6) return;
+    float3 g = (r - _LatOrigin.xyz) * _LatOrigin.w;
+    int3 g0 = (int3)floor(g); float3 f = g - g0;
+    [unroll] for (int k = 0; k < 8; k++)
+    {
+        int3 o = int3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        int3 gg = g0 + o;
+        if (any(gg < 0) || any(gg >= _LatDim.xyz)) continue;
+        float w = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) * (o.z ? f.z : 1 - f.z);
+        if (w < 1e-4) continue;
+        int n = Node(gg);
+        InterlockedAdd(_LatAcc[4 * n], (int)round(d.x * w * _FixQ));
+        InterlockedAdd(_LatAcc[4 * n + 1], (int)round(d.y * w * _FixQ));
+        InterlockedAdd(_LatAcc[4 * n + 2], (int)round(d.z * w * _FixQ));
+        InterlockedAdd(_LatAcc[4 * n + 3], (int)round(w * 10000.0));
+    }
+}
+
+[numthreads(128, 1, 1)]
+void LatFix(uint id : SV_DispatchThreadID)
+{
+    int n = (int)id; if (n >= _LatDim.w) return;
+    int w = _LatAcc[4 * n + 3];
+    if (w > 200)   // at least 0.02 of a vertex
+    {
+        _LatA[n] = float3(_LatAcc[4 * n], _LatAcc[4 * n + 1], _LatAcc[4 * n + 2]) / _FixQ / (w / 10000.0);
+        _LatFixed[n] = 1;
+    }
+    else _LatFixed[n] = 0;
+}
+
+[numthreads(128, 1, 1)]
+void LatJacobi(uint id : SV_DispatchThreadID)
+{
+    int n = (int)id; if (n >= _LatDim.w) return;
+    if (_LatFixed[n] != 0) { _LatOut[n] = _LatIn[n]; return; }
+    int x = n % _LatDim.x, y = (n / _LatDim.x) % _LatDim.y, z = n / (_LatDim.x * _LatDim.y);
+    int3 g = int3(x, y, z);
+    float3 s = _LatIn[Node(g + int3(1, 0, 0))] + _LatIn[Node(g - int3(1, 0, 0))] + _LatIn[Node(g + int3(0, 1, 0))]
+             + _LatIn[Node(g - int3(0, 1, 0))] + _LatIn[Node(g + int3(0, 0, 1))] + _LatIn[Node(g - int3(0, 0, 1))];
+    _LatOut[n] = s / 6.0;
+}
+
+float3 Disp(float3 p)
+{
+    float3 g = (p - _LatOrigin.xyz) * _LatOrigin.w;
+    g = clamp(g, 0, (float3)(_LatDim.xyz - 1) - 1e-3);
+    int3 g0 = (int3)floor(g); float3 f = g - g0;
+    float3 a = lerp(_LatA[Node(g0)], _LatA[Node(g0 + int3(1, 0, 0))], f.x);
+    float3 b = lerp(_LatA[Node(g0 + int3(0, 1, 0))], _LatA[Node(g0 + int3(1, 1, 0))], f.x);
+    float3 c = lerp(_LatA[Node(g0 + int3(0, 0, 1))], _LatA[Node(g0 + int3(1, 0, 1))], f.x);
+    float3 e = lerp(_LatA[Node(g0 + int3(0, 1, 1))], _LatA[Node(g0 + int3(1, 1, 1))], f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, e, f.y), f.z);
+}
+
+void WriteVertex(uint v, float3 p, float3 n, uint col, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
+{
+    uint o = v * (uint)_Stride;
+    _Vertices.Store3(o, asuint(p));
+    _Vertices.Store3(o + _OffNormal, asuint(n));
+    _Vertices.Store(o + _OffColor, col);
+    _Vertices.Store2(o + _OffUV0, asuint(uv0));
+    _Vertices.Store2(o + _OffUV1, asuint(uv1));
+    _Vertices.Store2(o + _OffUV2, asuint(uv2));
+    _Vertices.Store2(o + _OffUV3, asuint(uv3));
+}
+
+[numthreads(128, 1, 1)]
+void SkinCt(uint id : SV_DispatchThreadID)
+{
+    int s = (int)id; if (s >= _SplatCount) return;
+    CtSplat r = _Splats[s];
+    uint q = (uint)s;
+    if ((r.flags & 1u) == 0)
+    {
+        for (uint k = 0; k < 4; k++) WriteVertex(4 * q + k, r.rest, float3(0, 1, 0), 0u, 0, 0, 0, 0);
+        return;
+    }
+    float h = _LatCell * 0.5;
+    float3 u = Disp(r.rest);
+    float3 dx = (Disp(r.rest + float3(h, 0, 0)) - Disp(r.rest - float3(h, 0, 0))) / (2 * h);
+    float3 dy = (Disp(r.rest + float3(0, h, 0)) - Disp(r.rest - float3(0, h, 0))) / (2 * h);
+    float3 dz = (Disp(r.rest + float3(0, 0, h)) - Disp(r.rest - float3(0, 0, h))) / (2 * h);
+    // F columns
+    float3 c0 = float3(1, 0, 0) + dx, c1 = float3(0, 1, 0) + dy, c2 = float3(0, 0, 1) + dz;
+    float3 n = r.n;
+    float3 ax = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
+    float3 t = normalize(cross(n, ax));
+    float3 b = cross(n, t);
+    float3 tt = c0 * t.x + c1 * t.y + c2 * t.z, bb = c0 * b.x + c1 * b.y + c2 * b.z;
+    // glue (flags 2): torn where it is stretched more than _Tear times (the organs it joins pulled apart)
+    if ((r.flags & 2u) != 0 && _Tear > 0)
+    {
+        float3 fn = c0 * n.x + c1 * n.y + c2 * n.z;
+        float st = max(max(length(tt), length(bb)), length(fn));
+        if (st > _Tear)
+        {
+            for (uint kk = 0; kk < 4; kk++) WriteVertex(4 * q + kk, r.rest, float3(0, 1, 0), 0u, 0, 0, 0, 0);
+            return;
+        }
+    }
+    // cofactor(F) n: normal of the deformed surface
+    float3 nn = cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z;
+    float ln = length(nn); nn = ln > 1e-8 ? nn / ln : n;
+    float3 x = r.rest + u;
+    float3 th = tt * _Half, bh = bb * _Half;
+    float3 rt = t * _Half, rb = b * _Half;
+    float3 r0 = r.rest - rt - rb, r1 = r.rest + rt - rb, r2 = r.rest + rt + rb, r3 = r.rest - rt + rb;
+    WriteVertex(4 * q + 0, x - th - bh, nn, r.color, float2(-1, -1), float2(r0.z, n.z), r0.xy, n.xy);
+    WriteVertex(4 * q + 1, x + th - bh, nn, r.color, float2(1, -1), float2(r1.z, n.z), r1.xy, n.xy);
+    WriteVertex(4 * q + 2, x + th + bh, nn, r.color, float2(1, 1), float2(r2.z, n.z), r2.xy, n.xy);
+    WriteVertex(4 * q + 3, x - th + bh, nn, r.color, float2(-1, 1), float2(r3.z, n.z), r3.xy, n.xy);
+}
