@@ -58,7 +58,8 @@ StructuredBuffer<int> _AttStart, _AttItems;
 StructuredBuffer<Shape> _Shapes;
 StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<uint> _GridCount;
-RWStructuredBuffer<int> _GridSlots;        // 4 a cell
+#define GS 8
+RWStructuredBuffer<int> _GridSlots;        // GS a cell (4 until run dw19: after the table's tilt 55,000 particles a step found their cell full, were left out of the grid and were not collided with, and the organs sank into each other)
 StructuredBuffer<float3> _Drive;           // where the table's tilt has taken each particle's place (zero for most)
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
@@ -128,6 +129,8 @@ void Predict(uint3 id : SV_DispatchThreadID)
     if (Pinned(i)) { float3 r = _Rest[i] + _Drive[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
     float3 x = _X[i];
     _Prev[i] = x;
+    // a sliver cut loose stays where it was cut (it fell for good, and the old particles riding on it with it)
+    if ((_Info[i] & 0x40000000) != 0) { _V[i] = 0; return; }
     _X[i] = x + (_V[i] + _GravityH) * _H;
 }
 
@@ -169,7 +172,13 @@ void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     if (gi != 0 || !live) return;
     M3 apq; apq.c0 = gr0[0]; apq.c1 = gr1[0]; apq.c2 = gr2[0];
     M3 a = MulMM(apq, _RegInvAqq[r]);
-    float4 q = ExtractRotation(a, _RegQ[r], 5);
+    // A block a cut has left a few particles: its turn is taken from the moment itself (through the rest moment's
+    // inverse, all but flat there, it swung from frame to frame and its splats and riding particles shook: run dw18);
+    // one left a particle or two keeps the turn it had.
+    float4 q = _RegQ[r];
+    if (_RegMass[r] >= 6.5) q = ExtractRotation(a, q, 5);
+    else if (_RegMass[r] >= 2.5) { M3 big; big.c0 = apq.c0 * 1e6; big.c1 = apq.c1 * 1e6; big.c2 = apq.c2 * 1e6; q = ExtractRotation(big, q, 5); }
+    if (any(isnan(q))) q = float4(0, 0, 0, 1);
     _RegQ[r] = q;
     M3 rot = QToM3(q), f;
     f.c0 = _Beta * a.c0 + (1 - _Beta) * rot.c0;
@@ -463,7 +472,7 @@ void GridInsert(uint3 id : SV_DispatchThreadID)
     if (c < 0) return;
     uint at;
     InterlockedAdd(_GridCount[c], 1, at);
-    if (at < 4) _GridSlots[c * 4 + at] = i;
+    if (at < GS) _GridSlots[c * GS + at] = i;
     else if (_StatsOn != 0) InterlockedAdd(_Stats[5], 1);
 }
 
@@ -490,7 +499,11 @@ void Visit(int i, int k, float3 x, float3 ri, bool fineI, bool pinned, int gi, i
     }
     else
     {
-        two = min(_RadiusF + _Radius, length(dr));
+        // the world's particles are a spacing apart: a small one that kept only the sum of the radii off them slipped
+        // between them (the farthest point from the nearest of them is 0.87 of a spacing off), and cut thin tissue fell
+        // through the organs under it, metres in a few seconds (run p21: 40 particles of the Calot peritoneum 12 m off
+        // with all their blocks whole). So a world particle keeps a small one 0.9 of a spacing off its centre.
+        two = min(max(_RadiusF + _Radius, 1.8 * _Radius + _RadiusF), length(dr));
         share = fineI ? 1.0 : 0.0;
     }
     float3 d = x - _X[k];
@@ -531,8 +544,8 @@ void Collide(uint3 id : SV_DispatchThreadID)
         int3 cc = c + int3(ox, oy, oz);
         if (any(cc < 0) || any(cc >= _GridDims.xyz)) continue;
         int cell = cc.x + _GridDims.x * (cc.y + _GridDims.y * cc.z);
-        int count = (int)min(_GridCount[cell], 4u);
-        for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * 4 + s], x, ri, fineI, pinned, gi, dx);
+        int count = (int)min(_GridCount[cell], (uint)GS);
+        for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * GS + s], x, ri, fineI, pinned, gi, dx);
     }
     // a fine particle: the fine ones round it too
     if (fineI)
@@ -545,8 +558,8 @@ void Collide(uint3 id : SV_DispatchThreadID)
             int3 cc = cf + int3(ox, oy, oz);
             if (any(cc < 0) || any(cc >= _GridDimsF.xyz)) continue;
             int cell = _GridDimsF.w + cc.x + _GridDimsF.x * (cc.y + _GridDimsF.y * cc.z);
-            int count = (int)min(_GridCount[cell], 4u);
-            for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * 4 + s], x, ri, fineI, pinned, gi, dx);
+            int count = (int)min(_GridCount[cell], (uint)GS);
+            for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * GS + s], x, ri, fineI, pinned, gi, dx);
         }
     }
     if (_StatsOn != 0 && !(dot(x, x) < 1e12)) InterlockedAdd(_Stats[8], 1);      // not a number, or flown off
@@ -571,7 +584,16 @@ void Velocity(uint3 id : SV_DispatchThreadID)
     float3 v = (_X[i] - _Prev[i]) * _InvH * _Damp;
     float l2 = dot(v, v);
     if (!(l2 < 1e12)) v = 0;
-    else if (_MaxV > 0 && l2 > _MaxV * _MaxV) v *= _MaxV / sqrt(l2);
+    else
+    {
+        // No particle goes farther in a substep than the thinnest thing it can meet is thick (its own radius; a small
+        // one half a world particle's): at the old limit of 1 m/s a cut crumb fell 5 mm a substep, through the particles
+        // under it and through the wall's field, whose push is 1 mm a substep (runs p21, p22: crumbs of the Calot
+        // peritoneum 8 to 12 m off).
+        float cap = max(RadiusOf(i), 0.5 * _Radius) * _InvH;
+        if (_MaxV > 0) cap = min(cap, _MaxV);
+        if (l2 > cap * cap) v *= cap / sqrt(l2);
+    }
     _V[i] = v;
 }
 
@@ -616,6 +638,7 @@ void NodeF(uint3 id : SV_DispatchThreadID)
     _NodeF[i] = r;
 }
 
+float4 _Eye;
 float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, dot(_ToLocal1.xyz, x) + _ToLocal1.w, dot(_ToLocal2.xyz, x) + _ToLocal2.w); }
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
@@ -676,6 +699,18 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     }
     M3 F; F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
     float3 n = r.n;
+    float half = r.pad > 0 ? r.pad : _Half;
+    bool inside = r.pad > 0;      // a splat of the organ's inside: turned to the eye, not stretched, lit like the skin nearest it
+    float3 skinN = n;
+    if (inside)
+    {
+        float3 e = _Eye.xyz - x; float le = length(e);
+        n = le > 1e-6 ? e / le : float3(0, 1, 0);
+        skinN = MulM(F, skinN); float ls = length(skinN);
+        skinN = ls > 1e-6 ? skinN / ls : n;
+        if (dot(skinN, n) < 0) skinN = -skinN;
+        F = Identity();
+    }
     float3 a = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
     float3 t = normalize(cross(n, a));
     float3 bt = cross(n, t);
@@ -686,9 +721,10 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float3 nw = cross(ft, fb);
     float ln = length(nw);
     nw = ln > 1e-12 ? nw / ln : n;
-    float3 u = ft * _Half, v = fb * _Half;
+    if (inside) nw = skinN;
+    float3 u = ft * half, v = fb * half;
     float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
-    float3 th = t * _Half, bh = bt * _Half;
+    float3 th = t * half, bh = bt * half;
     float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);
     WriteVertex(4 * quad + 0, x - u - v, nw, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
     WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);

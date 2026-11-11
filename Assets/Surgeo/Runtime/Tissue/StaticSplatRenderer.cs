@@ -148,6 +148,8 @@ namespace Surgeo.Runtime
             var seen = new HashSet<MeshFilter>();
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
                 foreach (MeshFilter f in g.Organs) if (f != null && !DissectWorld.ClaimsStatic(f.name) && seen.Add(f)) targets.Add(f);   // the dissect world draws its own organs
+            // the wall's lining too (it was the last thing left drawn as a mesh): its splats ride its triangles, so they go with the gas and the dents
+            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && seen.Add(g.Lining)) targets.Add(g.Lining);
             if (targets.Count == 0)
             {
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
