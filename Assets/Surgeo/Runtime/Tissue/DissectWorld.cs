@@ -1986,6 +1986,87 @@ namespace Surgeo.Runtime
         readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
         /// <summary>True when a sheet's links to the body it follows are left to the shared blocks (both bodies ride in this world): SheetAnchors then makes none.</summary>
         public bool LinksLeft(SoftBodyObject sheet, SoftBodyObject follow) => _built && !_keepLinks && Holds(sheet) && Holds(follow);
+
+        // ------------------------------------------------------------------ for the camera: where the particles are, and room for the line of sight
+
+        AsyncGPUReadbackRequest _posRead; bool _posReading; float _posAsked = -10f; int _posStep = -1000, _posVersion;
+        readonly Vector3[][] _posX = new Vector3[2][]; readonly int[][] _posOrgan = new int[2][];
+        static readonly int PosEvery = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-dissect-world-positions-every"), out int pev) ? Mathf.Max(1, pev) : 10;
+
+        /// <summary>
+        /// Where every particle of the world is (world space) and whose it is: organ[i] is the organ's index (see
+        /// <see cref="OrganName"/>), or -1 - index for a particle to skip (pinned, of the wall's lining, cut loose, or of the
+        /// specimen in its bag). Read back from the GPU in the background every -surgeo-dissect-world-positions-every steps
+        /// (10) while somebody has asked within the last second; nothing is read otherwise. False until the first copy is
+        /// there. The arrays are the world's own: do not write to them. Two pairs of arrays take turns, so a copy stays
+        /// untouched until the refresh after the next one (about 2 x every steps): a reader on another thread must be done
+        /// with it by then, and can tell by the version.
+        /// </summary>
+        public bool TryPositions(out Vector3[] world, out int[] organ, out int version)
+        {
+            _posAsked = Time.unscaledTime;
+            world = _posVersion > 0 ? _posX[_posVersion & 1] : null; organ = _posVersion > 0 ? _posOrgan[_posVersion & 1] : null; version = _posVersion;
+            return _built && world != null;
+        }
+
+        /// <summary>The name of the organ of that index (TryPositions), or null.</summary>
+        public string OrganName(int organ) => organ >= 0 && organ < _organs.Count ? _organs[organ].Name : null;
+        public int OrganCount => _organs.Count;
+
+        void PositionsUpkeep()
+        {
+            if (_posReading && _posRead.done)
+            {
+                _posReading = false;
+                if (!_posRead.hasError)
+                {
+                    NativeArray<Vector3> xn = _posRead.GetData<Vector3>();
+                    if (xn.Length >= _nodes)
+                    {
+                        int slot = (_posVersion + 1) & 1;
+                        if (_posX[slot] == null || _posX[slot].Length != _nodes) { _posX[slot] = new Vector3[_nodes]; _posOrgan[slot] = new int[_nodes]; }
+                        NativeArray<Vector3>.Copy(xn, _posX[slot], _nodes);
+                        int[] og = _posOrgan[slot];
+                        for (int a = 0; a < _nodes; a++)
+                        {
+                            int f = _info[a], oi = (f >> 16) & 0xFFF;
+                            bool skip = (f & (256 | Loose | BagBit)) != 0 || (oi < _organs.Count && _organs[oi].Lining);
+                            og[a] = skip ? -1 - oi : oi;
+                        }
+                        _posVersion++;
+                    }
+                }
+            }
+            if (!_posReading && _gX != null && Time.unscaledTime - _posAsked < 1f && _step - _posStep >= PosEvery)
+            {
+                _posRead = AsyncGPUReadback.Request(_gX); _posReading = true; _posStep = _step;
+            }
+        }
+
+        bool _sightOn; Vector3 _sightA, _sightB; float _sightR, _sightEase;
+
+        /// <summary>
+        /// The camera's line of sight is held open (the world's OrganGive.SetSight): the particles of the organs are put off
+        /// the line from the lens to the point, to the radius (m), as the team holds a loop of bowel aside. Eased in and out
+        /// over half a second. The tissues being operated on (the gall bladder, duct, artery, peritoneum: the bodies) and the
+        /// pinned particles are not pushed. Until ClearSight.
+        /// </summary>
+        public void SetSight(Vector3 lens, Vector3 to, float radius) { _sightOn = true; _sightA = lens; _sightB = to; _sightR = radius; }
+        public void ClearSight() { _sightOn = false; }
+        /// <summary>0 to 1: how far the line of sight's room is open now.</summary>
+        public float SightOpen => _sightEase;
+
+        int SightShape(int n)
+        {
+            _sightEase = Mathf.MoveTowards(_sightEase, _sightOn ? 1f : 0f, Mathf.Max(1e-4f, _dt) / 0.5f);
+            if (_sightEase <= 0f || _sightR <= 0f || (_sightB - _sightA).sqrMagnitude < 1e-8f) return n;
+            if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
+            float e = _sightEase * _sightEase * (3f - 2f * _sightEase);
+            // He.w = 1: not against the bodies (NodeShapes)
+            _shapes[n++] = new GpuShape { A = new float4(_sightA.x, _sightA.y, _sightA.z, 1f), B = new float4(_sightB.x, _sightB.y, _sightB.z, _sightR * e), He = new float4(0f, 0f, 0f, 1f), Rot = new float4(0, 0, 0, 1) };
+            if (_gShapes.count < _shapes.Length) { _gShapes.Release(); _gShapes = new ComputeBuffer(_shapes.Length, 96); }
+            return n;
+        }
         bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
 
         void Step(float dt)
@@ -2064,6 +2145,7 @@ namespace Surgeo.Runtime
 
             double m0 = _watch.Elapsed.TotalMilliseconds;
             int shapeCount = GatherShapes();
+            shapeCount = SightShape(shapeCount);
             double m1 = _watch.Elapsed.TotalMilliseconds;
             FieldUpkeep();
             UploadField(_others, ref _gDistA, ref _othersVersion);
@@ -2076,6 +2158,7 @@ namespace Surgeo.Runtime
             BagUpkeep();
             double m5 = _watch.Elapsed.TotalMilliseconds;
             Diagnose();      // every step: a readback's data lasts a frame
+            PositionsUpkeep();
             double m6 = _watch.Elapsed.TotalMilliseconds;
             if (m6 > 20.0) Debug.Log("[Surgeo] Dissect world: long step " + _step + " before the GPU, " + m6.ToString("0") + " ms: holds " + m0.ToString("0") + ", shapes " + (m1 - m0).ToString("0") + ", fields " + (m2 - m1).ToString("0") + ", bed " + (m3 - m2).ToString("0") + ", cuts " + (m4 - m3).ToString("0") + ", bag " + (m5 - m4).ToString("0") + ", checks " + (m6 - m5).ToString("0") + ".");
 

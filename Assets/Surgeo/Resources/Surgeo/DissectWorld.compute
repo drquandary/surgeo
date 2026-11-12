@@ -427,6 +427,7 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
     for (int s = 0; s < _ShapeCount; s++)
     {
         float3 n;
+        if (_Shapes[s].he.w > 0.5 && (_Info[i] & 255) == 1) continue;      // the line of sight's room: not against the tissues operated on
         float depth = rad - ShapeDistance(_Shapes[s], y, n);
         if (depth > 0 && depth < 1.0) y += n * depth;
     }
