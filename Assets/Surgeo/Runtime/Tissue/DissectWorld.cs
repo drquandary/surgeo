@@ -1159,7 +1159,8 @@ namespace Surgeo.Runtime
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
             _splatNode0 = new int[_splatsA.Length];
             for (int i = 0; i < _splatsA.Length; i++) _splatNode0[i] = _splatsA[i].N0.x >= 0 ? _splatsA[i].N0.x : _splatsA[i].N1.x;
-            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n];
+            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _bagSpread.Clear();
+            JoinsReport("as built");
             _kerf = Arg("-surgeo-dissect-world-kerf", 0.2f) * 1e-3f;
             _gNodeReg = Make(nodeReg, 4); _gRegNodes = Make(_regNodesA, 4); _gRegRestMean = Make(regRestMean, 12); _gRegMass = Make(regMass, 4);
             _gRegInvAqq = Make(regInvAqq, 36); _gRegOn = Make(_regOn, 4); _gRegAlt = Make(_regAltA, 4); _gRegXMean = Make(regXMean, 12); _gRegF = Make(regF, 36); _gRegQ = Make(regQ, 16);
@@ -1948,6 +1949,8 @@ namespace Surgeo.Runtime
         // ------------------------------------------------------------------ step
 
         int _linksLeft = -1;
+        int _clipsLeft = -1;
+        readonly bool _keepClips = Arg("-surgeo-dissect-world-clips", 0f) > 0.5f;
         readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
         bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
 
@@ -1965,7 +1968,7 @@ namespace Surgeo.Runtime
             if (_att.Length < na) { _att = new GpuAtt[na + na / 2]; _attItems = new int[na + na / 2]; }
             if (_attOwner.Length < na) _attOwner = new int[na + na / 2];
             Array.Clear(_attFill, 0, _attFill.Length);
-            int linksLeft = 0;
+            int linksLeft = 0, clipsLeft = 0;
             int ai = 0;
             foreach (BodyRef br in _bodies)
             {
@@ -2009,6 +2012,7 @@ namespace Surgeo.Runtime
                     int gp = (uint)a.Particle < (uint)pb ? br.First + a.Particle : -1;
                     // a link to another body of this world: the shared blocks join the two, and the link's target is a frame or two late
                     if (gp >= 0 && !_keepLinks && SheetAnchors.LinkAnchors.TryGetValue(a.Owner, out SheetAnchors sa) && sa != null && Holds(sa.Follow)) { gp = -1; linksLeft++; }
+                    if (gp >= 0 && !_keepClips && Ligature.Owners.Contains(a.Owner)) { gp = -1; clipsLeft++; }
                     _attOwner[ai] = gp;
                     if (gp >= 0) _attFill[gp + 1]++;
                 }
@@ -2017,6 +2021,7 @@ namespace Surgeo.Runtime
             Array.Copy(_attFill, _attStart, P + 1);
             for (int i = 0; i < na; i++) { int p = _attOwner[i]; if (p >= 0) _attItems[_attFill[p]++] = i; }
             _attCount = na;
+            if (clipsLeft != _clipsLeft) { _clipsLeft = clipsLeft; Debug.Log($"[Surgeo] Dissect world: {clipsLeft} holds of loops and clips left out of the solver (step {_step})."); }
             if (linksLeft != _linksLeft) { _linksLeft = linksLeft; Debug.Log($"[Surgeo] Dissect world: {linksLeft} links between two bodies of the world left to the shared blocks (step {_step})."); }
             if (_gAtt.count < _att.Length) { _gAtt.Release(); _gAtt = new ComputeBuffer(_att.Length, 48); _gAttItems.Release(); _gAttItems = new ComputeBuffer(_attItems.Length, 4); }
 
@@ -2029,6 +2034,7 @@ namespace Surgeo.Runtime
             UploadField(_lining, ref _gDistB, ref _liningVersion);
             BedRelease();
             CutUpkeep();
+            BagUpkeep();
             Diagnose();      // every step: a readback's data lasts a frame
 
             ComputeShader cs = _cs; CommandBuffer cmd = _cmd;
@@ -2079,7 +2085,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_Nodes", nodes); cmd.SetComputeIntParam(cs, "_Regions", _regions); cmd.SetComputeIntParam(cs, "_Points", bodyOn ? P : 0);
             int rx = Mathf.Min(Mathf.Max(1, _regions), 4096), ry = (_regions + rx - 1) / rx;
             cmd.SetComputeIntParam(cs, "_GroupsX", rx);
-            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_StatsOn", 0); cmd.SetComputeIntParam(cs, "_StatsShapes", 0); cmd.SetComputeIntParam(cs, "_Leaving", _leaving);
+            cmd.SetComputeIntParam(cs, "_ShapeCount", shapeCount); cmd.SetComputeIntParam(cs, "_StatsOn", 0); cmd.SetComputeIntParam(cs, "_StatsShapes", 0); cmd.SetComputeIntParam(cs, "_Leaving", _leaving); cmd.SetComputeIntParam(cs, "_BagMarks", _bagCount > 0 ? 1 : 0);
             cmd.SetComputeFloatParam(cs, "_H", h); cmd.SetComputeFloatParam(cs, "_InvH", 1f / h); cmd.SetComputeFloatParam(cs, "_InvH2", 1f / (h * h));
             cmd.SetComputeFloatParam(cs, "_Beta", _beta); cmd.SetComputeFloatParam(cs, "_AE", _ae); cmd.SetComputeFloatParam(cs, "_Damp", _damp);
             cmd.SetComputeFloatParam(cs, "_MaxV", 1f); cmd.SetComputeFloatParam(cs, "_Radius", _radius); cmd.SetComputeFloatParam(cs, "_Omega", _omega);
@@ -2244,7 +2250,7 @@ namespace Surgeo.Runtime
                         if (_diagX == null || _diagX.Length != xn.Length) _diagX = new Vector3[xn.Length];
                         xn.CopyTo(_diagX);
                         int no = _organs.Count;
-                        var far = new int[no]; var top = new float[no]; var topAt = new int[no]; var all = new int[no]; var sum = new double[no];
+                        var far = new int[no]; var farBag = new int[no]; var top = new float[no]; var topAt = new int[no]; var all = new int[no]; var sum = new double[no];
                         for (int o = 0; o < no; o++) topAt[o] = -1;
                         for (int a = 0; a < _nodes; a++)
                         {
@@ -2254,7 +2260,7 @@ namespace Surgeo.Runtime
                             if (!(d < 1e9f)) d = 1e9f;
                             all[o]++; sum[o] += Math.Min(d, 10f);
                             bool body = (_info[a] & 255) == 1;
-                            if (d > (body ? 0.03f : 0.08f)) far[o]++;
+                            if (d > (body ? 0.03f : 0.08f)) { far[o]++; if (_bagged != null && _bagged[a]) farBag[o]++; }
                             if (d > top[o]) { top[o] = d; topAt[o] = a; }
                         }
                         var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: far from rest at step " + _step + ":");
@@ -2264,14 +2270,81 @@ namespace Surgeo.Runtime
                             int a = topAt[o];
                             int live = 0; float least = float.MaxValue;
                             for (int sl = 0; sl < NR; sl++) { int rg = _nodeRegA[NR * a + sl]; if (rg >= 0) { live++; least = Mathf.Min(least, _regMassA[rg]); } }
-                            sb.Append(" '" + _organs[o].Name + "' " + far[o] + " of " + all[o] + " (mean " + (sum[o] / Math.Max(1, all[o]) * 1e3).ToString("0.0") + " mm), farthest " + (top[o] * 1e3f).ToString("0") + " mm: particle " + a +
+                            sb.Append(" '" + _organs[o].Name + "' " + far[o] + " of " + all[o] + (_bagged != null ? " (" + farBag[o] + " of them bagged)" : "") + " (mean " + (sum[o] / Math.Max(1, all[o]) * 1e3).ToString("0.0") + " mm), farthest " + (top[o] * 1e3f).ToString("0") + " mm: particle " + a +
                                       ((_info[a] & 256) != 0 ? " pinned" : "") + ((_info[a] & 512) != 0 ? " tilt" : "") + ((_info[a] & FineBit) != 0 ? " fine" : "") + ((_info[a] & Loose) != 0 ? " loose" : "") +
                                       ", " + live + " blocks" + (live > 0 ? " (least " + least.ToString("0") + " particles)" : "") + ";");
                         }
                         Debug.Log(sb.ToString());
+                        if (_bagged != null) StayReport();
                     }
                 }
             }
+        }
+
+        /// <summary>What moves the particles that stay and are far from rest all the same: their blocks, and the old particles
+        /// that ride on them (packed, fixed, held by which owners).</summary>
+        void StayReport()
+        {
+            var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: stay but far at step " + _step + ":");
+            var owners = new Dictionary<int, int>();
+            for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
+            {
+                if (_organNodes[o] == null) continue;
+                BodyRef br = _bodies[o];
+                if (br.Body == null || br.Body.State == null) continue;
+                int n = 0, marked = 0, noBlock = 0, withBag = 0, withOther = 0, loose = 0; double speed = 0;
+                var farNode = new HashSet<int>();
+                foreach (int a in _organNodes[o])
+                {
+                    if (_bagged[a]) continue;
+                    float d = (_diagX[a] - _rest[a]).magnitude;
+                    if (!(d > 0.03f)) continue;
+                    n++; farNode.Add(a);
+                    if (_bagStays[a]) marked++;
+                    if ((_info[a] & Loose) != 0) loose++;
+                    bool any = false, bag = false, other = false;
+                    for (int sl = 0; sl < NR; sl++)
+                    {
+                        int r = _nodeRegA[NR * a + sl];
+                        if (r < 0) continue;
+                        any = true;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int b = _regNodesA[r * 64 + q];
+                            if (b < 0 || b == a) continue;
+                            if (_bagged[b]) bag = true; else if (((_info[b] >> 16) & 0xFFF) != o) other = true;
+                        }
+                    }
+                    if (!any) noBlock++; if (bag) withBag++; if (other) withOther++;
+                }
+                if (n == 0) continue;
+                int pts = 0, kin = 0, held = 0;
+                owners.Clear();
+                SoftBodyState bs = br.Body.State;
+                int pb = Mathf.Min(br.Count, bs.ParticleCount);
+                var ptFar = new bool[pb];
+                for (int lp = 0; lp < pb; lp++)
+                {
+                    int p = br.First + lp;
+                    bool on = false;
+                    for (int q = 0; q < 8 && !on; q++) { int a = _embNA[8 * p + q]; on = a >= 0 && _embWA[8 * p + q] > 0f && farNode.Contains(a); }
+                    if (!on) continue;
+                    ptFar[lp] = true; pts++;
+                    if (bs.InvMass[lp] <= 0f) kin++;
+                }
+                var items = bs.Attachments.Items;
+                for (int i = 0; i < bs.Attachments.Count; i++)
+                {
+                    int lp = items[i].Particle;
+                    if ((uint)lp >= (uint)pb || !ptFar[lp]) continue;
+                    held++;
+                    owners.TryGetValue(items[i].Owner, out int c); owners[items[i].Owner] = c + 1;
+                }
+                sb.Append(" '" + _organs[o].Name + "' " + n + " particles (" + marked + " marked to stay, " + loose + " loose, " + noBlock + " in no block, " + withBag + " in a block with a bagged one, " + withOther + " in a block with another organ); " + pts + " old particles ride on them (" + kin + " fixed, " + held + " holds:");
+                foreach (var kv in owners) sb.Append(" owner " + kv.Key + " x" + kv.Value);
+                sb.Append(");");
+            }
+            Debug.Log(sb.ToString());
         }
 
         void DiagnoseAsk() { if (!_diagReading && _gX != null) { _diagRead = AsyncGPUReadback.Request(_gX); _diagReading = true; } }
@@ -2367,6 +2440,211 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: the bed released to " + released.ToString("0.00") + ": " + broke + " shared blocks broken, " + left + " still hold the body.");
         }
 
+        // ------------------------------------------------------------------ the specimen in its bag
+
+        const int BagBit = 1 << 28;     // _Info bit: a particle of the specimen in its bag
+        bool[] _bagged, _bagStays; bool _bagNew; int _bagCount;      // _bagStays: an old particle that was not packed rides on it
+        readonly List<int> _bagSpread = new List<int>();
+        readonly bool _bagOff = Arg("-surgeo-dissect-world-bag", 1f) < 0.5f;
+
+        /// <summary>The particles of an old body that were packed into the specimen bag. The world's particles they ride on
+        /// are the specimen from here on: the blocks that held them and tissue that stays (the duct's and the artery's
+        /// stumps, the liver under the peritoneum) let go of one side, and only they leave the fields and each other alone
+        /// on the way out. Before run dw28 the bag's holds drew the stumps out with the specimen through those blocks.</summary>
+        public void Bagged(SoftBodyObject body, IReadOnlyList<int> particles)
+        {
+            if (!_built || _bagOff || body == null || particles == null || _organNodes == null) return;
+            int bi = -1;
+            for (int i = 0; i < _bodies.Count; i++) if (ReferenceEquals(_bodies[i].Body, body)) { bi = i; break; }
+            if (bi < 0 || bi >= _organNodes.Length || _organNodes[bi] == null) return;
+            BodyRef br = _bodies[bi];
+            if (_bagged == null) { _bagged = new bool[_nodes]; _bagStays = new bool[_nodes]; }
+            int before = _bagCount;
+            if (particles.Count >= br.Count)
+            {
+                foreach (int a in _organNodes[bi]) if (!_bagged[a]) { _bagged[a] = true; _bagCount++; }
+            }
+            else
+            {
+                var packed = new bool[br.Count];
+                foreach (int lp in particles) if ((uint)lp < (uint)br.Count) packed[lp] = true;
+                for (int lp = 0; lp < br.Count; lp++)
+                {
+                    int p = br.First + lp;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q];
+                        if (a < 0 || _embWA[8 * p + q] <= 0f || ((_info[a] >> 16) & 0xFFF) != bi) continue;
+                        if (!packed[lp]) { _bagStays[a] = true; continue; }
+                        if (!_bagged[a]) { _bagged[a] = true; _bagCount++; }
+                    }
+                }
+                _bagSpread.Add(bi);
+            }
+            Debug.Log("[Surgeo] Dissect world: bagged '" + body.name + "': " + particles.Count + " of " + br.Count + " old particles, " + (_bagCount - before) + " of " + _organNodes[bi].Count + " particles of the world.");
+            _bagNew = true;
+        }
+
+        /// <summary>What each old body's particles that stay are joined to: how many share a block with another organ's particles.</summary>
+        void JoinsReport(string when)
+        {
+            if (_organNodes == null) return;
+            var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: joins " + when + ":");
+            var tally = new Dictionary<int, int>();
+            var seen = new HashSet<int>();
+            for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
+            {
+                if (_organNodes[o] == null) continue;
+                tally.Clear();
+                int stay = 0, joined = 0;
+                foreach (int a in _organNodes[o])
+                {
+                    if ((_bagged != null && _bagged[a]) || (_info[a] & Loose) != 0) continue;
+                    stay++;
+                    seen.Clear();
+                    for (int sl = 0; sl < NR; sl++)
+                    {
+                        int r = _nodeRegA[NR * a + sl];
+                        if (r < 0) continue;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int b = _regNodesA[r * 64 + q];
+                            if (b < 0) continue;
+                            int ob = (_info[b] >> 16) & 0xFFF;
+                            if (ob != o) seen.Add(ob);
+                        }
+                    }
+                    if (seen.Count > 0) joined++;
+                    foreach (int ob in seen) { tally.TryGetValue(ob, out int c); tally[ob] = c + 1; }
+                }
+                sb.Append(" '" + _organs[o].Name + "' " + stay + " stay, " + joined + " share a block with another organ");
+                foreach (var kv in tally) if (kv.Key < _organs.Count) sb.Append(" [" + _organs[kv.Key].Name + " " + kv.Value + "]");
+                sb.Append(";");
+            }
+            Debug.Log(sb.ToString());
+        }
+
+        void BagUpkeep()
+        {
+            if (!_bagNew || _sweeps.Count > 0 || _cutReading) return;
+            _bagNew = false;
+            long t0 = Stopwatch.GetTimestamp();
+            // The particles no old particle rides on (the old bodies have fewer particles than the world has of them) go with
+            // their side: with most of the settled particles of their own tissue in their blocks, which a cut has parted from
+            // the other side. In run dw28 some 280 such particles of the duct were neither bagged nor held, and drifted.
+            int spread = 0;
+            foreach (int bi in _bagSpread)
+            {
+                for (int pass = 0; pass < 12; pass++)
+                {
+                    int changed = 0;
+                    foreach (int a in _organNodes[bi])
+                    {
+                        if (_bagged[a] || _bagStays[a] || (_info[a] & Loose) != 0) continue;
+                        int nb = 0, ns = 0;
+                        for (int sl = 0; sl < 8; sl++)
+                        {
+                            int r = _nodeRegA[NR * a + sl];
+                            if (r < 0) continue;
+                            for (int q = 0; q < 64; q++)
+                            {
+                                int b = _regNodesA[r * 64 + q];
+                                if (b < 0 || ((_info[b] >> 16) & 0xFFF) != bi) continue;
+                                if (_bagged[b]) nb++; else if (_bagStays[b]) ns++;
+                            }
+                        }
+                        if (nb == 0 && ns == 0) continue;
+                        if (nb > ns) { _bagged[a] = true; _bagCount++; spread++; } else _bagStays[a] = true;
+                        changed++;
+                    }
+                    if (changed == 0) break;
+                }
+            }
+            _bagSpread.Clear();
+            _stamp++;
+            _candRegions.Clear();
+            for (int a = 0; a < _nodes; a++)
+            {
+                if (!_bagged[a] || (_info[a] & Loose) != 0) continue;
+                if ((_info[a] & BagBit) == 0) { _info[a] |= BagBit; _dirtyInfo.Add(a); }
+                for (int sl = 0; sl < NR; sl++)
+                {
+                    int r = _nodeRegA[NR * a + sl];
+                    if (r < 0) continue;
+                    if (_regStamp[r] != _stamp) { _regStamp[r] = _stamp; _candRegions.Add(r); }
+                    for (int part = 0; part < 2; part++)
+                    {
+                        int alt = _regAltA[2 * r + part];
+                        if (alt >= 0 && _regStamp[alt] != _stamp) { _regStamp[alt] = _stamp; _candRegions.Add(alt); }
+                    }
+                }
+            }
+            int parted = 0, letGo = 0, letGoStay = 0;
+            foreach (int r in _candRegions)
+            {
+                int cb = 0, cn = 0, fb = 0, fn = 0;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a < 0) continue;
+                    bool fine = (_info[a] & FineBit) != 0;
+                    if (_bagged[a]) { if (fine) fb++; else cb++; } else { if (fine) fn++; else cn++; }
+                }
+                if (cb + fb == 0 || cn + fn == 0) continue;
+                // the block stays with the organ whose block it is (the world lattice's particles in it), a block of thin tissue alone with most of it
+                bool keepBagged = cb + cn > 0 ? cb > cn : fb > fn;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a < 0 || _bagged[a] == keepBagged) continue;
+                    _regNodesA[r * 64 + q] = -1; letGo++;
+                    if (!_bagged[a]) letGoStay++;
+                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+                }
+                parted++;
+                Vector3 mean = Vector3.zero; int left = 0;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0) { mean += _rest[a]; left++; } }
+                if (left > 0) mean /= left;
+                float3x3 aqq = float3x3.zero;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q]; if (a < 0) continue;
+                    float3 d = _rest[a] - mean;
+                    aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+                }
+                _regRestMeanA[r] = mean; _regMassA[r] = Mathf.Max(1, left); _regInvAqqA[r] = PseudoInverse(aqq);
+                _dirtyRegions.Add(r);
+            }
+            int gone = 0, goneStay = 0;
+            for (int i = 0; i < _dirtyNodes.Count; i++)
+            {
+                int a = _dirtyNodes[i];
+                if ((_info[a] & Loose) != 0) continue;
+                bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) { _info[a] |= Loose; _dirtyInfo.Add(a); _cutLoose++; gone++; if (!_bagged[a]) goneStay++; }
+            }
+            // what stays of the bodies, and what still holds it
+            var sb = new System.Text.StringBuilder();
+            for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
+            {
+                if (_organNodes[o] == null) continue;
+                int stay = 0, own = 0, other = 0, none = 0;
+                foreach (int a in _organNodes[o])
+                {
+                    if (_bagged[a] || (_info[a] & Loose) != 0) continue;
+                    stay++;
+                    bool o1 = false, o2 = false;
+                    for (int sl = 0; sl < NR; sl++) { if (_nodeRegA[NR * a + sl] < 0) continue; if (sl < 8) o1 = true; else o2 = true; }
+                    if (o2) other++; else if (o1) own++; else none++;
+                }
+                if (stay > 0) sb.Append(" '" + _organs[o].Name + "' " + stay + " stay (" + other + " in blocks of the organ they lie on, " + own + " in their own blocks only)");
+            }
+            FlushCut();
+            JoinsReport("after bagging");
+            Debug.Log("[Surgeo] Dissect world: the specimen bagged at step " + _step + ": " + _bagCount + " particles (" + spread + " taken with their side); " + parted + " blocks held both it and tissue that stays and let go of " + letGo + " particles (" + letGoStay + " that stay), " + gone + " left in no block and taken away (" + goneStay + " that stay);" + sb + " in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
+        }
+
         // ------------------------------------------------------------------ the old body's state, from the GPU
 
         void ApplyReadback()
@@ -2423,6 +2701,10 @@ namespace Surgeo.Runtime
                     if (st.InvMass[lp] <= 0f) continue;
                     float3 xw = data[br.First + lp], vw = data[P + br.First + lp];
                     if (!math.all(math.isfinite(xw))) continue;
+                    // one the solver has no place for yet (made by a cut or newly fixed, its weights not yet with the solver) comes
+                    // back as the world's origin: it stays where the old body has it (run dw33: cut and clipped tissue drawn 1.16 m
+                    // off, at the origin, for a few frames at each cut and clip)
+                    if (math.lengthsq(xw) < 1e-10f) continue;
                     // one thrown far off stays where the old body last had it: with particles kilometres away the old body's own
                     // upkeep never came back (run dw15 hung at the end of the operation)
                     if (math.lengthsq(xw - (float3)_box.center) > 9f) continue;

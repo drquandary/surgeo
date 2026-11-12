@@ -897,6 +897,7 @@ namespace Surgeo.Demo
             var all = new List<int>(gb.State.ParticleCount);
             for (int i = 0; i < gb.State.ParticleCount; i++) all.Add(i);
             int n = Pack(gb, all, centre);
+            Debug.Log("[Surgeo] Lap surgeon: hold owners: fundus " + _ownerFundus + ", pouch " + _ownerPouch + ", bag " + _ownerBag + (Duct != null && Duct.Body != null ? "; the duct's tie owners " + string.Join(",", Duct.Body.AnatomyTieOwners) : "") + ".");
             if (Artery != null && Artery.Body != null && _arteryFree.Count > 0)
             {
                 LetGoOfGallbladder(Artery);
@@ -982,6 +983,7 @@ namespace Surgeo.Demo
             c /= particles.Count;
             foreach (int p in particles) body.AddAttachment(p, centre + (Shape(p) - c) * scale, PackFrom, 1f, _ownerBag, 0f);
             AddHold(body, _ownerBag, BagPouch);
+            if (DissectWorld.Instance != null) DissectWorld.Instance.Bagged(body, particles);     // the world's particles they ride on are the specimen
             return particles.Count;
         }
 

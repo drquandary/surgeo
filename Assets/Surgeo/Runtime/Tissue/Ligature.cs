@@ -19,6 +19,11 @@ namespace Surgeo.Runtime
     [DefaultExecutionOrder(-50)]
     public sealed class Ligature : MonoBehaviour
     {
+        /// <summary>The owner ids of every loop's and clip's holds. The dissect world leaves these holds out of its solver: their
+        /// targets are worked out from where the tube was when the solver was last read back, a frame or two late, and from
+        /// tissue either side that may since have been cut away, and the clipped duct and artery twitched 8 to 16 mm a frame
+        /// from the clipping on and the duct's stump was thrown about once the specimen left (runs dw27 to dw31).</summary>
+        public static readonly System.Collections.Generic.HashSet<int> Owners = new System.Collections.Generic.HashSet<int>();
         public SoftBodyObject Body;
         public float Radius = 0.0015f;
         public float Compliance = 1e-6f;
@@ -56,7 +61,7 @@ namespace Surgeo.Runtime
             l.Body = body;
             l.Visual = visual;
             l.Ring = ring;
-            l._owner = GrabOwnerIds.Next();
+            l._owner = GrabOwnerIds.Next(); Owners.Add(l._owner);
             axis.Normalize();
             SoftBodyState s = body.State;
             for (int i = 0; i < s.ParticleCount; i++)
@@ -107,7 +112,7 @@ namespace Surgeo.Runtime
             l.FlatAxis = n;
             l.BarA = barA;
             l.BarB = barB;
-            l._owner = GrabOwnerIds.Next();
+            l._owner = GrabOwnerIds.Next(); Owners.Add(l._owner);
             SoftBodyState s = body.State;
             for (int i = 0; i < s.ParticleCount; i++)
             {
