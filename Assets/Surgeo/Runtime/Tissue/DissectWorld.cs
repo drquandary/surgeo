@@ -38,7 +38,7 @@ namespace Surgeo.Runtime
     /// Logs start with "[Surgeo] Dissect world".
     /// </summary>
     [DefaultExecutionOrder(1001)]
-    public sealed class DissectWorld : MonoBehaviour
+    public sealed partial class DissectWorld : MonoBehaviour
     {
         public static readonly bool On = SurgeoCommandLine.Has("-surgeo-dissect-world");
         public static DissectWorld Instance { get; private set; }
@@ -55,7 +55,7 @@ namespace Surgeo.Runtime
         {
             if (s_OrganParts != null) return s_OrganParts;
             string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-organs");
-            s_OrganParts = (string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Hepatovenous segment;Caudate lobe of liver" : s).Split(';');
+            s_OrganParts = (string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Hepatovenous segment;Caudate lobe of liver" : s.Replace('_', ' ')).Split(';');   // _ for a space
             return s_OrganParts;
         }
 
@@ -76,7 +76,7 @@ namespace Surgeo.Runtime
                 foreach (string e in s.Split(';'))
                 {
                     var names = new List<string>();
-                    foreach (string nm in e.Split('+')) if (nm.Trim().Length > 0) names.Add(nm.Trim());
+                    foreach (string nm0 in e.Split('+')) { string nm = nm0.Replace('_', ' ').Trim(); if (nm.Length > 0) names.Add(nm); }   // _ for a space
                     if (names.Count > 0) list.Add(names.ToArray());
                 }
             s_More = list.ToArray();
@@ -309,6 +309,7 @@ namespace Surgeo.Runtime
             R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            CtRelease();
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
             {
@@ -1195,6 +1196,7 @@ namespace Surgeo.Runtime
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
+            CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
             foreach (Organ o in _organs) BuildDraw(o);
@@ -1503,6 +1505,7 @@ namespace Surgeo.Runtime
             mr.sharedMaterials = mats;
             if (o.Renderer != null) { mr.receiveShadows = o.Renderer.receiveShadows; mr.renderingLayerMask = o.Renderer.renderingLayerMask; }
             if (o.Body == null) { var block = new MaterialPropertyBlock(); block.SetFloat("_SurgeoSplat", 2f); mr.SetPropertyBlock(block); }
+            CtDraw(o, mr);
 
             int count = o.SplatCount;
             o.Mesh = new Mesh { name = o.Name + "_world_splats", indexFormat = IndexFormat.UInt32 };
@@ -1954,7 +1957,7 @@ namespace Surgeo.Runtime
                 _gRegRestMean.SetData(_regRestMeanA, f, f, c); _gRegMass.SetData(_regMassA, f, f, c); _gRegInvAqq.SetData(_regInvAqqA, f, f, c);
             });
             Runs(_dirtyNodes, (f, c) => _gNodeReg.SetData(_nodeRegA, f * NR, f * NR, c * NR));
-            Runs(_dirtySplats, (f, c) => _gSplats.SetData(_splatsA, f, f, c));
+            Runs(_dirtySplats, (f, c) => { _gSplats.SetData(_splatsA, f, f, c); CtFlush(f, c); });
             Runs(_dirtyInfo, (f, c) => _gInfo.SetData(_info, f, f, c));
             _dirtyRegions.Clear(); _dirtyNodes.Clear(); _dirtySplats.Clear(); _dirtyInfo.Clear(); _looseChecked = 0;
         }
@@ -2264,6 +2267,7 @@ namespace Surgeo.Runtime
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
             B(_kNodeF, "_NodeReg", _gNodeReg); B(_kNodeF, "_RegF", _gRegF); B(_kNodeF, "_RegOn", _gRegOn); B(_kNodeF, "_RegAlt", _gRegAlt); B(_kNodeF, "_Info", _gInfo); B(_kNodeF, "_NodeF", _gNodeF);
             B(_kSkin, "_Splats", _gSplats); B(_kSkin, "_Info", _gInfo); B(_kSkin, "_X", _gX); B(_kSkin, "_Rest", _gRest); B(_kSkin, "_NodeFRead", _gNodeF);
+            CtBind(cmd, cs);
 
             int nodeGroups = (nodes + 63) / 64, pointGroups = (P + 63) / 64, gridGroups = (gridCells + fineCells + 63) / 64;
             int clearX = Mathf.Min(gridGroups, 32768), clearY = (gridGroups + clearX - 1) / clearX;
@@ -2335,6 +2339,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_ToLocal0", m.GetRow(0)); cmd.SetComputeVectorParam(cs, "_ToLocal1", m.GetRow(1)); cmd.SetComputeVectorParam(cs, "_ToLocal2", m.GetRow(2));
                 cmd.SetComputeVectorParam(cs, "_Normal0", nm.GetRow(0)); cmd.SetComputeVectorParam(cs, "_Normal1", nm.GetRow(1)); cmd.SetComputeVectorParam(cs, "_Normal2", nm.GetRow(2));
                 cmd.SetComputeIntParam(cs, "_SplatFirst", o.SplatFirst); cmd.SetComputeIntParam(cs, "_SplatCount", o.SplatCount);
+                CtSkinParams(cmd, cs, o);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));

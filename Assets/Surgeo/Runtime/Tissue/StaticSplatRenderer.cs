@@ -172,7 +172,7 @@ namespace Surgeo.Runtime
             int made = 0;
             foreach (MeshFilter f in targets)
             {
-                if (f.GetComponent<StaticSplatRenderer>() != null || f.sharedMesh == null) continue;
+                if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null || f.sharedMesh == null) continue;
                 var r = f.gameObject.AddComponent<StaticSplatRenderer>();
                 r.SpacingWorld = mm * 1e-3f;
                 r.Inward = linings.Contains(f);
