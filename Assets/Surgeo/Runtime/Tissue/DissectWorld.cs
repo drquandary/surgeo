@@ -1106,7 +1106,7 @@ namespace Surgeo.Runtime
                 // The inside (the paper's way: splats through the whole volume, on the particles): each particle of the
                 // organ carries fill x fill x fill splats over its own cell, turned to the eye when drawn. Those at or past
                 // the organ's surface are left to the surface's own splats. (Run dw18: the organs were drawn as skins.)
-                if (fillPer > 0 && !o.Lining && nodesOf[oIndex] != null)
+                if (fillPer > 0 && !o.Lining && nodesOf[oIndex] != null && !(o.Fine && Arg("-surgeo-dissect-world-fill-thin", 1f) < 0.5f))
                 {
                     int per = o.Body != null ? fillPer : 1;      // the tissues that are cut: finer; the large organs: one a particle
                     float sMm = (o.Fine && _fine != null ? _fine.H : _h) / per;
@@ -1129,6 +1129,9 @@ namespace Surgeo.Runtime
                                 if (!surf.TryGetValue(Key(fPw + new Vector3(fx, fy, fz) * cellS), out List<int> fl2)) continue;
                                 foreach (int fs2 in fl2) { float fd2 = (o.SplatAt[fs2] - fPw).sqrMagnitude; if (fd2 < fBest) { fBest = fd2; fBs = fs2; } }
                             }
+                            // A thin tissue (half a millimetre of wall) has no inside farther from its skin than the search looks:
+                            // no skin near means outside it, past its rim (drawn before: loose squares round the yellow patch, run dw50).
+                            if (fBs < 0 && o.Fine && Arg("-surgeo-dissect-world-fill-far", 0f) < 0.5f) { fillSkipped++; continue; }
                             if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > (shell ? -0.5f * fSt : 0f)) { fillSkipped++; continue; }
                             splats.Add(new WSplat { Rest = fPw, Sub = o.SubCount - 1, N = fBs >= 0 ? o.SplatN[fBs] : ((fPw - fMid).sqrMagnitude > 1e-12f ? (fPw - fMid).normalized : Vector3.up), Pad = 0.8f * fSt, N0 = new int4(fa, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) });
                             fillMade++;
@@ -1478,7 +1481,10 @@ namespace Surgeo.Runtime
                 nq = nl > 1e-12f ? nq / nl : Vector3.up;
                 float d = Vector3.Dot(gp[s] - q, nq) >= 0f ? Mathf.Sqrt(gd2[s]) : -Mathf.Sqrt(gd2[s]);
                 if (d > 0.5f * h || d < -band * h) continue;
-                o.SplatAt.Add(gp[s] - d * nq); o.SplatN.Add(nq); o.SplatSub.Add(o.TriSub[t]);
+                // On the surface itself (the nearest point of it). Before run s53 the grid point was moved back along the normal
+                // by its distance, which is on the surface only for a point straight above it: round the rim of a thin sheet the
+                // splats stood off it as loose crumbs (the yellow patch over Calot's triangle, run dw50).
+                o.SplatAt.Add(Arg("-surgeo-dissect-world-splat-project", 0f) > 0.5f ? gp[s] - d * nq : q); o.SplatN.Add(nq); o.SplatSub.Add(o.TriSub[t]);
             }
         }
 

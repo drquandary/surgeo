@@ -391,7 +391,7 @@ namespace Surgeo.Editor.BodyParts3D
                 Vec3 arteryEnd = CoreConvert.ToVec3(_neck) + new Vec3(0f, 0.005f, 0.004f);
                 Vec3[] arteryLine = BiliaryTree.Vessel(haTop, arteryEnd, new Vec3(0f, 0.3f, -1f), 0.004f, 0.0015f);
                 // In front of the hepatic artery and portal vein (it lay up to 12 mm behind the lining); its end in the neck stays.
-                InFrontOfCover(x, arteryLine, 0.0011f, 0.004f, 0.02f, i => (Vec3.Distance(arteryLine[i], arteryEnd) - 0.004f) / 0.004f, "cystic artery");
+                InFrontOfCover(x, arteryLine, 0.0011f, 0.004f, 0.02f, i => Mathf.Min((Vec3.Distance(arteryLine[i], arteryEnd) - 0.004f) / 0.004f, (Vec3.Distance(arteryLine[i], haTop) - 0.002f) / 0.006f), "cystic artery");   // its first millimetres stay at the hepatic artery it rises from (it ended in the air in front of it, run dw50)
                 _arteryLine = arteryLine.Select(p => CoreConvert.ToVector3(p)).ToArray();
                 _arteryOrigin = _arteryLine[0];
                 var arteryRadii = Enumerable.Repeat(0.0011f, arteryLine.Length).ToArray();
