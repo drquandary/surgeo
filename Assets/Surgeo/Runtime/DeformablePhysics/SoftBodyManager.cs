@@ -183,6 +183,9 @@ namespace Surgeo.Runtime
         private static bool Overlapped => Overlap && !_overlapOff;
 
         /// <summary>The step begun after the last LateUpdate finished, then the scripts that act on its result.</summary>
+        private static string[] s_AfterStepNames;
+        private static Action[] s_AfterStepNamed;
+
         private static void FinishOverlapped()
         {
             SoftBodyManager m = _instance;
@@ -205,10 +208,20 @@ namespace Surgeo.Runtime
             if (!afterStep) return;
             if (s_AfterStepDirty) { s_AfterStepRun = new Action[s_AfterStep.Count]; for (int i = 0; i < s_AfterStep.Count; i++) s_AfterStepRun[i] = s_AfterStep[i].act; s_AfterStepDirty = false; }
             Action[] run = s_AfterStepRun;
+            // Each after-step script's cost under its name: they ran before the PreUpdate phase's first mark, in no label
+            // (frames of 1.6 s with 16 ms of measured costs at the start of step 14, runs p36 to p39).
+            if (s_AfterStepNames == null || s_AfterStepNames.Length != run.Length || !ReferenceEquals(s_AfterStepNamed, run))
+            {
+                s_AfterStepNames = new string[run.Length];
+                for (int i = 0; i < run.Length; i++) s_AfterStepNames[i] = "After step: " + (run[i].Method.DeclaringType != null ? run[i].Method.DeclaringType.Name : "?") + "." + run[i].Method.Name;
+                s_AfterStepNamed = run;
+            }
             for (int i = 0; i < run.Length; i++)
             {
+                long as0 = Surgeo.Runtime.FrameCost.Begin();
                 try { run[i](); }
                 catch (Exception e) { UnityEngine.Debug.LogException(e); }
+                Surgeo.Runtime.FrameCost.End(s_AfterStepNames[i], as0);
             }
         }
 

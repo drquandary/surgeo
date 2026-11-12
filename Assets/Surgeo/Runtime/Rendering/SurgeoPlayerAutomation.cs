@@ -118,6 +118,8 @@ namespace Surgeo.Runtime
 
         bool _recording, _recordDone;
         float _recordFps = 30f;
+        long _turnLast;
+        int _turnLogs;
 
         /// <summary>
         /// Saves every frame as a JPG while the scripted run plays (see -surgeo-record). Time.captureFramerate makes each
@@ -377,6 +379,16 @@ namespace Surgeo.Runtime
                     if (frames > 1) { stepDeltas.Add(dt); allFrames++; }
                     FrameCost.AddTo(stepCosts);
                     FrameCost.AddTo(allCosts);
+                }
+                // The costs are those since this loop's last turn, the frame's time (unscaledDeltaTime) is the frame's
+                // before: a long wait in a frame's first part (the after-step scripts, the surgeon's coroutines) is in the
+                // turn before the long frame's line (1.6 s frames with 45 ms of costs, run p40). So each long turn too.
+                {
+                    long turnNow = System.Diagnostics.Stopwatch.GetTimestamp();
+                    double turnMs = _turnLast != 0 ? (turnNow - _turnLast) * 1000.0 / System.Diagnostics.Stopwatch.Frequency : 0.0;
+                    _turnLast = turnNow;
+                    if (turnMs > 250.0 && _turnLogs++ < 200)
+                        Debug.Log("Surgeo: long turn " + turnMs.ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + "; measured costs: " + FrameCost.Report(12) + "; loop phases (ms): " + FrameCost.LoopReport(out double turnSum) + ", in all " + turnSum.ToString("0") + " ms.");
                 }
                 FrameCost.Clear();
                 gcLast = gcNow;

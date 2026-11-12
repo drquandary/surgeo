@@ -1203,6 +1203,8 @@ namespace Surgeo.Runtime
             _sweeps.Clear(); _cutReading = false;
             if (SoftBodyManager.Overlap) { _afterStep = ApplyReadback; SoftBodyManager.AddAfterStep(-1000, _afterStep); }
             _built = true; _step = 0; _applied = 0;
+            // -surgeo-shader-warmup: every shader made ready now (tried for the 0.7 to 2.7 s wait at the first picture inside the abdomen, step 4: it took 239 s and the wait stayed, run p38)
+            if (SurgeoCommandLine.Has("-surgeo-shader-warmup")) { var sw = Stopwatch.StartNew(); Shader.WarmupAllShaders(); Debug.Log("[Surgeo] Dissect world: all shaders warmed in " + sw.ElapsedMilliseconds + " ms."); }
 
             var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: built in ").Append(watch.ElapsedMilliseconds).Append(" ms: ").Append(n).Append(" particles ").Append((h * 1e3f).ToString("0.##"))
                 .Append(" mm apart (radius ").Append((_radius * 1e3f).ToString("0.##")).Append(" mm) on a lattice of ").Append(_nx).Append(" x ").Append(_ny).Append(" x ").Append(_nz).Append(", ")
@@ -1952,6 +1954,8 @@ namespace Surgeo.Runtime
         int _clipsLeft = -1;
         readonly bool _keepClips = Arg("-surgeo-dissect-world-clips", 0f) > 0.5f;
         readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
+        /// <summary>True when a sheet's links to the body it follows are left to the shared blocks (both bodies ride in this world): SheetAnchors then makes none.</summary>
+        public bool LinksLeft(SoftBodyObject sheet, SoftBodyObject follow) => _built && !_keepLinks && Holds(sheet) && Holds(follow);
         bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
 
         void Step(float dt)
@@ -2028,14 +2032,22 @@ namespace Surgeo.Runtime
             // on its way out (the specimen in its bag): the fields let it go and it may be packed
             _leaving = _body.StaticField != null && !_body.StaticField.Enabled ? 1 : 0;
 
+            double m0 = _watch.Elapsed.TotalMilliseconds;
             int shapeCount = GatherShapes();
+            double m1 = _watch.Elapsed.TotalMilliseconds;
             FieldUpkeep();
             UploadField(_others, ref _gDistA, ref _othersVersion);
             UploadField(_lining, ref _gDistB, ref _liningVersion);
+            double m2 = _watch.Elapsed.TotalMilliseconds;
             BedRelease();
+            double m3 = _watch.Elapsed.TotalMilliseconds;
             CutUpkeep();
+            double m4 = _watch.Elapsed.TotalMilliseconds;
             BagUpkeep();
+            double m5 = _watch.Elapsed.TotalMilliseconds;
             Diagnose();      // every step: a readback's data lasts a frame
+            double m6 = _watch.Elapsed.TotalMilliseconds;
+            if (m6 > 20.0) Debug.Log("[Surgeo] Dissect world: long step " + _step + " before the GPU, " + m6.ToString("0") + " ms: holds " + m0.ToString("0") + ", shapes " + (m1 - m0).ToString("0") + ", fields " + (m2 - m1).ToString("0") + ", bed " + (m3 - m2).ToString("0") + ", cuts " + (m4 - m3).ToString("0") + ", bag " + (m5 - m4).ToString("0") + ", checks " + (m6 - m5).ToString("0") + ".");
 
             ComputeShader cs = _cs; CommandBuffer cmd = _cmd;
             cmd.Clear();

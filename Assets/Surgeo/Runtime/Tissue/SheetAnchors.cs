@@ -93,6 +93,7 @@ namespace Surgeo.Runtime
                     }
                 }
                 if (Follow == null || Follow.State == null || _links.Count == 0) return;
+                if (DissectWorld.Instance != null && DissectWorld.Instance.LinksLeft(Sheet, Follow)) return;
                 // The linked particles' targets: where their partner is now, at the rest offset.
                 int k = 0;
                 for (int i = 0; i < s.Attachments.Count && k <= _links.Count; i++)
@@ -174,7 +175,10 @@ namespace Surgeo.Runtime
             // The root pins hold the sheet where it is fixed to the anatomy, on purpose: the solver does not put their targets out.
             if (!Sheet.AnatomyTieOwners.Contains(_ownerPin)) Sheet.AnatomyTieOwners.Add(_ownerPin);
             LinkedCount = 0;
-            if (Follow != null && Follow.State != null)
+            // Both bodies in the dissect world: its shared blocks join them and it leaves these links out, so none are made
+            // (finding 4,550 of them took 1.7 s in one frame at the end of step 13, and each cut found them again, run p41).
+            bool left = DissectWorld.Instance != null && DissectWorld.Instance.LinksLeft(Sheet, Follow);
+            if (!left && Follow != null && Follow.State != null)
             {
                 Matrix4x4 followToWorld = Follow.SimToWorld;
                 SoftBodyState f = Follow.State;

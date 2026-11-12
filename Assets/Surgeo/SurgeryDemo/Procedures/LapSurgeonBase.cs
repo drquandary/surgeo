@@ -772,10 +772,13 @@ namespace Surgeo.Demo
             return n > 0;
         }
 
-        /// <summary>The fields from the baked ones; false when there are none to use (the caller builds them from the triangles).</summary>
-        bool RefreshBaked(ScopeClearance clear, Bounds bodies)
+        /// <summary>
+        /// The baked fields read from the folder, once. With the dissect world before the scope is in, as the run starts
+        /// (read when first wanted it took 2.1 s of the frame the scope came in, run p41).
+        /// </summary>
+        void LoadBaked(ScopeClearance clear)
         {
-            if (_baked == null)
+            if (_baked != null) return;
             {
                 _baked = new BakedAnatomy();
                 string folder = BakedFolder();
@@ -795,6 +798,12 @@ namespace Surgeo.Demo
                 _field ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
                 _liningField ??= new StaticDistanceField { BackgroundWorkers = FieldWorkers };
             }
+        }
+
+        /// <summary>The fields from the baked ones; false when there are none to use (the caller builds them from the triangles).</summary>
+        bool RefreshBaked(ScopeClearance clear, Bounds bodies)
+        {
+            LoadBaked(clear);
             if (_bakeTask != null && _bakeTask.IsCompleted)
             {
                 Debug.Log(_bakeTask.IsFaulted ? "[Surgeo] Lap surgeon: the anatomy bake failed: " + _bakeTask.Exception : "[Surgeo] Lap surgeon: the anatomy is baked (" + BakedFolder() + "), for the next run.");
@@ -836,7 +845,8 @@ namespace Surgeo.Demo
             // background like any other and at most every WorldFieldEvery frames, never waited for. Waited for, the box was
             // made again in 67 frames of step 17 as the gas went out, 1.5 s each (run p34).
             // -surgeo-lap-field-wait: waited for as before.
-            bool held = !FieldWait && _field.Ready && _liningField.Ready && AllSteppedElsewhere();
+            // The first too (composed waiting it took 0.5 s of the frame the scope came in, run p37).
+            bool held = !FieldWait && AllSteppedElsewhere();
             bool first = outside && !held;
             bool newBox = _field.Box != _fieldBox;
             if (_field.Busy || _liningField.Busy) { BindFields(); return true; }
@@ -1671,6 +1681,12 @@ namespace Surgeo.Demo
             // The whole cavity's triangles for the first fields, from when the gas is known (FieldFirstAhead).
             if (FieldOn && FieldFirstAhead && FieldAhead && !_masterReady && (_field == null || !_field.Ready) && Director.Clearance.GasKnown && (CameraPort == null || CameraPort.Insertion < 0.999f))
                 GatherMaster(Director.Clearance, PendingBudgetMs);
+            if (FieldOn && FieldBaked && _baked == null && !FieldWait && Director.Clearance.Static.Count > 0 && SurgeoCommandLine.Has("-surgeo-dissect-world"))
+            {
+                long lb0 = FrameCost.Begin();
+                LoadBaked(Director.Clearance);
+                FrameCost.End("Lap surgeon: baked fields read", lb0);
+            }
             if (CameraPort == null || CameraPort.Insertion < 0.999f) return;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return;
