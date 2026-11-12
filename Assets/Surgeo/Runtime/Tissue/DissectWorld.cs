@@ -2021,6 +2021,69 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away.");
         }
 
+        /// <summary>
+        /// The world's cut rule on its own, for the tests: particles on the lattice cells given (filled[i, j, k], spacing h
+        /// from origin), in blocks of 4x4x4 at stride 2 as TryBuild makes them; each sweep (a quad: base0, tip0, base1, tip1)
+        /// takes out of every block the particles across it from the block's middle, as ApplySweep does (the particles
+        /// lie at rest here); then the pieces, joined where two particles share a block. Returns how many pieces, their
+        /// sizes largest first.
+        /// </summary>
+        public static int LatticePieces(bool[,,] filled, Vector3 origin, float h, IList<(Vector3 b0, Vector3 t0, Vector3 b1, Vector3 t1)> sweeps, List<int> sizes)
+        {
+            int nx = filled.GetLength(0), ny = filled.GetLength(1), nz = filled.GetLength(2);
+            var at = new int[nx, ny, nz];
+            var pos = new List<Vector3>(); var cell = new List<Vector3Int>();
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                at[i, j, k] = -1;
+                if (!filled[i, j, k]) continue;
+                at[i, j, k] = pos.Count; pos.Add(origin + new Vector3(i, j, k) * h); cell.Add(new Vector3Int(i, j, k));
+            }
+            var blockId = new Dictionary<Vector3Int, int>();
+            var members = new List<List<int>>();
+            for (int a = 0; a < pos.Count; a++)
+            {
+                Vector3Int c = cell[a];
+                for (int q = 0; q < 8; q++)
+                {
+                    var b = new Vector3Int((c.x & ~1) - 2 * (q & 1), (c.y & ~1) - 2 * ((q >> 1) & 1), (c.z & ~1) - 2 * ((q >> 2) & 1));
+                    if (!blockId.TryGetValue(b, out int r)) { r = members.Count; blockId[b] = r; members.Add(new List<int>()); }
+                    members[r].Add(a);
+                }
+            }
+            foreach (var sw in sweeps)
+            {
+                var w = new Sweep { B0 = sw.b0, T0 = sw.t0, B1 = sw.b1, T1 = sw.t1 };
+                foreach (List<int> m in members)
+                {
+                    if (m.Count < 2) continue;
+                    Vector3 xm = Vector3.zero;
+                    foreach (int a in m) xm += pos[a];
+                    xm /= m.Count;
+                    m.RemoveAll(a => Crosses(xm, pos[a], in w));
+                }
+            }
+            var of = new List<int>[pos.Count];
+            for (int r = 0; r < members.Count; r++) foreach (int a in members[r]) (of[a] ??= new List<int>()).Add(r);
+            var piece = new int[pos.Count];
+            for (int a = 0; a < piece.Length; a++) piece[a] = -1;
+            int pieces = 0;
+            sizes?.Clear();
+            var queue = new List<int>();
+            for (int s = 0; s < pos.Count; s++)
+            {
+                if (piece[s] >= 0 || of[s] == null) continue;
+                queue.Clear(); queue.Add(s); piece[s] = pieces;
+                for (int head = 0; head < queue.Count; head++)
+                    foreach (int r in of[queue[head]])
+                        foreach (int b in members[r]) if (piece[b] < 0) { piece[b] = pieces; queue.Add(b); }
+                sizes?.Add(queue.Count);
+                pieces++;
+            }
+            sizes?.Sort((x, y) => y.CompareTo(x));
+            return pieces;
+        }
+
         /// <summary>True while blade sweeps wait to be worked off (queued, or waiting for the particles' positions).</summary>
         public bool CutsPending => _built && (_sweeps.Count > 0 || _cutReading || _cutHave);
 
