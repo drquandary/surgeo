@@ -52,10 +52,13 @@ namespace Surgeo.Editor.BodyParts3D
             /// <summary>Gap (m) between the lining and the patch's lower face, and the nodule's rise (m) at its middle.</summary>
             // PatchGap 0.8 mm left the cut edge 3.6 mm behind the lining once the gas was let out (dx10; the site may move 3 mm).
             const float PatchGap = 0.0016f, NoduleRise = 0.0025f;
+            /// <summary>The ring (m, from the patch's middle) the scissors cut round the base on in the dissect world, and its points.</summary>
+            const float RingRadius = 0.007f;
+            const int RingPoints = 24;
 
             // What AfterLining made, for the ports, the views and the surgeon (catalog frame).
             Vector3 _site = WantedSite, _normal = new Vector3(-1f, 0f, 0f), _centre = WantedSite;
-            Vector3[] _ring = Array.Empty<Vector3>();
+            Vector3[] _ring = Array.Empty<Vector3>(), _baseRing = Array.Empty<Vector3>();
             LayeredTissueBody _patch;
             SoftBodyRestSupport _support;
 
@@ -228,6 +231,16 @@ namespace Surgeo.Editor.BodyParts3D
                     line.Add(Surface(q) + nrm * (PatchGap + thick));
                 }
                 _ring = line.ToArray();
+                // The closed ring round the base (top surface), for the cut on the moving tissue in the dissect world: there a
+                // closed ring of sweeps parts the lattice's blocks all round and frees the nodule.
+                var ring = new List<Vector3>();
+                for (int k = 0; k < RingPoints; k++)
+                {
+                    float ang = 2f * Mathf.PI * k / RingPoints;
+                    var q = new Vector2(RingRadius * Mathf.Cos(ang), RingRadius * Mathf.Sin(ang));
+                    ring.Add(Surface(q) + nrm * (PatchGap + thick + NoduleRise * Mathf.Exp(-(RingRadius / 0.005f) * (RingRadius / 0.005f))));
+                }
+                _baseRing = ring.ToArray();
                 _centre = CoreConvert.ToVector3(pos[flat.Select((q, m) => (q.sqrMagnitude, m)).Min().m]);
                 Debug.Log("Surgeo: peritoneal nodule patch " + patchMesh.VertexCount + " vertices, " + patchMesh.TriangleCount + " triangles, " + (PatchRadius * 2000f).ToString("0") + " mm across, centre " + _centre.ToString("F3") + "; " + pinned.Count + " rim points held, cut line " + (-CutBelow * 1000f).ToString("0.0") + " mm below the middle.");
             }
@@ -322,6 +335,7 @@ namespace Surgeo.Editor.BodyParts3D
                 surgeon.NoduleCentre = _centre;
                 surgeon.NoduleNormal = _normal;
                 surgeon.CutRing = _ring;
+                surgeon.BaseRing = _baseRing;
                 surgeon.Quadrants = new[] { RightUpper, LeftUpper, Pelvis, _left ? RightLower : new Vector3(-RightLower.x, RightLower.y, RightLower.z) };
                 surgeon.SiteOnLeft = _left;
                 return surgeon;
