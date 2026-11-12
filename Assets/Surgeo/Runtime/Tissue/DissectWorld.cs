@@ -1941,6 +1941,8 @@ namespace Surgeo.Runtime
         // ------------------------------------------------------------------ step
 
         int _linksLeft = -1;
+        int _clipsLeft = -1;
+        readonly bool _keepClips = Arg("-surgeo-dissect-world-clips", 0f) > 0.5f;
         readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
         bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
 
@@ -1958,7 +1960,7 @@ namespace Surgeo.Runtime
             if (_att.Length < na) { _att = new GpuAtt[na + na / 2]; _attItems = new int[na + na / 2]; }
             if (_attOwner.Length < na) _attOwner = new int[na + na / 2];
             Array.Clear(_attFill, 0, _attFill.Length);
-            int linksLeft = 0;
+            int linksLeft = 0, clipsLeft = 0;
             int ai = 0;
             foreach (BodyRef br in _bodies)
             {
@@ -2002,6 +2004,7 @@ namespace Surgeo.Runtime
                     int gp = (uint)a.Particle < (uint)pb ? br.First + a.Particle : -1;
                     // a link to another body of this world: the shared blocks join the two, and the link's target is a frame or two late
                     if (gp >= 0 && !_keepLinks && SheetAnchors.LinkAnchors.TryGetValue(a.Owner, out SheetAnchors sa) && sa != null && Holds(sa.Follow)) { gp = -1; linksLeft++; }
+                    if (gp >= 0 && !_keepClips && Ligature.Owners.Contains(a.Owner)) { gp = -1; clipsLeft++; }
                     _attOwner[ai] = gp;
                     if (gp >= 0) _attFill[gp + 1]++;
                 }
@@ -2010,6 +2013,7 @@ namespace Surgeo.Runtime
             Array.Copy(_attFill, _attStart, P + 1);
             for (int i = 0; i < na; i++) { int p = _attOwner[i]; if (p >= 0) _attItems[_attFill[p]++] = i; }
             _attCount = na;
+            if (clipsLeft != _clipsLeft) { _clipsLeft = clipsLeft; Debug.Log($"[Surgeo] Dissect world: {clipsLeft} holds of loops and clips left out of the solver (step {_step})."); }
             if (linksLeft != _linksLeft) { _linksLeft = linksLeft; Debug.Log($"[Surgeo] Dissect world: {linksLeft} links between two bodies of the world left to the shared blocks (step {_step})."); }
             if (_gAtt.count < _att.Length) { _gAtt.Release(); _gAtt = new ComputeBuffer(_att.Length, 48); _gAttItems.Release(); _gAttItems = new ComputeBuffer(_attItems.Length, 4); }
 
@@ -2261,9 +2265,76 @@ namespace Surgeo.Runtime
                                       ", " + live + " blocks" + (live > 0 ? " (least " + least.ToString("0") + " particles)" : "") + ";");
                         }
                         Debug.Log(sb.ToString());
+                        if (_bagged != null) StayReport();
                     }
                 }
             }
+        }
+
+        /// <summary>What moves the particles that stay and are far from rest all the same: their blocks, and the old particles
+        /// that ride on them (packed, fixed, held by which owners).</summary>
+        void StayReport()
+        {
+            var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: stay but far at step " + _step + ":");
+            var owners = new Dictionary<int, int>();
+            for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
+            {
+                if (_organNodes[o] == null) continue;
+                BodyRef br = _bodies[o];
+                if (br.Body == null || br.Body.State == null) continue;
+                int n = 0, marked = 0, noBlock = 0, withBag = 0, withOther = 0, loose = 0; double speed = 0;
+                var farNode = new HashSet<int>();
+                foreach (int a in _organNodes[o])
+                {
+                    if (_bagged[a]) continue;
+                    float d = (_diagX[a] - _rest[a]).magnitude;
+                    if (!(d > 0.03f)) continue;
+                    n++; farNode.Add(a);
+                    if (_bagStays[a]) marked++;
+                    if ((_info[a] & Loose) != 0) loose++;
+                    bool any = false, bag = false, other = false;
+                    for (int sl = 0; sl < NR; sl++)
+                    {
+                        int r = _nodeRegA[NR * a + sl];
+                        if (r < 0) continue;
+                        any = true;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int b = _regNodesA[r * 64 + q];
+                            if (b < 0 || b == a) continue;
+                            if (_bagged[b]) bag = true; else if (((_info[b] >> 16) & 0xFFF) != o) other = true;
+                        }
+                    }
+                    if (!any) noBlock++; if (bag) withBag++; if (other) withOther++;
+                }
+                if (n == 0) continue;
+                int pts = 0, kin = 0, held = 0;
+                owners.Clear();
+                SoftBodyState bs = br.Body.State;
+                int pb = Mathf.Min(br.Count, bs.ParticleCount);
+                var ptFar = new bool[pb];
+                for (int lp = 0; lp < pb; lp++)
+                {
+                    int p = br.First + lp;
+                    bool on = false;
+                    for (int q = 0; q < 8 && !on; q++) { int a = _embNA[8 * p + q]; on = a >= 0 && _embWA[8 * p + q] > 0f && farNode.Contains(a); }
+                    if (!on) continue;
+                    ptFar[lp] = true; pts++;
+                    if (bs.InvMass[lp] <= 0f) kin++;
+                }
+                var items = bs.Attachments.Items;
+                for (int i = 0; i < bs.Attachments.Count; i++)
+                {
+                    int lp = items[i].Particle;
+                    if ((uint)lp >= (uint)pb || !ptFar[lp]) continue;
+                    held++;
+                    owners.TryGetValue(items[i].Owner, out int c); owners[items[i].Owner] = c + 1;
+                }
+                sb.Append(" '" + _organs[o].Name + "' " + n + " particles (" + marked + " marked to stay, " + loose + " loose, " + noBlock + " in no block, " + withBag + " in a block with a bagged one, " + withOther + " in a block with another organ); " + pts + " old particles ride on them (" + kin + " fixed, " + held + " holds:");
+                foreach (var kv in owners) sb.Append(" owner " + kv.Key + " x" + kv.Value);
+                sb.Append(");");
+            }
+            Debug.Log(sb.ToString());
         }
 
         void DiagnoseAsk() { if (!_diagReading && _gX != null) { _diagRead = AsyncGPUReadback.Request(_gX); _diagReading = true; } }

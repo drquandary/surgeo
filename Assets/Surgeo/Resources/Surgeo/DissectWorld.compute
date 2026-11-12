@@ -486,7 +486,9 @@ void GridInsert(uint3 id : SV_DispatchThreadID)
 void Visit(int i, int k, float3 x, float3 ri, bool fineI, bool pinned, int gi, inout float3 dx)
 {
     if (k == i) return;
-    if (Out(i) && Out(k)) return;
+    // the specimen in its bag touches nothing: the bag is between it and the rest (bagged against the rest collided in run
+    // dw30, and the specimen swept half the duct's stump out through the port with it)
+    if (Out(i) || Out(k)) return;
     // the lining's particles leave alone the organs that slide with the table (those are placed, and were piled up
     // against the lining and drawn full of holes: run dw17)
     if ((gi == 3 && (_Info[k] & 512) != 0) || (Group(k) == 3 && (_Info[i] & 512) != 0)) return;
