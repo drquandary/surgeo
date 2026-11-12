@@ -2567,6 +2567,7 @@ namespace Surgeo.Demo
         protected void Done(string milestone)
         {
             if (Recogniser != null) Recogniser.Measure();
+            if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
             Milestone?.Invoke(milestone);
         }

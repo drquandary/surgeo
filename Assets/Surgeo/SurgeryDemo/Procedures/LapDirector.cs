@@ -232,6 +232,7 @@ namespace Surgeo.Demo
             if (off > MaxShaftAngle) shaft = Vector3.Slerp(inward, shaft, MaxShaftAngle / off).normalized;
             float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInsideFor(shaft, inward), MaxInside);
             Vector3 lens = pivot + shaft * inside;
+            RefreshWorld();
             if (Clearance != null)
             {
                 CheckBlends();
@@ -242,7 +243,9 @@ namespace Surgeo.Demo
                 // A pose the search could not make clear (the best it found) holds on the same terms, measured against
                 // the clearance it had: else the search, which is not cheap, would run on every frame.
                 float keep = Mathf.Min(0.6f * LensClearance, 0.8f * _poseClear);
-                if ((same || fresh) && Clearance.Distance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
+                // Particle tissue come between the held pose and the target: searched again, at most once a second.
+                bool hidden = _hasPose && Time.unscaledTime - _poseTime > 1f && WorldBlockedAt(pivot + _poseShaft * _poseInside, target, Mathf.Max(0.02f, distance * 0.35f)) >= 0f;
+                if ((same || fresh) && !hidden && LensDistance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
                 {
                     shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
                 }
@@ -252,7 +255,7 @@ namespace Surgeo.Demo
                     // fold, the duct, the peritoneum behind them); a loop of bowel farther out hides the target.
                     ClearPose(pivot, target, inward, distance, Mathf.Max(0.02f, distance * 0.35f), ref shaft, ref lens, ref inside);
                     _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
-                    _poseClear = Clearance.Distance(lens, LensClearance);
+                    _poseClear = LensDistance(lens, LensClearance);
                 }
             }
             // The camera assistant moves the scope smoothly from pose to pose: a new pose from the search is not a jump
@@ -264,8 +267,29 @@ namespace Surgeo.Demo
                 inside = Mathf.Lerp(_appliedInside, inside, k);
                 lens = pivot + shaft * inside;
             }
+            // The scope is a rigid rod in a hand: its turn (its roll about the shaft too: the light post) and its slide
+            // through the port are limited in speed. The picture had jumped 20 to 80 px in one frame and gone there and
+            // back between two poses (run dw50: the light post follows the side the target lies off the shaft, and
+            // flipped when the smoothed shaft passed the line to the target; a new pose's roll was applied at once).
+            {
+                Vector3 view0 = (target - lens).normalized;
+                Vector3 perp0 = view0 - shaft * Vector3.Dot(view0, shaft);
+                // Nearly along the shaft the side is not defined: the post stays where it was.
+                Vector3 post0 = perp0.sqrMagnitude > 0.09f * 0.09f || !_applied ? (perp0.sqrMagnitude > 1e-6f ? -perp0.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized)
+                                                                    : Vector3.ProjectOnPlane(_appliedRot * Vector3.up, shaft).normalized;
+                Quaternion want = Quaternion.LookRotation(shaft, post0);
+                if (_applied && !_snap && Application.isPlaying && MaxTurn > 0f)
+                {
+                    float dt = Mathf.Min(Time.deltaTime, 0.1f);
+                    want = Quaternion.RotateTowards(_appliedRot, want, MaxTurn * dt);
+                    inside = Mathf.MoveTowards(_appliedInside, inside, MaxSlide * dt);
+                    shaft = want * Vector3.forward;
+                    lens = pivot + shaft * inside;
+                }
+                _appliedRot = want;
+            }
             _applied = true; _snap = false; _appliedShaft = shaft; _appliedInside = inside;
-            LastLensClearance = Clearance != null ? Clearance.Distance(lens, 0.03f) : -1f;
+            LastLensClearance = Clearance != null ? LensDistance(lens, 0.03f) : -1f;
             // The lens is in the gas: the cavity the instruments keep to is the region round it.
             if (Clearance != null && LastLensClearance >= 0.004f) Clearance.SeedGas(lens);
             // An organ that still hides the target from the lens (a loop of bowel between them: no pose cleared it) is
@@ -278,11 +302,191 @@ namespace Surgeo.Demo
                 if (Clearance.BlockedAt(lens, target, SightMargin, near, false) >= 0f) Give.SetSight(lens, target - (target - lens).normalized * near, SightRadius);
                 else Give.ClearSight();
             }
-            Vector3 view = (target - lens).normalized;
-            Vector3 perp = view - shaft * Vector3.Dot(view, shaft);
-            Vector3 post = perp.sqrMagnitude > 1e-6f ? -perp.normalized : Vector3.ProjectOnPlane(Anterior, shaft).normalized;
-            Quaternion rot = Quaternion.LookRotation(shaft, post);
+            HoldWorldSight(lens, target);
+            Quaternion rot = _appliedRot;
             Scope.SetPositionAndRotation(lens - rot * Endoscope.Tip.localPosition, rot);
+        }
+
+        // ------------------------------------------------------------------ the particle organs (dissect world)
+
+        /// <summary>
+        /// With the dissect world on, the organs are particles and are not where the meshes the clearance field is made
+        /// of lie (a loop of bowel that slid with the table filled the picture while the field said the view was open,
+        /// run dw50). The lens's clearance and the line of sight are then also checked against the particles as last
+        /// read back (PointOccupancy, rebuilt in the background at each new read-back), and tissue that still hides the
+        /// target can be held aside by the world's sight line (DissectWorld.SetSight; -surgeo-scope-world-hold).
+        /// -surgeo-scope-no-world: as before. -surgeo-scope-world-cell-mm N: the cell of the particles' grid (4).
+        /// </summary>
+        public static readonly bool WorldSight = DissectWorld.On && !SurgeoCommandLine.Has("-surgeo-scope-no-world");
+        // Off unless asked for (-surgeo-scope-world-hold): the line pushed the stomach and the colon as a rod would, bits
+        // of them flew into the picture as flecks and it bored a hole where an organ lay on the target (runs ag1, ag2).
+        static readonly bool WorldHold = SurgeoCommandLine.Has("-surgeo-scope-world-hold");
+        static readonly float WorldCell = 0.001f * (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-scope-world-cell-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float wc) && wc > 0.5f ? wc : 4f);
+        Surgeo.Core.Tissue.PointOccupancy _world;
+        System.Threading.Tasks.Task<Surgeo.Core.Tissue.PointOccupancy> _worldTask;
+        int _worldVersion = -1, _worldTaskVersion;
+        bool _worldHeld;
+        Vector3 _worldHeldTarget;
+        float _worldOpenSince = -1f;
+        /// <summary>Frames aimed with the particles known; of them, frames whose line of sight particles blocked; frames the world's sight line held tissue aside (counted since the last ReadSight).</summary>
+        public int SightFrames, SightBlockedFrames, SightHeldFrames, SightCoveredFrames, SightFrontFrames;
+        readonly Dictionary<string, int> _fronts = new Dictionary<string, int>();
+        float _frontMm;
+        /// <summary>The longest stretch (s) the view stayed blocked since the last ReadSight.</summary>
+        public float SightLongestBlocked;
+        float _blockedSince = -1f;
+
+        /// <summary>The sight counts since the last call, as a line for the log, and resets them.</summary>
+        public string ReadSight()
+        {
+            if (_blockedSince >= 0f) { SightLongestBlocked = Mathf.Max(SightLongestBlocked, Time.time - _blockedSince); _blockedSince = Time.time; }
+            string s = SightFrames + " aimed frames, " + SightBlockedFrames + " with the target hidden by an organ that could move aside (longest " + SightLongestBlocked.ToString("0.0") + " s; by: " + Top(_blockers) + "), " +
+                       SightCoveredFrames + " with such an organ lying on the target itself (" + Top(_covers) + "), " + SightHeldFrames + " with tissue held off the line of sight";
+            {
+                var list = new List<KeyValuePair<string, int>>(_fronts);
+                list.Sort((a, b) => b.Value.CompareTo(a.Value));
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < Mathf.Min(3, list.Count); i++) sb.Append(i > 0 ? ", " : "").Append(list[i].Key).Append(' ').Append(list[i].Value);
+                s = SightFrames + " aimed frames; the middle of the picture shows tissue over 15 mm in front of the target in " + SightFrontFrames + (SightFrontFrames > 0 ? " (" + sb + "; " + (_frontMm / SightFrontFrames).ToString("0") + " mm in front on average)" : "") + "; " + s;
+            }
+            SightFrames = SightBlockedFrames = SightHeldFrames = SightCoveredFrames = SightFrontFrames = 0; SightLongestBlocked = 0f; _frontMm = 0f;
+            _blockers.Clear(); _covers.Clear(); _fronts.Clear();
+            return s;
+        }
+
+        void RefreshWorld()
+        {
+            if (!WorldSight) return;
+            DissectWorld w = DissectWorld.Instance;
+            if (w == null) return;
+            if (_worldTask != null)
+            {
+                if (!_worldTask.IsCompleted) return;
+                // The world's arrays stay untouched until the refresh after next: a grid that took longer is not used.
+                bool have = w.TryPositions(out _, out _, out int now);
+                if (_worldTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && (!have || now - _worldTaskVersion <= 1)) _world = _worldTask.Result;
+                else if (_worldTask.IsFaulted) Debug.LogWarning("[Surgeo] Scope: the particles' grid failed: " + _worldTask.Exception?.GetBaseException().Message);
+                _worldTask = null;
+            }
+            if (!w.TryPositions(out Vector3[] world, out int[] organ, out int version) || version == _worldVersion || world == null || organ == null) return;
+            _worldVersion = _worldTaskVersion = version;
+            int n = Mathf.Min(world.Length, organ.Length);
+            float cell = WorldCell;
+            _worldTask = System.Threading.Tasks.Task.Run(() => new Surgeo.Core.Tissue.PointOccupancy(n, i => new Surgeo.Core.Vec3(world[i].x, world[i].y, world[i].z), i => organ[i] >= 0, cell, Surgeo.Core.Vec3.Zero, Surgeo.Core.Vec3.Zero, i => organ[i]));
+        }
+
+        float LensDistance(Vector3 p, float max)
+        {
+            float c = Clearance.Distance(p, max);
+            if (_world != null) c = Mathf.Min(c, _world.Distance(new Surgeo.Core.Vec3(p.x, p.y, p.z), max));
+            return c;
+        }
+
+        /// <summary>Where (m from the lens) particle tissue blocks the line to the target, -1 when it does not (or the particles are not known).</summary>
+        float WorldBlockedAt(Vector3 lens, Vector3 target, float near) => WorldBlockedAt(lens, target, near, out _);
+
+        float WorldBlockedAt(Vector3 lens, Vector3 target, float near, out int organ)
+        {
+            organ = -1;
+            if (_world == null) return -1f;
+            // The particles are centres 2 to 3 mm apart, not a surface: half a cell more than the margin.
+            return _world.BlockedAt(new Surgeo.Core.Vec3(lens.x, lens.y, lens.z), new Surgeo.Core.Vec3(target.x, target.y, target.z), SightMargin + 0.5f * _world.Cell, near, out organ);
+        }
+
+        /// <summary>
+        /// The organs the sight line does not hold aside: what the operation is on or what does not move out of the
+        /// way (the liver is lifted by the fundus' grasper, not pushed by a line of sight: pushed, bits of it came off
+        /// as flecks in the picture, run ag1). By parts of their names; -surgeo-scope-hold-not "a;b" sets others.
+        /// </summary>
+        static readonly string[] HoldNot = (SurgeoCommandLine.RawValue("-surgeo-scope-hold-not") ?? "liver;hepat;caudate;gall;cystic;calot;duct;artery;vein;portal;lining;wall").ToLowerInvariant().Split(';');
+        readonly Dictionary<int, bool> _mobile = new Dictionary<int, bool>();
+        readonly Dictionary<int, int> _blockers = new Dictionary<int, int>(), _covers = new Dictionary<int, int>();
+
+        bool Mobile(int organ)
+        {
+            if (organ < 0) return false;
+            if (_mobile.TryGetValue(organ, out bool m)) return m;
+            string name = (DissectWorld.Instance != null ? DissectWorld.Instance.OrganName(organ) : null) ?? "";
+            string low = name.ToLowerInvariant();
+            m = true;
+            foreach (string part in HoldNot) if (part.Length > 0 && low.Contains(part)) { m = false; break; }
+            return _mobile[organ] = m;
+        }
+
+        static string Top(Dictionary<int, int> counts)
+        {
+            if (counts.Count == 0) return "none";
+            var list = new List<KeyValuePair<int, int>>(counts);
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < Mathf.Min(3, list.Count); i++)
+                sb.Append(i > 0 ? ", " : "").Append(DissectWorld.Instance != null ? DissectWorld.Instance.OrganName(list[i].Key) : list[i].Key.ToString()).Append(' ').Append(list[i].Value);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Particle tissue between the lens and the target (no pose cleared it) is held aside by the world's sight line,
+        /// as the team would hold a loop aside. Once held for a target it stays held while the scope looks there (let
+        /// go when the view opens, the tissue would fall back and be pushed again); it is let go when the target moves
+        /// 3 cm away and the view has been open for a second without it.
+        /// </summary>
+        void HoldWorldSight(Vector3 lens, Vector3 target)
+        {
+            if (_world == null) return;
+            // The last quarter of the line (at least 2 cm) is the target's own surroundings; only an organ that can move
+            // aside counts as hiding it (the liver's edge and the gall bladder round a target are the work itself).
+            float near = Mathf.Max(0.02f, Vector3.Distance(lens, target) * 0.25f);
+            bool blocked = WorldBlockedAt(lens, target, near, out int by) >= 0f && Mobile(by);
+            SightFrames++;
+            if (blocked) { _blockers.TryGetValue(by, out int nb); _blockers[by] = nb + 1; }
+            // A movable organ lying on the target itself (within 6 mm): nothing the camera can do shows the target.
+            if (_world.Distance(new Surgeo.Core.Vec3(target.x, target.y, target.z), 0.006f, out int on) < 0.006f && Mobile(on))
+            { SightCoveredFrames++; _covers.TryGetValue(on, out int nc); _covers[on] = nc + 1; }
+            if (blocked) { SightBlockedFrames++; if (_blockedSince < 0f) _blockedSince = Time.time; }
+            else if (_blockedSince >= 0f) { SightLongestBlocked = Mathf.Max(SightLongestBlocked, Time.time - _blockedSince); _blockedSince = -1f; }
+            // What the middle of the picture shows: the first tissue on the line from the lens to the target, particle
+            // or mesh, and how far in front of the target it lies (over 15 mm in front: the target is not what is seen).
+            {
+                Vector3 dir = (target - lens).normalized;
+                float len = Vector3.Distance(lens, target), hit = -1f;
+                string what = null;
+                for (float s = 0.004f; s <= len; s += 0.003f)
+                {
+                    Vector3 q = lens + dir * s;
+                    if (_world.Distance(new Surgeo.Core.Vec3(q.x, q.y, q.z), 0.004f, out int o) < 0.004f) { hit = s; what = DissectWorld.Instance != null ? DissectWorld.Instance.OrganName(o) : "particles"; break; }
+                    if (Clearance != null && Clearance.Distance(q, 0.002f) < 0.002f) { hit = s; what = Clearance.OrganAt(q); if (string.IsNullOrEmpty(what)) what = "a soft body or the wall"; break; }
+                }
+                if (hit >= 0f && len - hit > 0.015f)
+                {
+                    SightFrontFrames++;
+                    _fronts.TryGetValue(what, out int nf); _fronts[what] = nf + 1;
+                    _frontMm += (len - hit) * 1000f;
+                }
+            }
+            DissectWorld w = DissectWorld.Instance;
+            if (!WorldHold || w == null) return;
+            if (blocked && !_worldHeld)
+            {
+                _worldHeld = true; _worldHeldTarget = target;
+                Debug.Log("[Surgeo] Scope: particle tissue hides the target; held off the line of sight (" + (DissectWorld.Instance != null ? DissectWorld.Instance.OrganName(by) : "") + ", " + (SightRadius * 1000f + 2f).ToString("0") + " mm).");
+            }
+            if (_worldHeld)
+            {
+                if (blocked) _worldOpenSince = -1f; else if (_worldOpenSince < 0f) _worldOpenSince = Time.time;
+                bool moved = (target - _worldHeldTarget).sqrMagnitude > 0.03f * 0.03f;
+                if (moved && !blocked && Time.time - _worldOpenSince > 1f) { _worldHeld = false; w.ClearSight(); return; }
+                if (moved && blocked) _worldHeldTarget = target;
+                SightHeldFrames++;
+                w.SetSight(lens, target - (target - lens).normalized * near, SightRadius + 0.002f);
+            }
+        }
+
+        /// <summary>The world's sight line let go (the scope parked, a reset).</summary>
+        void DropWorldSight()
+        {
+            if (!_worldHeld) return;
+            _worldHeld = false; _worldOpenSince = -1f;
+            if (DissectWorld.Instance != null) DissectWorld.Instance.ClearSight();
         }
 
         [Tooltip("Optional: keeps the lens clear of the tissue and its view of the target open (ScopeClearance).")]
@@ -305,6 +509,10 @@ namespace Surgeo.Demo
         [Tooltip("How fast (1/s) the scope moves to a new pose (0: at once).")]
         public float PoseSmoothing = 3f;
         bool _applied, _snap;
+        Quaternion _appliedRot = Quaternion.identity;
+        /// <summary>The fastest the scope turns (degrees a second, its roll too) and slides through its port (m/s) from pose to pose. -surgeo-scope-turn-deg-s N (0: no limit), -surgeo-scope-slide-mm-s N.</summary>
+        public static readonly float MaxTurn = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-scope-turn-deg-s"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mt) && mt >= 0f ? mt : 40f;
+        public static readonly float MaxSlide = 0.001f * (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-scope-slide-mm-s"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ms) && ms > 0f ? ms : 60f);
         Vector3 _appliedShaft;
         float _appliedInside;
 
@@ -326,10 +534,20 @@ namespace Surgeo.Demo
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false);
-            if (Clearance.Distance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f;
+            if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
+            // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
+            // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post
+            // turns). A new search would pick another side of the target for a small gain and the picture would swing.
+            if (_applied && !_snap)
+            {
+                Vector3 l0 = pivot + _appliedShaft * _appliedInside;
+                float off0 = Vector3.Angle(_appliedShaft, target - l0);
+                if (off0 >= 15f && off0 <= 45f && Mathf.Abs(Vector3.Distance(l0, target) - distance) < 0.03f && LensDistance(l0, LensClearance) >= LensClearance && Sees(l0))
+                { shaft = _appliedShaft; lens = l0; inside = _appliedInside; return; }
+            }
             Vector3 bestShaft = shaft, bestLens = lens;
-            float bestInside = inside, bestClear = Clearance.Distance(lens, LensClearance);
+            float bestInside = inside, bestClear = LensDistance(lens, LensClearance);
             // A pose that sees the target counts as such for the fallback only with the lens at least half the
             // clearance from the tissue.
             bool bestSees = bestClear >= 0.5f * LensClearance && Sees(lens);
@@ -366,7 +584,7 @@ namespace Surgeo.Demo
                         Vector3 l = pivot + sh * ins;
                         // Clearance up to LensClearance only (the soft bodies' grid is searched that far: cheap), and
                         // the line of sight only for a lens far enough from the tissue to be of use.
-                        float c = Clearance.Distance(l, LensClearance);
+                        float c = LensDistance(l, LensClearance);
                         bool usable = c >= 0.5f * LensClearance && Sees(l);
                         if (c >= LensClearance && usable)
                         {
@@ -388,6 +606,8 @@ namespace Surgeo.Demo
             {
                 _lastPoseLog = Time.unscaledTime;
                 float blocked = Clearance.BlockedAt(lens, target, SightMargin, near, false);
+                float byWorld = WorldBlockedAt(lens, target, near);
+                if (byWorld >= 0f && (blocked < 0f || byWorld < blocked)) blocked = byWorld;
                 Vector3 tl = Patient.InverseTransformPoint(target), ll = Patient.InverseTransformPoint(lens);
                 string at = blocked >= 0f ? "blocked " + (blocked * 1000f).ToString("0") + " mm from the lens at " + Patient.InverseTransformPoint(lens + (target - lens).normalized * blocked).ToString("F4") : "open";
                 Debug.Log("[Surgeo] Scope: no clear pose for " + tl.ToString("F4") + " at " + (distance * 1000f).ToString("0") + " mm; lens at " + ll.ToString("F4") + ", " + (Clearance.Distance(lens, 0.03f) * 1000f).ToString("0") + " mm from the tissue, sight " + at + " (catalog).");
@@ -399,6 +619,7 @@ namespace Surgeo.Demo
         /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>
         public void ParkScope()
         {
+            DropWorldSight();
             if (Scope == null || Endoscope == null || Endoscope.Tip == null) return;
             if (HasScopeRest) { Scope.SetPositionAndRotation(ScopeRestPosition, ScopeRestRotation); return; }
             Vector3 port = W(CameraPortSite);
