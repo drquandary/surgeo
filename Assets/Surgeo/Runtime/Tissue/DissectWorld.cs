@@ -1647,15 +1647,22 @@ namespace Surgeo.Runtime
             _sweeps.Add(new Sweep { Organ = mine, B0 = CoreConvert.ToVector3(sweep.Base0), T0 = CoreConvert.ToVector3(sweep.Tip0), B1 = CoreConvert.ToVector3(sweep.Base1), T1 = CoreConvert.ToVector3(sweep.Tip1) });
         }
 
+        // -surgeo-dissect-world-cut-ms: the main thread time a step gives the blade sweeps (default 10 ms, at least one sweep
+        // a step; the rest wait for the next step on the same positions). All at once they took 60 to 93 ms in 27 steps
+        // of a run and made most of its frames over 0.1 s (run p44). 0: all at once, as before.
+        static readonly float CutBudgetMs = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-dissect-world-cut-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cbm) ? cbm : 10f;
+        bool _cutHave;
+
         void CutUpkeep()
         {
-            if (_sweeps.Count > 0 || _cutReading)
+            if (_sweeps.Count > 0 || _cutReading || _cutHave)
             {
-                if (!_cutReading) { _cutRead = AsyncGPUReadback.Request(_gX); _cutReadF = AsyncGPUReadback.Request(_gNodeF); _cutReading = true; _cutTaken = _sweeps.Count; }
-                else if (_cutRead.done && _cutReadF.done)
+                if (!_cutReading && !_cutHave) { _cutRead = AsyncGPUReadback.Request(_gX); _cutReadF = AsyncGPUReadback.Request(_gNodeF); _cutReading = true; _cutTaken = _sweeps.Count; }
+                else if (_cutReading && _cutRead.done && _cutReadF.done)
                 {
                     _cutReading = false;
-                    int take = Mathf.Min(_cutTaken, _sweeps.Count);
+                    _cutTaken = Mathf.Min(_cutTaken, _sweeps.Count);
+                    bool ok = false;
                     if (!_cutRead.hasError)
                     {
                         NativeArray<Vector3> xn = _cutRead.GetData<Vector3>();
@@ -1663,23 +1670,33 @@ namespace Surgeo.Runtime
                         {
                             if (_xCut == null || _xCut.Length != xn.Length) _xCut = new Vector3[xn.Length];
                             xn.CopyTo(_xCut);     // a managed copy: reading the native array element by element took 50 to 75 ms a sweep (run dw9)
-                            Vector3[] x = _xCut;
                             _fCut = null;
                             if (!_cutReadF.hasError)
                             {
                                 NativeArray<float3x3> fn = _cutReadF.GetData<float3x3>();
                                 if (fn.Length >= _nodes) { if (_fCutBuf == null || _fCutBuf.Length != fn.Length) _fCutBuf = new float3x3[fn.Length]; fn.CopyTo(_fCutBuf); _fCut = _fCutBuf; }
                             }
-                            long t0 = Stopwatch.GetTimestamp();
-                            int left0 = _cutLeft, reg0 = _cutRegions, sp0 = _cutSplats, pt0 = _cutPoints;
-                            for (int i = 0; i < take; i++) ApplySweep(x, _sweeps[i]);
-                            FlushCut();
-                            _cutSweeps += take;
-                            if (_cutLogs++ < 60)
-                                Debug.Log("[Surgeo] Dissect world: " + take + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
+                            ok = true;
                         }
                     }
-                    _sweeps.RemoveRange(0, take);
+                    if (ok) _cutHave = _cutTaken > 0;
+                    else { _sweeps.RemoveRange(0, _cutTaken); _cutTaken = 0; }
+                }
+                if (_cutHave)
+                {
+                    Vector3[] x = _xCut;
+                    long t0 = Stopwatch.GetTimestamp();
+                    int left0 = _cutLeft, reg0 = _cutRegions, sp0 = _cutSplats, pt0 = _cutPoints;
+                    int done = 0;
+                    // a backlog of over 16 sweeps is worked off at once (the cut must not fall behind the blade)
+                    while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
+                    FlushCut();
+                    _cutSweeps += done;
+                    if (_cutLogs++ < 60)
+                        Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
+                    _sweeps.RemoveRange(0, done);
+                    _cutTaken -= done;
+                    if (_cutTaken <= 0) _cutHave = false;
                 }
             }
             if (_embDirty) UploadPoints();
