@@ -1,0 +1,16 @@
+---
+name: dissect-world-runs
+description: DissectWorld run results dw1 to dw5 (2026-11-10): at-rest clumping cause, milestone 1 and 2 numbers, gate state, open issues
+metadata:
+  type: project
+---
+
+Continues [[dissect-world]] (design, files, harness hooks). Harness: `lap_splat.ps1 dwN player "...-surgeo-dissect-world"`, about 15 min a run; killing a running player from here is denied, wait for it to end. Videos in /mnt/project-files/dissect/videos.
+
+- dw1/dw2: 1,300 particles bunched at rest. Cause = the LINING field (CarryInside false reads gas deeper than its 10 mm band, so liver interior was pushed 1 mm a substep). Fix: BFS lets go particles deeper than the band (baseB 10), shader _DeepSkip 7.5 mm, as-built depth sampled with SampleGradient (same seam fallback as the shader). The pseudo inverse of Aqq was not the cause.
+- dw3 = milestone 1 (liver + gall bladder, 54,871 particles, commit 3fd6f710, not pushed): at rest 0 overlapping pairs; during retraction about 76 GB/liver pairs past 0.38 mm, none past 1.5 mm, deepest 1.39 mm (particle 3 mm across); main thread 1.3 to 3 ms a step; frame median 83 ms while recording (earlier control sp6 75 ms, not back to back). Gate fails: behind the lining 12, drawn jumps 45 (steps 14, 15), GB census (inverted 127+, stretch 5.8 mm), frame over 33 ms. Reported to the user.
+- dw4 = milestone 2 first run: + stomach, duodenum, transverse and ascending colon (flag -surgeo-dissect-world-more "A+B;C", default "Stomach+Duodenum;Transverse colon+Ascending colon", "none" = off). Each entry is its own body (class in _Info bits 10-15): blocks never span two bodies (949 split), splats bind and anchors are chosen per body. The "Table tilt" MeshBlend becomes a per-particle drive (_Drive buffer): anchors go all the way, the rest are pulled at most 0.1 mm a substep (-surgeo-dissect-world-pull) and collide. 96,413 particles, build 8.9 s, operation completes, main thread 1.4 to 4.5 ms. After the tilt about 250 pairs past 0.38 mm, 11 past 0.75 mm, some particles lag the tilt by 23 mm, field pushes up 20x (driven organs meet the old-mesh fields). Gate: jumps 15, behind lining 15, GB stretch 6.9 mm.
+- dw5 = dw4 again (segments VI/VIII with 48/223 particles are duplicates under other parts, the liver is not hollow; union fill found 0). Chain C:\Users\jeffr\SurgeoTest\dw_chain.ps1 runs tags one after another with `nobuild` (sources can be edited meanwhile).
+- Back to back, recording: control dwc (no world) frame 83 ms, GB inverted up to 1,436, behind lining 91, jumps 0; dw5 79 ms, inverted 112 to 150, behind lining 56, jumps 14; dw6 (-repeat 3, solver work x3) 78 ms: solver GPU cost is below what a recording frame shows. dw7 at 2 mm: 325,098 particles, build 11.8 s, 81 ms, operation completes, GB stretch 5.6 mm; but 2,000 particles a step in over-full grid cells because resting particles sat on cell faces (margin 0.04 / h whole). Fixed for dw8: grid origin half a cell off.
+- Second report sent to the user 2026-11-10 (table old vs new, video dw4).
+- Open: GB splats gap when stretched (842 lattice particles is coarse), black specks on the liver bed after the GB is off, GPU ms not measured directly (-surgeo-dissect-world-repeat K to bench), ducts/vessels/lining not yet particles, cutting still the bed bands, tools are shape contacts only.

@@ -1,0 +1,47 @@
+- This project was upgraded from a classic claude.ai project on 2026-10-13. The project's files are under /mnt/project-files/ (5 files copied from the original are in /mnt/project-files/knowledge/), and /mnt/project-files/UPGRADE-NOTES.md lists what did and did not come over. The app lists the original project's chats and Cowork tasks among this project's threads. To continue one, start a thread that reads it; the original-project tools list them and read the ones they can.
+- [Surgeo PC workflow](surgeo-pc-workflow.md): lap chole build/record/gate scripts, file names, timings, gate checks
+- [Lap chole gate findings](lap-chole-gate-findings.md): what fixed or did not fix behind-the-lining and step 12 clip failures
+- HARD REQUIREMENT (user, 2026-10-17): the goal is a real-time sim. Physics fixes that only work in slow offline recording are useless. Judge every change by its per-frame cost too, not only by gate results. As of j39v a frame took about 3 s, mostly in the single-threaded C# safety layers (static boundary, strain limit, hold guard, clearance field). The soft body steps themselves take about 5 to 12 ms.
+- USER DIRECTION (2026-11-09): no more triangle meshes for organs. The user wants organs done "like the paper on dissection" (temcgraw/dissectible_anatomy: per-particle 4x4x4 volumetric splat blocks with signed distances, cuts rewrite distances), drawing and cutting included, not only the solver. Thread "Build meshless dissectible anatomy organs" owns it (demo under D:\DissectAnatomy on the PC). The mesh path on branch v2-sdf (commit 749a0d02, unexplained dark blotches) is paused.
+- USER PRIORITY (2026-11-10, "stop everything else"): splats must drive physics and collision, so organs cannot sink into each other. "Build meshless dissectible anatomy organs" owns this. "Build better robotic surgery agent" is paused by the user until they say to resume. UPDATE 2026-11-11: the user resumed "Build CT to splat body with interiors" (branch ct-splat); told to move the CT body onto the dissect world particle solver, not the old XPBD, and to share the PC with the dissect thread (no simultaneous runs).
+- USER FEEDBACK (2026-11-10, "you keep skipping steps and not listening to me", "I want you to do it right"): said after three partial ports of the paper (solver only, drawing only, surface contact against fixed shapes). Coordinator's reading: do the paper's method whole (all field organs as particles in one solver, particle-to-particle collision, splats bound to the same particles, cutting on them); do not offer or quietly take smaller patches on the old system; milestones are fine if named as milestones, and state plainly what is done and not done.
+- USER FEEDBACK (2026-11-11): feels tasks get dropped and never reported again. Coordinator keeps a list of paused/stalled items and mentions them in status posts: robotic surgeon (paused, unanswered question on AI-written procedure descriptions), v2-sdf mesh path, diagnostic laparoscopy (dx branch), appendectomy, dark wedge at view edge; nothing merged or pushed.
+- [Lap chole real-time budget](lap-chole-realtime-budget.md): perf tool, measured frame costs p1 to p11, what was sped up, open static boundary decision
+- [Lap chole static field](lap-chole-static-field.md): in-solver field replacing the static boundary, flags, dead ends
+- [Unity normalized zeroes small triangles](unity-normalized-zero-small-triangles.md): `.normalized` is zero under 1e-5; never use it on raw cross products
+- [Lap chole fixed step](lap-chole-fixed-step.md): 33 ms step a frame, substep scaling, step caps, the OrganGive ease bug it exposed
+- [Lap chole step overlap](lap-chole-step-overlap.md): -surgeo-step-overlap (solver runs while drawing), post-step script registration, exact strain limit tried and reverted, checks-off run flags
+- [Lap chole freezes](lap-chole-freezes.md): 0.7 s clearance field rebuilds 13 times a run, async fix flag, other long frames
+- [Lap chole freezes from p88](lap-chole-freezes-p88.md): no-physx, field worker cap, step 17 blend regather, step 8 probe cost
+- [Lap chole deterministic runs](lap-chole-deterministic-runs.md): variance sources, fixed-time test flags, gall bladder segment V gate is one penetration
+- [General collision design](general-collision-design.md): plan to replace lap chole fix-up layers with general in-solver collision rules for every surgery
+- [LSM dissectible trial](lsm-dissectible-trial.md): lattice shape matching solver port on branch lsm-dissectible (worktree Surgeo-lsm), flags, bench, scripts
+- [LSM GPU trial](lsm-gpu-trial.md): compute shader port, flags, solo organ bench, GPU costs, finer lattice worse
+- [Soft contact](soft-contact.md): soft-on-soft contact in the solver, soft-in-soft audit, CT gall bladder crease fix, run tags sk1 sk2 ct8
+- [Lap tool press](lap-tool-press.md): tool press limit, camera cap, goal search results; scripted goals blocked by tissue
+- [Jagged meshes](jagged-meshes.md): Calot cut strips saw toothed because the cut path zigzags at rest; finer sheet and draw smoothing did not fix; straighten flag under test
+- [Endoscope camera look](endoscope-camera-look.md): filmic scope look (lens, focus, camera head pass), flags, GPU cost, DLSS 5 status
+- [Lap diagnostic case](lap-diagnostic-case.md): diagnostic laparoscopy + peritoneal biopsy on branch dx-laparoscopy (worktree Surgeo-dx), dx_chain.ps1, cutter can't join incisions in a flat patch
+- [Real surgery look match](real-surgery-look-match.md): side-by-side Surgeo vs real lap chole frames, organ textures from real frames, Endoscapes2023
+- [Gaussian splat research](gaussian-splat-research.md): SurgicalGS and splat physics/cutting papers, fit for Surgeo, no code released
+- [Surgeo v2 plan](surgeo-v2-plan.md): volumetric SDF organs on XPBD + video-derived materials; phases, gates, budgets, open questions
+- [Video Gaussian materials test](video-gaussian-materials-test.md): Deform3DGS on CholecSeg8k runs in 1.5 min on the PC but gives no usable materials (wetness baked in, mono-depth de-light fails)
+- [v2 phase 1 splat test](v2-phase1-splat-test.md): cloud bake-off on the XPBD gall bladder; mesh beats splats; smooth source + smooth F required; Unity code uncompiled
+- [Surgery agent planner](surgery-agent-planner.md): general AI surgeon work, AccessPlanner + PivotPathPlanner, offline chole results, why the script hits tissue
+- [Dissectible splat port](dissectible-splat-port.md): how the paper repo draws/cuts, demo build on PC
+- [Splat organs in Unity](dissectible-splat-unity.md): branch dissectible-splats, splat renderers, flags, lap_splat.ps1 harness runs (sp0-sp3)
+- [Splat contact](splat-contact.md): splat points collide in the XPBD solver, runs sc0-sc3, why the paper has no interpenetration
+- [CT splat body](ct-splat-body.md): CT s1086 straight to filled volumetric splats, tools, worktree ct-splat, why ours had no interiors
+- [Dissect world runs](dissect-world-runs.md): dw1 to dw5 results, lining field clumping cause, milestone 1 and 2 numbers, open issues
+- [Dissect world](dissect-world.md): liver + gall bladder (then more organs) as one GPU particle lattice with particle collision, files, flags, harness hooks
+- [Dissect world next](dissect-world-next.md): plan for Calot soft bodies in the lattice and cuts on particles (CuttableObject.TryCut sweeps), harness facts
+- [Dissect world fine lattice](dissect-world-fine.md): why cut Calot tissue looked ragged, fine lattice flag and design, _Info bits, runs dw11 to dw13
+- [Batch the build, few full runs](feedback-batch-build-few-runs.md): user wants remaining paper pieces built in one pass with compile and short checks, one full run at the end, done 2026-11-11
+- [Dissect world one-pass build](dissect-world-all.md): cut faces, vessels, lining particles, flags, dw_build/dw_run/dw_final scripts, first frame costs without recording
+- [Dissect world final runs](dissect-world-final-runs.md): dw17/dw18 results with every piece on, tear-hiding hole fix, frame costs 33.4 ms median, what is still wrong, commit 5a3c6206
+- [Keep an open items ledger](feedback-keep-open-items-ledger.md): user feels tasks get dropped; keep every open item on the checklist and report against it each time
+- [Harness reference doc](harness-reference-doc.md): full Surgeo reference (architecture, code map, flags, scripts) written 2026-11-11
+- [CT world](ct-world.md): CT torso s1086 on the dissect world particle solver, worktree ct-world, colour hook, ctworld_chain.ps1, runs cw1+
+- [Agent camera on the world](agent-camera-world.md): why the scope view filled with bowel, PointOccupancy + LapDirector world sight, DissectWorld accessors, PC lock files, open ledger
+- [Dark wedge at view edge](dark-wedge-view-edge.md): which runs show it (still briefly in dw42 to dw50, not CT world), pure black = hole in the lining, likely cause
+- [Surgery agent runner](surgery-agent-runner.md): plays a written procedure in the lap sim, flags, case hooks, csc compile check, run ag4
