@@ -2229,7 +2229,7 @@ namespace Surgeo.Demo
         /// <summary>Marks (true) the body's particles held by a leaving owner; false when there are none (mask untouched).</summary>
         public bool LeavingParticles(SoftBodyObject body, ref bool[] mask)
         {
-            if (LeavingHolds.Count == 0 || body == null || body.State == null) return false;
+            if (body == null || body.State == null) return false;
             bool any = false;
             SoftBodyState s = body.State;
             foreach (var (b, owner) in LeavingHolds)
@@ -2244,6 +2244,9 @@ namespace Surgeo.Demo
                 var items = s.Attachments.Items;
                 for (int i = 0; i < s.Attachments.Count; i++) if (items[i].Owner == owner && items[i].Particle < mask.Length) mask[items[i].Particle] = true;
             }
+            // With the dissect world: the particles on the pieces that went whole into the bag too (the script packs the free
+            // pieces only; the duct's part at the gall bladder's neck goes out with it all the same).
+            if (DissectWorld.Instance != null && DissectWorld.Instance.MarkSpecimen(body, ref mask, any)) any = true;
             return any;
         }
 

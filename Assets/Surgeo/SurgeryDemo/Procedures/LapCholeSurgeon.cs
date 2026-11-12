@@ -789,6 +789,7 @@ namespace Surgeo.Demo
                 // view).
                 if (Calot != null) Calot.gameObject.SetActive(false);
                 if (Procedure != null) Procedure.SpecimenOut = true;
+                if (DissectWorld.Instance != null) DissectWorld.Instance.SpecimenOut();
                 if (GrasperMedial != null) yield return Withdraw(GrasperMedial, 1.4f);
                 if (GrasperLateral != null) yield return Withdraw(GrasperLateral, 1.4f);
             }
@@ -902,12 +903,15 @@ namespace Surgeo.Demo
             {
                 LetGoOfGallbladder(Artery);
                 n += Pack(Artery.Body, _arteryFree, centre + BagPouch.up * 0.006f);
+                // Its piece in the bag is on its way out, as the appendix's is (LeavingHolds): the checks and the fields leave it out; the stump stays in them.
+                if (!LeavingHolds.Contains((Artery.Body, _ownerBag))) LeavingHolds.Add((Artery.Body, _ownerBag));
             }
             if (Pieces != null && Duct != null && Duct.Body != null)
             {
                 LetGoOfGallbladder(Duct);
                 List<int> ductFree = FreePieces(Duct);
                 if (ductFree.Count > 0) n += Pack(Duct.Body, ductFree, centre + BagPouch.up * 0.012f);
+                if (ductFree.Count > 0 && !LeavingHolds.Contains((Duct.Body, _ownerBag))) LeavingHolds.Add((Duct.Body, _ownerBag));
             }
             // The peritoneum that came off with it goes in the bag too (and out with it).
             if (Calot != null && Calot.Body != null && Calot.Body.State != null && Calot.gameObject.activeInHierarchy)

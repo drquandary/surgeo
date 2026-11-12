@@ -1158,7 +1158,7 @@ namespace Surgeo.Runtime
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
             _splatNode0 = new int[_splatsA.Length];
             for (int i = 0; i < _splatsA.Length; i++) _splatNode0[i] = _splatsA[i].N0.x >= 0 ? _splatsA[i].N0.x : _splatsA[i].N1.x;
-            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _bagSpread.Clear();
+            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _bagSpread.Clear(); _bagSide.Clear(); _bagWhole = null;
             JoinsReport("as built");
             _kerf = Arg("-surgeo-dissect-world-kerf", 0.2f) * 1e-3f;
             _gNodeReg = Make(nodeReg, 4); _gRegNodes = Make(_regNodesA, 4); _gRegRestMean = Make(regRestMean, 12); _gRegMass = Make(regMass, 4);
@@ -1924,6 +1924,22 @@ namespace Surgeo.Runtime
             range(first, last - first + 1);
         }
 
+        /// <summary>
+        /// The specimen is out of the body (the bag drawn out through the port): its particles are taken away like slivers
+        /// cut loose (left where they are, not drawn, not met). Left in, the pieces went on moving outside the body for the
+        /// rest of the run (the gall bladder's edges 17 to 28 mm past rest, the duct's piece in the checks of steps 16 to 19,
+        /// run dw45). -surgeo-dissect-world-specimen-stays: as before.
+        /// </summary>
+        public void SpecimenOut()
+        {
+            if (!_built || _bagged == null || SurgeoCommandLine.Has("-surgeo-dissect-world-specimen-stays")) return;
+            int n = 0;
+            for (int a = 0; a < _bagged.Length; a++)
+                if (_bagged[a] && (_info[a] & Loose) == 0) { _info[a] |= Loose; _dirtyInfo.Add(a); n++; }
+            FlushCut();
+            Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away.");
+        }
+
         void FlushCut()
         {
             Runs(_dirtyRegions, (f, c) =>
@@ -2469,6 +2485,31 @@ namespace Surgeo.Runtime
         const int BagBit = 1 << 28;     // _Info bit: a particle of the specimen in its bag
         bool[] _bagged, _bagStays; bool _bagNew; int _bagCount;      // _bagStays: an old particle that was not packed rides on it
         readonly List<int> _bagSpread = new List<int>();
+        readonly Dictionary<int, bool[]> _bagPacked = new Dictionary<int, bool[]>();
+        readonly Dictionary<int, bool[]> _bagSide = new Dictionary<int, bool[]>();
+        bool[] _bagWhole;
+
+        /// <summary>
+        /// Marks (true) the old body's particles that went with the specimen, packed by the script or not (the piece they
+        /// ride on went whole into the bag); false when the body has none. The checks leave them out as they do the
+        /// particles the bag holds.
+        /// </summary>
+        public bool MarkSpecimen(SoftBodyObject body, ref bool[] mask, bool keep)
+        {
+            if (!_built || body == null || body.State == null || _bagSide.Count == 0) return false;
+            for (int bi = 0; bi < _bodies.Count; bi++)
+            {
+                if (!ReferenceEquals(_bodies[bi].Body, body) || !_bagSide.TryGetValue(bi, out bool[] side)) continue;
+                int n = body.State.ParticleCount;
+                if (mask == null || mask.Length < n) { bool[] m2 = new bool[n + n / 4]; if (keep && mask != null) Array.Copy(mask, m2, Mathf.Min(mask.Length, m2.Length)); mask = m2; }
+                else if (!keep) Array.Clear(mask, 0, mask.Length);
+                bool any = false;
+                for (int lp = 0; lp < side.Length && lp < mask.Length; lp++) if (side[lp]) { mask[lp] = true; any = true; }
+                return any;
+            }
+            return false;
+        }
+
         readonly bool _bagOff = Arg("-surgeo-dissect-world-bag", 1f) < 0.5f;
 
         /// <summary>The particles of an old body that were packed into the specimen bag. The world's particles they ride on
@@ -2492,6 +2533,7 @@ namespace Surgeo.Runtime
             {
                 var packed = new bool[br.Count];
                 foreach (int lp in particles) if ((uint)lp < (uint)br.Count) packed[lp] = true;
+                _bagPacked[bi] = packed;
                 for (int lp = 0; lp < br.Count; lp++)
                 {
                     int p = br.First + lp;
@@ -2556,6 +2598,55 @@ namespace Surgeo.Runtime
             // The particles no old particle rides on (the old bodies have fewer particles than the world has of them) go with
             // their side: with most of the settled particles of their own tissue in their blocks, which a cut has parted from
             // the other side. In run dw28 some 280 such particles of the duct were neither bagged nor held, and drifted.
+            // First by what the cuts left joined: the organ's particles that still share blocks are one piece, and a piece
+            // goes whole with most of its marked particles when under a fifth of them are of the other side. The script
+            // packs the duct's free pieces only: the part at the gall bladder's neck, tied to its rest place there, was not
+            // packed, was marked as staying, was parted from the specimen and drifted 10 to 20 cm through the abdomen
+            // towards its rest place (in the colon and behind the lining in steps 15 to 19, runs dw47, dw48).
+            int pieces = 0, wholeToBag = 0, wholeToStay = 0;
+            if (_bagWhole == null || _bagWhole.Length != _nodes) _bagWhole = new bool[_nodes];
+            // Off unless -surgeo-dissect-world-bag-pieces: run dw49 with it was worse than dw48 without (in organ 244 against
+            // 202, drawn jumps 369 against 279, the artery's stump flagged again).
+            bool byPieces = SurgeoCommandLine.Has("-surgeo-dissect-world-bag-pieces");
+            foreach (int bi in _bagSpread) if (byPieces)
+            {
+                _stamp++;
+                var queue = new List<int>();
+                foreach (int seed in _organNodes[bi])
+                {
+                    if (_nearStamp[seed] == _stamp || (_info[seed] & Loose) != 0) continue;
+                    queue.Clear(); queue.Add(seed); _nearStamp[seed] = _stamp;
+                    int nb = 0, ns = 0;
+                    for (int h = 0; h < queue.Count; h++)
+                    {
+                        int a = queue[h];
+                        if (_bagged[a]) nb++; else if (_bagStays[a]) ns++;
+                        for (int sl = 0; sl < NR; sl++)
+                        {
+                            int r = _nodeRegA[NR * a + sl];
+                            if (r < 0 || _regStamp[r] == _stamp) continue;
+                            _regStamp[r] = _stamp;
+                            for (int q = 0; q < 64; q++)
+                            {
+                                int b = _regNodesA[r * 64 + q];
+                                if (b < 0 || _nearStamp[b] == _stamp || ((_info[b] >> 16) & 0xFFF) != bi || (_info[b] & Loose) != 0) continue;
+                                _nearStamp[b] = _stamp; queue.Add(b);
+                            }
+                        }
+                    }
+                    pieces++;
+                    if (nb + ns == 0) continue;
+                    bool toBag = nb > ns;
+                    if (Mathf.Min(nb, ns) * 5 > nb + ns) continue;      // both sides in it: not parted by a cut, left to the rule below
+                    foreach (int a in queue)
+                    {
+                        if (toBag) { if (!_bagged[a]) { _bagged[a] = true; _bagCount++; wholeToBag++; } _bagStays[a] = false; }
+                        else { if (_bagged[a]) { _bagged[a] = false; _bagCount--; wholeToStay++; } _bagStays[a] = true; }
+                        _bagWhole[a] = true;
+                    }
+                }
+            }
+            if (byPieces) Debug.Log("[Surgeo] Dissect world: the partly bagged organs lie in " + pieces + " pieces; whole pieces took " + wholeToBag + " more particles into the bag and " + wholeToStay + " out of it.");
             int spread = 0;
             foreach (int bi in _bagSpread)
             {
@@ -2584,6 +2675,67 @@ namespace Surgeo.Runtime
                     if (changed == 0) break;
                 }
             }
+            // Each old particle rides only on the world's particles of its own side: one that stays lets go of the bagged
+            // ones it rode on and a packed one of those that stay (one with none left rides as its nearest neighbour of its
+            // side does). Riding on both, 4 particles of the stumps went out with the bag and lay 84 to 206 mm from their
+            // places, in the stomach and behind the lining, for the rest of the run (run dw47).
+            int resided = 0, orphaned = 0;
+            foreach (int bi in _bagSpread)
+            {
+                if (!_bagPacked.TryGetValue(bi, out bool[] packed)) continue;
+                BodyRef br = _bodies[bi];
+                int count = Mathf.Min(br.Count, packed.Length);
+                var orphans = new List<int>();
+                var whole = new bool[count];
+                for (int lp = 0; lp < count; lp++)
+                {
+                    int p = br.First + lp;
+                    float sum = 0f; bool changed = false, any = false;
+                    // its side: as packed, or with the whole piece it rides on (by weight) where the cuts parted the organ
+                    float wBag = 0f, wStay = 0f, wWhole = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q];
+                        float wq = _embWA[8 * p + q];
+                        if (a < 0 || wq <= 0f) continue;
+                        if (_bagged[a]) wBag += wq; else wStay += wq;
+                        if (_bagWhole[a]) wWhole += wq;
+                    }
+                    if (wWhole > 0.5f * (wBag + wStay)) packed[lp] = wBag > wStay;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q];
+                        if (a < 0 || _embWA[8 * p + q] <= 0f) continue;
+                        any = true;
+                        if (_bagged[a] != packed[lp]) { _embNA[8 * p + q] = -1; _embWA[8 * p + q] = 0f; changed = true; }
+                        else sum += _embWA[8 * p + q];
+                    }
+                    if (!any) continue;
+                    if (!changed) { whole[lp] = true; continue; }
+                    resided++;
+                    if (sum > 1e-4f) { for (int q = 0; q < 8; q++) _embWA[8 * p + q] /= sum; SetPointFromWeights(p); whole[lp] = true; }
+                    else orphans.Add(lp);
+                }
+                foreach (int lp in orphans)
+                {
+                    int p = br.First + lp, best = -1; float bd = float.MaxValue;
+                    for (int l2 = 0; l2 < count; l2++)
+                    {
+                        if (!whole[l2] || packed[l2] != packed[lp]) continue;
+                        float d = (_ptRestA[br.First + l2] - _ptRestA[p]).sqrMagnitude;
+                        if (d < bd) { bd = d; best = l2; }
+                    }
+                    if (best < 0) continue;
+                    int p2 = br.First + best;
+                    for (int q = 0; q < 8; q++) { _embNA[8 * p + q] = _embNA[8 * p2 + q]; _embWA[8 * p + q] = _embWA[8 * p2 + q]; }
+                    SetPointFromWeights(p);
+                    orphaned++;
+                }
+                if (resided > 0) _embDirty = true;
+            }
+            foreach (var kv in _bagPacked) _bagSide[kv.Key] = kv.Value;
+            _bagPacked.Clear();
+            if (resided > 0) Debug.Log("[Surgeo] Dissect world: " + resided + " old particles rode on both the specimen and tissue that stays and now ride on their own side only (" + orphaned + " of them as their nearest neighbour does).");
             _bagSpread.Clear();
             _stamp++;
             _candRegions.Clear();
