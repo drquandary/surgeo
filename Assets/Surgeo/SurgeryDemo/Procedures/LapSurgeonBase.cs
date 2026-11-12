@@ -755,6 +755,23 @@ namespace Surgeo.Demo
             return System.IO.Path.Combine(f, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
         }
 
+        static readonly bool FieldWait = SurgeoCommandLine.Has("-surgeo-lap-field-wait");
+        const int WorldFieldEvery = 30;
+        int _fieldHeldFrames;
+
+        bool AllSteppedElsewhere()
+        {
+            int n = 0;
+            foreach (SoftBodyObject s in _fieldBodies)
+            {
+                if (s == null || s.State == null || !s.isActiveAndEnabled) continue;
+                if (!s.ExternallyStepped) return false;
+                n++;
+            }
+            if (n > 0 && _fieldHeldFrames++ == 0) Debug.Log("[Surgeo] Lap surgeon: every field body (" + n + ") is stepped by another solver; the static fields are composed in the background only, at most every " + WorldFieldEvery + " frames.");
+            return n > 0;
+        }
+
         /// <summary>The fields from the baked ones; false when there are none to use (the caller builds them from the triangles).</summary>
         bool RefreshBaked(ScopeClearance clear, Bounds bodies)
         {
@@ -814,9 +831,16 @@ namespace Surgeo.Demo
                 // Near the cavity's edge a new box may not help: kept unless it puts the bodies 2 cm in.
                 if (outside || Inside(want, bodies, 0.02f)) _fieldBox = want;
             }
-            bool first = outside;
+            // Every body stepped by another solver (the dissect world: its particles meet the organs and the lining there):
+            // the fields are only looked at (the checks, the instruments), so a box the bodies left is composed in the
+            // background like any other and at most every WorldFieldEvery frames, never waited for. Waited for, the box was
+            // made again in 67 frames of step 17 as the gas went out, 1.5 s each (run p34).
+            // -surgeo-lap-field-wait: waited for as before.
+            bool held = !FieldWait && _field.Ready && _liningField.Ready && AllSteppedElsewhere();
+            bool first = outside && !held;
             bool newBox = _field.Box != _fieldBox;
             if (_field.Busy || _liningField.Busy) { BindFields(); return true; }
+            if (held && Time.frameCount - _fieldFrame < WorldFieldEvery) { BindFields(); return true; }
             if (!first && !newBox && Time.frameCount - _fieldFrame < LiningFieldEvery) { BindFields(); return true; }
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long cost = FrameCost.Begin();
