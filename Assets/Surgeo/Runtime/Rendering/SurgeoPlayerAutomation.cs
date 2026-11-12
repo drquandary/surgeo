@@ -120,6 +120,7 @@ namespace Surgeo.Runtime
         float _recordFps = 30f;
         long _turnLast;
         int _turnLogs;
+        double _turnOver = -1.0;
 
         /// <summary>
         /// Saves every frame as a JPG while the scripted run plays (see -surgeo-record). Time.captureFramerate makes each
@@ -387,7 +388,8 @@ namespace Surgeo.Runtime
                     long turnNow = System.Diagnostics.Stopwatch.GetTimestamp();
                     double turnMs = _turnLast != 0 ? (turnNow - _turnLast) * 1000.0 / System.Diagnostics.Stopwatch.Frequency : 0.0;
                     _turnLast = turnNow;
-                    if (turnMs > 250.0 && _turnLogs++ < 200)
+                    if (_turnOver < 0.0) _turnOver = double.TryParse(SurgeoCommandLine.RawValue("-surgeo-long-turn-ms"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double lt) && lt > 0.0 ? lt : 250.0;
+                    if (turnMs > _turnOver && _turnLogs++ < 400)
                         Debug.Log("Surgeo: long turn " + turnMs.ToString("0") + " ms at " + (Time.realtimeSinceStartup - start).ToString("0.0") + " s of the run, " + run.StatusLine + "; measured costs: " + FrameCost.Report(12) + "; loop phases (ms): " + FrameCost.LoopReport(out double turnSum) + ", in all " + turnSum.ToString("0") + " ms.");
                 }
                 FrameCost.Clear();
