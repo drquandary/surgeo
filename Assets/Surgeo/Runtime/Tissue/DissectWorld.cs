@@ -2691,6 +2691,10 @@ namespace Surgeo.Runtime
                     if (st.InvMass[lp] <= 0f) continue;
                     float3 xw = data[br.First + lp], vw = data[P + br.First + lp];
                     if (!math.all(math.isfinite(xw))) continue;
+                    // one the solver has no place for yet (made by a cut or newly fixed, its weights not yet with the solver) comes
+                    // back as the world's origin: it stays where the old body has it (run dw33: cut and clipped tissue drawn 1.16 m
+                    // off, at the origin, for a few frames at each cut and clip)
+                    if (math.lengthsq(xw) < 1e-10f) continue;
                     // one thrown far off stays where the old body last had it: with particles kilometres away the old body's own
                     // upkeep never came back (run dw15 hung at the end of the operation)
                     if (math.lengthsq(xw - (float3)_box.center) > 9f) continue;
