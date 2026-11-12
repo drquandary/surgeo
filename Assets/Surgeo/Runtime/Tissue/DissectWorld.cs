@@ -284,6 +284,7 @@ namespace Surgeo.Runtime
         int _othersVersion = int.MinValue, _liningVersion = int.MinValue, _fieldFrame, _fieldBuilds;
         long _fieldHash;
         OrganGive _give;
+        float _baseEase;
         Vector3[] _driveBase;      // a pinned rim's drive with no blend moved (-surgeo-dissect-world-rim-full: minus the lining's blends at full)
         readonly HashSet<int> _pinOwners = new HashSet<int>();     // old pins whose rims the world pins itself
         bool _leavingForced;       // SpecimenLeaving: the bagged particles let go of the fields and the rest
@@ -1063,7 +1064,7 @@ namespace Surgeo.Runtime
                     }
             }
             _driveBlends = driveBlends.ToArray(); _driveD = driveD.ToArray(); _driveIdx = null; _driveW = new float[_driveBlends.Length]; _drive = new Vector3[n];
-            if (_driveBase != null) Array.Copy(_driveBase, _drive, n);
+            _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
             // ---- the old body's particles ride in the lattice
@@ -2333,6 +2334,7 @@ namespace Surgeo.Runtime
             if (shapeCount > 0) cmd.SetBufferData(_gShapes, _shapes, 0, 0, shapeCount);
             {
                 bool moved = false;
+                if (_driveBase != null && _baseEase < 1f) { _baseEase = Mathf.Min(1f, _baseEase + dt / 1.5f); moved = true; }
                 for (int b = 0; b < _driveBlends.Length; b++)
                 {
                     float w = _driveBlends[b] != null ? _driveBlends[b].Weight : 0f;
@@ -2340,7 +2342,12 @@ namespace Surgeo.Runtime
                 }
                 if (moved)
                 {
-                    if (_driveBase != null) Array.Copy(_driveBase, _drive, _drive.Length); else Array.Clear(_drive, 0, _drive.Length);
+                    Array.Clear(_drive, 0, _drive.Length);
+                    if (_driveBase != null)
+                    {
+                        float e = _baseEase * _baseEase * (3f - 2f * _baseEase);
+                        for (int a = 0; a < _drive.Length; a++) if (_driveBase[a].x != 0f || _driveBase[a].y != 0f || _driveBase[a].z != 0f) _drive[a] = _driveBase[a] * e;
+                    }
                     if (_driveIdx == null || _driveIdx.Length != _driveBlends.Length)
                     {
                         // the particles each blend moves, found once (all 406,000 summed every frame of a blend took 9 to 14 ms)
