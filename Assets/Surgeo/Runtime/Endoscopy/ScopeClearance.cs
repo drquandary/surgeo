@@ -77,7 +77,8 @@ namespace Surgeo.Runtime
         /// too) and put in use when done; until then the old field answers. Made on the main thread, each made again
         /// froze a frame for 690 to 770 ms, 13 times in the run (p72).
         /// </summary>
-        public static readonly bool Async = SurgeoCommandLine.Has("-surgeo-clearance-async");
+        // On with the dissect world too (its particles do not meet this field; made waiting it took 4 frames of 0.3 s a run, p36). -surgeo-clearance-sync: off.
+        public static readonly bool Async = SurgeoCommandLine.Has("-surgeo-clearance-async") || (SurgeoCommandLine.Has("-surgeo-dissect-world") && !SurgeoCommandLine.Has("-surgeo-clearance-sync"));
 
         /// <summary>What the field is made from (copied off the meshes) and, once made, the field.</summary>
         sealed class Build
