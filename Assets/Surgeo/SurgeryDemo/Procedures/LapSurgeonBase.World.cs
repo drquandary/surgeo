@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using Surgeo.Core;
@@ -134,7 +135,7 @@ namespace Surgeo.Demo
         /// </summary>
         const int SiteSpan = 15;
         static readonly bool SiteSameSide = SurgeoCommandLine.Has("-surgeo-agent-port-same-side");
-        static readonly bool PlanSiting = WorldTools && !SurgeoCommandLine.Has("-surgeo-agent-port-as-built");
+        protected static readonly bool PlanSiting = WorldTools && !SurgeoCommandLine.Has("-surgeo-agent-port-as-built");
 
         /// <summary>The places (world, as the structures lie now) the description works at with tools that are not holding graspers.</summary>
         List<Vector3> PlanWorkPlaces()
@@ -176,6 +177,23 @@ namespace Surgeo.Demo
             return places.Count > 0 ? sum / places.Count : 0f;
         }
 
+        /// <summary>
+        /// A working port that is not in yet goes in now, under vision (a played description that sites its wide port
+        /// places it when a tool first needs it: the organs then lie as they do for the work, held and drawn aside).
+        /// </summary>
+        protected IEnumerator PlanPortIn(Trocar port)
+        {
+            if (port == null || port.Insertion > 0f) yield break;
+            int index = Array.IndexOf(WorkingPorts, port);
+            if (index < 0) yield break;
+            Vector3 aim = _aimGoal;
+            float dist = _distGoal;
+            Debug.Log("[Surgeo] Plan: " + port.Label + " goes in now, in '" + Phase + "'.");
+            yield return PlaceWorkingPort(index, 3.0f, null);
+            Scope(aim, dist);
+            yield return Wait(0.8f);
+        }
+
         /// <summary>The index of the widest working port (-1: none).</summary>
         protected int PlanWidePort()
         {
@@ -211,7 +229,10 @@ namespace Surgeo.Demo
             float side0 = Vector3.Dot(p0 - mid, PatientLeft);
             Vector3 best = p0, bestAim = axis, centre = Vector3.zero;
             foreach (Vector3 place in places) centre += place / places.Count;
-            float bestScore = c0, bestCost = c0;
+            // A port on the camera's own line shows its tools end on and large: each degree under 25 off that line
+            // counts as half a millimetre of tissue.
+            float Shy(Vector3 q) => CameraPort == null ? 0f : Mathf.Max(0f, 25f - Vector3.Angle(centre - CameraPort.transform.position, centre - q)) * 0.0005f;
+            float bestScore = c0 + Shy(p0), bestCost = c0;
             string bestThrough = through0;
             int tried = 0, onWall = 0;
             // The longest reach: the shortest of the description's working tools, less 2 cm.
@@ -261,7 +282,7 @@ namespace Surgeo.Demo
                     if (reach > reachMost) { map.Append("   r"); continue; }
                     float cost = PlanSiteCost(q, places, out string through);
                     map.Append(' ').Append((cost * 1000f).ToString("0").PadLeft(3));
-                    float score = cost + shift * 0.05f;
+                    float score = cost + shift * 0.05f + Shy(q);
                     if (score < bestScore) { bestScore = score; bestCost = cost; best = q; bestThrough = through; bestAim = aim; }
                 }
             }

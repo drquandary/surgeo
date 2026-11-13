@@ -956,8 +956,21 @@ namespace Surgeo.Demo
 
         protected override IEnumerator PlanAccess()
         {
+            if (PlanSiting && PlanWidePort() == 0 && WorkingPorts.Length >= 3 && WorkingPorts[1] != null && WorkingPorts[2] != null)
+            {
+                // The 10 mm working port is sited and placed when its first tool needs it, with the gall bladder held
+                // and Calot's triangle open (PlanPort): here the two 5 mm ports go in, one a step.
+                PhaseTitles[5] = WorkingPorts[1].Label + " under vision";
+                PhaseTitles[6] = WorkingPorts[2].Label + " under vision";
+                Enter(5);
+                yield return PlaceWorkingPort(1, 2.4f, "05a_trocar_tenting_peritoneum");
+                Done("05_first_5mm_port");
+                Enter(6);
+                yield return PlaceWorkingPort(2, 2.4f, null);
+                Done("06_second_5mm_port");
+                yield break;
+            }
             Enter(5);
-            PlanSitePort(PlanWidePort());
             yield return PlaceWorkingPort(0, 3.0f, "05a_trocar_tenting_peritoneum");
             Done("05_epigastric_port");
             Enter(6);

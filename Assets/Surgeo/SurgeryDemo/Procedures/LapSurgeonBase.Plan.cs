@@ -52,8 +52,9 @@ namespace Surgeo.Demo
         protected virtual IEnumerator PlanAccess()
         {
             Enter(5);
-            PlanSitePort(PlanWidePort());
-            for (int i = 0; i < WorkingPorts.Length; i++) yield return PlaceWorkingPort(i, 2.4f, null);
+            // The wide port waits for the tool that first needs it (sited then, PlanPort); the others go in now.
+            int wide = PlanSiting ? PlanWidePort() : -1;
+            for (int i = 0; i < WorkingPorts.Length; i++) if (i != wide) yield return PlaceWorkingPort(i, 2.4f, null);
             Done("05_working_ports");
         }
         /// <summary>The step number (of Titles) of the description's first step.</summary>
@@ -288,6 +289,8 @@ namespace Surgeo.Demo
                 if (score < bestScore) { bestScore = score; best = p; }
             }
             Debug.Log("[Surgeo] Plan: port for " + tool.name + ": " + (best != null ? best.Label : "none") + " (" + sb.ToString().Trim() + ")");
+            // A port that is not in yet is sited now, for the organs as they lie.
+            if (best != null && best.Insertion <= 0f) PlanSitePort(Array.IndexOf(WorkingPorts, best));
             return best;
         }
 
@@ -317,6 +320,7 @@ namespace Surgeo.Demo
                     Vector3 c = PlanNow(s, x.Share, out _);
                     Trocar port = PlanPort(tool, c, Mathf.Max(0.012f, s.Reach), PlanKeepFree(x));
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.055f, 2.2f);
                     c = PlanNow(s, x.Share, out _);
                     Scope(c, 0.09f);
@@ -352,6 +356,7 @@ namespace Surgeo.Demo
                     if (cut == null || body == null || !s.Lines.TryGetValue(x.Line, out Vector3[] pts) || pts.Length < 2) break;
                     Trocar port = PlanPort(tool, CurrentNear(body, W(pts[0]), 0.003f), 0.003f);
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
                     bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
                     int cuts = 0;
@@ -399,6 +404,7 @@ namespace Surgeo.Demo
                     if (body == null) { PlanFail(x, "not in the scene"); break; }
                     Trocar port = PlanPort(tool, PlanNow(s, x.Shares[0], out _), 0.004f);
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
                     _planTool = tool;
                     foreach (float t in x.Shares) yield return PlanClip(s, t, tool, port);
@@ -416,6 +422,7 @@ namespace Surgeo.Demo
                     Vector3 at = PlanNow(s, x.Share, out Vector3 axis);
                     Trocar port = PlanPort(tool, at, 0.004f);
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
                     at = PlanNow(s, x.Share, out axis);
                     Scope(at + Anterior * 0.003f, 0.05f);
@@ -436,6 +443,7 @@ namespace Surgeo.Demo
                     if (body == null) { PlanFail(x, "not in the scene"); break; }
                     Trocar port = PlanPort(tool, PlanNow(s, x.Share, out _), Mathf.Max(0.012f, s.Reach));
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
                     _planTool = tool;
                     int strokes = Mathf.Clamp(x.Strokes, 1, 40);
@@ -493,6 +501,7 @@ namespace Surgeo.Demo
                     if (!free) break;
                     Trocar port = PlanPort(tool, PlanNow(s, 0.5f, out _), 0.03f);
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     yield return PlanBag(s, tool, port);
                     break;
                 }
@@ -503,6 +512,7 @@ namespace Surgeo.Demo
                     Vector3 p = W(PlanRest(s.Line, s.Share(x.Share), out _));
                     Trocar port = PlanPort(tool, p, 0.004f);
                     if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
                     Scope(p, 0.07f);
                     _planTool = tool;
