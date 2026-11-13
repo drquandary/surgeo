@@ -299,10 +299,11 @@ namespace Surgeo.Demo
                 if (snapMid && d.Mid.Length < n) d.Mid = new Vector3[n + n / 4];
                 int over = 0, mostAt = -1;
                 float most = 0f;
+                bool leaving = Surgeon.LeavingParticles(d.Body, ref _leavingMask);
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
-                    if (compare)
+                    if (compare && !(leaving && i < _leavingMask.Length && _leavingMask[i]))
                     {
                         float d2 = (w - reference[i]).sqrMagnitude;
                         if (d2 > need2) over++;
@@ -321,6 +322,8 @@ namespace Surgeo.Demo
                 if (most > _step.StageMost[stage]) { _step.StageMost[stage] = most; _step.StageWhat[stage] = d.Body.name; }
             }
         }
+
+        bool[] _leavingMask;
 
         static readonly string[] StageKinds = { "in step", "late", "other", "after step" };
 
@@ -395,9 +398,13 @@ namespace Surgeo.Demo
                 int over = 0, mostAt = -1;
                 float most = 0f, mostSpeed = 0f;
                 Vector3 at = Vector3.zero;
+                // The particles on their way out in the bag (the divided appendix; its stump stays) are left out, as the
+                // surface probe leaves them out (the gall bladder's renderer is switched off in its closed bag instead).
+                bool leaving = Surgeon.LeavingParticles(d.Body, ref _leavingMask);
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = toWorld.MultiplyPoint3x4(CoreConvert.ToVector3(pos[i]));
+                    if (leaving && i < _leavingMask.Length && _leavingMask[i]) { d.Seen[i] = w; d.SeenVel[i] = Vector3.zero; continue; }
                     if (compare && Judge(w, ref d.Seen[i], ref d.SeenVel[i], span, out float jerk, out float speed))
                     {
                         over++;

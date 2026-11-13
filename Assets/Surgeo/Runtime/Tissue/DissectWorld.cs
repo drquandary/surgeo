@@ -38,11 +38,11 @@ namespace Surgeo.Runtime
     /// Logs start with "[Surgeo] Dissect world".
     /// </summary>
     [DefaultExecutionOrder(1001)]
-    public sealed class DissectWorld : MonoBehaviour
+    public sealed partial class DissectWorld : MonoBehaviour
     {
         public static readonly bool On = SurgeoCommandLine.Has("-surgeo-dissect-world");
         public static DissectWorld Instance { get; private set; }
-        const string BodyPrefix = "Gall bladder";
+        static readonly string BodyPrefix = MainBodyName();   // -surgeo-dissect-world-main (DissectWorld.App.cs)
         static string[] s_OrganParts;
 
         static float Arg(string flag, float fallback)
@@ -147,6 +147,27 @@ namespace Surgeo.Runtime
         /// The soft bodies in the world, by the start of their names: -surgeo-dissect-world-bodies "A;B". The first is the
         /// main one (the gall bladder: the bed, the bag). The others ride in the same lattice as part of the same tissue.
         /// </summary>
+        static string[] s_CoarseBodies;
+        /// <summary>
+        /// -surgeo-dissect-world-coarse-bodies "A;B" (_ for a space, names matched from their start): these bodies go on the
+        /// world's own lattice, not the fine one. For thick solid bodies: on the fine lattice a solid volume over-fills the
+        /// collision grid's cells (appendectomy, terminal ileum and ileocaecal junction: 2.5 to 4 million particles in over-full
+        /// cells per 150 steps, 9 to 10 mm of jitter a frame), while thin tissues beside them stay fine.
+        /// </summary>
+        public static bool CoarseBody(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (s_CoarseBodies == null)
+            {
+                string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-coarse-bodies");
+                var list = new List<string>();
+                if (!string.IsNullOrEmpty(s) && !s.StartsWith("-")) foreach (string e0 in s.Split(';')) { string e = e0.Replace('_', ' ').Trim(); if (e.Length > 0) list.Add(e); }
+                s_CoarseBodies = list.ToArray();
+            }
+            foreach (string q in s_CoarseBodies) if (name.StartsWith(q, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
         static string[] s_OldSkin;
         /// <summary>
         /// A body the world simulates but does not draw: its own renderer draws it from its points, which ride on the world's
@@ -440,7 +461,7 @@ namespace Surgeo.Runtime
                     if (tl4.Count > 0) o.Tets = tl4.ToArray();
                 }
                 o.ToLocal = sbody.transform.worldToLocalMatrix;
-                o.AllTris = tris; o.Fine = _fineDiv > 0 && sbody != body;
+                o.AllTris = tris; o.Fine = _fineDiv > 0 && sbody != body && !CoarseBody(sbody.name);
                 _organs.Add(o);
                 _bodies.Add(new BodyRef { Body = sbody, Organ = o, Count = np });
                 if (sbody == body) _bodyOrgan = o;
