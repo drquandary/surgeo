@@ -8,6 +8,9 @@ namespace Surgeo.Runtime
     //                                     caecum of its own; the appendix's base lies on the ascending colon's lower end).
     public sealed partial class DissectWorld
     {
+        /// <summary>True once the world is built (its bodies ride in the lattice).</summary>
+        public bool Built => _built;
+
         static string MainBodyName()
         {
             string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-main");
