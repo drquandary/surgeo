@@ -20,6 +20,12 @@ namespace Surgeo.Demo
         /// <summary>How its centre is found among its particles: the slab's half width across the line and the reach from the rest point (m).</summary>
         public float HalfWidth = 0.003f, Reach = 0.012f;
         public float GrabRadius = 0.007f;
+        /// <summary>A soft body that is not layered tissue (taken hold of only), when Tissue is null.</summary>
+        public SoftBodyObject Body;
+        public SoftBodyObject Soft => Tissue != null ? Tissue.Body : Body;
+        /// <summary>A tube divided across: the blade's half length (m) and its sweeps.</summary>
+        public float CutHalf = 0.004f;
+        public int CutSteps = 18;
         /// <summary>A sheet's named lines to divide it along (rest points, patient space).</summary>
         public readonly Dictionary<string, Vector3[]> Lines = new Dictionary<string, Vector3[]>();
         /// <summary>An organ on a bed: the side its bed lies on (patient space), and how far its holders draw it away after each stroke (patient space, m).</summary>
@@ -92,7 +98,7 @@ namespace Surgeo.Demo
         /// description still calls for that fits one working port only needs that port (the clip applier and the bag
         /// need the 10 mm port: a grasper that took it left no way in for them, run ag4).
         /// </summary>
-        HashSet<Trocar> PlanKeepFree(ProcedureAction grasp)
+        HashSet<Trocar> PlanKeepFree(ProcedureAction grasp, bool others = true)
         {
             var keep = new HashSet<Trocar>();
             int at = _planFlat.IndexOf(grasp);
@@ -105,6 +111,23 @@ namespace Surgeo.Demo
                 Trocar only = null;
                 int fits = 0;
                 foreach (Trocar p in WorkingPorts) if (PlanFits(t, p)) { fits++; only = p; }
+                if (fits == 1) keep.Add(only);
+            }
+            // A grasper that takes hold later, before this one lets go, needs a port outside what it must keep free
+            // itself: where one port only is left for it, this grasper leaves that one too (in the appendectomy the
+            // grasper for the ileum took the 5 mm port, the one for the appendix then the 12 mm port, and the bag had
+            // no way in).
+            for (int j = at + 1; others && at >= 0 && j < _planFlat.Count; j++)
+            {
+                ProcedureAction y = _planFlat[j];
+                if (y.Verb == "release" && y.Tool == grasp.Tool) break;
+                if (y.Verb != "grasp" || y.Tool == grasp.Tool) continue;
+                LapInstrument t = PlanTool(y.Tool);
+                if (t == null || t.Port != null) continue;
+                HashSet<Trocar> theirs = PlanKeepFree(y, false);
+                Trocar only = null;
+                int fits = 0;
+                foreach (Trocar p in WorkingPorts) if (PlanFits(t, p) && !theirs.Contains(p)) { fits++; only = p; }
                 if (fits == 1) keep.Add(only);
             }
             return keep;
@@ -248,7 +271,7 @@ namespace Surgeo.Demo
             float share = s.Share(t);
             Vector3 rest = PlanRest(s.Line, share, out Vector3 dir);
             Vector3 restW = W(rest), dirW = D(dir);
-            SoftBodyObject body = s.Tissue != null ? s.Tissue.Body : null;
+            SoftBodyObject body = s.Soft;
             Vector3 c = TubePoint(body, restW, dirW, s.HalfWidth, s.Reach);
             Vector3 a = TubePoint(body, W(PlanRest(s.Line, Mathf.Max(0f, share - 0.03f), out _)), dirW, s.HalfWidth, s.Reach);
             Vector3 b = TubePoint(body, W(PlanRest(s.Line, Mathf.Min(1f, share + 0.03f), out _)), dirW, s.HalfWidth, s.Reach);
@@ -300,7 +323,7 @@ namespace Surgeo.Demo
         {
             PlanStructure s = string.IsNullOrEmpty(x.Structure) ? null : PlanFind(x.Structure);
             LapInstrument tool = string.IsNullOrEmpty(x.Tool) ? null : PlanTool(x.Tool);
-            SoftBodyObject body = s != null && s.Tissue != null ? s.Tissue.Body : null;
+            SoftBodyObject body = s != null ? s.Soft : null;
             switch (x.Verb)
             {
                 case "effect":
@@ -429,7 +452,7 @@ namespace Surgeo.Demo
                     _planTool = tool;
                     yield return Jaws(tool, 1f, 0.3f);
                     yield return MoveTip(tool, port, at, 1.2f);
-                    yield return CutAcross(s.Tissue, tool, at, axis, 0.004f, 18, PlanThrough(s));
+                    yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThrough(s));
                     yield return Jaws(tool, 0f, 0.3f);
                     yield return Withdraw(tool, 1.6f);
                     _planTool = null;
