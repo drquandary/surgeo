@@ -957,6 +957,7 @@ namespace Surgeo.Demo
         protected override IEnumerator PlanAccess()
         {
             Enter(5);
+            PlanSitePort(PlanWidePort());
             yield return PlaceWorkingPort(0, 3.0f, "05a_trocar_tenting_peritoneum");
             Done("05_epigastric_port");
             Enter(6);

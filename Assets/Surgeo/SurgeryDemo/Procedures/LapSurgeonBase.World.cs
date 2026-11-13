@@ -120,5 +120,164 @@ namespace Surgeo.Demo
             _worldFrames = 0;
             return sb.ToString();
         }
+
+        // ------------------------------------------------------------------ where the working port goes in
+
+        /// <summary>
+        /// A played description sites its widest working port itself ("-surgeo-agent-port-as-built": where the scene
+        /// has it). The scene's site was chosen on the organ meshes; with the organs as particles the straight line from
+        /// it to Calot's triangle went through 42 mm of liver segment IV even with the fundus pushed up (run ag7), and
+        /// no path search clears a line whose pivot is fixed. The site is moved along the wall (at most 15 cm, the same
+        /// depth of wall under the pivot, 4 cm from the other ports, the cannula itself
+        /// clear) to where the straight shafts to the places the description works at with other tools than graspers
+        /// pass least particle tissue.
+        /// </summary>
+        const int SiteSpan = 15;
+        static readonly bool SiteSameSide = SurgeoCommandLine.Has("-surgeo-agent-port-same-side");
+        static readonly bool PlanSiting = WorldTools && !SurgeoCommandLine.Has("-surgeo-agent-port-as-built");
+
+        /// <summary>The places (world, as the structures lie now) the description works at with tools that are not holding graspers.</summary>
+        List<Vector3> PlanWorkPlaces()
+        {
+            var places = new List<Vector3>();
+            foreach (ProcedureAction x in _planFlat)
+            {
+                if (string.IsNullOrEmpty(x.Structure) || string.IsNullOrEmpty(x.Tool)) continue;
+                if (x.Verb == "grasp" || x.Verb == "retract" || x.Verb == "release") continue;
+                PlanStructure s = PlanFind(x.Structure);
+                if (s == null) continue;
+                if (!string.IsNullOrEmpty(x.Line))
+                {
+                    if (s.Lines.TryGetValue(x.Line, out Vector3[] line) && line.Length > 0)
+                    {
+                        places.Add(W(line[0])); places.Add(W(line[line.Length / 2])); places.Add(W(line[line.Length - 1]));
+                    }
+                    continue;
+                }
+                if (s.Line == null || s.Line.Length == 0) continue;
+                if (x.Shares != null && x.Shares.Length > 0) { foreach (float t in x.Shares) places.Add(PlanNow(s, t, out _)); continue; }
+                places.Add(PlanNow(s, x.Share, out _));
+                if (x.Verb == "dissect_off") places.Add(PlanNow(s, (x.Share + x.ShareTo) * 0.5f, out _));
+            }
+            return places;
+        }
+
+        /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue, and the organ of the longest.</summary>
+        float PlanSiteCost(Vector3 pivot, List<Vector3> places, out string organ)
+        {
+            organ = "";
+            float sum = 0f, most = 0f;
+            foreach (Vector3 place in places)
+            {
+                float m = WorldShaftIn(pivot, place, 0.012f, 0.005f, out string o);
+                sum += m;
+                if (m > most) { most = m; organ = o; }
+            }
+            return places.Count > 0 ? sum / places.Count : 0f;
+        }
+
+        /// <summary>The index of the widest working port (-1: none).</summary>
+        protected int PlanWidePort()
+        {
+            int best = -1;
+            for (int i = 0; i < WorkingPorts.Length; i++)
+                if (WorkingPorts[i] != null && (best < 0 || WorkingPorts[i].Diameter > WorkingPorts[best].Diameter + 1e-5f)) best = i;
+            return best;
+        }
+
+        /// <summary>Sites a working port (before it goes in) for the description's work; see <see cref="PlanSiting"/>.</summary>
+        protected void PlanSitePort(int index)
+        {
+            if (!PlanSiting || index < 0 || index >= WorkingPorts.Length || WorkingPorts[index] == null) return;
+            Trocar port = WorkingPorts[index];
+            ScopeClearance clear = Director != null ? Director.Clearance : null;
+            if (clear == null || Director.World == null || port.Insertion > 0f) return;
+            List<Vector3> places = PlanWorkPlaces();
+            if (places.Count == 0) return;
+            Vector3 p0 = port.transform.position, axis = port.transform.forward;
+            float c0 = PlanSiteCost(p0, places, out string through0);
+            if (c0 < 0.003f)
+            {
+                Debug.Log("[Surgeo] Plan: site of " + port.Label + " kept: its straight shafts to the " + places.Count + " places of the work pass " + (c0 * 1000f).ToString("0.0") + " mm of particle tissue on average.");
+                return;
+            }
+            float wall0 = WallEnd(clear, p0, axis), reach0 = 0f;
+            foreach (Vector3 place in places) reach0 = Mathf.Max(reach0, Vector3.Distance(p0, place));
+            Vector3 u = Vector3.ProjectOnPlane(-Cranial, axis);
+            if (u.sqrMagnitude < 1e-6f) u = Vector3.ProjectOnPlane(Anterior, axis);
+            u.Normalize();
+            Vector3 v = Vector3.Cross(axis, u).normalized;
+            Vector3 mid = CameraPort != null ? CameraPort.transform.position : p0;
+            float side0 = Vector3.Dot(p0 - mid, PatientLeft);
+            Vector3 best = p0, bestAim = axis, centre = Vector3.zero;
+            foreach (Vector3 place in places) centre += place / places.Count;
+            float bestScore = c0, bestCost = c0;
+            string bestThrough = through0;
+            int tried = 0, onWall = 0;
+            // The longest reach: the shortest of the description's working tools, less 2 cm.
+            float reachMost = float.MaxValue;
+            foreach (ProcedureAction x in _planFlat)
+            {
+                if (string.IsNullOrEmpty(x.Tool) || x.Verb == "grasp" || x.Verb == "retract" || x.Verb == "release") continue;
+                LapInstrument t = PlanTool(x.Tool);
+                if (t != null) reachMost = Mathf.Min(reachMost, t.TipDistance - 0.02f);
+            }
+            if (reachMost == float.MaxValue) reachMost = reach0 + 0.03f;
+            var map = new System.Text.StringBuilder();
+            for (int iu = -SiteSpan; iu <= SiteSpan; iu++)
+            {
+                map.Append("\n  ").Append((iu * 10).ToString("+000;-000")).Append(" mm caudal:");
+                for (int iv = -SiteSpan; iv <= SiteSpan; iv++)
+                {
+                    if (iu == 0 && iv == 0) { map.Append(" [").Append((c0 * 1000f).ToString("0")).Append(']'); continue; }
+                    float shift = 0.01f * Mathf.Sqrt(iu * iu + iv * iv);
+                    if (shift > 0.01f * SiteSpan + 0.0001f) { map.Append("   ."); continue; }
+                    tried++;
+                    Vector3 flat = p0 + u * (0.01f * iu) + v * (0.01f * iv);
+                    // Onto the wall: the point on the port's direction with the same depth of wall under it.
+                    Vector3 q = flat;
+                    float miss = float.MaxValue;
+                    for (float s = -0.06f; s <= 0.0601f; s += 0.0025f)
+                    {
+                        Vector3 r = flat + axis * s;
+                        if (clear.Where(r) != 2 || clear.OrganAt(r).Length > 0) continue;
+                        float d = Mathf.Abs(WallEnd(clear, r, axis) - wall0);
+                        if (d < miss) { miss = d; q = r; }
+                    }
+                    if (miss > 0.004f) { map.Append("   w"); continue; }
+                    onWall++;
+                    // The other side of the midline is allowed (the working hand's port of the French position lies
+                    // left of it); "-surgeo-agent-port-same-side": not.
+                    float side = Vector3.Dot(q - mid, PatientLeft);
+                    if (SiteSameSide && (side * side0 < 0f || Mathf.Abs(side) < Mathf.Min(0.015f, Mathf.Abs(side0)))) { map.Append("   m"); continue; }
+                    // The cannula points at the work (at most 60 degrees off the scene's direction, about the wall's normal).
+                    Vector3 aim = Vector3.RotateTowards(axis, (centre - q).normalized, 60f * Mathf.Deg2Rad, 0f);
+                    bool near = false;
+                    foreach (Trocar t in AllPorts()) if (t != null && t != port && Vector3.Distance(t.transform.position, q) < 0.04f) { near = true; break; }
+                    if (near) { map.Append("   p"); continue; }
+                    if (WorldShaftIn(q, q + aim * 0.06f, 0f, port.Diameter * 0.5f, out _) > 0.004f) { map.Append("   c"); continue; }
+                    float reach = 0f;
+                    foreach (Vector3 place in places) reach = Mathf.Max(reach, Vector3.Distance(q, place));
+                    if (reach > reachMost) { map.Append("   r"); continue; }
+                    float cost = PlanSiteCost(q, places, out string through);
+                    map.Append(' ').Append((cost * 1000f).ToString("0").PadLeft(3));
+                    float score = cost + shift * 0.05f;
+                    if (score < bestScore) { bestScore = score; bestCost = cost; best = q; bestThrough = through; bestAim = aim; }
+                }
+            }
+            Debug.Log("[Surgeo] Plan: sites for " + port.Label + " on the wall, 1 cm apart (columns: " + (-SiteSpan * 10) + " to +" + (SiteSpan * 10) + " mm along " + (Vector3.Dot(v, PatientLeft) >= 0f ? "the patient's left" : "the patient's right") + "; mm of particle tissue the straight shafts pass on average; from the camera's port " + (PlanSiteCost(mid, places, out _) * 1000f).ToString("0") + "; w not on the wall, m across or at the midline, p at another port, c the cannula in tissue, r out of reach " + (reachMost * 1000f).ToString("0") + " mm):" + map);
+            Vector3 delta = best - p0;
+            if (delta.sqrMagnitude < 1e-8f)
+            {
+                Debug.Log("[Surgeo] Plan: site of " + port.Label + " kept: no site within " + SiteSpan + " cm on the wall is better (" + tried + " tried, " + onWall + " on the wall); its straight shafts to the " + places.Count + " places of the work pass " + (c0 * 1000f).ToString("0") + " mm of particle tissue on average (most in " + through0 + ").");
+                return;
+            }
+            port.transform.rotation = Quaternion.FromToRotation(axis, bestAim) * port.transform.rotation;
+            port.transform.position = best;
+            Vector3 local = Patient != null ? Patient.InverseTransformVector(delta) : delta;
+            if (index + 1 < IncisionRest.Length) IncisionRest[index + 1] += local;
+            if (index + 1 < IncisionDomed.Length) IncisionDomed[index + 1] += local;
+            Debug.Log("[Surgeo] Plan: site of " + port.Label + " moved " + (delta.magnitude * 1000f).ToString("0") + " mm (" + (Vector3.Dot(delta, -Cranial) * 1000f).ToString("0") + " mm caudal, " + (Vector3.Dot(delta, PatientLeft) * 1000f).ToString("0") + " mm to the patient's left, " + (Vector3.Dot(delta, Anterior) * 1000f).ToString("0") + " mm anterior): its straight shafts to the " + places.Count + " places of the work passed " + (c0 * 1000f).ToString("0") + " mm of particle tissue on average (most in " + through0 + "), now " + (bestCost * 1000f).ToString("0") + " mm" + (bestCost > 0.003f ? " (most in " + bestThrough + ")" : "") + "; " + tried + " sites tried, " + onWall + " on the wall.");
+        }
     }
 }

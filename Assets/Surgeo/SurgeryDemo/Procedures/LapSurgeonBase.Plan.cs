@@ -52,6 +52,7 @@ namespace Surgeo.Demo
         protected virtual IEnumerator PlanAccess()
         {
             Enter(5);
+            PlanSitePort(PlanWidePort());
             for (int i = 0; i < WorkingPorts.Length; i++) yield return PlaceWorkingPort(i, 2.4f, null);
             Done("05_working_ports");
         }
