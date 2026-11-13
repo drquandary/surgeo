@@ -87,6 +87,7 @@ namespace Surgeo.Core.Tissue
             int cx = (int)Math.Floor(fx), cy = (int)Math.Floor(fy), cz = (int)Math.Floor(fz);
             int reach = (int)Math.Ceiling(max / Cell);
             float best = max * max;
+            bool found = false;
             // Shell by shell outward: once a shell lies wholly beyond the best found, the search ends.
             for (int r = 0; r <= reach; r++)
             {
@@ -105,11 +106,12 @@ namespace Surgeo.Core.Tissue
                         if (_count[c] == 0) continue;
                         float dx = _mx[c] - p.x, dy = _my[c] - p.y, dz = _mz[c] - p.z;
                         float d = dx * dx + dy * dy + dz * dz;
-                        if (d < best) { best = d; if (_tag != null) tag = _tag[c]; }
+                        if (d < best) { best = d; found = true; if (_tag != null) tag = _tag[c]; }
                     }
                 }
             }
-            return (float)Math.Sqrt(best);
+            // Exactly max when none is nearer (the root of max squared can come out a hair under max).
+            return found ? Math.Min(max, (float)Math.Sqrt(best)) : max;
         }
 
         /// <summary>

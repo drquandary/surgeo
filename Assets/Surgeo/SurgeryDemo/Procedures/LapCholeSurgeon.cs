@@ -427,6 +427,13 @@ namespace Surgeo.Demo
 
         protected override IEnumerator Run()
         {
+            // "-surgeo-agent-plan": the operation is played from its written description (LapSurgeonBase.Plan).
+            if (PlanOn)
+            {
+                ProcedureScript plan = PlanLoad();
+                if (plan != null) { yield return RunPlan(plan); yield break; }
+                Debug.LogWarning("[Surgeo] Lap surgeon: no playable description; the built in script plays.");
+            }
             Vector3 fundusRest = W(BiliaryLine.Length > 0 ? BiliaryLine[BiliaryLine.Length - 1] : Vector3.zero);
 
             // 1 to 4: skin incision, Veress and gas, umbilical port, scope in and survey.
@@ -582,10 +589,7 @@ namespace Surgeo.Demo
                 }
                 yield return Withdraw(ClipApplier, 1.6f);
                 yield return Divide(Artery, ArteryLine, 0.59f, 0.004f, () => Procedure != null && Procedure.ArteryPieces >= 2);
-                _arteryFree.Clear();
-                _arteryFree.AddRange(FreePieces(Artery));
-                int followA = GoWithGallbladder(Artery, _arteryFree);
-                Debug.Log("[Surgeo] Lap surgeon: the cystic artery's piece on the gall bladder's side (" + _arteryFree.Count + " particles, " + followA + " follow it) goes with the gall bladder.");
+                AfterArtery();
             }
             Done("12_artery_divided");
 
@@ -607,51 +611,7 @@ namespace Surgeo.Demo
                     Pieces.ComputePieces();
                     return Pieces.AppendixPieces >= 2;
                 });
-                if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: cystic duct in " + Pieces.AppendixPieces + " pieces, the stump on the gall bladder's side " + Pieces.FreePieceParticles.Count + " particles."); }
-                List<int> ductFree = FreePieces(Duct);
-                int followD = GoWithGallbladder(Duct, ductFree);
-                Debug.Log("[Surgeo] Lap surgeon: the cystic duct's pieces on the gall bladder's side (" + ductFree.Count + " particles, " + followD + " follow it) go with the gall bladder.");
-                // The peritoneum left over the divided duct is divided too, from the duct up to the hilum, so the part on
-                // the gall bladder's side goes with it.
-                CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
-                if (sheetCut != null && Scissors != null)
-                {
-                    // Across the sheet from its edge on the duct towards its root, where the duct was divided: the
-                    // points found from the sheet's rest shape, so the line follows the sheet wherever it lies now.
-                    Vector3 restAt = RestAt(DuctLine, 0.60f, out Vector3 restDir);
-                    Vector3 upRest = Vector3.ProjectOnPlane(new Vector3(0.15f, 1f, 0.35f), restDir).normalized;
-                    Vector3 q0 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0015f), 0.003f);
-                    Vector3 q1 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0085f), 0.003f);
-                    Vector3 normal = SheetNormal(Calot.Body, (q0 + q1) * 0.5f);
-                    yield return InsertInto(Scissors, PortEpigastric, 0.05f, 1.6f);
-                    yield return Jaws(Scissors, 1f, 0.25f);
-                    yield return MoveTip(Scissors, PortEpigastric, q0, 0.8f);
-                    int cuts = 0;
-                    StartCoroutine(MoveTip(Scissors, PortEpigastric, q1, 0.6f));
-                    yield return SealCut(sheetCut, Calot, q0, q1, normal, 10, n => cuts = n);
-                    yield return Jaws(Scissors, 0f, 0.25f);
-                    yield return Withdraw(Scissors, 1.4f);
-                    Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts, from " + (Vector3.Distance(q0, q1) * 1000f).ToString("0") + " mm of line).");
-                LogIncisionTeeth(Calot, "after the duct's peritoneum");
-                }
-                // The peritoneum and fat over the triangle, divided, go with the gall bladder (dissected off with it, as
-                // they are): the sheet lets go of its root and the duct and follows the gall bladder's neck.
-                SheetAnchors calotAnchors = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
-                if (calotAnchors != null && Gallbladder != null && Gallbladder.Body != null && Calot.Body != null && Calot.Body.State != null && Patient != null)
-                {
-                    SoftBodyObject sheet = Calot.Body;
-                    Matrix4x4 m = sheet.SimToWorld;
-                    var pts = new Vector3[sheet.State.ParticleCount];
-                    for (int i = 0; i < pts.Length; i++) pts[i] = Patient.InverseTransformPoint(m.MultiplyPoint3x4(CoreConvert.ToVector3(sheet.State.RestPositions[i])));
-                    calotAnchors.Follow = Gallbladder.Body;
-                    calotAnchors.Pinned = System.Array.Empty<Vector3>();
-                    calotAnchors.Linked = pts;
-                    calotAnchors.Radius = 0.0005f;
-                    // As it lies now round the gall bladder (at its rest offsets it jumped onto it, m17v).
-                    calotAnchors.KeepCurrent = true;
-                    calotAnchors.Setup();
-                    Debug.Log("[Surgeo] Lap surgeon: the peritoneum over the triangle goes with the gall bladder (" + calotAnchors.LinkedCount + " points follow it).");
-                }
+                yield return AfterDuct(PortEpigastric);
             }
             Done("13_duct_divided");
 
@@ -733,65 +693,10 @@ namespace Surgeo.Demo
             Enter(15);
             if (Bag != null && PortEpigastric != null && Gallbladder != null)
             {
-                yield return InsertInto(Bag, PortEpigastric, 0.07f, 2.2f);
-                // The bag unfolds out of its introducer (it had appeared whole), at 60 % of its size (the gall bladder
-                // packed at 40 % fits), with its pouch in the gas: the introducer's tip drawn up in 1 cm steps until the
-                // pouch below it lies clear of the organs (the whole pouch, 9 cm deep, hung into the liver and the gall
-                // bladder was packed 14 mm into segment III, c35).
-                const float bagScale = 0.6f;
-                if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f, 0.12f, bagScale);
-                Vector3 mouth0 = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f, mouth = mouth0;
-                int lifted = 0;
-                for (; lifted <= 6; lifted++)
-                {
-                    mouth = mouth0 + Anterior * (0.01f * lifted);
-                    if (PouchInGas(PortEpigastric, mouth, bagScale, 0.05f)) break;
-                }
-                Debug.Log("[Surgeo] Lap surgeon: the bag's mouth " + (Mathf.Min(lifted, 6) * 10) + " mm above where it was set" + (lifted > 6 ? ", its pouch still meets the organs" : ", its pouch in the gas") + ".");
-                Scope(mouth, 0.09f);
-                yield return MoveTip(Bag, PortEpigastric, mouth, 1.8f);
-                // The fundus is let go of first, then the pouch's grasper lowers the gall bladder 3 cm into the bag and
-                // lets go (carried in while the fundus was still held, it stretched past the introducer's end and the
-                // cannulas: the introducer 4 mm in it, c30).
-                if (GrasperLateral != null)
-                {
-                    yield return Jaws(GrasperLateral, 1f, 0.3f);
-                    LetGo(_ownerFundus);
-                    if (PortLateral != null) yield return MoveTip(GrasperLateral, PortLateral, GrasperLateral.Tip.position + (PortLateral.transform.position - GrasperLateral.Tip.position).normalized * 0.02f, 0.6f);
-                }
-                if (GrasperMedial != null && PortMedial != null && BagPouch != null)
-                {
-                    yield return MoveTip(GrasperMedial, PortMedial, BagPoint(BagPouch, 0.03f), 2.2f);
-                    yield return Jaws(GrasperMedial, 1f, 0.3f);
-                    LetGo(_ownerPouch);
-                    // Back 3 cm towards its port before the gall bladder is packed into the bag (packed past it, the
-                    // gall bladder went through the grasper's shaft, c34).
-                    yield return MoveTip(GrasperMedial, PortMedial, GrasperMedial.Tip.position + (PortMedial.transform.position - GrasperMedial.Tip.position).normalized * 0.03f, 0.6f);
-                }
-                int bagged = BagSpecimen();
-                Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
-                if (bagged > 0 && SoftBag) HideSpecimen(true);
-                // In the bag it is on its way out (the pouch lies against the wall at the epigastric port: packed, the gall
-                // bladder came 3.3 mm behind the lining there, c67).
-                if (bagged > 0 && Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
-                yield return Wait(0.6f);
-                // Drawn shut over it: the bag is opaque, so the specimen is hidden in it once packed (packed into a rigid cup it
-                // showed crushed, with strips of tissue through the cup's wall, video mv1), and the mouth is drawn in.
-                if (BagPouch != null)
-                {
-                    Vector3 s0 = BagPouch.localScale;
-                    Vector3 shut = SoftBag ? new Vector3(s0.x * 0.55f, s0.y * 0.9f, s0.z * 0.55f) : s0 * 0.85f;
-                    yield return Tween(0.8f, s => BagPouch.localScale = Vector3.Lerp(s0, shut, s));
-                }
-                if (Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
-                yield return Withdraw(Bag, 2.6f);
-                // The peritoneum that came off with it went out with it (switched off in the open bag, it vanished in
-                // view).
-                if (Calot != null) Calot.gameObject.SetActive(false);
-                if (Procedure != null) Procedure.SpecimenOut = true;
-                if (DissectWorld.Instance != null) DissectWorld.Instance.SpecimenOut();
-                if (GrasperMedial != null) yield return Withdraw(GrasperMedial, 1.4f);
-                if (GrasperLateral != null) yield return Withdraw(GrasperLateral, 1.4f);
+                var holders = new List<(LapInstrument, int)>();
+                if (GrasperLateral != null) holders.Add((GrasperLateral, _ownerFundus));
+                if (GrasperMedial != null) holders.Add((GrasperMedial, _ownerPouch));
+                yield return BagOut(PortEpigastric, holders, true);
             }
             Done("15_gallbladder_out");
 
@@ -818,14 +723,331 @@ namespace Surgeo.Demo
             yield return CloseAbdomen(17, 18, 19);
         }
 
+        /// <summary>The divided artery's piece on the gall bladder's side goes with the gall bladder.</summary>
+        void AfterArtery()
+        {
+            _arteryFree.Clear();
+            _arteryFree.AddRange(FreePieces(Artery));
+            int followA = GoWithGallbladder(Artery, _arteryFree);
+            Debug.Log("[Surgeo] Lap surgeon: the cystic artery's piece on the gall bladder's side (" + _arteryFree.Count + " particles, " + followA + " follow it) goes with the gall bladder.");
+        }
+
+        /// <summary>The divided duct's stump goes with the gall bladder; the peritoneum left over it is divided (scissors through the port) and goes with it too.</summary>
+        IEnumerator AfterDuct(Trocar port)
+        {
+            if (Pieces != null) { Pieces.ComputePieces(); Debug.Log("[Surgeo] Lap surgeon: cystic duct in " + Pieces.AppendixPieces + " pieces, the stump on the gall bladder's side " + Pieces.FreePieceParticles.Count + " particles."); }
+            List<int> ductFree = FreePieces(Duct);
+            int followD = GoWithGallbladder(Duct, ductFree);
+            Debug.Log("[Surgeo] Lap surgeon: the cystic duct's pieces on the gall bladder's side (" + ductFree.Count + " particles, " + followD + " follow it) go with the gall bladder.");
+            // The peritoneum left over the divided duct is divided too, from the duct up to the hilum, so the part on
+            // the gall bladder's side goes with it.
+            CuttableObject sheetCut = Calot != null ? Calot.GetComponent<CuttableObject>() : null;
+            if (sheetCut != null && Scissors != null)
+            {
+                // Across the sheet from its edge on the duct towards its root, where the duct was divided: the
+                // points found from the sheet's rest shape, so the line follows the sheet wherever it lies now.
+                Vector3 restAt = RestAt(DuctLine, 0.60f, out Vector3 restDir);
+                Vector3 upRest = Vector3.ProjectOnPlane(new Vector3(0.15f, 1f, 0.35f), restDir).normalized;
+                Vector3 q0 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0015f), 0.003f);
+                Vector3 q1 = CurrentNear(Calot.Body, W(restAt + upRest * 0.0085f), 0.003f);
+                Vector3 normal = SheetNormal(Calot.Body, (q0 + q1) * 0.5f);
+                yield return InsertInto(Scissors, port, 0.05f, 1.6f);
+                yield return Jaws(Scissors, 1f, 0.25f);
+                yield return MoveTip(Scissors, port, q0, 0.8f);
+                int cuts = 0;
+                StartCoroutine(MoveTip(Scissors, port, q1, 0.6f));
+                yield return SealCut(sheetCut, Calot, q0, q1, normal, 10, n => cuts = n);
+                yield return Jaws(Scissors, 0f, 0.25f);
+                yield return Withdraw(Scissors, 1.4f);
+                Debug.Log("[Surgeo] Lap surgeon: peritoneum over the duct divided (" + cuts + " cuts, from " + (Vector3.Distance(q0, q1) * 1000f).ToString("0") + " mm of line).");
+            LogIncisionTeeth(Calot, "after the duct's peritoneum");
+            }
+            // The peritoneum and fat over the triangle, divided, go with the gall bladder (dissected off with it, as
+            // they are): the sheet lets go of its root and the duct and follows the gall bladder's neck.
+            SheetAnchors calotAnchors = Calot != null ? Calot.GetComponent<SheetAnchors>() : null;
+            if (calotAnchors != null && Gallbladder != null && Gallbladder.Body != null && Calot.Body != null && Calot.Body.State != null && Patient != null)
+            {
+                SoftBodyObject sheet = Calot.Body;
+                Matrix4x4 m = sheet.SimToWorld;
+                var pts = new Vector3[sheet.State.ParticleCount];
+                for (int i = 0; i < pts.Length; i++) pts[i] = Patient.InverseTransformPoint(m.MultiplyPoint3x4(CoreConvert.ToVector3(sheet.State.RestPositions[i])));
+                calotAnchors.Follow = Gallbladder.Body;
+                calotAnchors.Pinned = System.Array.Empty<Vector3>();
+                calotAnchors.Linked = pts;
+                calotAnchors.Radius = 0.0005f;
+                // As it lies now round the gall bladder (at its rest offsets it jumped onto it, m17v).
+                calotAnchors.KeepCurrent = true;
+                calotAnchors.Setup();
+                Debug.Log("[Surgeo] Lap surgeon: the peritoneum over the triangle goes with the gall bladder (" + calotAnchors.LinkedCount + " points follow it).");
+            }
+        }
+
+        /// <summary>
+        /// The gall bladder into the bag (its introducer through the port) and out with it: the holders but the last
+        /// let go, the last lowers it into the bag and lets go; withdraw: the graspers come out too.
+        /// </summary>
+        IEnumerator BagOut(Trocar port, List<(LapInstrument, int)> holders, bool withdraw)
+        {
+            yield return InsertInto(Bag, port, 0.07f, 2.2f);
+            // The bag unfolds out of its introducer (it had appeared whole), at 60 % of its size (the gall bladder
+            // packed at 40 % fits), with its pouch in the gas: the introducer's tip drawn up in 1 cm steps until the
+            // pouch below it lies clear of the organs (the whole pouch, 9 cm deep, hung into the liver and the gall
+            // bladder was packed 14 mm into segment III, c35).
+            const float bagScale = 0.6f;
+            if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f, 0.12f, bagScale);
+            Vector3 mouth0 = TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) - Cranial * 0.03f + Anterior * 0.02f, mouth = mouth0;
+            int lifted = 0;
+            for (; lifted <= 6; lifted++)
+            {
+                mouth = mouth0 + Anterior * (0.01f * lifted);
+                if (PouchInGas(port, mouth, bagScale, 0.05f)) break;
+            }
+            Debug.Log("[Surgeo] Lap surgeon: the bag's mouth " + (Mathf.Min(lifted, 6) * 10) + " mm above where it was set" + (lifted > 6 ? ", its pouch still meets the organs" : ", its pouch in the gas") + ".");
+            Scope(mouth, 0.09f);
+            yield return MoveTip(Bag, port, mouth, 1.8f);
+            // The fundus is let go of first, then the pouch's grasper lowers the gall bladder 3 cm into the bag and
+            // lets go (carried in while the fundus was still held, it stretched past the introducer's end and the
+            // cannulas: the introducer 4 mm in it, c30).
+            // The last holder carries it in; the others let go first.
+            for (int h = 0; h + 1 < holders.Count; h++)
+            {
+                (LapInstrument g, int owner) = holders[h];
+                if (g == null) continue;
+                yield return Jaws(g, 1f, 0.3f);
+                LetGo(owner);
+                if (g.Port != null) yield return MoveTip(g, g.Port, g.Tip.position + (g.Port.transform.position - g.Tip.position).normalized * 0.02f, 0.6f);
+            }
+            if (holders.Count > 0 && holders[holders.Count - 1].Item1 != null && holders[holders.Count - 1].Item1.Port != null && BagPouch != null)
+            {
+                (LapInstrument g, int owner) = holders[holders.Count - 1];
+                Trocar gp = g.Port;
+                yield return MoveTip(g, gp, BagPoint(BagPouch, 0.03f), 2.2f);
+                yield return Jaws(g, 1f, 0.3f);
+                LetGo(owner);
+                // Back 3 cm towards its port before the gall bladder is packed into the bag (packed past it, the
+                // gall bladder went through the grasper's shaft, c34).
+                yield return MoveTip(g, gp, g.Tip.position + (gp.transform.position - g.Tip.position).normalized * 0.03f, 0.6f);
+            }
+            int bagged = BagSpecimen();
+            Debug.Log("[Surgeo] Lap surgeon: " + bagged + " particles of the gall bladder in the bag.");
+            if (bagged > 0 && SoftBag) HideSpecimen(true);
+            // In the bag it is on its way out (the pouch lies against the wall at the epigastric port: packed, the gall
+            // bladder came 3.3 mm behind the lining there, c67).
+            if (bagged > 0 && Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
+            yield return Wait(0.6f);
+            // Drawn shut over it: the bag is opaque, so the specimen is hidden in it once packed (packed into a rigid cup it
+            // showed crushed, with strips of tissue through the cup's wall, video mv1), and the mouth is drawn in.
+            if (BagPouch != null)
+            {
+                Vector3 s0 = BagPouch.localScale;
+                Vector3 shut = SoftBag ? new Vector3(s0.x * 0.55f, s0.y * 0.9f, s0.z * 0.55f) : s0 * 0.85f;
+                yield return Tween(0.8f, s => BagPouch.localScale = Vector3.Lerp(s0, shut, s));
+            }
+            if (Gallbladder != null && Gallbladder.Body != null) Leaving.Add(Gallbladder.Body);
+            yield return Withdraw(Bag, 2.6f);
+            // The peritoneum that came off with it went out with it (switched off in the open bag, it vanished in
+            // view).
+            if (Calot != null) Calot.gameObject.SetActive(false);
+            if (Procedure != null) Procedure.SpecimenOut = true;
+            if (DissectWorld.Instance != null) DissectWorld.Instance.SpecimenOut();
+            if (withdraw) for (int h = holders.Count - 1; h >= 0; h--) if (holders[h].Item1 != null) yield return Withdraw(holders[h].Item1, 1.4f);
+        }
+
+        // ------------------------------------------------------------------ played from a description (-surgeo-agent-plan)
+
+        Dictionary<string, PlanStructure> _plan;
+
+        Dictionary<string, PlanStructure> PlanBind()
+        {
+            if (_plan != null) return _plan;
+            _plan = new Dictionary<string, PlanStructure>();
+            if (Gallbladder != null) _plan["gall_bladder"] = new PlanStructure { Name = "gall_bladder", Tissue = Gallbladder, Line = BiliaryLine, From = _neckShare, To = 1f, HalfWidth = 0.003f, Reach = 0.016f, BedSide = new Vector3(0f, 0.6f, 0.8f), StrokeDraw = new Vector3(0f, -0.002f, 0f) };
+            if (Duct != null) _plan["cystic_duct"] = new PlanStructure { Name = "cystic_duct", Tissue = Duct, Line = DuctLine, HalfWidth = 0.0012f, Reach = 0.005f };
+            if (Artery != null) _plan["cystic_artery"] = new PlanStructure { Name = "cystic_artery", Tissue = Artery, Line = ArteryLine, HalfWidth = 0.0012f, Reach = 0.004f };
+            if (Calot != null)
+            {
+                var sheet = new PlanStructure { Name = "calot_peritoneum", Tissue = Calot };
+                int per = CalotCuts.Length / 2;
+                for (int line = 0; line < 2 && per >= 2; line++)
+                {
+                    var pts = new Vector3[per];
+                    Array.Copy(CalotCuts, line * per, pts, 0, per);
+                    sheet.Lines["line_" + (line + 1)] = pts;
+                }
+                _plan["calot_peritoneum"] = sheet;
+            }
+            return _plan;
+        }
+
+        protected override PlanStructure PlanFind(string name) => PlanBind().TryGetValue(name, out PlanStructure s) ? s : null;
+
+        protected override LapInstrument PlanTool(string name)
+        {
+            switch (name)
+            {
+                case "grasper_lateral": return GrasperLateral;
+                case "grasper_medial": return GrasperMedial;
+                case "hook": return Hook;
+                case "clip_applier": return ClipApplier;
+                case "scissors": return Scissors;
+                case "bag": return Bag;
+                case "suction": return Suction;
+            }
+            return null;
+        }
+
+        static ProcedureTool PT(string name, string kind, LapInstrument i) => new ProcedureTool { Name = name, Kind = kind, DiameterMm = i != null ? i.ShaftRadius * 2000f : 5f };
+
+        protected override ProcedureInventory PlanInventory() => new ProcedureInventory
+        {
+            Structures = new[]
+            {
+                new ProcedureStructure { Name = "gall_bladder", Kind = "organ", LineFrom = "neck (Hartmann's pouch)", LineTo = "fundus", Frees = new[] { "cystic_duct", "cystic_artery" } },
+                new ProcedureStructure { Name = "cystic_duct", Kind = "tube", LineFrom = "junction with the common hepatic duct", LineTo = "gall bladder neck", NeedsClosure = true },
+                new ProcedureStructure { Name = "cystic_artery", Kind = "tube", LineFrom = "hepatic artery", LineTo = "gall bladder", NeedsClosure = true },
+                new ProcedureStructure { Name = "calot_peritoneum", Kind = "sheet", Lines = new[] { "line_1", "line_2" } },
+            },
+            Tools = new[]
+            {
+                PT("grasper_lateral", "grasper", GrasperLateral), PT("grasper_medial", "grasper", GrasperMedial), PT("hook", "hook", Hook),
+                PT("clip_applier", "clip_applier", ClipApplier), PT("scissors", "scissors", Scissors), PT("bag", "bag", Bag), PT("suction", "suction", Suction),
+            },
+            Effects = new[] { "table_tilt", "liver_lift" },
+        };
+
+        static ProcedureScriptStep PS(string title, params ProcedureAction[] actions) => new ProcedureScriptStep { Title = title, Actions = actions };
+
+        /// <summary>The operation as a description (what the script above does, as data).</summary>
+        protected override ProcedureScript PlanBuiltIn() => new ProcedureScript
+        {
+            Name = "Laparoscopic cholecystectomy",
+            Steps = new[]
+            {
+                PS(PhaseTitles[7], new ProcedureAction { Verb = "effect", Effect = "table_tilt" }),
+                PS(PhaseTitles[8],
+                    new ProcedureAction { Verb = "grasp", Tool = "grasper_lateral", Structure = "gall_bladder", Share = 0.92f },
+                    new ProcedureAction { Verb = "effect", Effect = "liver_lift" },
+                    new ProcedureAction { Verb = "retract", Tool = "grasper_lateral", Move = new[] { -6f, 35f, 12f } }),
+                PS(PhaseTitles[9],
+                    new ProcedureAction { Verb = "grasp", Tool = "grasper_medial", Structure = "gall_bladder", Share = 0.12f },
+                    new ProcedureAction { Verb = "retract", Tool = "grasper_medial", Move = new[] { -18f, -12f, 2f } }),
+                PS(PhaseTitles[10],
+                    new ProcedureAction { Verb = "divide_sheet", Tool = "hook", Structure = "calot_peritoneum", Line = "line_1" },
+                    new ProcedureAction { Verb = "divide_sheet", Tool = "hook", Structure = "calot_peritoneum", Line = "line_2" }),
+                PS(PhaseTitles[11], new ProcedureAction { Verb = "look", Structure = "cystic_duct", Share = 0.6f, Distance = 65f, Seconds = 3f }),
+                PS(PhaseTitles[12],
+                    new ProcedureAction { Verb = "clip", Tool = "clip_applier", Structure = "cystic_artery", Shares = new[] { 0.32f, 0.46f, 0.72f } },
+                    new ProcedureAction { Verb = "divide", Tool = "scissors", Structure = "cystic_artery", Share = 0.59f }),
+                PS(PhaseTitles[13],
+                    new ProcedureAction { Verb = "clip", Tool = "clip_applier", Structure = "cystic_duct", Shares = new[] { 0.30f, 0.45f, 0.72f } },
+                    new ProcedureAction { Verb = "divide", Tool = "scissors", Structure = "cystic_duct", Share = 0.60f }),
+                PS(PhaseTitles[14], new ProcedureAction { Verb = "dissect_off", Tool = "hook", Structure = "gall_bladder", Share = 0f, ShareTo = 1f, Strokes = 8 }),
+                PS(PhaseTitles[15],
+                    new ProcedureAction { Verb = "bag", Tool = "bag", Structure = "gall_bladder" },
+                    new ProcedureAction { Verb = "release", Tool = "grasper_medial" },
+                    new ProcedureAction { Verb = "release", Tool = "grasper_lateral" }),
+                PS(PhaseTitles[16],
+                    new ProcedureAction { Verb = "suction", Tool = "suction", Structure = "gall_bladder", Share = 0.5f },
+                    new ProcedureAction { Verb = "suction", Tool = "suction", Structure = "cystic_duct", Share = 0.6f }),
+            },
+        };
+
+        protected override int PlanFirstStep => 7;
+
+        protected override IEnumerator PlanAccess()
+        {
+            if (PlanSiting && PlanWidePort() == 0 && WorkingPorts.Length >= 3 && WorkingPorts[1] != null && WorkingPorts[2] != null)
+            {
+                // The 10 mm working port is sited and placed when its first tool needs it, with the gall bladder held
+                // and Calot's triangle open (PlanPort): here the two 5 mm ports go in, one a step.
+                PhaseTitles[5] = WorkingPorts[1].Label + " under vision";
+                PhaseTitles[6] = WorkingPorts[2].Label + " under vision";
+                Enter(5);
+                yield return PlaceWorkingPort(1, 2.4f, "05a_trocar_tenting_peritoneum");
+                Done("05_first_5mm_port");
+                Enter(6);
+                yield return PlaceWorkingPort(2, 2.4f, null);
+                Done("06_second_5mm_port");
+                yield break;
+            }
+            Enter(5);
+            yield return PlaceWorkingPort(0, 3.0f, "05a_trocar_tenting_peritoneum");
+            Done("05_epigastric_port");
+            Enter(6);
+            yield return PlaceWorkingPort(1, 2.4f, "06a_trocar_tenting_peritoneum");
+            yield return PlaceWorkingPort(2, 2.4f, null);
+            Done("06_subcostal_ports");
+        }
+
+        protected override IEnumerator PlanEffect(string name)
+        {
+            if (name == "table_tilt")
+            {
+                Scope(TubeNow(Gallbladder, BiliaryLine, GB(0.5f), out _, 0.003f, 0.016f) + Anterior * 0.02f, 0.11f);
+                yield return Wait(1.0f);
+                if (Director != null && Director.TableTilt != null)
+                {
+                    MeshBlend tilt = Director.TableTilt;
+                    yield return Tween(6f, s => tilt.SetWeight(s));
+                }
+                yield return Wait(0.8f);
+            }
+            else if (name == "liver_lift" && LiverLift != null)
+            {
+                yield return LiverLift.AnimateTo(1f, 9.0f / Mathf.Max(0.05f, Speed));
+                if (Director != null && Director.Clearance != null) Director.Clearance.Invalidate();
+                yield return Wait(1.2f);
+            }
+        }
+
+        protected override IEnumerator PlanClip(PlanStructure s, float t, LapInstrument applier, Trocar port)
+        {
+            bool artery = s.Tissue == Artery;
+            yield return PlaceClip(s.Tissue, s.Line, t, artery ? 0.0011f : 0.0018f, artery ? 0.004f : 0.005f, port);
+            if (Procedure != null) { if (artery) Procedure.ArteryClips++; else Procedure.DuctClips++; }
+        }
+
+        protected override Func<bool> PlanThrough(PlanStructure s)
+        {
+            if (s.Tissue == Artery) return () => Procedure != null && Procedure.ArteryPieces >= 2;
+            if (s.Tissue == Duct) return () => { if (Pieces == null) return false; Pieces.ComputePieces(); return Pieces.AppendixPieces >= 2; };
+            return null;
+        }
+
+        protected override IEnumerator PlanDivided(PlanStructure s, LapInstrument scissors, Trocar port)
+        {
+            if (s.Tissue == Artery) AfterArtery();
+            else if (s.Tissue == Duct) yield return AfterDuct(port);
+        }
+
+        protected override void PlanBedFreed(PlanStructure s, float share)
+        {
+            if (s.Tissue != Gallbladder) return;
+            if (Bed != null) Bed.Release(share);
+            _bedFade?.Set(share);
+            if (share >= 0.999f && GallbladderSupport != null) GallbladderSupport.FollowShape = true;
+        }
+
+        protected override IEnumerator PlanBag(PlanStructure s, LapInstrument bag, Trocar port)
+        {
+            if (Bag == null || Gallbladder == null) yield break;
+            // The holder nearest the neck carries it in (last); the others let go first.
+            List<LapInstrument> holding = PlanHolders(Gallbladder.Body);
+            Vector3 neck = TubeNow(Gallbladder, BiliaryLine, GB(0.1f), out _, 0.003f, 0.016f);
+            holding.Sort((a, b) => (b.Tip.position - neck).sqrMagnitude.CompareTo((a.Tip.position - neck).sqrMagnitude));
+            var holders = new List<(LapInstrument, int)>();
+            foreach (LapInstrument g in holding) holders.Add((g, PlanOwner(g)));
+            yield return BagOut(port, holders, false);
+        }
+
         /// <summary>
         /// A clip on a tube (the artery or the duct) at share t of its line: the applier's jaws open, go round the tube
         /// across it, close; the clip stays (a copy of the applier's clip, tied with <see cref="Ligature.TieClip"/>) and
         /// squeezes the tube flat; the applier draws back.
         /// </summary>
-        IEnumerator PlaceClip(LayeredTissueBody tube, Vector3[] line, float t, float tubeRadius, float reach)
+        IEnumerator PlaceClip(LayeredTissueBody tube, Vector3[] line, float t, float tubeRadius, float reach, Trocar port = null)
         {
-            Trocar port = PortEpigastric;
+            if (port == null) port = PortEpigastric;
             if (tube == null || tube.Body == null || ClipApplier == null || port == null) yield break;
             Vector3 centre = TubeNow(tube, line, t, out Vector3 axis, 0.0012f, reach);
             Vector3 shaft = (centre - port.transform.position).normalized;

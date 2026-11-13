@@ -287,6 +287,8 @@ namespace Surgeo.Demo
                 }
                 if (!_scopeOn || Director == null || CameraPort == null) return;
                 float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
+                PlanFollowTip();
+                WorldToolCensus();
                 _aim = Vector3.Lerp(_aim, _aimGoal, k);
                 _dist = Mathf.Lerp(_dist, _distGoal, k);
                 Director.AimScope(CameraPort.transform.position, _aim, _dist);
@@ -2085,7 +2087,7 @@ namespace Surgeo.Demo
         Vector3 OutOfStatic(LapInstrument inst, Trocar port, Vector3 goal)
         {
             ScopeClearance clear = Director != null ? Director.Clearance : null;
-            if (clear == null || !clear.GasKnown || clear.Where(goal) != 2) return goal;
+            if (clear == null || !clear.GasKnown || clear.Where(goal) != 2 || GhostAt(clear, goal)) return goal;
             Vector3 dir = port.transform.position - goal;
             if (dir.sqrMagnitude < 1e-10f) return goal;
             dir.Normalize();
@@ -2187,7 +2189,7 @@ namespace Surgeo.Demo
             {
                 Vector3 q = from + d * Mathf.Min(s, len);
                 float room = clear.ToolClearance(q, 0.03f, false);
-                if (room < need - 1e-4f)
+                if (WorldHeld ? clear.Where(q) == 2 && !GhostAt(clear, q) : room < need - 1e-4f)
                 {
                     why = "the jaws would have come " + (room * 1000f).ToString("0") + " mm from the static anatomy (they keep " + (need * 1000f).ToString("0") + " mm)";
                     blockedAt = q;
@@ -2198,7 +2200,7 @@ namespace Surgeo.Demo
                 {
                     Vector3 r = p + delta;
                     float roomP = clear.Where(r) == 2 ? -1f : clear.ToolClearance(r, 0.03f, false);
-                    if (roomP >= needP - 1e-4f) continue;
+                    if (WorldHeld ? roomP >= 0f || GhostAt(clear, r) : roomP >= needP - 1e-4f) continue;
                     why = "the tissue it holds would have come " + (roomP < 0f ? "into" : (roomP * 1000f).ToString("0") + " mm from") + " the static anatomy (it keeps " + (needP * 1000f).ToString("0") + " mm; " + _heldLook.Count + " held points looked at)";
                     blockedAt = r;
                     return last;
@@ -2568,6 +2570,7 @@ namespace Surgeo.Demo
         {
             if (Recogniser != null) Recogniser.Measure();
             if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
+            if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
             Milestone?.Invoke(milestone);
         }
@@ -2714,13 +2717,13 @@ namespace Surgeo.Demo
                 _agentPath.Settings.Path = _pathSettings;
                 float radius = AgentRadius;
                 kind = _agentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
-                    p => clear.ToolClearance(CoreConvert.ToVector3(p), radius + 0.006f) - radius, _way);
+                    p => ToolClear(clear, CoreConvert.ToVector3(p), radius + 0.006f) - radius, _way);
                 string how = "thick";
                 int samples = _agentPath.Stats.Samples;
                 if (kind == InstrumentPathKind.Blocked)
                 {
                     kind = _agentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
-                        p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.006f), _way);
+                        p => ToolClear(clear, CoreConvert.ToVector3(p), 0.006f), _way);
                     how = "line";
                     samples += _agentPath.Stats.Samples;
                 }
@@ -2733,14 +2736,14 @@ namespace Surgeo.Demo
             }
             if (!agent)
                 kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), CoreConvert.ToVec3(to),
-                    p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
+                    p => ToolClear(clear, CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
             FrameCost.End("Instrument path", cost);
             if (kind == InstrumentPathKind.Straight) return null;
-            if (kind == InstrumentPathKind.Blocked && ClearGoals && InstrumentPath.ClearGoal(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.MaxGoalShift, out Vec3 shifted))
+            if (kind == InstrumentPathKind.Blocked && ClearGoals && InstrumentPath.ClearGoal(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => ToolClear(clear, CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.MaxGoalShift, out Vec3 shifted))
             {
                 // The goal's own line from this port passes tissue: the nearest goal whose line does not, and the way to it.
                 GoalsShifted++;
-                kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), shifted, p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
+                kind = InstrumentPath.Plan(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(from), shifted, p => ToolClear(clear, CoreConvert.ToVector3(p), 0.004f), _pathSettings, _way);
                 Debug.Log("[Surgeo] Lap surgeon: " + inst.name + "'s goal in '" + Phase + "' moved " + ((CoreConvert.ToVector3(shifted) - to).magnitude * 1000f).ToString("0.0") + " mm to one its shaft reaches through the gas (" + kind + ").");
                 if (kind == InstrumentPathKind.Straight) return new List<Vector3> { CoreConvert.ToVector3(shifted) };
             }
@@ -2748,9 +2751,9 @@ namespace Surgeo.Demo
             {
                 MovesBlocked++;
                 inst.MustReach = true;
-                InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
+                InstrumentPath.PoseClear(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), p => ToolClear(clear, CoreConvert.ToVector3(p), 0.004f), _pathSettings, _pathSettings.TipSpare, out Vec3 at);
                 Vector3 atW = CoreConvert.ToVector3(at), atC = Patient != null ? Patient.InverseTransformPoint(atW) : atW, toC = Patient != null ? Patient.InverseTransformPoint(to) : to;
-                Func<Vec3, float> clearOf = p => clear.ToolClearance(CoreConvert.ToVector3(p), 0.004f);
+                Func<Vec3, float> clearOf = p => ToolClear(clear, CoreConvert.ToVector3(p), 0.004f);
                 float inTissue = InstrumentPath.BlockedLength(CoreConvert.ToVec3(pivot), CoreConvert.ToVec3(to), clearOf, _pathSettings, _pathSettings.TipSpare);
                 // The other ports a straight shaft would reach the goal from through the gas (an instrument may change ports).
                 var others = new System.Text.StringBuilder();
@@ -3322,6 +3325,7 @@ namespace Surgeo.Demo
         {
             _aimGoal = target;
             _distGoal = distance;
+            _planTarget = target;
             if (snap || !_scopeOn) { _aim = target; _dist = distance; if (Director != null) Director.ResetPose(); }
             _scopeOn = true;
             if (DirectCamera && Director != null && Director.Endoscope != null && !Director.Endoscope.InScope) Director.Endoscope.EnterScope();

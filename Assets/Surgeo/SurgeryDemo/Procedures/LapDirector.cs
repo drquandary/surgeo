@@ -323,6 +323,8 @@ namespace Surgeo.Demo
         static readonly bool WorldHold = SurgeoCommandLine.Has("-surgeo-scope-world-hold");
         static readonly float WorldCell = 0.001f * (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-scope-world-cell-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float wc) && wc > 0.5f ? wc : 4f);
         Surgeo.Core.Tissue.PointOccupancy _world;
+        /// <summary>The particle organs as last read back (null: not known), for the instruments' paths too.</summary>
+        public Surgeo.Core.Tissue.PointOccupancy World => _world;
         System.Threading.Tasks.Task<Surgeo.Core.Tissue.PointOccupancy> _worldTask;
         int _worldVersion = -1, _worldTaskVersion;
         bool _worldHeld;
@@ -332,6 +334,10 @@ namespace Surgeo.Demo
         public int SightFrames, SightBlockedFrames, SightHeldFrames, SightCoveredFrames, SightFrontFrames;
         readonly Dictionary<string, int> _fronts = new Dictionary<string, int>();
         float _frontMm;
+        // What fills the whole picture: 21 rays over the view (a 5 by 5 grid less its corners, out to 28 degrees), every
+        // 6th aimed frame, each to the first tissue it meets, particle or mesh, by name.
+        readonly Dictionary<string, int> _picture = new Dictionary<string, int>();
+        int _pictureRays;
         /// <summary>The longest stretch (s) the view stayed blocked since the last ReadSight.</summary>
         public float SightLongestBlocked;
         float _blockedSince = -1f;
@@ -349,8 +355,16 @@ namespace Surgeo.Demo
                 for (int i = 0; i < Mathf.Min(3, list.Count); i++) sb.Append(i > 0 ? ", " : "").Append(list[i].Key).Append(' ').Append(list[i].Value);
                 s = SightFrames + " aimed frames; the middle of the picture shows tissue over 15 mm in front of the target in " + SightFrontFrames + (SightFrontFrames > 0 ? " (" + sb + "; " + (_frontMm / SightFrontFrames).ToString("0") + " mm in front on average)" : "") + "; " + s;
             }
+            if (_pictureRays > 0)
+            {
+                var list = new List<KeyValuePair<string, int>>(_picture);
+                list.Sort((a, b) => b.Value.CompareTo(a.Value));
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < Mathf.Min(6, list.Count); i++) sb.Append(i > 0 ? ", " : "").Append(list[i].Key).Append(' ').Append((100f * list[i].Value / _pictureRays).ToString("0")).Append(" %");
+                s += "; the picture is filled by: " + sb;
+            }
             SightFrames = SightBlockedFrames = SightHeldFrames = SightCoveredFrames = SightFrontFrames = 0; SightLongestBlocked = 0f; _frontMm = 0f;
-            _blockers.Clear(); _covers.Clear(); _fronts.Clear();
+            _blockers.Clear(); _covers.Clear(); _fronts.Clear(); _picture.Clear(); _pictureRays = 0;
             return s;
         }
 
@@ -462,6 +476,34 @@ namespace Surgeo.Demo
                     _fronts.TryGetValue(what, out int nf); _fronts[what] = nf + 1;
                     _frontMm += (len - hit) * 1000f;
                 }
+            }
+            if (SightFrames % 6 == 0)
+            {
+                Vector3 f = (target - lens).normalized;
+                Vector3 r = Vector3.Cross(Mathf.Abs(f.y) < 0.9f ? Vector3.up : Vector3.right, f).normalized, u = Vector3.Cross(f, r);
+                const float spread = 0.266f; // tan(28 degrees) / 2: the grid's step
+                for (int gy = -2; gy <= 2; gy++)
+                    for (int gx = -2; gx <= 2; gx++)
+                    {
+                        if (Mathf.Abs(gx) == 2 && Mathf.Abs(gy) == 2) continue;
+                        Vector3 d = (f + r * (gx * spread) + u * (gy * spread)).normalized;
+                        string what = "nothing within 20 cm";
+                        for (float t = 0.006f; t <= 0.2f; t += 0.004f)
+                        {
+                            Vector3 q = lens + d * t;
+                            if (_world.Distance(new Surgeo.Core.Vec3(q.x, q.y, q.z), 0.004f, out int o) < 0.004f) { what = DissectWorld.Instance != null ? DissectWorld.Instance.OrganName(o) : "particles"; break; }
+                            if (Clearance != null && Clearance.Distance(q, 0.002f) < 0.002f)
+                            {
+                                what = Clearance.OrganAt(q);
+                                // The field names an organ inside it only: looked for up to 2 cm further along the ray.
+                                for (float deeper = 0.004f; deeper <= 0.02f && string.IsNullOrEmpty(what); deeper += 0.004f) what = Clearance.OrganAt(q + d * deeper);
+                                if (string.IsNullOrEmpty(what)) what = "a soft body or the wall";
+                                break;
+                            }
+                        }
+                        _picture.TryGetValue(what, out int np); _picture[what] = np + 1;
+                        _pictureRays++;
+                    }
             }
             DissectWorld w = DissectWorld.Instance;
             if (!WorldHold || w == null) return;
