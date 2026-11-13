@@ -665,6 +665,8 @@ void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2,
     _Vertices.Store2(o + _OffUV3, asuint(uv3));
 }
 
+int _ThinRigid;
+float _Lift;      // this organ's splats drawn this far out along the skin's normal (a thin sheet lying in the tissue under it)
 // Each splat of one organ (its own vertex buffer, quads 0.._SplatCount-1): carried by its 8 lattice particles, each
 // taking it along with its own deformation (x = sum w (X_k + F_k (rest - Rest_k))), stretched by their mean F. The
 // drawn positions are in the world (the draw object has no transform); the rest places for the shading are in the
@@ -687,6 +689,9 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
         float w = wn[q];
         if (w <= 0) continue;
         M3 fk = _NodeFRead[k];
+        // A particle of a thin tissue (one layer of them): its deformation is not known across the layer, and carried each
+        // splat somewhere else (the ragged rim and loose dots of the yellow sheet, run dw53). It carries its splats as they are.
+        if (_ThinRigid != 0 && Fine(k)) fk = Identity();
         float3 pk = _X[k] + MulM(fk, r.rest - _Rest[k]);
         x += w * pk;
         f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
@@ -702,7 +707,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     x /= ws;
     // its particles no longer agree where it is (they have come apart: torn tissue): not drawn, where it was drawn as a
     // spike or a streak between them (run dw14)
-    if (tears && spread > 1.5 * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
+    if (tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
     {
         for (uint k5 = 0; k5 < 4; k5++) WriteVertex(4 * quad + k5, x, float3(0, 1, 0), 0, 0, 0, 0);
         return;
@@ -732,6 +737,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float ln = length(nw);
     nw = ln > 1e-12 ? nw / ln : n;
     if (inside) nw = skinN;
+    if (_Lift > 0) { float3 ln3 = inside ? skinN : nw; x += _Lift * ln3; }
     float3 u = ft * half, v = fb * half;
     float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
     float3 th = t * half, bh = bt * half;

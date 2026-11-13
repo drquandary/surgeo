@@ -286,7 +286,9 @@ namespace Surgeo.Editor.BodyParts3D
                 // The duct up to the neck in front of the covered ducts and vessels (it lay 5.5 mm behind the lining).
                 {
                     int nk = line.Neck;
-                    InFrontOfCover(x, line.Points, 0.0018f, 0.004f, 0.02f, i => (nk - 1 - i) / 3f, "cystic duct");
+                    // Its first points stay on the common hepatic duct (it was lifted off whole and ended in the open).
+                    Vec3 ductRoot = line.Points[0];
+                    InFrontOfCover(x, line.Points, 0.0018f, 0.004f, 0.02f, i => Mathf.Min((nk - 1 - i) / 3f, (Vec3.Distance(line.Points[i], ductRoot) - 0.002f) / 0.006f), "cystic duct");
                 }
                 _line = line.Points.Select(p => CoreConvert.ToVector3(p)).ToArray();
                 _neckIndex = line.Neck;

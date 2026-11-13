@@ -147,6 +147,27 @@ namespace Surgeo.Runtime
         /// The soft bodies in the world, by the start of their names: -surgeo-dissect-world-bodies "A;B". The first is the
         /// main one (the gall bladder: the bed, the bag). The others ride in the same lattice as part of the same tissue.
         /// </summary>
+        static string[] s_OldSkin;
+        /// <summary>
+        /// A body the world simulates but does not draw: its own renderer draws it from its points, which ride on the world's
+        /// particles (-surgeo-dissect-world-old-skin "Name;Name", _ for a space). The thin sheet over Calot's triangle drawn
+        /// from the particles had a ragged rim and loose dots at 0.5 mm and blocks at 2 mm; drawn from its own points it is
+        /// smooth (stills s54b, s54c against dw53).
+        /// </summary>
+        public static bool OldSkin(string name)
+        {
+            if (!On || string.IsNullOrEmpty(name)) return false;
+            if (s_OldSkin == null)
+            {
+                string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-old-skin");
+                var list = new List<string>();
+                if (!string.IsNullOrEmpty(s) && !s.StartsWith("-")) foreach (string e0 in s.Split(';')) { string e = e0.Replace('_', ' ').Trim(); if (e.Length > 0) list.Add(e); }
+                s_OldSkin = list.ToArray();
+            }
+            foreach (string q in s_OldSkin) if (name.StartsWith(q, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
         static string[] BodyPrefixes()
         {
             if (s_Bodies != null) return s_Bodies;
@@ -189,7 +210,7 @@ namespace Surgeo.Runtime
             public int Group;
             public int Class = 1;         // the body it belongs to (ClassOf); blocks, splats and anchors keep to one
             public Vector3[] V;          // world, as built
-            public int[] Tris, TriSub, AllTris;
+            public int[] Tris, TriSub, AllTris, Tets;
             public bool Fine;            // on the fine lattice
             public bool Lining;          // the wall's lining: particles that go with the wall and are only collided with
             public int SpareFirst, SpareCount, SpareUsed;   // room for the splats of cut faces
@@ -396,6 +417,28 @@ namespace Surgeo.Runtime
                 for (int t = 0; t < sub.Length; t++) if (sub[t] == 0) { outer.Add(tris[3 * t]); outer.Add(tris[3 * t + 1]); outer.Add(tris[3 * t + 2]); }
                 if (outer.Count == 0) outer.AddRange(tris);
                 o.Tris = outer.ToArray(); o.TriSub = new int[o.Tris.Length / 3];
+                // A solid tissue (not the wall of a tube): every face of it is its outside, each with its own material. (The
+                // yellow sheet over Calot's triangle had a skin on its top face only: its rim and underside were drawn by the
+                // inside's splats alone, as stray squares; run s61.)
+                if (!sbody.name.Contains("hollow organ wall") && Arg("-surgeo-dissect-world-all-faces", 1f) > 0.5f)
+                {
+                    o.Tris = tris; o.TriSub = sub;
+                    int smax = 0; foreach (int sv in sub) smax = Mathf.Max(smax, sv);
+                    o.SubCount = smax + 1;
+                }
+                // Its tetrahedra: the fine lattice takes the cells inside them. (Counting crossings of the surface filled only
+                // the thin top layer of the sheet, 2,086 particles of some 8,000, the rest scattered singly.)
+                if (Arg("-surgeo-dissect-world-tet-fill", 1f) > 0.5f)
+                {
+                    var tl4 = new List<int>(4 * sst.Volume.Count);
+                    for (int ti = 0; ti < sst.Volume.Count; ti++)
+                    {
+                        VolumeConstraintData vc = sst.Volume.Items[ti];
+                        if (vc.A < 0 || vc.B < 0 || vc.C < 0 || vc.D < 0 || vc.A >= np || vc.B >= np || vc.C >= np || vc.D >= np) continue;
+                        tl4.Add(vc.A); tl4.Add(vc.B); tl4.Add(vc.C); tl4.Add(vc.D);
+                    }
+                    if (tl4.Count > 0) o.Tets = tl4.ToArray();
+                }
                 o.ToLocal = sbody.transform.worldToLocalMatrix;
                 o.AllTris = tris; o.Fine = _fineDiv > 0 && sbody != body;
                 _organs.Add(o);
@@ -557,8 +600,12 @@ namespace Surgeo.Runtime
                         Organ o = _organs[bi];
                         if (!o.Fine) continue;
                         Array.Clear(fvotes, 0, fvotes.Length);
-                        Voxelize(o.V, o.AllTris ?? o.Tris, fvotes);
-                        for (int c = 0; c < fvotes.Length; c++) if (fvotes[c] >= 2 && _owner[c] == 0) _owner[c] = bi + 1;
+                        if (o.Tets != null) FillTets(o.V, o.Tets, bi + 1);
+                        else
+                        {
+                            Voxelize(o.V, o.AllTris ?? o.Tris, fvotes);
+                            for (int c = 0; c < fvotes.Length; c++) if (fvotes[c] >= 2 && _owner[c] == 0) _owner[c] = bi + 1;
+                        }
                         MarkNear(o.V, o.AllTris ?? o.Tris, 0.6f, bi + 1);
                         foreach (Vector3 p in o.V)
                         {
@@ -1076,6 +1123,7 @@ namespace Surgeo.Runtime
             // patches of a second colour). The volume's splats then reach the surface itself.
             bool shell = SurgeoCommandLine.RawValue("-surgeo-dissect-world-shell") != "0" || fillPer == 0;
             var nodesOf = new List<int>[_organs.Count];
+            float thinWide = Arg("-surgeo-dissect-world-thin-wide", 0f);
             _organNodes = nodesOf;
             for (int fa0 = 0; fa0 < n; fa0++)
                 {
@@ -1094,7 +1142,7 @@ namespace Surgeo.Runtime
                 foreach (int s in order)
                 {
                     if (!shell && !o.Lining && nodesOf[oIndex] != null) break;
-                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class, o.Fine)) { unbound++; continue; }
+                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class, o.Fine, oIndex, o.Fine && o.Body != null ? thinWide : 0f)) { unbound++; continue; }
                     while (sub < o.SplatSub[s]) _subStarts[o][++sub] = splats.Count - o.SplatFirst;
                     splats.Add(new WSplat
                     {
@@ -1197,7 +1245,7 @@ namespace Surgeo.Runtime
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
-            foreach (Organ o in _organs) BuildDraw(o);
+            foreach (Organ o in _organs) if (!(o.Body != null && OldSkin(o.Name))) BuildDraw(o);
 
             foreach (BodyRef br in _bodies) br.Body.ExternallyStepped = true;
             CuttableObject.AnySweep -= OnSweep; CuttableObject.AnySweep += OnSweep;
@@ -1286,12 +1334,37 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The 8 lattice particles round a point that belong to group (1: the body; else: any other) and their weights (summing to 1); the nearest within two cells when none of the 8 does.</summary>
-        bool Bind(Vector3 p, int group, int[] nodes, float[] weights, int at, int cls = 1, bool fine = false)
+        bool Bind(Vector3 p, int group, int[] nodes, float[] weights, int at, int cls = 1, bool fine = false, int organ = -1, float wide = 0f)
         {
             Lat L = fine && _fine != null ? _fine : _coarse;
             Vector3 _origin = L.Origin; int _nx = L.Nx, _ny = L.Ny, _nz = L.Nz; int[] _nodeAt = L.NodeAt;
             int Idx(int ii, int jj, int kk) => ii + _nx * (jj + _ny * kk);
             Vector3 g = (p - _origin) / L.H;
+            // A splat of a thin tissue: carried by the eight nearest particles of its own organ within a few cells, weighted
+            // smoothly. (Run dw53: at the sheet's rim a splat had one or two particles in its cell, some of them the duct's,
+            // and followed each one's own small shifts: the ragged rim and loose dots of the yellow sheet.)
+            if (wide > 0f && organ >= 0)
+            {
+                int wr = Mathf.CeilToInt(wide); float R2 = wide * wide * L.H * L.H; int got = 0;
+                for (int q = 0; q < 8; q++) { nodes[at + q] = -1; weights[at + q] = 0f; }
+                int wi = Mathf.RoundToInt(g.x), wj = Mathf.RoundToInt(g.y), wk = Mathf.RoundToInt(g.z);
+                for (int k = wk - wr; k <= wk + wr; k++) for (int j = wj - wr; j <= wj + wr; j++) for (int i = wi - wr; i <= wi + wr; i++)
+                {
+                    if (i < 0 || j < 0 || k < 0 || i >= _nx || j >= _ny || k >= _nz) continue;
+                    int a = _nodeAt[Idx(i, j, k)];
+                    if (a < 0 || ((_info[a] >> 16) & 0xFFF) != organ) continue;
+                    float d2 = (_rest[a] - p).sqrMagnitude;
+                    if (d2 >= R2) continue;
+                    float w = (1f - d2 / R2) * (1f - d2 / R2);
+                    int slot = -1;
+                    if (got < 8) slot = got++;
+                    else { float lw = w; for (int q = 0; q < 8; q++) if (weights[at + q] < lw) { lw = weights[at + q]; slot = q; } }
+                    if (slot >= 0) { nodes[at + slot] = a; weights[at + slot] = w; }
+                }
+                float ws = 0f; for (int q = 0; q < 8; q++) ws += weights[at + q];
+                if (ws > 1e-6f) { for (int q = 0; q < 8; q++) weights[at + q] /= ws; return true; }
+                for (int q = 0; q < 8; q++) { nodes[at + q] = -1; weights[at + q] = 0f; }
+            }
             int i0 = Mathf.FloorToInt(g.x), j0 = Mathf.FloorToInt(g.y), k0 = Mathf.FloorToInt(g.z);
             float fx = g.x - i0, fy = g.y - j0, fz = g.z - k0, sum = 0f;
             for (int q = 0; q < 8; q++)
@@ -1365,6 +1438,38 @@ namespace Surgeo.Runtime
             float den = va + vb + vc;
             if (Mathf.Abs(den) < 1e-20f) return a;
             return a + ab * (vb / den) + ac * (vc / den);
+        }
+
+        /// <summary>Gives the free cells of the lattice in use whose centre lies in one of the tetrahedra (or within a tenth of a cell of one) to an organ.</summary>
+        void FillTets(Vector3[] v, int[] tets, int owner)
+        {
+            float h = _lh;
+            for (int t = 0; t + 3 < tets.Length; t += 4)
+            {
+                Vector3 A = (v[tets[t]] - _origin) / h, B = (v[tets[t + 1]] - _origin) / h, C = (v[tets[t + 2]] - _origin) / h, D = (v[tets[t + 3]] - _origin) / h;
+                Vector3 e1 = B - A, e2 = C - A, e3 = D - A;
+                float det = Vector3.Dot(e1, Vector3.Cross(e2, e3));
+                if (Mathf.Abs(det) < 1e-9f) continue;
+                Vector3 r1 = Vector3.Cross(e2, e3) / det, r2 = Vector3.Cross(e3, e1) / det, r3 = Vector3.Cross(e1, e2) / det;
+                // the slack in barycentric terms: a tenth of a cell over the tetrahedron's smallest height
+                float eps = 0.1f * Mathf.Max(r1.magnitude, Mathf.Max(r2.magnitude, Mathf.Max(r3.magnitude, (r1 + r2 + r3).magnitude)));
+                eps = Mathf.Min(eps, 0.5f);
+                Vector3 lo = Vector3.Min(Vector3.Min(A, B), Vector3.Min(C, D)), hi = Vector3.Max(Vector3.Max(A, B), Vector3.Max(C, D));
+                int i0 = Mathf.Max(0, Mathf.CeilToInt(lo.x - 0.1f)), i1 = Mathf.Min(_nx - 1, Mathf.FloorToInt(hi.x + 0.1f));
+                int j0 = Mathf.Max(0, Mathf.CeilToInt(lo.y - 0.1f)), j1 = Mathf.Min(_ny - 1, Mathf.FloorToInt(hi.y + 0.1f));
+                int k0 = Mathf.Max(0, Mathf.CeilToInt(lo.z - 0.1f)), k1 = Mathf.Min(_nz - 1, Mathf.FloorToInt(hi.z + 0.1f));
+                for (int k = k0; k <= k1; k++)
+                for (int j = j0; j <= j1; j++)
+                for (int i = i0; i <= i1; i++)
+                {
+                    int c = Idx(i, j, k);
+                    if (_owner[c] != 0) continue;
+                    Vector3 q = new Vector3(i, j, k) - A;
+                    float u = Vector3.Dot(q, r1), w = Vector3.Dot(q, r2), x = Vector3.Dot(q, r3);
+                    if (u < -eps || w < -eps || x < -eps || u + w + x > 1f + eps) continue;
+                    _owner[c] = owner;
+                }
+            }
         }
 
         void Voxelize(Vector3[] v, int[] tris, byte[] votes)
@@ -2019,8 +2124,55 @@ namespace Surgeo.Runtime
         public string OrganName(int organ) => organ >= 0 && organ < _organs.Count ? _organs[organ].Name : null;
         public int OrganCount => _organs.Count;
 
+        // -surgeo-dissect-world-dump DIR: every 1000 steps (and at step 100) the rest and present places of the particles of
+        // the thin cut tissues, and once their splats' rest places, as CSV files there (to see what the drawn dots follow).
+        static readonly string DumpDir = SurgeoCommandLine.RawValue("-surgeo-dissect-world-dump");
+        int _dumpVersion = -1, _dumpNext = 100; bool _dumpSplats;
+        void DumpUpkeep()
+        {
+            if (string.IsNullOrEmpty(DumpDir) || !_built) return;
+            _posAsked = Time.unscaledTime;
+            if (_posVersion <= 0 || _posVersion == _dumpVersion || _posStep < _dumpNext) return;
+            _dumpVersion = _posVersion;
+            try
+            {
+                System.IO.Directory.CreateDirectory(DumpDir);
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                Vector3[] x = _posX[_posVersion & 1];
+                var sb = new System.Text.StringBuilder(1 << 20);
+                sb.Append("a,organ,info,rx,ry,rz,x,y,z\n");
+                for (int a = 0; a < _nodes; a++)
+                {
+                    int oi = (_info[a] >> 16) & 0xFFF;
+                    if (oi >= _organs.Count || _organs[oi].Body == null || !_organs[oi].Fine) continue;
+                    sb.Append(a).Append(',').Append(oi).Append(',').Append(_info[a]).Append(',')
+                      .Append(_rest[a].x.ToString("F5", ci)).Append(',').Append(_rest[a].y.ToString("F5", ci)).Append(',').Append(_rest[a].z.ToString("F5", ci)).Append(',')
+                      .Append(x[a].x.ToString("F5", ci)).Append(',').Append(x[a].y.ToString("F5", ci)).Append(',').Append(x[a].z.ToString("F5", ci)).Append('\n');
+                }
+                System.IO.File.WriteAllText(System.IO.Path.Combine(DumpDir, "particles_" + _posStep + ".csv"), sb.ToString());
+                if (!_dumpSplats)
+                {
+                    _dumpSplats = true;
+                    sb.Clear(); sb.Append("organ,name,x,y,z,nx,ny,nz,sub\n");
+                    for (int oi = 0; oi < _organs.Count; oi++)
+                    {
+                        Organ o = _organs[oi];
+                        if (o.Body == null || !o.Fine) continue;
+                        for (int q = 0; q < o.SplatAt.Count; q++)
+                            sb.Append(oi).Append(',').Append(o.Name.Replace(',', ' ')).Append(',')
+                              .Append(o.SplatAt[q].x.ToString("F5", ci)).Append(',').Append(o.SplatAt[q].y.ToString("F5", ci)).Append(',').Append(o.SplatAt[q].z.ToString("F5", ci)).Append(',')
+                              .Append(o.SplatN[q].x.ToString("F3", ci)).Append(',').Append(o.SplatN[q].y.ToString("F3", ci)).Append(',').Append(o.SplatN[q].z.ToString("F3", ci)).Append(',').Append(o.SplatSub[q]).Append('\n');
+                    }
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(DumpDir, "splats.csv"), sb.ToString());
+                }
+            }
+            catch (System.Exception e) { Debug.LogWarning("Surgeo: dissect world dump failed: " + e.Message); }
+            _dumpNext = _dumpNext < 1000 ? 1000 : _dumpNext + 1000;
+        }
+
         void PositionsUpkeep()
         {
+            DumpUpkeep();
             if (_posReading && _posRead.done)
             {
                 _posReading = false;
@@ -2336,7 +2488,8 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_Normal0", nm.GetRow(0)); cmd.SetComputeVectorParam(cs, "_Normal1", nm.GetRow(1)); cmd.SetComputeVectorParam(cs, "_Normal2", nm.GetRow(2));
                 cmd.SetComputeIntParam(cs, "_SplatFirst", o.SplatFirst); cmd.SetComputeIntParam(cs, "_SplatCount", o.SplatCount);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
-                cmd.SetComputeVectorParam(cs, "_Eye", eyeAt);
+                cmd.SetComputeFloatParam(cs, "_Lift", o.Body != null && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
+                cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));
                 cmd.SetComputeIntParam(cs, "_OffColor", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Color));

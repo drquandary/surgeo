@@ -88,9 +88,10 @@ namespace Surgeo.Runtime
             foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
             {
                 if (b.GetComponent<SoftBodySplatRenderer>() != null || b.GetComponent<VolumetricOrganBody>() != null) continue;
-                if (DissectWorld.ClaimsBody(b.name)) continue;   // the dissect world draws it from its own particles
+                if (DissectWorld.ClaimsBody(b.name) && !DissectWorld.OldSkin(b.name)) continue;   // the dissect world draws it from its own particles
                 bool match = false;
                 foreach (string p in prefixes) if (p.Length > 0 && b.name.StartsWith(p.Trim(), StringComparison.Ordinal)) match = true;
+                if (DissectWorld.OldSkin(b.name)) match = true;
                 if (!match) continue;
                 var r = b.gameObject.AddComponent<SoftBodySplatRenderer>();
                 r.Body = b;
