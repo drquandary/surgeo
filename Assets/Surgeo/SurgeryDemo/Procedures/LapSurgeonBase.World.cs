@@ -90,7 +90,7 @@ namespace Surgeo.Demo
             return at.Length > 0 && _worldNames.Contains(at);
         }
         // Per step: for each instrument and organ, the frames its shaft lay in the organ's particles and the most of it (m).
-        readonly Dictionary<string, (int frames, float most)> _worldIn = new Dictionary<string, (int, float)>();
+        readonly Dictionary<string, (int frames, float most, float first, float last, float reach)> _worldIn = new Dictionary<string, (int, float, float, float, float)>();
         int _worldFrames;
 
         /// <summary>Each frame: how much of each instrument's shaft in a port lies in particle tissue (its last 8 mm, or 25 mm while it holds tissue, not counted).</summary>
@@ -104,8 +104,9 @@ namespace Surgeo.Demo
                 float mm = WorldShaftIn(i.Port.transform.position, i.Tip.position, Holding(i) ? 0.025f : 0.008f, i.ShaftRadius, out string organ);
                 if (mm < 0.004f) continue;
                 string key = i.name + " in " + organ;
-                _worldIn.TryGetValue(key, out (int frames, float most) v);
-                _worldIn[key] = (v.frames + 1, Mathf.Max(v.most, mm));
+                _worldIn.TryGetValue(key, out (int frames, float most, float first, float last, float reach) v);
+                float reach = mm > v.most ? Vector3.Distance(i.Port.transform.position, i.Tip.position) : v.reach;
+                _worldIn[key] = (v.frames + 1, Mathf.Max(v.most, mm), v.frames == 0 ? Time.time : v.first, Time.time, reach);
             }
         }
 
@@ -115,8 +116,9 @@ namespace Surgeo.Demo
             var sb = new System.Text.StringBuilder();
             sb.Append(_worldFrames).Append(" frames");
             if (_worldIn.Count == 0) sb.Append(", no shaft in particle tissue");
-            foreach (KeyValuePair<string, (int frames, float most)> kv in _worldIn)
-                sb.Append("; ").Append(kv.Key).Append(' ').Append(kv.Value.frames).Append(" frames (most ").Append((kv.Value.most * 1000f).ToString("0")).Append(" mm)");
+            foreach (KeyValuePair<string, (int frames, float most, float first, float last, float reach)> kv in _worldIn)
+                sb.Append("; ").Append(kv.Key).Append(' ').Append(kv.Value.frames).Append(" frames (most ").Append((kv.Value.most * 1000f).ToString("0")).Append(" mm, with the tip ")
+                    .Append((kv.Value.reach * 1000f).ToString("0")).Append(" mm from its port; from ").Append(kv.Value.first.ToString("0.0")).Append(" to ").Append(kv.Value.last.ToString("0.0")).Append(" s)");
             _worldIn.Clear();
             _worldFrames = 0;
             return sb.ToString();
@@ -151,19 +153,22 @@ namespace Surgeo.Demo
                 {
                     if (s.Lines.TryGetValue(x.Line, out Vector3[] line) && line.Length > 0)
                     {
-                        places.Add(W(line[0])); places.Add(W(line[line.Length / 2])); places.Add(W(line[line.Length - 1]));
+                        // Up to 9 places along the line: with only its ends and middle the site chosen in run ag13 left
+                        // one stretch of the second line behind 15 mm of liver.
+                        int n = Mathf.Min(9, line.Length);
+                        for (int k = 0; k < n; k++) places.Add(W(line[n > 1 ? k * (line.Length - 1) / (n - 1) : 0]));
                     }
                     continue;
                 }
                 if (s.Line == null || s.Line.Length == 0) continue;
                 if (x.Shares != null && x.Shares.Length > 0) { foreach (float t in x.Shares) places.Add(PlanNow(s, t, out _)); continue; }
                 places.Add(PlanNow(s, x.Share, out _));
-                if (x.Verb == "dissect_off") places.Add(PlanNow(s, (x.Share + x.ShareTo) * 0.5f, out _));
+                if (x.Verb == "dissect_off") for (int k = 1; k <= 4; k++) places.Add(PlanNow(s, Mathf.Lerp(x.Share, x.ShareTo, k / 4f), out _));
             }
             return places;
         }
 
-        /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue, and the organ of the longest.</summary>
+        /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue plus half the longest, and the organ of the longest.</summary>
         float PlanSiteCost(Vector3 pivot, List<Vector3> places, out string organ)
         {
             organ = "";
@@ -174,7 +179,7 @@ namespace Surgeo.Demo
                 sum += m;
                 if (m > most) { most = m; organ = o; }
             }
-            return places.Count > 0 ? sum / places.Count : 0f;
+            return places.Count > 0 ? sum / places.Count + 0.5f * most : 0f;
         }
 
         /// <summary>
