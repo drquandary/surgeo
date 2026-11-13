@@ -48,16 +48,7 @@ namespace Surgeo.Runtime
     {
         public static readonly bool On = SurgeoCommandLine.Has("-surgeo-dissect-world");
         public static DissectWorld Instance { get; private set; }
-        /// <summary>
-        /// The main body, by the start of its name: -surgeo-dissect-world-main NAME (_ for a space; default the gall
-        /// bladder). The bed, the bag and the riding of the other bodies' particles are about it.
-        /// </summary>
-        static readonly string BodyPrefix = MainPrefix();
-        static string MainPrefix()
-        {
-            string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-main");
-            return string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Gall bladder" : s.Replace('_', ' ').Trim();
-        }
+        static readonly string BodyPrefix = MainBodyName();   // -surgeo-dissect-world-main (DissectWorld.App.cs)
         /// <summary>-surgeo-dissect-world-main-fine: the main body's particles on the fine lattice too (a thin patch: the peritoneal nodule).</summary>
         static readonly bool MainFine = SurgeoCommandLine.Has("-surgeo-dissect-world-main-fine");
         /// <summary>

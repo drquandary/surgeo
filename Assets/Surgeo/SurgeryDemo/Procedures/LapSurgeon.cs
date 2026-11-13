@@ -354,6 +354,7 @@ namespace Surgeo.Demo
                 if (BagPouch != null) { Vector3 s0 = BagPouch.localScale; yield return Tween(0.8f, s => BagPouch.localScale = s0 * Mathf.Lerp(1f, 0.45f, s)); }
                 yield return Withdraw(Bag, 2.4f);
                 if (Procedure != null) Procedure.SpecimenOut = true;
+                if (DissectWorld.Instance != null) DissectWorld.Instance.SpecimenOut();
             }
             Done("13_appendix_out");
 
@@ -415,6 +416,7 @@ namespace Surgeo.Demo
             LeavingHolds.Add((body, _ownerBag));
             // The mesoappendix lets go of the specimen (it had followed it out through the port, stretched into strips).
             if (Mesoappendix != null && Mesoappendix.TryGetComponent(out SheetAnchors anchors)) anchors.LetGoOf(free);
+            if (DissectWorld.Instance != null) DissectWorld.Instance.Bagged(body, free);     // the world's particles they ride on are the specimen
             return free.Count;
         }
 
