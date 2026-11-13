@@ -38,11 +38,11 @@ namespace Surgeo.Runtime
     /// Logs start with "[Surgeo] Dissect world".
     /// </summary>
     [DefaultExecutionOrder(1001)]
-    public sealed class DissectWorld : MonoBehaviour
+    public sealed partial class DissectWorld : MonoBehaviour
     {
         public static readonly bool On = SurgeoCommandLine.Has("-surgeo-dissect-world");
         public static DissectWorld Instance { get; private set; }
-        const string BodyPrefix = "Gall bladder";
+        static readonly string BodyPrefix = MainBodyName();   // -surgeo-dissect-world-main (DissectWorld.App.cs)
         static string[] s_OrganParts;
 
         static float Arg(string flag, float fallback)
