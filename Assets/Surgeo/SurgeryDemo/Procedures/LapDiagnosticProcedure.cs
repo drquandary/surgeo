@@ -17,13 +17,15 @@ namespace Surgeo.Demo
         public float LiftDisplacement = 0.006f, FreeFraction = 0.1f;
 
         [NonSerialized] public int QuadrantsSeen;
+        /// <summary>The surgeon counted the nodule apart in the dissect world (its pieces by the blocks they share, DissectWorld.BodyPieces).</summary>
+        [NonSerialized] public bool WorldCutFree;
 
         public const string AbdomenInspected = "abdomen inspected", NoduleLifted = "nodule lifted", BiopsyCutFree = "biopsy cut free";
 
         static readonly string[] Case = { AbdomenInspected, BiopsyCutFree, NoduleLifted };
         protected override string[] CaseSteps => Case;
 
-        protected override void RestartCase() => QuadrantsSeen = 0;
+        protected override void RestartCase() { QuadrantsSeen = 0; WorldCutFree = false; }
 
         protected override bool SpecimenReady => Done(BiopsyCutFree) && Done(NoduleLifted);
 
@@ -32,7 +34,8 @@ namespace Surgeo.Demo
             if (QuadrantsSeen >= 4) MarkStep(AbdomenInspected);
             float lift = Nodule != null ? AppendectomyProcedure.MaxDisplacement(Nodule.Body) : 0f;
             if (lift >= LiftDisplacement) MarkStep(NoduleLifted);
-            if (Pieces != null && Done(AbdomenInspected))
+            if (WorldCutFree && Done(AbdomenInspected)) MarkStep(BiopsyCutFree);
+            else if (Pieces != null && Done(AbdomenInspected))
             {
                 Pieces.ComputePieces();
                 if (Pieces.AppendixPieces >= 2 && Pieces.FreePieceFraction >= FreeFraction) MarkStep(BiopsyCutFree);

@@ -35,6 +35,12 @@ namespace Surgeo.Runtime
     ///   -surgeo-dissect-world-gravity f       m/s2 along the scene's gravity (default 0: no support tissue yet)
     ///   -surgeo-dissect-world-splat mm (1.0)  -body-splat mm (0.4): splat spacing of the static organs and of the body
     ///   -surgeo-dissect-world-field-every n   frames between rebuilds of the other organs' field when they moved (150; 0 never)
+    ///   -surgeo-dissect-world-main NAME       the main body by the start of its name (_ for a space; default the gall bladder)
+    ///   -surgeo-dissect-world-main-fine       the main body on the fine lattice too (a thin patch)
+    ///   -surgeo-dissect-world-organs none     no static organ glued to the main body (a case without the liver)
+    ///   -surgeo-dissect-world-rim-full        rims pinned on the wall were built with the lining's blends at full (the gas in)
+    ///   -surgeo-dissect-world-pin-holds       keep the old bodies' rim pins (SheetAnchors) as holds instead of pinning the world's particles
+    /// The diagnostic laparoscopy (case diagnostic) puts its nodule's patch in the world with these: dxw_args.txt.
     /// Logs start with "[Surgeo] Dissect world".
     /// </summary>
     [DefaultExecutionOrder(1001)]
@@ -42,7 +48,23 @@ namespace Surgeo.Runtime
     {
         public static readonly bool On = SurgeoCommandLine.Has("-surgeo-dissect-world");
         public static DissectWorld Instance { get; private set; }
-        const string BodyPrefix = "Gall bladder";
+        /// <summary>
+        /// The main body, by the start of its name: -surgeo-dissect-world-main NAME (_ for a space; default the gall
+        /// bladder). The bed, the bag and the riding of the other bodies' particles are about it.
+        /// </summary>
+        static readonly string BodyPrefix = MainPrefix();
+        static string MainPrefix()
+        {
+            string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-main");
+            return string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Gall bladder" : s.Replace('_', ' ').Trim();
+        }
+        /// <summary>-surgeo-dissect-world-main-fine: the main body's particles on the fine lattice too (a thin patch: the peritoneal nodule).</summary>
+        static readonly bool MainFine = SurgeoCommandLine.Has("-surgeo-dissect-world-main-fine");
+        /// <summary>
+        /// -surgeo-dissect-world-rim-full: the rims pinned on the wall (<see cref="SheetAnchors"/> with nothing to follow) were
+        /// built on the lining as the gas holds it (its blends at full): they go with the lining's blends from there.
+        /// </summary>
+        static readonly bool RimFull = SurgeoCommandLine.Has("-surgeo-dissect-world-rim-full");
         static string[] s_OrganParts;
 
         static float Arg(string flag, float fallback)
@@ -55,7 +77,9 @@ namespace Surgeo.Runtime
         {
             if (s_OrganParts != null) return s_OrganParts;
             string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-organs");
-            s_OrganParts = (string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Hepatovenous segment;Caudate lobe of liver" : s.Replace('_', ' ')).Split(';');   // _ for a space
+            s = string.IsNullOrEmpty(s) || s.StartsWith("-") ? "Hepatovenous segment;Caudate lobe of liver" : s.Replace('_', ' ');
+            // "none": no organ glued to the main body (a case without the liver: the diagnostic laparoscopy's nodule lies on the wall)
+            s_OrganParts = string.Equals(s.Trim(), "none", StringComparison.OrdinalIgnoreCase) ? new string[0] : s.Split(';');
             return s_OrganParts;
         }
 
@@ -71,6 +95,7 @@ namespace Surgeo.Runtime
             if (s_More != null) return s_More;
             string s = SurgeoCommandLine.RawValue("-surgeo-dissect-world-more");
             if (string.IsNullOrEmpty(s) || s.StartsWith("-")) s = "Stomach+Duodenum;Transverse colon+Ascending colon";
+            s = s.Replace('_', ' ');      // _ for a space (the run scripts split the arguments at spaces)
             var list = new List<string[]>();
             if (!string.Equals(s.Trim(), "none", StringComparison.OrdinalIgnoreCase))
                 foreach (string e in s.Split(';'))
@@ -301,6 +326,10 @@ namespace Surgeo.Runtime
         int _othersVersion = int.MinValue, _liningVersion = int.MinValue, _fieldFrame, _fieldBuilds;
         long _fieldHash;
         OrganGive _give;
+        float _baseEase;
+        Vector3[] _driveBase;      // a pinned rim's drive with no blend moved (-surgeo-dissect-world-rim-full: minus the lining's blends at full)
+        readonly HashSet<int> _pinOwners = new HashSet<int>();     // old pins whose rims the world pins itself
+        bool _leavingForced;       // SpecimenLeaving: the bagged particles let go of the fields and the rest
         MeshBlend[] _driveBlends = new MeshBlend[0]; Vector3[][] _driveD; int[][] _driveIdx; float[] _driveW; Vector3[] _drive; float _pullMax;
         readonly List<MeshFilter> _otherMeshes = new List<MeshFilter>();
         readonly List<Vector3> _corners = new List<Vector3>(1 << 16), _fronts = new List<Vector3>(1 << 14), _vertsScratch = new List<Vector3>(1 << 14);
@@ -365,7 +394,7 @@ namespace Surgeo.Runtime
             _bodies.Clear();
             CuttableObject.AnySweep -= OnSweep;
             if (_bed != null) _bed.Suspended = false;
-            _body = null; _bodyOrgan = null; _bed = null;
+            _body = null; _bodyOrgan = null; _bed = null; _driveBase = null; _pinOwners.Clear(); _leavingForced = false;
             _others?.Dispose(); _lining?.Dispose(); _others = null; _lining = null;
             _othersVersion = _liningVersion = int.MinValue;
             _built = false;
@@ -462,7 +491,7 @@ namespace Surgeo.Runtime
                     if (tl4.Count > 0) o.Tets = tl4.ToArray();
                 }
                 o.ToLocal = sbody.transform.worldToLocalMatrix;
-                o.AllTris = tris; o.Fine = _fineDiv > 0 && sbody != body && !CoarseBody(sbody.name);
+                o.AllTris = tris; o.Fine = _fineDiv > 0 && (sbody != body || MainFine) && !CoarseBody(sbody.name);
                 _organs.Add(o);
                 _bodies.Add(new BodyRef { Body = sbody, Organ = o, Count = np });
                 if (sbody == body) _bodyOrgan = o;
@@ -579,9 +608,12 @@ namespace Surgeo.Runtime
                 }
             }
             Array.Copy(_owner, ownerBefore, _owner.Length);
-            Array.Clear(votes, 0, votes.Length);
-            Voxelize(_bodyOrgan.V, _bodyOrgan.Tris, votes);
-            for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2) _owner[c] = 1;
+            if (!_bodyOrgan.Fine)
+            {
+                Array.Clear(votes, 0, votes.Length);
+                Voxelize(_bodyOrgan.V, _bodyOrgan.Tris, votes);
+                for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2) _owner[c] = 1;
+            }
             // every particle of an old body has a lattice particle of its own organ next to it. The other bodies (thin: a
             // sheet, a tube's wall) get only these cells, and none of the main body's.
             for (int bi = 0; bi < B; bi++)
@@ -1005,6 +1037,31 @@ namespace Surgeo.Runtime
                     }
                     if (!near) { pin[a] = true; finePinned++; }
                 }
+            // the rims the old bodies were pinned at on the wall (SheetAnchors with nothing to follow: the nodule's patch held at
+            // its edge): the world's particles there are pinned instead and go with the lining's blends (below), and the old
+            // pins are left out of the solver. Before, the surgery script moved the pins' targets with the gas from C#, a
+            // hold set from the scene's state a frame late, which the dissect thread found makes the world jitter.
+            _pinOwners.Clear();
+            var rimNodes = new List<int>();
+            string rimHow = "";
+            if (!SurgeoCommandLine.Has("-surgeo-dissect-world-pin-holds"))
+                for (int bi = 0; bi < B; bi++)
+                {
+                    SheetAnchors sa = _organs[bi].Body != null ? _organs[bi].Body.GetComponent<SheetAnchors>() : null;
+                    if (sa == null || sa.Follow != null || sa.Pinned == null || sa.Pinned.Length == 0) continue;
+                    float spc = _organs[bi].Fine && _fine != null ? _fine.H : h;
+                    float reach = Mathf.Max(sa.Radius + spc, 3f * spc), reach2 = reach * reach;
+                    var pts = new Vector3[sa.Pinned.Length];
+                    for (int k = 0; k < pts.Length; k++) pts[k] = sa.Space != null ? sa.Space.TransformPoint(sa.Pinned[k]) : sa.Pinned[k];
+                    int got = 0;
+                    for (int a = 0; a < n; a++)
+                    {
+                        if (((_info[a] >> 16) & 0xFFF) != bi || pin[a]) continue;
+                        foreach (Vector3 w in pts) if ((_rest[a] - w).sqrMagnitude <= reach2) { pin[a] = true; rimNodes.Add(a); got++; break; }
+                    }
+                    if (got > 0) _pinOwners.Add(sa.PinOwner);
+                    rimHow += " '" + _organs[bi].Name + "' " + got + " particles within " + (reach * 1e3f).ToString("0.0") + " mm of its " + pts.Length + " rim points;";
+                }
             pinned = 0;
             for (int a = 0; a < n; a++) if (pin[a]) pinned++;
 
@@ -1037,6 +1094,22 @@ namespace Surgeo.Runtime
                                 l.Add(v);
                             }
                             if (d == null) d = new Vector3[n];
+                            // the pinned rims go with the lining where they lie on it: as its nearest vertex as built
+                            if (o.Lining && rimNodes.Count > 0)
+                            {
+                                if (_driveBase == null) _driveBase = new Vector3[n];
+                                double moved = 0;
+                                foreach (int a in rimNodes)
+                                {
+                                    int best = -1; float bd = float.MaxValue;
+                                    for (int v = 0; v < o.V.Length; v++) { float dd = (o.V[v] - _rest[a]).sqrMagnitude; if (dd < bd) { bd = dd; best = v; } }
+                                    if (best < 0) continue;
+                                    d[a] = l2w.MultiplyVector(to[best] - from[best]);
+                                    if (RimFull) _driveBase[a] -= d[a];
+                                    moved += d[a].magnitude;
+                                }
+                                rimHow += " the rims go with the lining in blend '" + bl.Label + "' (" + (moved / rimNodes.Count * 1e3).ToString("0.0") + " mm at full on average" + (RimFull ? ", built at full" : "") + ");";
+                            }
                             for (int a = 0; a < n; a++)
                             {
                                 if ((_info[a] >> 16) != oi) continue;
@@ -1060,6 +1133,7 @@ namespace Surgeo.Runtime
                     }
             }
             _driveBlends = driveBlends.ToArray(); _driveD = driveD.ToArray(); _driveIdx = null; _driveW = new float[_driveBlends.Length]; _drive = new Vector3[n];
+            _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
             // ---- the old body's particles ride in the lattice
@@ -1292,6 +1366,7 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: vessels of the hilum " + (VesselsOn ? "in the liver's body" : "not in the world") + "; lining " + (liningOrgan != null ? liningNodes + " particles that go with the wall" : "a field only") + "; " + finePinned + " fine particles of thin vessels held (no particle of the liver's body near).");
             if (_fine != null) Debug.Log("[Surgeo] Dissect world: fine lattice for the thin tissues: " + (n - nc) + " particles " + (_fine.H * 1e3f).ToString("0.###") + " mm apart on " + _fine.Nx + " x " + _fine.Ny + " x " + _fine.Nz + " (the world's: " + nc + "), their grid " + _fgx + " x " + _fgy + " x " + _fgz + "; " + mixedBlocks + " blocks of the organs they lie on took in " + mixedNodes + " of them.");
             foreach (Organ o in _organs) Debug.Log("[Surgeo] Dissect world: organ '" + o.Name + "' (body " + o.Class + "): " + o.Nodes + " particles, " + o.SplatCount + " splats.");
+            if (rimNodes.Count > 0 || _pinOwners.Count > 0) Debug.Log("[Surgeo] Dissect world: rims pinned on the wall:" + rimHow + " " + _pinOwners.Count + " old pin owners left out of the solver.");
             Debug.Log("[Surgeo] Dissect world: bodies " + maxClass + " (1 the liver with the gall bladder glued on); " + unionFilled + " particles filled in from a body taken whole; " + splitBlocks + " blocks made where two bodies meet (each its own, not welded); " + driven + " particles of " + _driveBlends.Length + " blends slide with the table (pull ceiling " + (_pullMax * 1e3f).ToString("0.00") + " mm a substep); anchors: " + pinHow + ".");
         }
 
@@ -2075,6 +2150,146 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away.");
         }
 
+        /// <summary>
+        /// The world's cut rule on its own, for the tests: particles on the lattice cells given (filled[i, j, k], spacing h
+        /// from origin), in blocks of 4x4x4 at stride 2 as TryBuild makes them; each sweep (a quad: base0, tip0, base1, tip1)
+        /// takes out of every block the particles across it from the block's middle, as ApplySweep does (the particles
+        /// lie at rest here); then the pieces, joined where two particles share a block. Returns how many pieces, their
+        /// sizes largest first.
+        /// </summary>
+        public static int LatticePieces(bool[,,] filled, Vector3 origin, float h, IList<(Vector3 b0, Vector3 t0, Vector3 b1, Vector3 t1)> sweeps, List<int> sizes)
+        {
+            int nx = filled.GetLength(0), ny = filled.GetLength(1), nz = filled.GetLength(2);
+            var at = new int[nx, ny, nz];
+            var pos = new List<Vector3>(); var cell = new List<Vector3Int>();
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                at[i, j, k] = -1;
+                if (!filled[i, j, k]) continue;
+                at[i, j, k] = pos.Count; pos.Add(origin + new Vector3(i, j, k) * h); cell.Add(new Vector3Int(i, j, k));
+            }
+            var blockId = new Dictionary<Vector3Int, int>();
+            var members = new List<List<int>>();
+            for (int a = 0; a < pos.Count; a++)
+            {
+                Vector3Int c = cell[a];
+                for (int q = 0; q < 8; q++)
+                {
+                    var b = new Vector3Int((c.x & ~1) - 2 * (q & 1), (c.y & ~1) - 2 * ((q >> 1) & 1), (c.z & ~1) - 2 * ((q >> 2) & 1));
+                    if (!blockId.TryGetValue(b, out int r)) { r = members.Count; blockId[b] = r; members.Add(new List<int>()); }
+                    members[r].Add(a);
+                }
+            }
+            foreach (var sw in sweeps)
+            {
+                var w = new Sweep { B0 = sw.b0, T0 = sw.t0, B1 = sw.b1, T1 = sw.t1 };
+                foreach (List<int> m in members)
+                {
+                    if (m.Count < 2) continue;
+                    Vector3 xm = Vector3.zero;
+                    foreach (int a in m) xm += pos[a];
+                    xm /= m.Count;
+                    m.RemoveAll(a => Crosses(xm, pos[a], in w));
+                }
+            }
+            var of = new List<int>[pos.Count];
+            for (int r = 0; r < members.Count; r++) foreach (int a in members[r]) (of[a] ??= new List<int>()).Add(r);
+            var piece = new int[pos.Count];
+            for (int a = 0; a < piece.Length; a++) piece[a] = -1;
+            int pieces = 0;
+            sizes?.Clear();
+            var queue = new List<int>();
+            for (int s = 0; s < pos.Count; s++)
+            {
+                if (piece[s] >= 0 || of[s] == null) continue;
+                queue.Clear(); queue.Add(s); piece[s] = pieces;
+                for (int head = 0; head < queue.Count; head++)
+                    foreach (int r in of[queue[head]])
+                        foreach (int b in members[r]) if (piece[b] < 0) { piece[b] = pieces; queue.Add(b); }
+                sizes?.Add(queue.Count);
+                pieces++;
+            }
+            sizes?.Sort((x, y) => y.CompareTo(x));
+            return pieces;
+        }
+
+        /// <summary>True while blade sweeps wait to be worked off (queued, or waiting for the particles' positions).</summary>
+        public bool CutsPending => _built && (_sweeps.Count > 0 || _cutReading || _cutHave);
+
+        /// <summary>
+        /// The bagged particles are on their way out (drawn out through a port by the jaws, with no bag): they let go of
+        /// the fields and of the other particles, as a specimen in its bag does. The rest of the body stays as it is.
+        /// </summary>
+        public void SpecimenLeaving(bool on) { _leavingForced = on; }
+
+        /// <summary>
+        /// How a body of the world lies in pieces now: its particles (not cut loose, not bagged) joined when they share a
+        /// block that still holds them both. A piece with a pinned particle is held; the largest piece with none is the free
+        /// one. freeOld gets the old body's particles that ride (by most of their weight) on the free piece. False when the
+        /// world does not hold the body.
+        /// </summary>
+        public bool BodyPieces(SoftBodyObject body, out int pieces, out int heldParticles, out int freeParticles, List<int> freeOld, List<int> sizes = null)
+        {
+            pieces = heldParticles = freeParticles = 0;
+            freeOld?.Clear(); sizes?.Clear();
+            if (!_built || body == null || _organNodes == null) return false;
+            int bi = -1;
+            for (int i = 0; i < _bodies.Count; i++) if (ReferenceEquals(_bodies[i].Body, body)) { bi = i; break; }
+            if (bi < 0 || bi >= _organNodes.Length || _organNodes[bi] == null) return false;
+            var piece = new Dictionary<int, int>(_organNodes[bi].Count);
+            var queue = new List<int>();
+            int freeId = -1;
+            _stamp++;
+            foreach (int seed in _organNodes[bi])
+            {
+                if (piece.ContainsKey(seed) || (_info[seed] & Loose) != 0 || (_bagged != null && _bagged[seed])) continue;
+                int id = pieces++;
+                queue.Clear(); queue.Add(seed); piece[seed] = id;
+                bool held = false;
+                for (int head = 0; head < queue.Count; head++)
+                {
+                    int a = queue[head];
+                    if ((_info[a] & 256) != 0) held = true;
+                    for (int sl = 0; sl < NR; sl++)
+                    {
+                        int r = _nodeRegA[NR * a + sl];
+                        if (r < 0) continue;
+                        // a block the bed broke holds its parts only
+                        if (_regOn[r] == 0) { int alt = _regAltA[2 * r]; r = alt >= 0 && _regOn[alt] != 0 ? alt : -1; if (r < 0) continue; }
+                        if (_regStamp[r] == _stamp) continue;
+                        _regStamp[r] = _stamp;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int b = _regNodesA[r * 64 + q];
+                            if (b < 0 || piece.ContainsKey(b) || ((_info[b] >> 16) & 0xFFF) != bi || (_info[b] & Loose) != 0 || (_bagged != null && _bagged[b])) continue;
+                            piece[b] = id; queue.Add(b);
+                        }
+                    }
+                }
+                sizes?.Add(held ? -queue.Count : queue.Count);
+                if (held) heldParticles += queue.Count;
+                else if (queue.Count > freeParticles) { freeParticles = queue.Count; freeId = id; }
+            }
+            if (freeOld != null && freeId >= 0)
+            {
+                BodyRef br = _bodies[bi];
+                int count = body.State != null ? Mathf.Min(br.Count, body.State.ParticleCount) : br.Count;
+                for (int lp = 0; lp < count; lp++)
+                {
+                    int p = br.First + lp;
+                    float wFree = 0f, wAll = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q]; float wq = _embWA[8 * p + q];
+                        if (a < 0 || wq <= 0f || !piece.TryGetValue(a, out int pid)) continue;
+                        wAll += wq; if (pid == freeId) wFree += wq;
+                    }
+                    if (wAll > 0f && wFree > 0.5f * wAll) freeOld.Add(lp);
+                }
+            }
+            return true;
+        }
+
         void FlushCut()
         {
             Runs(_dirtyRegions, (f, c) =>
@@ -2115,7 +2330,7 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ step
 
-        int _linksLeft = -1;
+        int _linksLeft = -1, _pinsLeft = -1;
         int _clipsLeft = -1;
         readonly bool _keepClips = Arg("-surgeo-dissect-world-clips", 0f) > 0.5f;
         readonly bool _keepLinks = Arg("-surgeo-dissect-world-links", 0f) > 0.5f;
@@ -2249,6 +2464,8 @@ namespace Surgeo.Runtime
             if (_gShapes.count < _shapes.Length) { _gShapes.Release(); _gShapes = new ComputeBuffer(_shapes.Length, 96); }
             return n;
         }
+        /// <summary>True when the world simulates this soft body (built, and the body is one of its bodies).</summary>
+        public bool HoldsBody(SoftBodyObject b) => _built && Holds(b);
         bool Holds(SoftBodyObject b) { if (b == null) return false; foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, b)) return true; return false; }
 
         void Step(float dt)
@@ -2265,7 +2482,7 @@ namespace Surgeo.Runtime
             if (_att.Length < na) { _att = new GpuAtt[na + na / 2]; _attItems = new int[na + na / 2]; }
             if (_attOwner.Length < na) _attOwner = new int[na + na / 2];
             Array.Clear(_attFill, 0, _attFill.Length);
-            int linksLeft = 0, clipsLeft = 0;
+            int linksLeft = 0, clipsLeft = 0, pinsLeft = 0;
             int ai = 0;
             foreach (BodyRef br in _bodies)
             {
@@ -2310,6 +2527,7 @@ namespace Surgeo.Runtime
                     // a link to another body of this world: the shared blocks join the two, and the link's target is a frame or two late
                     if (gp >= 0 && !_keepLinks && SheetAnchors.LinkAnchors.TryGetValue(a.Owner, out SheetAnchors sa) && sa != null && Holds(sa.Follow)) { gp = -1; linksLeft++; }
                     if (gp >= 0 && !_keepClips && Ligature.Owners.Contains(a.Owner)) { gp = -1; clipsLeft++; }
+                    if (gp >= 0 && _pinOwners.Contains(a.Owner)) { gp = -1; pinsLeft++; }
                     _attOwner[ai] = gp;
                     if (gp >= 0) _attFill[gp + 1]++;
                 }
@@ -2319,11 +2537,12 @@ namespace Surgeo.Runtime
             for (int i = 0; i < na; i++) { int p = _attOwner[i]; if (p >= 0) _attItems[_attFill[p]++] = i; }
             _attCount = na;
             if (clipsLeft != _clipsLeft) { _clipsLeft = clipsLeft; Debug.Log($"[Surgeo] Dissect world: {clipsLeft} holds of loops and clips left out of the solver (step {_step})."); }
+            if (pinsLeft != _pinsLeft) { _pinsLeft = pinsLeft; Debug.Log($"[Surgeo] Dissect world: {pinsLeft} rim pins left out of the solver: the world pins those rims itself (step {_step})."); }
             if (linksLeft != _linksLeft) { _linksLeft = linksLeft; Debug.Log($"[Surgeo] Dissect world: {linksLeft} links between two bodies of the world left to the shared blocks (step {_step})."); }
             if (_gAtt.count < _att.Length) { _gAtt.Release(); _gAtt = new ComputeBuffer(_att.Length, 48); _gAttItems.Release(); _gAttItems = new ComputeBuffer(_attItems.Length, 4); }
 
             // on its way out (the specimen in its bag): the fields let it go and it may be packed
-            _leaving = _body.StaticField != null && !_body.StaticField.Enabled ? 1 : 0;
+            _leaving = _leavingForced || (_body.StaticField != null && !_body.StaticField.Enabled) ? 1 : 0;
 
             double m0 = _watch.Elapsed.TotalMilliseconds;
             int shapeCount = GatherShapes();
@@ -2354,6 +2573,7 @@ namespace Surgeo.Runtime
             if (shapeCount > 0) cmd.SetBufferData(_gShapes, _shapes, 0, 0, shapeCount);
             {
                 bool moved = false;
+                if (_driveBase != null && _baseEase < 1f) { _baseEase = Mathf.Min(1f, _baseEase + dt / 1.5f); moved = true; }
                 for (int b = 0; b < _driveBlends.Length; b++)
                 {
                     float w = _driveBlends[b] != null ? _driveBlends[b].Weight : 0f;
@@ -2362,6 +2582,11 @@ namespace Surgeo.Runtime
                 if (moved)
                 {
                     Array.Clear(_drive, 0, _drive.Length);
+                    if (_driveBase != null)
+                    {
+                        float e = _baseEase * _baseEase * (3f - 2f * _baseEase);
+                        for (int a = 0; a < _drive.Length; a++) if (_driveBase[a].x != 0f || _driveBase[a].y != 0f || _driveBase[a].z != 0f) _drive[a] = _driveBase[a] * e;
+                    }
                     if (_driveIdx == null || _driveIdx.Length != _driveBlends.Length)
                     {
                         // the particles each blend moves, found once (all 406,000 summed every frame of a blend took 9 to 14 ms)

@@ -31,8 +31,10 @@ namespace Surgeo.Demo
 
         [Header("Plan (patient root space: catalog frame)")]
         public Vector3 NoduleCentre, NoduleNormal = Vector3.left;
-        [Tooltip("Points across the nodule's base (rest, top surface) the scissors cut along, in order, from beyond the rim to beyond the rim.")]
+        [Tooltip("Points across the nodule's base (rest, top surface) the scissors cut along, in order, from beyond the rim to beyond the rim (the old cut, without the dissect world).")]
         public Vector3[] CutRing = Array.Empty<Vector3>();
+        [Tooltip("A closed ring round the nodule's base (rest, top surface), in order: the scissors cut along it on the moving tissue when the dissect world holds the patch.")]
+        public Vector3[] BaseRing = Array.Empty<Vector3>();
         [Tooltip("The four quadrants the scope looks at: right upper, left upper, pelvis, right lower.")]
         public Vector3[] Quadrants = Array.Empty<Vector3>();
         public float GrabRadius = 0.004f;
@@ -116,9 +118,26 @@ namespace Surgeo.Demo
         bool _gasFull;
         readonly Dictionary<long, (Vec3 at, Vec3 written)> _heldPlaces = new Dictionary<long, (Vec3, Vec3)>();
 
+        /// <summary>The dissect world simulates the patch (-surgeo-dissect-world with the patch in its bodies).</summary>
+        bool InWorld => Nodule != null && Nodule.Body != null && DissectWorld.Instance != null && DissectWorld.Instance.HoldsBody(Nodule.Body);
+        bool _worldSeen;
+
         protected override void FixedUpdate()
         {
             base.FixedUpdate();
+            if (InWorld)
+            {
+                // In the dissect world the patch's rim is pinned by the world's own particles, which go with the lining's
+                // blends (DissectWorld: rims pinned on the wall). No hold set here from the scene: the gas shift of the pins
+                // below and the rest support (held where it was built while the lining moved) are both off.
+                if (!_worldSeen)
+                {
+                    _worldSeen = true;
+                    if (NoduleSupport != null && NoduleSupport.enabled) NoduleSupport.enabled = false;
+                    Debug.Log("[Surgeo] Lap surgeon: the nodule's patch is in the dissect world: its rim pinned by the world's particles with the lining, rest support off, no gas shift of its holds.");
+                }
+                return;
+            }
             if (Nodule == null || Nodule.Body == null || Nodule.Body.State == null || _gasOut == Vector3.zero || Director == null || Director.Insufflation == null) return;
             float w = Director.Insufflation.Weight;
             // From when the gas is first full (before, the holds stay as built).
@@ -213,7 +232,26 @@ namespace Surgeo.Demo
             // 10. Scissors across the base of the tent until the nodule comes free.
             Enter(10);
             CuttableObject cut = Nodule != null ? Nodule.GetComponent<CuttableObject>() : null;
-            if (Scissors != null && PortSuprapubic != null && body != null && cut != null && CutRing.Length >= 3)
+            if (InWorld && Scissors != null && PortSuprapubic != null && body != null && cut != null && BaseRing.Length >= 6)
+            {
+                yield return InsertInto(Scissors, PortSuprapubic, 0.05f, 2.2f);
+                int cuts = 0;
+                bool free = false;
+                // Round the base on the tissue as it lies (tented by the grasp): up to three passes, the later ones 0.6 mm
+                // nearer the middle. The world's blocks across the ring let go of the particles on its other side; a closed
+                // ring parts the blocks all round (BodyPieces counts the pieces by the blocks they still share).
+                for (int round = 0; round < 3 && !free; round++)
+                {
+                    int c = 0;
+                    yield return RingCutWorld(cut, body, round, m => c = m);
+                    cuts += c;
+                    if (round == 0) Moment("10a_base_cut");
+                    free = WorldPieces(body, "after pass " + round + " of the ring");
+                }
+                Debug.Log("[Surgeo] Lap surgeon: scissors swept round the base " + cuts + " times; the nodule is " + (free ? "free" : "NOT free") + " in the dissect world.");
+                yield return Withdraw(Scissors, 1.6f);
+            }
+            else if (Scissors != null && PortSuprapubic != null && body != null && cut != null && CutRing.Length >= 3)
             {
                 yield return InsertInto(Scissors, PortSuprapubic, 0.05f, 2.2f);
                 int cuts = 0;
@@ -244,13 +282,14 @@ namespace Surgeo.Demo
             {
                 yield return MoveTip(Grasper, PortRightLower, Grasper.Tip.position + normal * Tent, 1.8f);
                 Moment("11a_nodule_lifted_free");
-                int packed = PackSpecimen(body);
+                int packed = InWorld ? PackSpecimenWorld(body) : PackSpecimen(body);
                 Debug.Log("[Surgeo] Lap surgeon: " + packed + " particles of the nodule in the grasper's jaws.");
                 Scope(Grasper.Tip.position, 0.07f);
                 yield return Wait(0.9f);
                 Moment("11b_specimen_in_jaws");
                 yield return Withdraw(Grasper, 2.2f);
                 if (Procedure != null && packed > 0) Procedure.SpecimenOut = true;
+                if (packed > 0 && InWorld) DissectWorld.Instance.SpecimenOut();     // out through the port: its particles taken away
             }
             Done("11_biopsy_out");
 
@@ -355,6 +394,112 @@ namespace Surgeo.Demo
             yield return Jaws(Scissors, 0f, 0.2f);
             Debug.Log("[Surgeo] Lap surgeon: cut across the base, pass " + round + ": " + count + " sweeps cut, " + (Nodule.Model != null ? Nodule.Model.Incisions.Count : 0) + " incisions.");
             done?.Invoke(count);
+        }
+
+        /// <summary>
+        /// Scissors round the base of the tented nodule in the dissect world: a closed ring of blade sweeps, one a physics
+        /// step, each between two points of the ring found where the tissue is now (CurrentNear on the rest ring: the tent
+        /// and the gas move it), the blade 8 mm either side of the sheet across it, each sweep a little longer than its
+        /// span so that neighbours overlap. Through CuttableObject.TryCut, so the old body is cut too and the world gets
+        /// every sweep (AnySweep). Waits until the world has worked them all off. Reports the sweeps sent.
+        /// </summary>
+        IEnumerator RingCutWorld(CuttableObject cut, SoftBodyObject body, int round, Action<int> done)
+        {
+            DissectWorld world = DissectWorld.Instance;
+            int n = BaseRing.Length, count = 0;
+            Vector3 centre = W(NoduleCentre), sheet = D(NoduleNormal).normalized;
+            float inset = 0.0006f * round;
+            Vector3 RestAt(int k)
+            {
+                Vector3 p = W(BaseRing[((k % n) + n) % n]);
+                Vector3 d = centre - p;
+                d -= sheet * Vector3.Dot(d, sheet);
+                return d.sqrMagnitude > 1e-10f ? p + d.normalized * inset : p;
+            }
+            Vector3 Now(int k) => CurrentNear(body, RestAt(k), 0.0018f);
+            Scope(CurrentNear(body, centre, 0.003f), 0.065f);
+            yield return Jaws(Scissors, 1f, 0.2f);
+            Vector3 first = Now(0);
+            yield return MoveTipOriented(Scissors, PortSuprapubic, first, SheetNormal(body, first), 0.9f);
+            const float depth = 0.008f, overlap = 0.0005f;
+            for (int i = 0; i < n; i++)
+            {
+                while (Paused) yield return _wait;
+                Vector3 a = Now(i), b = Now(i + 1);
+                Scissors.Jaw = 1f - (float)(i % 6 + 1) / 6f;
+                Through(Scissors, PortSuprapubic, SoftClearGoal(Scissors, PortSuprapubic, b, false), 0f);
+                Vector3 along = b - a;
+                float len = along.magnitude;
+                if (len > 1e-5f)
+                {
+                    along /= len;
+                    Vector3 nrm = SheetNormal(body, (a + b) * 0.5f);
+                    nrm -= along * Vector3.Dot(nrm, along);
+                    if (nrm.sqrMagnitude < 1e-8f) nrm = sheet;
+                    nrm.Normalize();
+                    Vector3 a2 = a - along * overlap, b2 = b + along * overlap;
+                    var sweep = new BladeSweep(CoreConvert.ToVec3(a2 + nrm * depth), CoreConvert.ToVec3(a2 - nrm * depth), CoreConvert.ToVec3(b2 + nrm * depth), CoreConvert.ToVec3(b2 - nrm * depth), CoreConvert.ToVec3(Vector3.Cross(along, nrm).normalized), 0.3f, 5f, 7334);
+                    cut.TryCut(in sweep, 5f, out CutResult r);
+                    count++;
+                }
+                yield return _wait;
+            }
+            // the world works the sweeps off from the particles' positions read back a step or two later
+            float waited = 0f;
+            while (world != null && world.CutsPending && waited < 3f) { waited += Time.fixedDeltaTime; yield return _wait; }
+            yield return Jaws(Scissors, 0f, 0.2f);
+            Debug.Log("[Surgeo] Lap surgeon: ring round the base, pass " + round + ": " + count + " blade sweeps on the moving tissue (" + (inset * 1000f).ToString("0.0") + " mm in), the world's cuts worked off in " + waited.ToString("0.00") + " s" + (world != null && world.CutsPending ? " (STILL PENDING)" : "") + ".");
+            done?.Invoke(count);
+        }
+
+        /// <summary>Counts the patch's pieces in the dissect world and logs them; true when a free piece (no pinned particle) of at least the procedure's share of the patch is apart.</summary>
+        bool WorldPieces(SoftBodyObject body, string when)
+        {
+            DissectWorld world = DissectWorld.Instance;
+            var sizes = new List<int>();
+            _worldFreeOld.Clear();
+            if (world == null || !world.BodyPieces(body, out int pieces, out int held, out int freeN, _worldFreeOld, sizes)) return false;
+            float share = held + freeN > 0 ? freeN / (float)(held + freeN) : 0f;
+            float need = Procedure != null ? Procedure.FreeFraction : 0.1f;
+            bool free = pieces >= 2 && freeN > 0 && share >= need;
+            sizes.Sort((x, y) => Math.Abs(y).CompareTo(Math.Abs(x)));
+            var shown = new List<string>();
+            for (int i = 0; i < sizes.Count && i < 8; i++) shown.Add(sizes[i] < 0 ? (-sizes[i]) + " held" : sizes[i].ToString());
+            Debug.Log("[Surgeo] Lap surgeon: nodule pieces in the dissect world " + when + ": " + pieces + " (" + string.Join(", ", shown) + (sizes.Count > 8 ? ", ..." : "") + "), held " + held + " particles, free piece " + freeN + " particles (" + (share * 100f).ToString("0") + " % of the patch), " + _worldFreeOld.Count + " old particles ride on it: " + (free ? "FREE" : "not free") + ".");
+            if (Procedure != null && free) Procedure.WorldCutFree = true;
+            return free;
+        }
+
+        readonly List<int> _worldFreeOld = new List<int>();
+
+        /// <summary>
+        /// The free piece in the dissect world packed into the grasper's jaws (as <see cref="PackSpecimen"/>: a third of its
+        /// rest shape about the jaws, eased in, following them), and given to the world as the specimen (Bagged), which then
+        /// lets go of the fields and the other particles on its way out through the port (SpecimenLeaving).
+        /// </summary>
+        int PackSpecimenWorld(SoftBodyObject body)
+        {
+            DissectWorld world = DissectWorld.Instance;
+            if (world == null || body.State == null || Grasper == null) return 0;
+            if (!WorldPieces(body, "before the specimen is taken") || _worldFreeOld.Count == 0) return 0;
+            var free = new List<int>(_worldFreeOld);
+            LetGo(_ownerGrasp);
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 c = Vector3.zero;
+            foreach (int p in free) c += m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+            c /= free.Count;
+            Vector3 jaws = Grasper.Tip.position;
+            foreach (int p in free)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(body.State.RestPositions[p]));
+                body.AddAttachment(p, jaws + (rest - c) * 0.33f, 1e-5f, 1f, _ownerSpecimen, 0f);
+            }
+            AddHold(body, _ownerSpecimen, Grasper.Tip);
+            EaseHolds(body, _ownerSpecimen, 0.6f);
+            LeavingHolds.Add((body, _ownerSpecimen));
+            world.Bagged(body, free);
+            world.SpecimenLeaving(true);
+            return free.Count;
         }
 
         /// <summary>A cut line point moved 1 mm per pass toward the held edge (the rest of the line was left joined).</summary>
