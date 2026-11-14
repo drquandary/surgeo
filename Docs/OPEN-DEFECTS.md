@@ -1,0 +1,66 @@
+# Surgeo master open-defect list
+
+One list for the whole project. It lives in the repo next to the code, so it moves with every commit.
+Last full audit: 2026-11-14, from every thread's latest report (to 2026-11-13 evening), the project notes in
+`Docs/Project/memory`, and the newest logs on the PC. Combined-build check: regression run `fs1`
+(`Tools/Regress/regress.ps1`), results in the "Verified in the combined build" column once it lands.
+
+How to read the status column:
+- **Open**: seen in the latest run of the branch that owns it, not fixed.
+- **Fix written, not merged**: code exists on the PC but is not in this tree.
+- **Claimed fixed**: fixed in a thread's own run; still to be confirmed in the combined build.
+- **Paused**: stopped on the person's say-so.
+
+Real-time rule (2026-10-17): every fix is judged by its frame cost too. Budget: 33.3 ms median per step (30 fps).
+
+## A. What you see: hollow organs, holes, glitches (fix first)
+
+| # | Defect | Scene | Latest evidence | Status | Owner thread |
+|---|--------|-------|-----------------|--------|--------------|
+| A1 | **Small bowel and omentum are hollow meshes, not solid particles.** They are not in the particle world, so they are drawn as shells, fill the view and let tools pass through them | Chole, appendectomy | Agent runs ag13, ap2; organs-thread list 2026-11-13 | Open | Organs |
+| A2 | **Gall bladder neck looks shredded; wall overstretches** (6 mm steps 11-14, 31 mm from step 16; 7,074 inverted elements after bagging) | Chole | dw54 gate | Open (next on organs thread's list) | Organs |
+| A3 | **Dark wedge / black hole at the view edge.** Step 7 wedge reproducible with the world off; full world runs clean at steps 7 and 13; a 7-frame black flash at step 17 (ports out). Splat facing ruled out. Two diagnostic runs (organs as meshes, lining as mesh) never ran: PC went offline | Chole | Dark wedge thread 2026-11-13 22:06 | Open, cause unknown | Dark wedge |
+| A4 | **Mesoappendix grainy and coarse**: separate discs with gaps up close on the 2 mm lattice; on the fine lattice the recorded run stalls (5-12 s frames) at the step 10 cut and quits | Appendectomy | aw2, aw3 | Open | Appendectomy |
+| A5 | **Tools pass through the small bowel** (endoloop up to 69 mm) in the agent-played appendectomy | Appendectomy | ap2 | Open, waits on A6 | Agent / Organs |
+| A6 | **Table tilt does not move the particle bowel**, so colon, stomach and small bowel lie on the operating field after the tilt | Chole, appendectomy | ag13, ap2, dw50 | Open; organs thread said it is fixing it in the solver, no commit yet | Organs |
+| A7 | **Twitching / jumps**: drawn jumps 342 (dw54), worst 80.7 mm at the cystic duct as the bag leaves (step 15), duct stump steps 16-17; appendectomy 3,781 (aw2), ileum jitter from frame 1 | Chole, appendectomy | dw54 gate, aw2 | Open | Organs / Appendectomy |
+| A8 | **Organs drawn inside other organs**: soft body inside a static organ 239 (cystic duct 16 mm into stomach), behind the lining 271 (38 mm) in the chole; 375 / 384 in the appendectomy; 274 in the CT body. Liver edge passes through tissue near the clips | All | dw54, aw2, cw6 | Open | Organs / Appendectomy / CT |
+| A9 | **Appendectomy: tissue 12-25 mm behind the lining after the gas goes out** (steps 15-17) | Appendectomy | aw2 | Fix written, NOT committed (scene builder edits in D:\SurgeoWork\Surgeo-appworld, uncommitted) | Appendectomy |
+| A10 | Mesoappendix strip dragged toward the bag into the descending colon | Appendectomy | aw2 | Open (bag-the-strip change approved, not made) | Appendectomy |
+| A11 | Clips sit loose on artery and duct; grasper pulls tissue it is not touching (grasps still through the old hold points) | Chole | organs list 2026-11-13 | Open | Organs |
+| A12 | Patch on the liver in step 16 | Chole | organs list | Open | Organs |
+| A13 | CT body: dark picture; gall bladder stretches 13 mm in the bag | CT | cw7 | Open | CT |
+| A14 | Hook brushes the liver for 18 frames in step 10; wide tools look large in the picture | Chole | ag15 | Open | Agent |
+
+Fixed in a thread's own runs (watch for these coming back; the regression check guards the numbers):
+yellow Calot sheet hollow/blotchy (dw54), holes where the duct meets the gall bladder (dw54), artery not joined to the
+hepatic artery (dw53), floating pink flecks and holes (dw24), dark picture from lining splats (dw26), two-state flicker
+(dw27), freezes over 1 s (dw36-dw45), scope jerks (ag3, rate limit), CT two-colour patches and specks (87981cb9).
+
+## B. Real time (per-frame cost)
+
+| # | Defect | Latest evidence | Status |
+|---|--------|-----------------|--------|
+| B1 | Chole steps 2 (50 ms), 7 (44 ms), 8 (37 ms) over the 33.3 ms budget; 31 frames over 100 ms, 2 over 250 ms (OrganGive seam weights 300 ms in step 4) | p47 | Open |
+| B2 | **CT body runs at ~50 ms (20 fps)**: CPU 19 ms, then ~31 ms waiting on the GPU (3 million splats with ray tracing) | cw7t | Open; next step was timing the GPU parts |
+| B3 | Appendectomy fine-lattice mesoappendix: 5-12 s frames at the step 10 cut | aw3 | Open (= A4) |
+
+## C. Unfinished work and paused items
+
+| # | Item | Status |
+|---|------|--------|
+| C1 | Diagnostic laparoscopy on the particle world (branch dx-world, in this tree): edit-mode tests pass, scene built; **never had its load check, recorded run, gate or timing run** | Open |
+| C2 | v2-sdf mesh organ path (749a0d02, dark blotches explained) | Paused by the person (2026-11-09: organs as particles, not meshes) |
+| C3 | Robotic surgeon: AI writes the procedure description | Paused: needs an Anthropic API key on the PC from the person |
+| C4 | Robotic surgeon: hold tissue aside with a tool (needs a soft push from the organs thread); camera sight line remade as a soft push; spread path search over frames; name organs in the picture tally | Open |
+| C5 | Lining still drawn partly as a mesh; the paper method in full (all organs particles, grasps as particle contacts) | Open |
+
+## D. Project health
+
+| # | Item | Status |
+|---|------|--------|
+| D1 | Nothing pushed to GitHub; everything lives on one PC | In progress: waiting on the person's OK to create the private repo |
+| D2 | Seven worktrees and branches drift apart; fixes get lost and come back | Plan: one `main`, every thread branches from it and merges back only after `Tools/Regress/regress.ps1` passes |
+| D3 | Drive C: low on space | 78 GB free on 2026-11-14 (92 % used); was down to ~12 GB on 2026-11-12. Watch it |
+| D4 | Uncommitted source edits in worktrees: only Surgeo-appworld (scene builder, A9). Others hold only generated assets | Open |
+| D5 | Flags used by runs lived in an untracked file (SurgeoTest\dw_args.txt) | Fixed: pinned in `Tools/Regress/args_world.txt` |
