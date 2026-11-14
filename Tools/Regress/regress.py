@@ -1,0 +1,214 @@
+"""Surgeo regression check: reads one case's timing log, probe log and step stills, writes metrics,
+and compares them with the locked baseline so a fix that once landed can't quietly come undone.
+
+    python regress.py CASE TAG LPERF_LOG LPROBE_LOG SHOTS_DIR [--accept]
+
+Exit code 0 = no regression against baseline.json, 1 = regression (or a run that did not finish),
+2 = no baseline yet for this case (run again with --accept to lock one in).
+
+The check is a ratchet, not the absolute no-clipping gate (lap_gate.ps1, which every scene still fails):
+each number may only stay level or get better. When a fix makes a number better, run with --accept so the
+better number becomes the new floor. Real time is checked the same way, per step (the sim must stay real time).
+"""
+import json, os, re, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.join(HERE, "baseline.json")
+
+# metric -> (direction, absolute slack, relative slack). "low" = lower is better.
+# Slack covers run-to-run noise measured on the PC (e.g. drawn jumps vary ~20 % between identical runs).
+RULES = {
+    "finished":              ("high", 0, 0),
+    "steps_done":            ("high", 0, 0),
+    "inside_splats":         ("high", 0, 0.10),   # organs filled through (hollow organs come back if this drops)
+    "world_particles":       ("high", 0, 0.05),
+    "shaft_in_soft":         ("low", 5, 0.20),
+    "cannula_in_soft":       ("low", 5, 0.20),
+    "soft_in_static":        ("low", 20, 0.20),
+    "behind_lining":         ("low", 20, 0.20),
+    "jaws_most_mm":          ("low", 1.0, 0),
+    "organ_in_shaft_mm":     ("low", 1.0, 0),
+    "lining_in_shaft_mm":    ("low", 1.0, 0),
+    "cavity_outside_port":   ("low", 0, 0),
+    "wall_past_cannula":     ("low", 0, 0),
+    "drawn_jumps":           ("low", 30, 0.25),
+    "shown_hidden":          ("low", 1, 0),
+    "gb_stretch_mm":         ("low", 1.5, 0),
+    "gb_inverted":           ("low", 50, 0.20),
+    "hole_px_max":           ("low", 1500, 0.25),  # pure-black pixels inside the scope circle (holes, dark wedge)
+    "hole_shots":            ("low", 1, 0),        # stills with a hole over 2,000 px
+    "frame_median_worst_ms": ("low", 4.0, 0),
+    "frame_over_100":        ("low", 10, 0.30),
+    "frame_over_250":        ("low", 2, 0),
+    "frame_longest_ms":      ("low", 150, 0.30),
+}
+
+def read(path):
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        b = f.read()
+    if b[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return b.decode("utf-16", "replace")
+    return b.decode("utf-8", "replace")
+
+def last(pattern, text):
+    m = None
+    for m in re.finditer(pattern, text):
+        pass
+    return m
+
+def count(line, label):
+    m = re.search(re.escape(label) + r" (\d+)", line)
+    return int(m.group(1)) if m else None
+
+def most(line, label):
+    m = re.search(re.escape(label) + r" \d+ \([^)]*?most ([\d.]+) mm", line)
+    return float(m.group(1)) if m else None
+
+def probe_metrics(t):
+    out = {}
+    out["finished"] = 1 if "demo surgery finished" in t else 0
+    steps = [int(s) for s in re.findall(r"frame cost, step (\d+):", t)]
+    lap_steps = [int(s) for s in re.findall(r"Jump probe step (\d+) ", t)]
+    out["steps_done"] = max(steps + lap_steps + [0])
+    m = last(r"Dissect world: the organs' insides: (\d+) splats", t)
+    if m: out["inside_splats"] = int(m.group(1))
+    m = last(r"Dissect world: built in \d+ ms: (\d+) particles", t)
+    if m: out["world_particles"] = int(m.group(1))
+    m = last(r"Surface probe total: (.*)", t)
+    if m:
+        s = m.group(1)
+        out["shaft_in_soft"] = count(s, "a shaft in a soft body's drawn surface")
+        out["cannula_in_soft"] = count(s, "a cannula in a soft body")
+        out["soft_in_static"] = count(s, "a soft body drawn inside a static organ, more than 3 mm,")
+        out["behind_lining"] = count(s, "behind the lining, more than 3 mm,")
+        out["jaws_most_mm"] = most(s, "jaws in soft tissue they do not hold")
+    m = last(r"Tool probe total: (.*)", t)
+    if m:
+        s = m.group(1)
+        out["organ_in_shaft_mm"] = most(s, "tissue left in a shaft after the push")
+        out["lining_in_shaft_mm"] = most(s, "lining left in a shaft")
+        out["cavity_outside_port"] = count(s, "in the cavity outside a port")
+        out["wall_past_cannula"] = count(s, "in the wall past its cannula")
+    m = last(r"Jump probe total: (.*)", t)
+    if m:
+        s = m.group(1)
+        out["drawn_jumps"] = count(s, "drawn jumps")
+        out["shown_hidden"] = count(s, "shown or hidden in view")
+    cen = re.findall(r"Gall bladder census only, step \d+ at [\d.]+ s.*?not slivers \(rest volume at least 10 % of the median\) (\d+).*?longest extension ([\d.]+) mm", t)
+    if cen:
+        out["gb_inverted"] = max(int(a) for a, _ in cen)
+        out["gb_stretch_mm"] = max(float(b) for _, b in cen)
+    return {k: v for k, v in out.items() if v is not None}
+
+def perf_metrics(t):
+    out, per_step = {}, {}
+    for m in re.finditer(r"frame cost, step (\d+): (\d+) frames, median ([\d.]+) ms, p95 ([\d.]+) ms, p99 ([\d.]+) ms, [\d.]+ % over 33.3 ms, (\d+) over 100 ms, (\d+) over 250 ms, the longest (\d+) ms", t):
+        st = int(m.group(1))
+        per_step[st] = float(m.group(3))
+        out["frame_over_100"] = out.get("frame_over_100", 0) + int(m.group(6))
+        out["frame_over_250"] = out.get("frame_over_250", 0) + int(m.group(7))
+        out["frame_longest_ms"] = max(out.get("frame_longest_ms", 0), int(m.group(8)))
+    if per_step:
+        out["frame_median_worst_ms"] = max(per_step.values())
+        out["steps_over_33ms"] = sorted(s for s, v in per_step.items() if v > 33.5)
+    out["perf_finished"] = 1 if "demo surgery finished" in t else 0
+    return out, per_step
+
+def hole_metrics(shots):
+    """Pure black inside the scope circle = camera clear colour through a hole (dark wedge, holes in organs/lining)."""
+    if not shots or not os.path.isdir(shots):
+        return {}, {}
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        return {}, {}
+    per = {}
+    names = [n for n in sorted(os.listdir(shots)) if n.lower().endswith((".png", ".jpg")) and re.match(r"\d+", n)]
+    nums = [int(re.match(r"\d+", n).group(0)) for n in names]
+    lo, hi = (min(nums) + 3, max(nums) - 2) if nums else (0, 0)
+    for name in names:
+        n = int(re.match(r"\d+", name).group(0))
+        if n < lo or n > hi:   # skin, ports in, closing: the scope is outside the cavity
+            continue
+        im = np.asarray(Image.open(os.path.join(shots, name)).convert("RGB")).astype(np.int16)
+        h, w, _ = im.shape
+        cx, cy, r = w * 639 / 1280, h * 360 / 720, h * 397 / 720 * 0.96
+        yy, xx = np.mgrid[0:h, 0:w]
+        inside = (xx - cx) ** 2 + (yy - cy) ** 2 < r * r
+        black = (im.max(axis=2) <= 4) & inside
+        # if the whole circle is near black the scope is outside the body (skin steps): skip
+        if inside.sum() and black.sum() > 0.6 * inside.sum():
+            continue
+        per[name] = int(black.sum())
+    if not per:
+        return {}, {}
+    return {"hole_px_max": max(per.values()), "hole_shots": sum(1 for v in per.values() if v > 2000)}, per
+
+def compare(case, cur, base):
+    regress, better = [], []
+    for k, (way, ab, rel) in RULES.items():
+        if k not in cur or k not in base:
+            continue
+        c, b = cur[k], base[k]
+        slack = max(ab, abs(b) * rel)
+        if way == "low":
+            if c > b + slack: regress.append(f"{k}: {c} (baseline {b}, allowed up to {b + slack:g})")
+            elif c < b - slack: better.append(f"{k}: {c} (baseline {b})")
+        else:
+            if c < b - slack: regress.append(f"{k}: {c} (baseline {b}, allowed down to {b - slack:g})")
+            elif c > b + slack: better.append(f"{k}: {c} (baseline {b})")
+    return regress, better
+
+def main():
+    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    accept = "--accept" in sys.argv
+    case, tag, lperf, lprobe, shots = (a + [None] * 5)[:5]
+    cur = probe_metrics(read(lprobe))
+    perf, per_step = perf_metrics(read(lperf))
+    cur.update({k: v for k, v in perf.items() if k not in ("perf_finished", "steps_over_33ms")})
+    holes, per_shot = hole_metrics(shots)
+    cur.update(holes)
+    base_all = json.load(open(BASE)) if os.path.exists(BASE) else {}
+    base = base_all.get(case, {}).get("metrics")
+    lines = [f"# Regression check {case} {tag}", ""]
+    hard = []
+    if not cur.get("finished"): hard.append("the probe run did not finish")
+    if not perf.get("perf_finished"): hard.append("the timing run did not finish")
+    if perf.get("steps_over_33ms"):
+        lines.append(f"Real time (info): steps with a median frame over 33.3 ms: {perf['steps_over_33ms']}")
+    if base is None:
+        code = 2
+        lines.append("No baseline for this case yet. Run with --accept to lock this run in as the floor.")
+        regress, better = [], []
+    else:
+        regress, better = compare(case, cur, base)
+        code = 1 if (regress or hard) else 0
+    lines.append("RESULT: " + ("PASS (nothing got worse)" if code == 0 else "NO BASELINE" if code == 2 else "FAIL"))
+    for h in hard: lines.append("- " + h)
+    if regress: lines += ["", "Got worse:"] + ["- " + r for r in regress]
+    if better: lines += ["", "Got better (run with --accept to lock in):"] + ["- " + r for r in better]
+    lines += ["", "Metrics:", "```", json.dumps(cur, indent=1), "```", "", "Frame median per step (ms): " + json.dumps(per_step), "", "Black pixels in the scope circle per still: " + json.dumps(per_shot)]
+    rep = "\n".join(lines)
+    print(rep)
+    outdir = os.environ.get("REGRESS_OUT", HERE)
+    with open(os.path.join(outdir, f"regress_{case}_{tag}.md"), "w", encoding="utf-8") as f:
+        f.write(rep)
+    if accept:
+        if hard:
+            print("not accepted: " + "; ".join(hard)); sys.exit(1)
+        if base is not None:
+            # ratchet: keep the better of old and new per metric, never loosen
+            for k, (way, _, _) in RULES.items():
+                if k in base and k in cur:
+                    cur[k] = min(cur[k], base[k]) if way == "low" else max(cur[k], base[k])
+        base_all[case] = {"tag": tag, "metrics": cur}
+        json.dump(base_all, open(BASE, "w"), indent=1)
+        print(f"baseline for {case} set from {tag}")
+        code = 0
+    sys.exit(code)
+
+if __name__ == "__main__":
+    main()

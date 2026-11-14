@@ -1,0 +1,1 @@
+-surgeo-body-splats 0.3 -surgeo-body-splat-size 1.15 -surgeo-body-splat-band 1.6 -surgeo-static-splats 1.0 -surgeo-static-splat-max 4000000 -surgeo-dissect-world 2 -surgeo-dissect-world-fine 4 -surgeo-dissect-world-vessels -surgeo-dissect-world-lining -surgeo-dissect-world-bodies Cystic_duct;Cystic_artery;Peritoneum_over_Calot
