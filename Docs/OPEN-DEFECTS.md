@@ -13,6 +13,27 @@ How to read the status column:
 
 Real-time rule (2026-10-17): every fix is judged by its frame cost too. Budget: 33.3 ms median per step (30 fps).
 
+## Verified in the combined build (regression runs fs1 + fs2, 2026-11-14)
+
+All three scenes build from this tree and play to the end (chole 19/19 steps, CT body 19/19, appendectomy 17/17).
+Numbers are now the locked floor in `Tools/Regress/baseline.json`.
+
+| Scene | Clipping (soft in static / behind lining / cannula in soft) | Drawn jumps | Gall bladder stretch | Frame median, worst step (warm) | Filled organs (inside splats) |
+|---|---|---|---|---|---|
+| Chole | 207-236 / 271 / **14 (new: 0 in dw54)** | 324-358 (dw54 342) | 31-38 mm | 41.8 ms step 7, 34.6 ms step 8, rest <= 33.4 | 382,290 |
+| CT body | 265 / 270 / 0; wall past cannula 75 | 148 | 28 mm | **41.7 ms in every step (not real time)** | 704,737 |
+| Appendectomy | 0-197 / 113-137 / 0 | 3,613-4,757 | n/a | 33.3 ms | 374,780 |
+
+- The merges did not break anything the threads had fixed: chole clipping, jumps and filled-organ counts match dw54.
+- **New in the combined build:** chole "cannula in a soft body" 14 (dw54: 0). Likely from the agent thread's port siting
+  (merged in); not yet traced.
+- The first run after a fresh build is much slower in the early steps (chole step 2: 100 ms cold, 33 ms warm). The
+  check now does a warm-up run first.
+- Appendectomy numbers swing a lot between identical runs (soft in static 0 vs 197, jumps 3,613 vs 4,757), so its
+  floor is the worse of the two.
+- Stills show no hole or dark wedge at any step in the three scenes (largest black patch 502 px). The dark wedge
+  (A3) may still flash between stills; the check only looks at one frame per step.
+
 ## A. What you see: hollow organs, holes, glitches (fix first)
 
 | # | Defect | Scene | Latest evidence | Status | Owner thread |

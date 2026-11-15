@@ -52,14 +52,14 @@ function RunUnity($log, $argList) {
   Get-CimInstance Win32_Process -Filter "Name='UnityCrashHandler64.exe'" | Where-Object { $_.CommandLine -match "`"$($r.Id)`"" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   return $r.ExitCode
 }
-function Player($exe, $log, $more) {
-  $a = @("-screen-fullscreen","0","-screen-width","1280","-screen-height","720","-surgeo-hud","0","-surgeo-demo-surgery","-surgeo-fixed-fps","30","-surgeo-demo-limit","30000","-surgeo-quit","-logFile",$log) + $more
-  "  args: $($a -join ' ')" | Out-File -Append $sum
+function Player($exe, $log, $more, $limit = "30000") {
+  $a = @("-screen-fullscreen","0","-screen-width","1280","-screen-height","720","-surgeo-hud","0","-surgeo-demo-surgery","-surgeo-fixed-fps","30","-surgeo-demo-limit",$limit,"-surgeo-quit","-logFile",$log) + $more
+  "  args: $($a -join ' ')" | Out-File -Append -Encoding utf8 $sum
   $r = Start-Process -FilePath $exe -ArgumentList $a -PassThru
-  if (-not $r.WaitForExit(5400000)) { Stop-Process -Id $r.Id -Force; "  timeout (90 min)" | Out-File -Append $sum }
-  "  player exit $($r.ExitCode) $(Get-Date)" | Out-File -Append $sum
+  if (-not $r.WaitForExit(5400000)) { Stop-Process -Id $r.Id -Force; "  timeout (90 min)" | Out-File -Append -Encoding utf8 $sum }
+  "  player exit $($r.ExitCode) $(Get-Date)" | Out-File -Append -Encoding utf8 $sum
 }
-"regress $tag cases $($cases -join ',') $mode waiting $(Get-Date)" | Out-File $sum
+"regress $tag cases $($cases -join ',') $mode waiting $(Get-Date)" | Out-File -Encoding utf8 $sum
 while (Busy) { Start-Sleep 30 }
 Start-Sleep 5
 while (Busy) { Start-Sleep 30 }
@@ -67,21 +67,23 @@ while (Busy) { Start-Sleep 30 }
 $worst = 0
 try {
   foreach ($c in $cases) {
-    $k = $cfg[$c]; if (-not $k) { "unknown case $c" | Out-File -Append $sum; $worst = 1; continue }
+    $k = $cfg[$c]; if (-not $k) { "unknown case $c" | Out-File -Append -Encoding utf8 $sum; $worst = 1; continue }
     $out = "D:\SurgeoBuilds\SurgeoFull_$c"
-    "== $c $(Get-Date)" | Out-File -Append $sum
+    "== $c $(Get-Date)" | Out-File -Append -Encoding utf8 $sum
     if ($mode -eq "build") {
       $e = RunUnity "$od\unity_scene_$c.log" (@("-quit","-executeMethod","Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine") + $k.build)
-      "  scene exit $e $(Get-Date)" | Out-File -Append $sum
-      if (Select-String -Path "$od\unity_scene_$c.log" -Pattern "error CS" -Quiet) { "  FAIL: compile errors" | Out-File -Append $sum; $worst = 1; break }
+      "  scene exit $e $(Get-Date)" | Out-File -Append -Encoding utf8 $sum
+      if (Select-String -Path "$od\unity_scene_$c.log" -Pattern "error CS" -Quiet) { "  FAIL: compile errors" | Out-File -Append -Encoding utf8 $sum; $worst = 1; break }
       $e = RunUnity "$od\unity_mats_$c.log" @("-quit","-executeMethod","Surgeo.Editor.Tissue.DissectSplatMaterials.BakeFromCommandLine","-surgeo-scene",$k.scene)
-      "  mats exit $e $(Get-Date)" | Out-File -Append $sum
+      "  mats exit $e $(Get-Date)" | Out-File -Append -Encoding utf8 $sum
       $e = RunUnity "$od\unity_build_$c.log" @("-quit","-executeMethod","Surgeo.Editor.Rendering.SurgeoDesktopBuild.BuildFromCommandLine","-surgeo-build-path",$out,"-surgeo-scene",$k.scene)
-      if (($e -ne 0) -or (Select-String -Path "$od\unity_build_$c.log" -Pattern "error CS|Build Finished, Result: Failure" -Quiet)) { "  FAIL: player build (exit $e)" | Out-File -Append $sum; $worst = 1; continue }
-      "  build done $(Get-Date)" | Out-File -Append $sum
+      if (($e -ne 0) -or (Select-String -Path "$od\unity_build_$c.log" -Pattern "error CS|Build Finished, Result: Failure" -Quiet)) { "  FAIL: player build (exit $e)" | Out-File -Append -Encoding utf8 $sum; $worst = 1; continue }
+      "  build done $(Get-Date)" | Out-File -Append -Encoding utf8 $sum
     }
     $exe = "$out\Surgeo.exe"
-    if (-not (Test-Path $exe)) { "  FAIL: no player $exe" | Out-File -Append $sum; $worst = 1; continue }
+    if (-not (Test-Path $exe)) { "  FAIL: no player $exe" | Out-File -Append -Encoding utf8 $sum; $worst = 1; continue }
+    # warm-up: the first run after a build is much slower in the early steps (fs1: chole step 2 100 ms, warm 33 ms)
+    Player $exe "$od\lwarm_$c.log" $k.extra "1500"
     Player $exe "$od\lperf_$c.log" $k.extra
     $more = @("-surgeo-lap-tool-check","$od\probe_$c","-surgeo-step-shots","$od\shots_$c") + $(if ($k.census) { @("-surgeo-gb-census") } else { @() })
     New-Item -ItemType Directory -Force "$od\shots_$c" | Out-Null
@@ -90,11 +92,11 @@ try {
     $pa = @("$here\regress.py",$c,$tag,"$od\lperf_$c.log","$od\lprobe_$c.log","$od\shots_$c") + $(if ($accept) { @("--accept") } else { @() })
     python @pa | Out-Null
     $rc = $LASTEXITCODE
-    "  regress.py exit $rc (0 pass, 1 FAIL, 2 no baseline): $od\regress_${c}_$tag.md" | Out-File -Append $sum
+    "  regress.py exit $rc (0 pass, 1 FAIL, 2 no baseline): $od\regress_${c}_$tag.md" | Out-File -Append -Encoding utf8 $sum
     if ($rc -gt $worst) { $worst = $rc }
   }
 } finally {
   Remove-Item $busy -Force -ErrorAction SilentlyContinue
-  "done $(Get-Date), worst exit $worst" | Out-File -Append $sum
+  "done $(Get-Date), worst exit $worst" | Out-File -Append -Encoding utf8 $sum
 }
 exit $worst
