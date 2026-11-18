@@ -47611,6 +47611,12 @@ MonoBehaviour:
   MinInside: 0.035
   MaxInside: 0.2
   MinDepth: 0.025
+  SightFrames: 0
+  SightBlockedFrames: 0
+  SightHeldFrames: 0
+  SightCoveredFrames: 0
+  SightFrontFrames: 0
+  SightLongestBlocked: 0
   Clearance: {fileID: 511691684}
   LensClearance: 0.015
   SightMargin: 0.003
