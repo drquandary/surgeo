@@ -13,7 +13,7 @@ struct PointRec { int4 p; float4 w; float3 off; float3 a; float3 b; };   // 68 b
 
 StructuredBuffer<float3> _Pos;          // particle positions, sim space
 StructuredBuffer<int4> _Tets;
-StructuredBuffer<float3x3> _TetDmInv;   // row major
+StructuredBuffer<float3x3> _TetDmInv;   // written row major by RestFieldDraw; HLSL reads a structured buffer matrix column major, so TetF transposes it
 StructuredBuffer<float> _TetVol;
 RWStructuredBuffer<float3x3> _TetFV;
 StructuredBuffer<uint> _NodePtr;
@@ -35,7 +35,9 @@ void TetF(uint3 id : SV_DispatchThreadID)
     int4 q = _Tets[t];
     float3 a = _Pos[q.x];
     float3x3 DsT = float3x3(_Pos[q.y] - a, _Pos[q.z] - a, _Pos[q.w] - a);   // rows = edge vectors
-    _TetFV[t] = mul(transpose(DsT), _TetDmInv[t]) * _TetVol[t];
+    // transpose: the buffer holds Dm^-1 row major and HLSL reads it column major (without it F at rest was Dm Dm^-T,
+    // not I: normals off by 21 degrees on the median, 19 % of them flipped, as dark blotches; offsets off up to 2.7 mm).
+    _TetFV[t] = mul(transpose(DsT), transpose(_TetDmInv[t])) * _TetVol[t];
 }
 
 [numthreads(64, 1, 1)]

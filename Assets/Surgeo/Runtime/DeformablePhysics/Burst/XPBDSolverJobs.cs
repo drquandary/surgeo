@@ -1373,8 +1373,32 @@ namespace Surgeo.Runtime
                 _verified = true;
                 VerifySweep(n, () => ScheduleSubsteps(false), () => ScheduleSubsteps(true));
             }
-            JobHandle stepHandle = ScheduleSubsteps(sweep);
-            if (Contact != null && ContactBody != null)
+            // Coupled (-surgeo-soft-coupled): the bodies in the soft contact hash take each substep together, with the contact
+            // between them on their positions in that substep (SoftCoupling); the rest of the step is scheduled after.
+            if (SoftCoupling.On && Contact != null && ContactBody != null && ContactBody.ContactIndex >= 0 && SoftContactWorld.Ready)
+            {
+                SoftCoupling.Add(new SoftCoupling.Member
+                {
+                    Substeps = substeps, Positions = b.Positions, Count = n, Index = ContactBody.ContactIndex,
+                    Part1 = (s, hh) => ScheduleRange(sweep, s, s + 1, hh, true),
+                    Part2 = (s, hh) =>
+                    {
+                        hh = SoftContactWorld.Schedule(ContactBody, Contact, b.Positions, b.Velocities, b.InvMass, n, invH, hh, s, SoftContactWorld.MaxStep);
+                        return new UpdateVelocitiesJob
+                        {
+                            Positions = b.Positions, PrevPositions = b.PrevPositions, InvMass = b.InvMass, Velocities = b.Velocities,
+                            InvH = invH, DampFactor = dampFactor, MaxV = maxV, MaxV2 = maxV * maxV
+                        }.Schedule(n, BatchSize, hh);
+                    },
+                    Rest = Rest
+                });
+                return;
+            }
+            Rest(ScheduleSubsteps(sweep));
+
+            void Rest(JobHandle stepHandle)
+            {
+            if (Contact != null && ContactBody != null && !SoftContactWorld.InSubsteps && !SoftCoupling.On)
                 stepHandle = SoftContactWorld.Schedule(ContactBody, Contact, b.Positions, b.Velocities, b.InvMass, n, 1f / dt, stepHandle);
             int lastN = field && field2 ? Math.Min(n, Math.Min(Field.Count, Field2.Count)) : 0;
             _lastOn = LastWord && lastN > 0;
@@ -1396,12 +1420,26 @@ namespace Surgeo.Runtime
                     LastKnown = known, Move = CapMove, Change = CapChange, InvDt = 1f / dt
                 }.Schedule(n, BatchSize, stepHandle);
             }
-
-            JobHandle ScheduleSubsteps(bool useSweep)
+            if (Timeline)
             {
-            JobHandle handle = default;
+                if (!_stamp.IsCreated) _stamp = new NativeArray<long>(1, Allocator.Persistent);
+                stepHandle = new StampJob { Out = _stamp }.Schedule(stepHandle);
+                _tScheduled = System.Diagnostics.Stopwatch.GetTimestamp();
+                _tParticles = n;
+            }
+            _handle = stepHandle;
+            _scheduled = true;
+            JobHandle.ScheduleBatchedJobs();
+            }
+
+            JobHandle ScheduleSubsteps(bool useSweep) => ScheduleRange(useSweep, 0, substeps, default, false);
+
+            // Substeps sFrom to sTo (the set-up before the first only with the first); partial: the one substep up to its
+            // velocities (a coupled body: the contact between the bodies and the velocities follow in SoftCoupling).
+            JobHandle ScheduleRange(bool useSweep, int sFrom, int sTo, JobHandle handle, bool partial)
+            {
             SolverStrainLimit strain = Strain != null && Strain.Active ? Strain : null;
-            if (strain != null)
+            if (strain != null && sFrom == 0)
             {
                 _strainRounds = Math.Max(1, Math.Min(8, strain.Rounds));
                 Grow(ref _strainW, n); Grow(ref _strainVolW, n); Grow(ref _strainMoved, n);
@@ -1409,7 +1447,7 @@ namespace Surgeo.Runtime
                 Grow(ref _strainLooked, b.VolumeCount); Grow(ref _strainState, b.VolumeCount); Grow(ref _strainOut, 2 * _strainRounds);
                 for (int i = 0; i < 2 * _strainRounds; i++) _strainOut[i] = 0;
             }
-            if ((HoldProject || ProjectHolds) && (field || field2) && b.AttachmentCount > 0)
+            if (sFrom == 0 && (HoldProject || ProjectHolds) && (field || field2) && b.AttachmentCount > 0)
             {
                 if (!_holdStats.IsCreated) _holdStats = new NativeArray<int>(3, Allocator.Persistent);
                 if (!_tieOwners.IsCreated) _tieOwners = new NativeArray<int>(8, Allocator.Persistent);
@@ -1425,10 +1463,13 @@ namespace Surgeo.Runtime
                     BaseB = fb.Base, DistB = fb.Field.Dist, OriginB = fb.Field.Origin, DimsB = fb.Field.Dims, CellB = fb.Field.Cell, ToleranceB = fb.Tolerance
                 }.Schedule(b.AttachmentCount, 64, handle);
             }
-            _sweepContactMass = contactMass;
-            if (useSweep) BuildSweepPhases(b, n, iterations, substeps, n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1);
+            if (sFrom == 0)
+            {
+                _sweepContactMass = contactMass;
+                if (useSweep) BuildSweepPhases(b, n, iterations, substeps, n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1);
+            }
             int threads = n >= SweepMinParticles ? Math.Max(1, SweepThreads) : 1;
-            bool prof = SolverProfile && n >= SweepMinParticles && _profSteps++ % 30 == 0;
+            bool prof = sFrom == 0 && sTo == substeps && !partial && SolverProfile && n >= SweepMinParticles && _profSteps++ % 30 == 0;
             long lapAt = prof ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             void Lap(int kind)
             {
@@ -1438,13 +1479,13 @@ namespace Surgeo.Runtime
                 _prof[kind] += t - lapAt;
                 lapAt = t;
             }
-            if (strain != null)
+            if (strain != null && sFrom == 0)
                 handle = new StrainWeightsJob
                 {
                     InvMass = b.InvMass, Attachments = b.Attachments, W = _strainW, VolW = _strainVolW, N = n, AttachmentCount = b.AttachmentCount,
                     Grasp = strain.GraspCompliance, Bed = strain.BedCompliance
                 }.Schedule(handle);
-            for (int s = 0; s < substeps; s++)
+            for (int s = sFrom; s < sTo; s++)
             {
                 bool last = s == substeps - 1;
                 NativeArray<float> solveInvMass = contactMass ? b.SolveInvMass : b.InvMass;
@@ -1627,6 +1668,9 @@ namespace Surgeo.Runtime
                     }
                 }
 
+                if (partial) return handle;
+                if (SoftContactWorld.InSubsteps && Contact != null && ContactBody != null)
+                    handle = SoftContactWorld.Schedule(ContactBody, Contact, b.Positions, b.Velocities, b.InvMass, n, invH, handle, s, SoftContactWorld.MaxStep);
                 handle = new UpdateVelocitiesJob
                 {
                     Positions = b.Positions, PrevPositions = b.PrevPositions, InvMass = b.InvMass, Velocities = b.Velocities,
@@ -1643,16 +1687,6 @@ namespace Surgeo.Runtime
             }
             return handle;
             }
-            if (Timeline)
-            {
-                if (!_stamp.IsCreated) _stamp = new NativeArray<long>(1, Allocator.Persistent);
-                stepHandle = new StampJob { Out = _stamp }.Schedule(stepHandle);
-                _tScheduled = System.Diagnostics.Stopwatch.GetTimestamp();
-                _tParticles = n;
-            }
-            _handle = stepHandle;
-            _scheduled = true;
-            JobHandle.ScheduleBatchedJobs();
         }
 
         /// <summary>

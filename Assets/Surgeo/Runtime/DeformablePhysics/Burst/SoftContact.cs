@@ -42,6 +42,27 @@ namespace Surgeo.Runtime
         public static readonly bool SheetsYield = SurgeoCommandLine.Has("-surgeo-soft-contact-sheets-yield");
         /// <summary>A particle left out as joined takes part again once it is this far (world m) from every other body (0: never).</summary>
         public static float Rearm = ReadFloat("-surgeo-soft-contact-rearm-mm", 0f) / 1000f;
+        /// <summary>
+        /// One way, but a held particle (fixed, or attached stiffer than HeldCompliance: a fold's root pin, a grasp, a bed
+        /// hold) does not yield to a free one; the free one yields whatever the ranks, and two held ones share the push.
+        /// The gall bladder (held in its bed, never yielding as the larger closed body) and the root of the peritoneum
+        /// over Calot's triangle (pinned) met as the liver lifted and neither moved (run sd22).
+        /// </summary>
+        public static readonly bool HeldStays = SurgeoCommandLine.Has("-surgeo-soft-contact-held-stays");
+        public static float HeldCompliance = 1e-4f;
+        /// <summary>
+        /// Soft contact in every substep, after the constraints and the static fields and before the velocities (as the
+        /// organs' and lining's fields are), not once after the substeps: pushed once a step, a particle was drawn back
+        /// through by its attachments in the next step's substeps (runs sd22, sd23).
+        /// </summary>
+        /// <summary>
+        /// The side a particle is kept on is always the front of the other body's nearest triangle (its outside: a drawn
+        /// surface faces away from its tissue), not the side it was first seen on. Remembered per body, a side read off
+        /// the outer wall was applied to the lumen's or the other face of a sheet when that became the nearest, and the
+        /// particle was pushed through (sd22 to sd26). One first seen inside is allowed that deep, growing out by Settle.
+        /// </summary>
+        public static readonly bool Front = SurgeoCommandLine.Has("-surgeo-soft-contact-front");
+        public static readonly bool InSubsteps = SurgeoCommandLine.Has("-surgeo-soft-contact-substeps");
         /// <summary>The most (world m) a particle is pushed in a step; the allowance's growth a step (world m).</summary>
         public static float MaxStep = 0.001f, Settle = 0.0001f;
         const int Buckets = SoftContactGrid.Buckets;
@@ -83,6 +104,8 @@ namespace Surgeo.Runtime
         static NativeArray<int> s_TriBody;
         /// <summary>Per body in the hash: its rank for one way contact (particles, ties by index); the lower one moves.</summary>
         static NativeArray<int> s_Rank;
+        /// <summary>Per particle (offset into one array) 1 when held; per triangle 1 when a corner is held (HeldStays).</summary>
+        static NativeArray<byte> s_Held, s_TriHeld;
         static NativeArray<float4x4> s_SimToWorld;
         static NativeArray<float3> s_A, s_B, s_C;
         static NativeArray<int> s_Count, s_Start, s_Cursor, s_Entries, s_Total;
@@ -129,6 +152,7 @@ namespace Surgeo.Runtime
             if (particles != s_ParticleCount) dirty = true;
             s_ParticleCount = particles;
             Grow(ref s_Sim, particles);
+            Grow(ref s_Held, particles);
             Grow(ref s_SimToWorld, s_Bodies.Count);
             Grow(ref s_Rank, s_Bodies.Count);
             for (int i = 0; i < s_Bodies.Count; i++)
@@ -161,8 +185,9 @@ namespace Surgeo.Runtime
                 SoftBodyObject b = s_Bodies[i];
                 NativeArray<Vec3>.Copy(b.State.Positions, 0, s_Sim, s_Offsets[i], b.State.ParticleCount);
                 s_SimToWorld[i] = b.SimToWorld;
+                MarkHeld(b, s_Offsets[i]);
             }
-            Grow(ref s_A, s_TriCount); Grow(ref s_B, s_TriCount); Grow(ref s_C, s_TriCount);
+            Grow(ref s_A, s_TriCount); Grow(ref s_B, s_TriCount); Grow(ref s_C, s_TriCount); Grow(ref s_TriHeld, s_TriCount);
             bool exact = !s_Count.IsCreated;
             if (!s_Count.IsCreated)
             {
@@ -183,7 +208,8 @@ namespace Surgeo.Runtime
             JobHandle h = new ClearJob { Count = s_Count }.Schedule();
             h = new TriJob
             {
-                Sim = s_Sim, Tri = s_Tri, TriBody = s_TriBody, SimToWorld = s_SimToWorld, A = s_A, B = s_B, C = s_C, Count = s_Count, Inv = 1f / cell, Pad = Reach
+                Sim = s_Sim, Tri = s_Tri, TriBody = s_TriBody, SimToWorld = s_SimToWorld, A = s_A, B = s_B, C = s_C, Count = s_Count, Inv = 1f / cell, Pad = Reach,
+                Held = s_Held, TriHeld = s_TriHeld
             }.Schedule(s_TriCount, 128, h);
             h = new PrefixJob { Count = s_Count, Start = s_Start, Cursor = s_Cursor, Total = s_Total, Capacity = s_Entries.Length }.Schedule(h);
             if (exact)
@@ -201,21 +227,97 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>Schedules a body's contact job on its solver's arrays after <paramref name="after"/> (and this step's hash).</summary>
-        public static JobHandle Schedule(SoftBodyObject body, SoftContactBinding c, NativeArray<Vec3> positions, NativeArray<Vec3> velocities, NativeArray<float> invMass, int n, float invDt, JobHandle after)
+        public static JobHandle Schedule(SoftBodyObject body, SoftContactBinding c, NativeArray<Vec3> positions, NativeArray<Vec3> velocities, NativeArray<float> invMass, int n, float invDt, JobHandle after, int substep = -1, float maxStep = -1f)
         {
             if (!Ready || body.ContactIndex < 0 || c == null || n <= 0) return after;
-            c.Grow(n);
+            if (substep <= 0) Prepare(body, c, n);
             c.Scheduled = true;
             int seed = c.Seeded ? 0 : 1;
             c.Seeded = true;
             return new SoftContactJob
             {
-                Positions = positions, Velocities = velocities, InvMass = invMass, Side = c.Side, Allow = c.Allow, Stats = c.Stats,
+                Positions = positions, Velocities = velocities, InvMass = invMass, Side = c.Side, Allow = c.Allow, Tie = c.Tie, Stats = c.Stats,
                 SimToWorld = c.SimToWorld, WorldToSim = c.WorldToSim, Self = body.ContactIndex,
                 A = s_A, B = s_B, C = s_C, TriBody = s_TriBody, Start = s_Start, Entries = s_Entries,
-                Inv = 1f / Reach, Reach = Reach, Thickness = Thickness, Share = Share, MaxStep = MaxStep, Settle = Settle, InvDt = invDt,
-                Seed = seed, Join = Join, Rearm = Rearm, Rank = s_Rank, OneWay = OneWay || SheetsYield ? 1 : 0
+                Inv = 1f / Reach, Reach = Reach, Thickness = Thickness, Share = Share, MaxStep = maxStep >= 0f ? maxStep : MaxStep, Settle = Settle, InvDt = invDt,
+                KeepVelocity = substep >= 0 ? 1 : 0,
+                FrontSide = Front ? 1 : 0,
+                Seed = seed, Join = Join, Rearm = Rearm, Rank = s_Rank, OneWay = OneWay || SheetsYield || HeldStays ? 1 : 0,
+                HeldStays = HeldStays ? 1 : 0, Held = s_Held, TriHeld = s_TriHeld, Offset = s_Offsets[body.ContactIndex]
             }.Schedule(n, 128, JobHandle.CombineDependencies(after, Handle));
+        }
+
+        /// <summary>
+        /// The coupled bodies' triangles where their particles are now (in a substep): their positions copied in, then the
+        /// corners to world space. The cells stay those of the step's start (each box was padded by Reach).
+        /// </summary>
+        internal static JobHandle ScheduleCorners(List<SoftCoupling.Member> members, JobHandle after)
+        {
+            if (!Ready || s_TriCount == 0) return after;
+            JobHandle h = JobHandle.CombineDependencies(after, Handle);
+            foreach (SoftCoupling.Member m in members)
+            {
+                if (m.Index < 0 || m.Index >= s_Offsets.Count) continue;
+                int count = Math.Min(m.Count, (m.Index + 1 < s_Offsets.Count ? s_Offsets[m.Index + 1] : s_Sim.Length) - s_Offsets[m.Index]);
+                if (count <= 0) continue;
+                h = new CopyJob { From = m.Positions, To = s_Sim, Offset = s_Offsets[m.Index], Count = count }.Schedule(h);
+            }
+            return new CornerJob { Sim = s_Sim, Tri = s_Tri, TriBody = s_TriBody, SimToWorld = s_SimToWorld, A = s_A, B = s_B, C = s_C }.Schedule(s_TriCount, 256, h);
+        }
+
+        [BurstCompile]
+        struct CopyJob : IJob
+        {
+            [ReadOnly] public NativeArray<Vec3> From;
+            [NativeDisableContainerSafetyRestriction] public NativeArray<Vec3> To;
+            public int Offset, Count;
+            public void Execute() => NativeArray<Vec3>.Copy(From, 0, To, Offset, Count);
+        }
+
+        [BurstCompile]
+        struct CornerJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Vec3> Sim;
+            [ReadOnly] public NativeArray<int3> Tri;
+            [ReadOnly] public NativeArray<int> TriBody;
+            [ReadOnly] public NativeArray<float4x4> SimToWorld;
+            [WriteOnly] public NativeArray<float3> A, B, C;
+
+            public void Execute(int t)
+            {
+                int3 tri = Tri[t];
+                float4x4 m = SimToWorld[TriBody[t]];
+                A[t] = math.transform(m, SoftContactGrid.F(Sim[tri.x])); B[t] = math.transform(m, SoftContactGrid.F(Sim[tri.y])); C[t] = math.transform(m, SoftContactGrid.F(Sim[tri.z]));
+            }
+        }
+
+        /// <summary>Sizes the body's arrays and writes its particles' ties (once a step).</summary>
+        static void Prepare(SoftBodyObject body, SoftContactBinding c, int n)
+        {
+            c.Grow(n);
+            // The particles' ties, as bits of the tied bodies' hash indices (a few hundred entries a body).
+            for (int i = 0; i < n; i++) c.Tie[i] = 0;
+            foreach (var list in body.ContactTies.Values)
+                foreach (var (particle, other) in list)
+                {
+                    if (other == null || other.ContactIndex < 0 || other.ContactIndex > 31 || particle < 0 || particle >= n) continue;
+                    c.Tie[particle] |= 1 << other.ContactIndex;
+                }
+        }
+
+        /// <summary>Marks the body's held particles (fixed, or attached stiffer than HeldCompliance) at its offset.</summary>
+        static void MarkHeld(SoftBodyObject b, int offset)
+        {
+            SoftBodyState s = b.State;
+            int n = s.ParticleCount;
+            for (int i = 0; i < n; i++) s_Held[offset + i] = (byte)(s.InvMass != null && i < s.InvMass.Length && s.InvMass[i] <= 0f ? 1 : 0);
+            if (!HeldStays) return;
+            var items = s.Attachments.Items;
+            for (int k = 0; k < s.Attachments.Count; k++)
+            {
+                int p = items[k].Particle;
+                if ((uint)p < (uint)n && items[k].Compliance <= HeldCompliance) s_Held[offset + p] = 1;
+            }
         }
 
         /// <summary>The body's surface triangles (particle indices); true when they were made again.</summary>
@@ -264,6 +366,7 @@ namespace Surgeo.Runtime
             Handle = default;
             Ready = false;
             void D<T>(ref NativeArray<T> a) where T : struct { if (a.IsCreated) a.Dispose(); a = default; }
+            D(ref s_Held); D(ref s_TriHeld);
             D(ref s_Sim); D(ref s_Tri); D(ref s_TriBody); D(ref s_Rank); D(ref s_SimToWorld); D(ref s_A); D(ref s_B); D(ref s_C);
             D(ref s_Count); D(ref s_Start); D(ref s_Cursor); D(ref s_Entries); D(ref s_Total);
             s_Bodies.Clear(); s_Last.Clear(); s_Topology.Clear();
@@ -288,10 +391,13 @@ namespace Surgeo.Runtime
             [WriteOnly] public NativeArray<float3> A, B, C;
             [NativeDisableParallelForRestriction] public NativeArray<int> Count;
             public float Inv, Pad;
+            [ReadOnly] public NativeArray<byte> Held;
+            [WriteOnly] public NativeArray<byte> TriHeld;
 
             public unsafe void Execute(int t)
             {
                 int3 tri = Tri[t];
+                TriHeld[t] = (byte)(Held[tri.x] | Held[tri.y] | Held[tri.z]);
                 float4x4 m = SimToWorld[TriBody[t]];
                 float3 a = math.transform(m, SoftContactGrid.F(Sim[tri.x])), b = math.transform(m, SoftContactGrid.F(Sim[tri.y])), c = math.transform(m, SoftContactGrid.F(Sim[tri.z]));
                 A[t] = a; B[t] = b; C[t] = c;
@@ -345,6 +451,72 @@ namespace Surgeo.Runtime
 
     }
 
+    /// <summary>
+    /// Soft bodies solved together ("-surgeo-soft-coupled", with "-surgeo-soft-contact"): every body in the soft contact
+    /// hash takes each substep with the others. Its constraints and fields first, then the triangles of all of them where
+    /// they are now, then each keeps its particles off the others' surfaces (SoftContactJob) and its velocities follow.
+    /// Contact once a step, or each substep against the surfaces as they were at the step's start, was undone by the
+    /// attachments and the bed holds (runs sd22 to sd24); here a push and the surface it is against are of the same moment.
+    /// </summary>
+    public static class SoftCoupling
+    {
+        public static readonly bool On = SurgeoCommandLine.Has("-surgeo-soft-coupled");
+
+        public sealed class Member
+        {
+            public int Substeps, Count, Index;
+            public NativeArray<Vec3> Positions;
+            /// <summary>Substep s up to its velocities.</summary>
+            public Func<int, JobHandle, JobHandle> Part1;
+            /// <summary>Substep s's contact and velocities.</summary>
+            public Func<int, JobHandle, JobHandle> Part2;
+            /// <summary>The rest of the step after the substeps.</summary>
+            public Action<JobHandle> Rest;
+        }
+
+        static readonly List<Member> s_Members = new List<Member>();
+        static readonly List<Member> s_Group = new List<Member>();
+        static JobHandle[] s_H = new JobHandle[8];
+
+        public static void Add(Member m) => s_Members.Add(m);
+
+        /// <summary>Schedules the coupled bodies' substeps (call once every body has begun its step).</summary>
+        public static void ScheduleAll()
+        {
+            if (s_Members.Count == 0) return;
+            int substeps = s_Members[0].Substeps;
+            s_Group.Clear();
+            foreach (Member m in s_Members)
+            {
+                if (m.Substeps == substeps) { s_Group.Add(m); continue; }
+                // Another substep count: on its own (its contact against the surfaces of the step's start).
+                JobHandle h = default;
+                for (int s = 0; s < m.Substeps; s++) h = m.Part2(s, m.Part1(s, h));
+                m.Rest(h);
+            }
+            if (s_H.Length < s_Group.Count) s_H = new JobHandle[s_Group.Count * 2];
+            for (int i = 0; i < s_Group.Count; i++) s_H[i] = default;
+            for (int s = 0; s < substeps; s++)
+            {
+                JobHandle all = default;
+                for (int i = 0; i < s_Group.Count; i++)
+                {
+                    s_H[i] = s_Group[i].Part1(s, s_H[i]);
+                    all = JobHandle.CombineDependencies(all, s_H[i]);
+                }
+                all = SoftContactWorld.ScheduleCorners(s_Group, all);
+                for (int i = 0; i < s_Group.Count; i++) s_H[i] = s_Group[i].Part2(s, all);
+                // The next substep's corners wait for every contact job of this one (they read the corners).
+                JobHandle done = default;
+                for (int i = 0; i < s_Group.Count; i++) done = JobHandle.CombineDependencies(done, s_H[i]);
+                for (int i = 0; i < s_Group.Count; i++) s_H[i] = done;
+            }
+            for (int i = 0; i < s_Group.Count; i++) s_Group[i].Rest(s_H[i]);
+            s_Members.Clear();
+            s_Group.Clear();
+        }
+    }
+
     /// <summary>The soft contact hash's cells (no static state: called from Burst jobs).</summary>
     internal static class SoftContactGrid
     {
@@ -370,6 +542,8 @@ namespace Surgeo.Runtime
         /// <summary>Per particle: ((other body + 1) &lt;&lt; 1) | (1 on the front of its triangle), 0 none near, -1 joined as built (left out).</summary>
         public NativeArray<int> Side;
         public NativeArray<float> Allow;
+        /// <summary>Per particle: bit k set when it is tied to the body at hash index k (SoftBodyObject.ContactTies).</summary>
+        public NativeArray<int> Tie;
         /// <summary>Particles pushed, of them pushed through (back to the side they were on), and left out as joined, since read.</summary>
         public NativeArray<int> Stats;
         public float4x4 SimToWorld, WorldToSim;
@@ -380,6 +554,7 @@ namespace Surgeo.Runtime
         internal void Grow(int n)
         {
             if (!Stats.IsCreated) Stats = new NativeArray<int>(3, Allocator.Persistent);
+            if (!Tie.IsCreated || Tie.Length < n) { if (Tie.IsCreated) Tie.Dispose(); Tie = new NativeArray<int>(Math.Max(16, n + n / 4), Allocator.Persistent); }
             if (Side.IsCreated && Side.Length >= n) { if (n > _count) Clear(_count, n); _count = Math.Max(_count, n); return; }
             var side = new NativeArray<int>(Math.Max(16, n + n / 4), Allocator.Persistent);
             var allow = new NativeArray<float>(side.Length, Allocator.Persistent);
@@ -407,6 +582,7 @@ namespace Surgeo.Runtime
         {
             if (Side.IsCreated) Side.Dispose();
             if (Allow.IsCreated) Allow.Dispose();
+            if (Tie.IsCreated) Tie.Dispose();
             if (Stats.IsCreated) Stats.Dispose();
         }
     }
@@ -435,6 +611,13 @@ namespace Surgeo.Runtime
         public int Seed;
         [ReadOnly] public NativeArray<int> Rank;
         public int OneWay;
+        [ReadOnly] public NativeArray<int> Tie;
+        public int HeldStays, Offset;
+        /// <summary>1 in a substep: the velocities come from the positions after it, so they are left.</summary>
+        public int KeepVelocity;
+        /// <summary>1: always the front of the nearest triangle (SoftContactWorld.Front).</summary>
+        public int FrontSide;
+        [ReadOnly] public NativeArray<byte> Held, TriHeld;
 
         public unsafe void Execute(int i)
         {
@@ -447,10 +630,11 @@ namespace Surgeo.Runtime
             float best = Reach * Reach;
             int bestT = -1;
             float3 bestQ = default;
+            int tie = Tie[i];
             for (int k = from; k < to; k++)
             {
                 int t = Entries[k];
-                if (TriBody[t] == Self) continue;
+                if (TriBody[t] == Self || (tie != 0 && TriBody[t] < 32 && (tie & (1 << TriBody[t])) != 0)) continue;
                 float3 q = Closest(w, A[t], B[t], C[t]);
                 float d2 = math.lengthsq(w - q);
                 if (d2 < best) { best = d2; bestT = t; bestQ = q; }
@@ -479,6 +663,12 @@ namespace Surgeo.Runtime
             bool known = code != 0 && (code >> 1) == owner;
             float sign = known ? ((code & 1) != 0 ? 1f : -1f) : (s >= 0f ? 1f : -1f);
             float allow = known ? Allow[i] : math.min(Thickness, math.abs(s));
+            if (FrontSide != 0)
+            {
+                sign = 1f;
+                // First seen (or seen again after a gap) nearer than Thickness or inside: allowed where it is.
+                allow = known ? Allow[i] : math.min(Thickness, s);
+            }
             if (dist > 1e-6f && math.abs(s) < 0.5f * dist)
             {
                 // Beside an edge: no push; the side it is on now.
@@ -489,18 +679,28 @@ namespace Surgeo.Runtime
             allow = math.min(Thickness, allow + Settle);
             float h = sign * s;
             bool moves = OneWay == 0 || Rank[Self] < Rank[owner - 1];
+            float share = OneWay != 0 ? 1f : Share;
+            if (HeldStays != 0)
+            {
+                bool selfHeld = Held[Offset + i] != 0, otherHeld = TriHeld[bestT] != 0;
+                if (selfHeld && otherHeld) { moves = true; share = 0.5f; }
+                else if (selfHeld != otherHeld) moves = otherHeld;
+            }
             if (h < allow && moves)
             {
-                float push = math.min((allow - h) * (OneWay != 0 ? 1f : Share), MaxStep);
+                float push = math.min((allow - h) * share, MaxStep);
                 float3 dir = n * sign;
                 w += dir * push;
                 float3 sp = math.transform(WorldToSim, w);
                 Positions[i] = new Vec3(sp.x, sp.y, sp.z);
-                float3 ds = math.normalizesafe(math.rotate(WorldToSim, dir));
-                Vec3 v = Velocities[i];
-                float3 vv = new float3(v.x, v.y, v.z);
-                float vn = math.dot(vv, ds);
-                if (vn < 0f) { vv -= ds * vn; Velocities[i] = new Vec3(vv.x, vv.y, vv.z); }
+                if (KeepVelocity == 0)
+                {
+                    float3 ds = math.normalizesafe(math.rotate(WorldToSim, dir));
+                    Vec3 v = Velocities[i];
+                    float3 vv = new float3(v.x, v.y, v.z);
+                    float vn = math.dot(vv, ds);
+                    if (vn < 0f) { vv -= ds * vn; Velocities[i] = new Vec3(vv.x, vv.y, vv.z); }
+                }
                 int* stats = (int*)Stats.GetUnsafePtr();
                 Interlocked.Increment(ref stats[0]);
                 if (h < 0f) Interlocked.Increment(ref stats[1]);

@@ -220,6 +220,13 @@ namespace Surgeo.Runtime
             mr.sharedMaterials = Mode == DrawMode.Mesh ? FieldMaterials() : new[] { SplatMaterial() };
             mr.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             if (_oldRenderer != null) { _oldRenderer.enabled = false; mr.shadowCastingMode = _oldRenderer.shadowCastingMode; mr.gameObject.layer = gameObject.layer; }
+            // Blotch diagnosis (-surgeo-sdf-debug): "notint" sets _SurgeoTint.x to 0.001 on this renderer only, which turns
+            // the shader's vertex colour blood and coagulation off (tint itself then 0.08 %); "outer" draws both submeshes
+            // with the outer wall material.
+            string dbg = SurgeoCommandLine.Value("-surgeo-sdf-debug");
+            if (dbg == "notint") { var pb = new MaterialPropertyBlock(); pb.SetVector("_SurgeoTint", new Vector4(0.001f, 1f, 0f, 0f)); mr.SetPropertyBlock(pb); }
+            if (dbg == "outer" && mr.sharedMaterials.Length == 2) mr.sharedMaterials = new[] { mr.sharedMaterials[0], mr.sharedMaterials[0] };
+            if (dbg != null) Debug.Log("Surgeo: rest field debug " + dbg + ".");
 
             foreach (int k in new[] { _kTet, _kNode, _kMesh, _kSplat })
             {

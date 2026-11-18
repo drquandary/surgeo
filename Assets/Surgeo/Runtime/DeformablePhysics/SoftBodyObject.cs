@@ -166,6 +166,13 @@ namespace Surgeo.Runtime
         public int SoftContactPushed => _contact != null ? _contact.Pushed : 0;
         public int SoftContactCrossed => _contact != null ? _contact.Crossed : 0;
         public int SoftContactJoined => _contact != null ? _contact.Joined : 0;
+        /// <summary>
+        /// Particles tied to another soft body on purpose (a fold's edge along its organ, a tube's end in the organ's
+        /// wall), by whoever ties them (key): soft contact leaves each out against that body only, and keeps it off
+        /// every other body. Leaving every particle near another body as built out for good left the very particles
+        /// that then crossed (the peritoneum over Calot's triangle and the cystic duct, runs sd15 and sd16).
+        /// </summary>
+        [System.NonSerialized] public readonly Dictionary<object, List<(int particle, SoftBodyObject other)>> ContactTies = new Dictionary<object, List<(int, SoftBodyObject)>>();
         public void ClearSoftContactCounts() { if (_contact != null) { _contact.Pushed = 0; _contact.Crossed = 0; } }
         /// <summary>After the substeps, before the step caps: a last push out of both static fields (Burst backend; the field last word, once a managed pass after the step).</summary>
         [System.NonSerialized] public bool LastWordInStep;

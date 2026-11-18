@@ -33,6 +33,8 @@ namespace Surgeo.Runtime
         public bool KeepCurrent;
         [Tooltip("An anchor's target moves at most this fast (m/s, world; 0: at once): found again after a cut, a pin starts where its particle is and goes back to its rest place, and a link where its target was, so a cut does not snap the anchors; a link follows its partner no faster than this (a turning frame swung links 10 mm in one step while the hook divided the peritoneum over Calot's triangle, jump probe, run j9, step 10).")]
         public float MaxTargetSpeed;
+        [Tooltip("Soft contact leaves the linked particles out against Follow, and Follow's particles within this distance (m) of them out against the sheet: they are tied on purpose (SoftBodyObject.ContactTies).")]
+        public float TieReach = 0.003f;
 
         public int PinnedCount { get; private set; }
         /// <summary>The owner id of the pinned particles' attachments.</summary>
@@ -48,6 +50,7 @@ namespace Surgeo.Runtime
         readonly HashSet<int> _letGo = new HashSet<int>();
         readonly List<int> _scratch = new List<int>(64);
         int _ownerPin, _ownerLink;
+        SoftBodyObject _tied;
         int _topology = int.MinValue;
         SoftBodyState _state;
 
@@ -167,8 +170,17 @@ namespace Surgeo.Runtime
             // The root pins hold the sheet where it is fixed to the anatomy, on purpose: the solver does not put their targets out.
             if (!Sheet.AnatomyTieOwners.Contains(_ownerPin)) Sheet.AnatomyTieOwners.Add(_ownerPin);
             LinkedCount = 0;
+            if (_tied != null) _tied.ContactTies.Remove(this);
+            _tied = null;
+            var mine = new List<(int, SoftBodyObject)>();
+            var theirs = new List<(int, SoftBodyObject)>();
+            var theirsSeen = new HashSet<int>();
+            Sheet.ContactTies[this] = mine;
             if (Follow != null && Follow.State != null)
             {
+                _tied = Follow;
+                Follow.ContactTies[this] = theirs;
+                float tie2 = TieReach * TieReach;
                 Matrix4x4 followToWorld = Follow.SimToWorld;
                 SoftBodyState f = Follow.State;
                 var followRest = new Vector3[f.ParticleCount];
@@ -187,6 +199,10 @@ namespace Surgeo.Runtime
                     }
                     if (best < 0 || _letGo.Contains(best)) return;
                     Vector3 partnerRest = followRest[best];
+                    // Tied: left out of soft contact against each other here.
+                    mine.Add((p, Follow));
+                    for (int j = 0; j < followRest.Length; j++)
+                        if ((followRest[j] - rest).sqrMagnitude <= tie2 && theirsSeen.Add(j)) theirs.Add((j, Sheet));
                     // The offset from the partner and the frame round it: at rest, or as they lie now (KeepCurrent).
                     Vector3 self = KeepCurrent ? Sheet.GetParticleWorldPosition(p) : rest;
                     Vector3 partner = KeepCurrent ? Follow.GetParticleWorldPosition(best) : partnerRest;

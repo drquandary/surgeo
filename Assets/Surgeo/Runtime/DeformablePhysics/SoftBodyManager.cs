@@ -283,6 +283,7 @@ namespace Surgeo.Runtime
                         body.BeginStep(stepDt, _colliderScratch);
                         if (body.SteppedThisFrame) begun++;
                     }
+                    SoftCoupling.ScheduleAll();
                     JobHandle.ScheduleBatchedJobs();
                     s_Begin.End();
                     _stopwatch.Stop();
@@ -309,6 +310,7 @@ namespace Surgeo.Runtime
                     body.BeginStep(dt, _colliderScratch);
                     if (body.SteppedThisFrame) active++;
                 }
+                SoftCoupling.ScheduleAll();
                 JobHandle.ScheduleBatchedJobs();
                 s_Begin.End();
                 beginProfile.Dispose();
@@ -340,6 +342,7 @@ namespace Surgeo.Runtime
             if (dt <= 0f) return;
             if (SoftContactWorld.On) SoftContactWorld.Build(_bodies);
             for (int i = 0; i < _bodies.Count; i++) _bodies[i]?.BeginStep(dt, _colliderScratch);
+            SoftCoupling.ScheduleAll();
             JobHandle.ScheduleBatchedJobs();
             bool stepped=false;
             for (int i = 0; i < _bodies.Count; i++) if (_bodies[i] != null && _bodies[i].SteppedThisFrame)
