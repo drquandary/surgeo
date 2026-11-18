@@ -191,6 +191,8 @@ namespace Surgeo.Editor.BodyParts3D
             /// </summary>
             /// <summary>8 mm: the lining lies behind the mesoappendix (43 % less soft behind the lining than 4 mm).</summary>
             public override float LiningSoftReach => 0.008f;
+            /// <summary>The flat lining (gas out) held 2 mm in front of the ileum and the appendix that lie against the wall.</summary>
+            public override float LiningFlatClearsSoft => 0.002f;
 
             public override Vector3[] CorridorTargets(LapContext x)
             {
