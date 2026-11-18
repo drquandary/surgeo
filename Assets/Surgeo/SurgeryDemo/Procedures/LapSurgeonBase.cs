@@ -867,6 +867,13 @@ namespace Surgeo.Demo
             _capPhase = PhaseIndex;
         }
 
+        /// <summary>
+        /// How far past its as built depth a particle may lie in the organs' and the lining's fields (m; negative: kept that
+        /// far out). -surgeo-field-organ-tolerance-mm and -surgeo-field-lining-tolerance-mm (default 1 mm each).
+        /// </summary>
+        static readonly float OrganTolerance = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-field-organ-tolerance-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float oth) ? oth : 1f) / 1000f;
+        static readonly float LiningTolerance = (float.TryParse(SurgeoCommandLine.RawValue("-surgeo-field-lining-tolerance-mm"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float lth) ? lth : 1f) / 1000f;
+
         void BindFields()
         {
             if (SolverStepCap) LogStepCaps();
@@ -879,9 +886,11 @@ namespace Surgeo.Demo
                 s.LastWordInStep = FieldLast;
                 s.StaticField ??= new StaticFieldBinding();
                 s.StaticField.Field = _field;
+                s.StaticField.Tolerance = OrganTolerance;
                 s.StaticField.Enabled = !Leaving.Contains(s);
                 s.StaticLiningField ??= new StaticFieldBinding();
                 s.StaticLiningField.Field = _liningField;
+                s.StaticLiningField.Tolerance = LiningTolerance;
                 s.StaticLiningField.Enabled = !Leaving.Contains(s);
                 // With the baked fields, a particle held by an owner on its way out (a specimen in its bag) is let go by them:
                 // their lining is behind it as it goes through the wall (the old lining field counted that as gas), and the

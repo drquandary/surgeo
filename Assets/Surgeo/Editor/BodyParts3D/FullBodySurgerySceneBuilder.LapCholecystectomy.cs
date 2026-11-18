@@ -106,6 +106,9 @@ namespace Surgeo.Editor.BodyParts3D
             /// static contact pushed the overlap out from up to 8 mm behind and turned 4,700 of the wall's 20,250 volume
             /// elements inside out within a second of the scope coming in (census, 2026-10-13).
             /// </summary>
+            /// <summary>Rounds the gall bladder wall's press off the organs spreads to the vertices round it (OutOfOrgans).</summary>
+            const int SquashSpread = 6;
+
             static void OutOfOrgans(MeshData wall, List<Vec3> centre, LapContext x, float clearance)
             {
                 if (x.StaticParts == null || x.Root == null) { Debug.LogWarning("Surgeo: no static parts; the gall bladder wall is not moved out of the liver."); return; }
@@ -229,21 +232,61 @@ namespace Surgeo.Editor.BodyParts3D
                     return best;
                 }
                 int moved = 0, stuck = 0; float most = 0f;
-                for (int i = 0; i < wall.Positions.Length; i++)
+                int count = wall.Positions.Length;
+                bool Clear(Vec3 q) => !Inside(q) && Gap(q) >= clearance;
+                // Each vertex's least share of the way to the centre line that clears it (0: clear as built).
+                var need = new float[count];
+                var onLine = new Vec3[count];
+                for (int i = 0; i < count; i++)
                 {
                     Vec3 p = wall.Positions[i];
-                    bool Clear(Vec3 q) => !Inside(q) && Gap(q) >= clearance;
+                    onLine[i] = OnLine(p);
                     if (Clear(p)) continue;
-                    Vec3 c = OnLine(p); float len = Vec3.Distance(p, c);
-                    if (len < 1e-6f) continue;
+                    if (Vec3.Distance(p, onLine[i]) < 1e-6f) continue;
                     float lo = 0f, hi = 0.6f;
-                    if (!Clear(Vec3.Lerp(p, c, hi))) { stuck++; continue; }
-                    for (int it = 0; it < 14; it++) { float mid = 0.5f * (lo + hi); if (!Clear(Vec3.Lerp(p, c, mid))) lo = mid; else hi = mid; }
-                    Vec3 np = Vec3.Lerp(p, c, hi);
-                    most = Math.Max(most, Vec3.Distance(p, np));
-                    wall.Positions[i] = np; moved++;
+                    if (!Clear(Vec3.Lerp(p, onLine[i], hi))) { stuck++; continue; }
+                    for (int it = 0; it < 14; it++) { float mid = 0.5f * (lo + hi); if (!Clear(Vec3.Lerp(p, onLine[i], mid))) lo = mid; else hi = mid; }
+                    need[i] = hi;
                 }
-                Debug.Log("Surgeo: gall bladder wall off the static organs as built (at least " + (clearance * 1000f).ToString("0.0") + " mm): " + moved + " of " + wall.Positions.Length + " vertices moved in towards the centre line (most " + (most * 1000f).ToString("0.0") + " mm); " + stuck + " still too near at 60 % of the way (left); organs " + parts.Count + ": " + string.Join(", ", names) + ".");
+                // The shares spread to the neighbours (each at least the mean of its neighbours', SquashSpread rounds), so the
+                // wall is pressed in as a smooth dent: moved alone, each vertex just clear of the organ beside it, the CT
+                // patient's wall was creased into folds (1,414 of 3,169 vertices, up to 11.9 mm, scene ct1).
+                var share = (float[])need.Clone();
+                var nbrs = new List<int>[count];
+                for (int i = 0; i < count; i++) nbrs[i] = new List<int>(6);
+                int[] tri = wall.Triangles;
+                for (int k = 0; k + 2 < tri.Length; k += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int a = tri[k + e], b = tri[k + (e + 1) % 3];
+                        if (!nbrs[a].Contains(b)) nbrs[a].Add(b);
+                        if (!nbrs[b].Contains(a)) nbrs[b].Add(a);
+                    }
+                var next = new float[count];
+                for (int round = 0; round < SquashSpread; round++)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        float sum = 0f;
+                        foreach (int j in nbrs[i]) sum += share[j];
+                        next[i] = nbrs[i].Count > 0 ? Math.Max(need[i], sum / nbrs[i].Count) : need[i];
+                    }
+                    (share, next) = (next, share);
+                }
+                int spread = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    if (share[i] <= 0f) continue;
+                    Vec3 p = wall.Positions[i];
+                    Vec3 np = Vec3.Lerp(p, onLine[i], share[i]);
+                    // Pressed in farther than it needs: kept only where that is clear too (a thin wall's far side may lie on an organ).
+                    if (share[i] > need[i] && !Clear(np)) np = Vec3.Lerp(p, onLine[i], need[i]);
+                    else if (need[i] <= 0f) spread++;
+                    if (need[i] > 0f) moved++;
+                    most = Math.Max(most, Vec3.Distance(p, np));
+                    wall.Positions[i] = np;
+                }
+                Debug.Log("Surgeo: gall bladder wall off the static organs as built (at least " + (clearance * 1000f).ToString("0.0") + " mm): " + moved + " of " + wall.Positions.Length + " vertices moved in towards the centre line, " + spread + " more round them for a smooth dent (most " + (most * 1000f).ToString("0.0") + " mm); " + stuck + " still too near at 60 % of the way (left); organs " + parts.Count + ": " + string.Join(", ", names) + ".");
             }
 
             public override void BuildSoft(LapContext x)

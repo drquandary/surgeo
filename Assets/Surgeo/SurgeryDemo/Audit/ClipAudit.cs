@@ -45,6 +45,36 @@ namespace Surgeo.Demo
         public string OutputFolder;
         public int SampleEvery = 5;
         public float Tolerance = 0.001f;
+        /// <summary>
+        /// A point goes behind the lining (or back) only when it passed within this (m) of the lining since the last look.
+        /// The lining is an open sheet (its mean winding over the soft bodies about -0.7, not -1): far from its triangles the
+        /// winding number's 0.5 crossing near the openings moves with the drawn wall, and in the CT patient's case the gall
+        /// bladder's fundus was counted 17 mm behind the lining from step 8 while no lining triangle was within 16 mm of it
+        /// and both solver fields put it 16 to 19 mm in the gas (runs ct2, ct_trace1, ct_trace2). 0: the winding number alone.
+        /// </summary>
+        public float LiningFlipReach = 0.01f;
+        /// <summary>Counts soft bodies' drawn vertices inside other (closed) soft bodies ("-surgeo-clip-audit-no-soft": off).</summary>
+        public bool SoftAgainstSoft = !SurgeoCommandLine.Has("-surgeo-clip-audit-no-soft");
+        /// <summary>How near (m) another soft surface a drawn vertex's side of it is kept (soft_through_soft).</summary>
+        public float SoftSideReach = 0.005f;
+
+        /// <summary>The share of a triangle list's edges that only one triangle has (0: closed).</summary>
+        static float OpenEdgeShare(int[] tris)
+        {
+            if (tris == null || tris.Length < 3) return 1f;
+            var count = new Dictionary<long, int>(tris.Length);
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int u = tris[t + e], w = tris[t + (e + 1) % 3];
+                    long key = u < w ? ((long)u << 32) | (uint)w : ((long)w << 32) | (uint)u;
+                    count.TryGetValue(key, out int c); count[key] = c + 1;
+                }
+            int open = 0;
+            foreach (int c in count.Values) if (c == 1) open++;
+            return count.Count > 0 ? (float)open / count.Count : 1f;
+        }
+        int _sideKept;
         public float JumpMm = 2f;
         public float JumpSpeed = 0.25f;
         /// <summary>The most csv rows for one step and kind (the first steps had filled a cap over the whole run).</summary>
@@ -69,9 +99,9 @@ namespace Surgeo.Demo
         sealed class Tally
         {
             public int Samples, Frames;
-            public long InOrgan, InOrganNew, Behind, BehindNew, SoftInTool, AnatomyInTool, Jumps, Census;
-            public float WInOrgan, WInOrganNew, WBehind, WBehindNew, WSoftInTool, WAnatomyInTool, WJump;
-            public string NInOrgan = "", NInOrganNew = "", NBehind = "", NBehindNew = "", NSoftInTool = "", NAnatomyInTool = "", NJump = "";
+            public long InOrgan, InOrganNew, Behind, BehindNew, SoftInTool, AnatomyInTool, Jumps, Census, SoftInSoft, SoftInSoftNew, SoftThrough;
+            public float WInOrgan, WInOrganNew, WBehind, WBehindNew, WSoftInTool, WAnatomyInTool, WJump, WSoftInSoft, WSoftInSoftNew, WSoftThrough;
+            public string NInOrgan = "", NInOrganNew = "", NBehind = "", NBehindNew = "", NSoftInTool = "", NAnatomyInTool = "", NJump = "", NSoftInSoft = "", NSoftInSoftNew = "", NSoftThrough = "";
             public int Inverted; public string NInverted = "";
             public float Extension; public string NExtension = "";
             public readonly List<float> FrameMs = new List<float>(1024);
@@ -86,6 +116,7 @@ namespace Surgeo.Demo
                 string W(float m, string n) => (m * 1000f).ToString("0.0", CultureInfo.InvariantCulture) + " mm" + (n.Length > 0 ? ", " + n : "");
                 return Samples + " samples, " + Frames + " frames: soft inside an organ " + InOrgan + " (most " + W(WInOrgan, NInOrgan) + "), deeper than as built " + InOrganNew + " (most " + W(WInOrganNew, NInOrganNew) +
                        "); behind the lining " + Behind + " (most " + W(WBehind, NBehind) + "), deeper than as built " + BehindNew + " (most " + W(WBehindNew, NBehindNew) +
+                       "); soft inside another soft body " + SoftInSoft + " (most " + W(WSoftInSoft, NSoftInSoft) + "), deeper than as built " + SoftInSoftNew + " (most " + W(WSoftInSoftNew, NSoftInSoftNew) + "); soft through another soft surface " + SoftThrough + " (most " + W(WSoftThrough, NSoftThrough) +
                        "); soft in a shaft or cannula " + SoftInTool + " (most " + W(WSoftInTool, NSoftInTool) + "); anatomy in a shaft " + AnatomyInTool + " (most " + W(WAnatomyInTool, NAnatomyInTool) +
                        "); drawn jumps " + Jumps + " (most " + W(WJump, NJump) + "); inverted elements, most " + Inverted + (NInverted.Length > 0 ? " (" + NInverted + ")" : "") + "; longest extension " + W(Extension, NExtension) +
                        "; frames median " + F(med) + " ms, p99 " + F(p99) + " ms, over 33.3 ms " + over33 + ", over 100 ms " + over100 + ", longest " + F(longest) + " ms; audit main thread " + F((float)(AuditMs / Math.Max(1, Frames))) + " ms a frame";
@@ -103,7 +134,8 @@ namespace Surgeo.Demo
             public void Add(Tally t)
             {
                 Samples += t.Samples; Frames += t.Frames; InOrgan += t.InOrgan; InOrganNew += t.InOrganNew; Behind += t.Behind; BehindNew += t.BehindNew;
-                SoftInTool += t.SoftInTool; AnatomyInTool += t.AnatomyInTool; Jumps += t.Jumps; AuditMs += t.AuditMs;
+                SoftInTool += t.SoftInTool; AnatomyInTool += t.AnatomyInTool; Jumps += t.Jumps; AuditMs += t.AuditMs; SoftInSoft += t.SoftInSoft; SoftInSoftNew += t.SoftInSoftNew; SoftThrough += t.SoftThrough;
+                Max(ref WSoftInSoft, ref NSoftInSoft, t.WSoftInSoft, t.NSoftInSoft); Max(ref WSoftInSoftNew, ref NSoftInSoftNew, t.WSoftInSoftNew, t.NSoftInSoftNew); Max(ref WSoftThrough, ref NSoftThrough, t.WSoftThrough, t.NSoftThrough);
                 Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WInOrganNew, ref NInOrganNew, t.WInOrganNew, t.NInOrganNew);
                 Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind); Max(ref WBehindNew, ref NBehindNew, t.WBehindNew, t.NBehindNew);
                 Max(ref WSoftInTool, ref NSoftInTool, t.WSoftInTool, t.NSoftInTool); Max(ref WAnatomyInTool, ref NAnatomyInTool, t.WAnatomyInTool, t.NAnatomyInTool);
@@ -119,6 +151,7 @@ namespace Surgeo.Demo
                 sb.Append("{\"step\":").Append(index).Append(",\"name\":\"").Append(Esc(Name)).Append("\",\"samples\":").Append(Samples).Append(",\"frames\":").Append(Frames);
                 void C(string k, long c, float w) => sb.Append(",\"").Append(k).Append("\":").Append(c).Append(",\"").Append(k).Append("_most_mm\":").Append(F(w * 1000f));
                 C("in_organ", InOrgan, WInOrgan); C("in_organ_new", InOrganNew, WInOrganNew); C("behind_lining", Behind, WBehind); C("behind_lining_new", BehindNew, WBehindNew);
+                C("soft_in_soft", SoftInSoft, WSoftInSoft); C("soft_in_soft_new", SoftInSoftNew, WSoftInSoftNew); C("soft_through_soft", SoftThrough, WSoftThrough);
                 C("soft_in_tool", SoftInTool, WSoftInTool); C("anatomy_in_tool", AnatomyInTool, WAnatomyInTool); C("jumps", Jumps, WJump);
                 sb.Append(",\"inverted_most\":").Append(Inverted).Append(",\"extension_most_mm\":").Append(F(Extension * 1000f));
                 sb.Append(",\"frame_median_ms\":").Append(F(med)).Append(",\"frame_p99_ms\":").Append(F(p99)).Append(",\"frames_over_33ms\":").Append(over33).Append(",\"frames_over_100ms\":").Append(over100).Append(",\"frame_longest_ms\":").Append(F(longest));
@@ -151,6 +184,15 @@ namespace Surgeo.Demo
             public readonly Dictionary<(long, int), float> Base = new Dictionary<(long, int), float>();
             public bool BaseTaken;
             public float NextCensus;
+            public int Id;
+            // Per material point and other soft body (by Id): how deep in it the point lay at the first look it was seen in it.
+            public readonly Dictionary<(long, int), float> SoftBase = new Dictionary<(long, int), float>();
+            public bool SoftBaseTaken;
+            // Per material point and other soft body (by Id): the side of that body's surface it was first seen on (within
+            // SoftSideReach of it; forgotten once farther: it may have gone round a free edge).
+            public readonly Dictionary<(long, int), bool> SoftSide = new Dictionary<(long, int), bool>();
+            // Per material point and lining mesh: where it was at the last look and whether it lay behind the lining.
+            public readonly Dictionary<(long, int), (Vec3 p, bool behind)> LiningSide = new Dictionary<(long, int), (Vec3, bool)>();
         }
 
         sealed class Anatomy
@@ -248,7 +290,7 @@ namespace Surgeo.Demo
                 MeshFilter f = b.GetComponent<MeshFilter>();
                 Renderer r = b.GetComponent<Renderer>();
                 if (f == null || r == null) continue;
-                _soft.Add(new SoftDrawn { Body = b, Filter = f, Renderer = r });
+                _soft.Add(new SoftDrawn { Body = b, Filter = f, Renderer = r, Id = b.GetInstanceID() });
             }
             if (_anatomy.Count > 0) return;
             var meshes = AnatomyMeshes(out string source);
@@ -403,20 +445,36 @@ namespace Surgeo.Demo
                     SoftDrawn d = sd.d;
                     bool first = !d.BaseTaken;
                     var deep = new float[sd.n * s.Static.Count];
+                    var side = new sbyte[sd.n * s.Static.Count];
                     Parallel.For(0, sd.n, v =>
                     {
                         Vec3 p = sd.p[v];
                         for (int i = 0; i < s.Static.Count; i++)
                         {
                             MeshInsideTest t = tests[i];
-                            if (p.x < t.Min.x || p.y < t.Min.y || p.z < t.Min.z || p.x > t.Max.x || p.y > t.Max.y || p.z > t.Max.z) { if (s.Static[i].a.Lining) deep[v * s.Static.Count + i] = 0f; continue; }
+                            bool lining = s.Static[i].a.Lining;
+                            if (p.x < t.Min.x || p.y < t.Min.y || p.z < t.Min.z || p.x > t.Max.x || p.y > t.Max.y || p.z > t.Max.z) { if (lining) { deep[v * s.Static.Count + i] = 0f; side[v * s.Static.Count + i] = 1; } continue; }
                             float w = t.Winding(p);
-                            bool inside = s.Static[i].a.Lining ? !(w * _liningSign > 0.5f) : MathF.Abs(w) > 0.5f;
+                            bool inside = lining ? !(w * _liningSign > 0.5f) : MathF.Abs(w) > 0.5f;
+                            if (lining)
+                            {
+                                // The same side as at the last look unless it came near the lining on the way.
+                                if (LiningFlipReach > 0f && d.LiningSide.TryGetValue((sd.key[v], i), out var last) && last.behind != inside &&
+                                    t.NearestToSegment(last.p, p, LiningFlipReach, out _) == float.MaxValue)
+                                {
+                                    inside = last.behind;
+                                    System.Threading.Interlocked.Increment(ref _sideKept);
+                                }
+                                side[v * s.Static.Count + i] = (sbyte)(inside ? 2 : 1);
+                            }
                             if (!inside) continue;
                             float dist = t.Nearest(p, 0.05f, out _, out _);
                             deep[v * s.Static.Count + i] = dist == float.MaxValue ? 0.05f : dist;
                         }
                     });
+                    for (int v = 0; v < sd.n; v++)
+                        for (int i = 0; i < s.Static.Count; i++)
+                            if (side[v * s.Static.Count + i] != 0) d.LiningSide[(sd.key[v], i)] = (sd.p[v], side[v * s.Static.Count + i] == 2);
                     for (int v = 0; v < sd.n; v++)
                         for (int i = 0; i < s.Static.Count; i++)
                         {
@@ -446,11 +504,83 @@ namespace Surgeo.Demo
                         Debug.Log("[Surgeo] Clip audit: " + d.Body.name + " at the first look has " + count + " vertex and mesh pairs inside the anatomy (as built, most " + (most * 1000f).ToString("0.0", CultureInfo.InvariantCulture) + " mm); the goal is none.");
                     }
                 }
+                // Soft against soft: each drawn vertex inside another soft body's drawn surface (a closed one: an open sheet
+                // has no inside), counted as for the anatomy, against zero and deeper than at its first look.
+                MeshInsideTest[] softTests = null;
+                if (s.Soft.Count > 1 || s.Tools.Count > 0)
+                {
+                    softTests = new MeshInsideTest[s.Soft.Count];
+                    Parallel.For(0, s.Soft.Count, i => { var t = new MeshInsideTest { Cell = 0.01f }; t.Build(s.Soft[i].p, s.Soft[i].n, s.Soft[i].tris, s.Soft[i].tris.Length); softTests[i] = t; });
+                }
+                if (s.Soft.Count > 1 && SoftAgainstSoft)
+                {
+                    var closed = new bool[s.Soft.Count];
+                    for (int j = 0; j < s.Soft.Count; j++) closed[j] = OpenEdgeShare(s.Soft[j].tris) < 0.02f;
+                    for (int a = 0; a < s.Soft.Count; a++)
+                    {
+                        var sa = s.Soft[a];
+                        if (sa.exempt) continue;
+                        for (int bi = 0; bi < s.Soft.Count; bi++)
+                        {
+                            if (bi == a || s.Soft[bi].exempt) continue;
+                            MeshInsideTest t = softTests[bi];
+                            SoftDrawn otherB = s.Soft[bi].d;
+                            // Through its surface (open or closed): on the other side of the nearest triangle than first seen.
+                            var sideNow = new sbyte[sa.n];
+                            var sideDist = new float[sa.n];
+                            Parallel.For(0, sa.n, v =>
+                            {
+                                Vec3 p = sa.p[v];
+                                float dist = t.Nearest(p, SoftSideReach, out Vec3 near, out int tri);
+                                if (tri < 0) return;
+                                float side = Vec3.Dot(p - near, t.TriangleNormal(tri));
+                                float nl2 = t.TriangleNormal(tri).LengthSq;
+                                // Beside an edge (off the plane by less than half its distance): no side, as the solver.
+                                if (dist > 1e-5f && side * side < 0.25f * dist * dist * nl2) { sideNow[v] = 2; return; }
+                                sideNow[v] = (sbyte)(side >= 0f ? 1 : -1);
+                                sideDist[v] = dist;
+                            });
+                            for (int v = 0; v < sa.n; v++)
+                            {
+                                var k = (sa.key[v], otherB.Id);
+                                sbyte now = sideNow[v];
+                                if (now == 0) { sa.d.SoftSide.Remove(k); continue; }
+                                if (now == 2) { continue; }
+                                if (!sa.d.SoftSide.TryGetValue(k, out bool front)) { sa.d.SoftSide[k] = now > 0; continue; }
+                                if (front == (now > 0)) continue;
+                                local.SoftThrough++;
+                                Tally.Max(ref local.WSoftThrough, ref local.NSoftThrough, sideDist[v], sa.d.Body.name + " vertex " + v + " through " + otherB.Body.name);
+                                rows.Add(Row(s, "soft_through_soft", sa.d.Body.name, otherB.Body.name, sideDist[v], sa.p[v]));
+                            }
+                            if (!closed[bi]) continue;
+                            var deep = new float[sa.n];
+                            Parallel.For(0, sa.n, v =>
+                            {
+                                Vec3 p = sa.p[v];
+                                if (p.x < t.Min.x || p.y < t.Min.y || p.z < t.Min.z || p.x > t.Max.x || p.y > t.Max.y || p.z > t.Max.z) return;
+                                if (MathF.Abs(t.Winding(p)) <= 0.5f) return;
+                                float dist = t.Nearest(p, 0.05f, out _, out _);
+                                deep[v] = dist == float.MaxValue ? 0.05f : dist;
+                            });
+                            SoftDrawn other = s.Soft[bi].d;
+                            for (int v = 0; v < sa.n; v++)
+                            {
+                                float dp = deep[v];
+                                var k = (sa.key[v], other.Id);
+                                if (!sa.d.SoftBaseTaken) { if (dp > 0f) sa.d.SoftBase[k] = dp; continue; }
+                                if (dp <= Tolerance) continue;
+                                sa.d.SoftBase.TryGetValue(k, out float built);
+                                string what = sa.d.Body.name + " vertex " + v + " in " + other.Body.name;
+                                local.SoftInSoft++; Tally.Max(ref local.WSoftInSoft, ref local.NSoftInSoft, dp, what);
+                                if (dp > built + Tolerance) { local.SoftInSoftNew++; Tally.Max(ref local.WSoftInSoftNew, ref local.NSoftInSoftNew, dp - built, what); rows.Add(Row(s, "soft_in_soft", sa.d.Body.name, other.Body.name, dp, sa.p[v])); }
+                            }
+                        }
+                        sa.d.SoftBaseTaken = true;
+                    }
+                }
                 // Instruments: the soft drawn surfaces and the anatomy against each shaft and cannula.
                 if (s.Tools.Count > 0)
                 {
-                    var softTests = new MeshInsideTest[s.Soft.Count];
-                    Parallel.For(0, s.Soft.Count, i => { var t = new MeshInsideTest { Cell = 0.01f }; t.Build(s.Soft[i].p, s.Soft[i].n, s.Soft[i].tris, s.Soft[i].tris.Length); softTests[i] = t; });
                     foreach (var (a, b, r, kind, name) in s.Tools)
                     {
                         for (int i = 0; i < s.Soft.Count; i++)
@@ -588,7 +718,7 @@ namespace Surgeo.Demo
             lock (_lock)
             {
                 if (!_steps.TryGetValue(index, out Tally t)) return;
-                Debug.Log("[Surgeo] Clip audit step " + index + " '" + t.Name + "': " + t.Line() + ".");
+                Debug.Log("[Surgeo] Clip audit step " + index + " '" + t.Name + "': " + t.Line() + "; lining sides kept (no lining within " + (LiningFlipReach * 1000f).ToString("0", CultureInfo.InvariantCulture) + " mm of the way) " + System.Threading.Interlocked.Exchange(ref _sideKept, 0) + ".");
             }
         }
 

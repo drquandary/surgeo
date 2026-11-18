@@ -294,7 +294,10 @@ Material:
     - _SurgeoPrepArea: {r: 0, g: 0, b: 0, a: 0}
     - _SurgeoPrepNoise: {r: 60, g: 0.5, b: 0.48, a: 0}
     - _SurgeoSkin: {r: 0, g: 1400, b: 0, a: 0}
-    - _SurgeoWet: {r: 0.35, g: 0.86, b: 450, a: 0.00002}
+    - _SurgeoTint: {r: 0, g: 1, b: 0, a: 0}
+    - _SurgeoVesselColor: {r: 0.5, g: 0.016, b: 0.014, a: 0}
+    - _SurgeoVessels: {r: 0, g: 0, b: 0, a: 0}
+    - _SurgeoWet: {r: 0.35, g: 0.88, b: 450, a: 0.00003}
     - _ThicknessRemap: {r: 0, g: 1, b: 0, a: 0}
     - _TransmissionColor: {r: 0.9, g: 0.7, b: 0.5, a: 1}
     - _TransmittanceColor: {r: 1, g: 1, b: 1, a: 1}
