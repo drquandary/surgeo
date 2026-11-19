@@ -31,6 +31,8 @@
 #pragma kernel ScanAdd
 #pragma kernel HoldPick
 #pragma kernel HoldDrop
+#pragma kernel ClipPick
+#pragma kernel ClipMatch
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -899,4 +901,84 @@ void HoldDrop(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes) return;
     if (_Held[i] == _PickSlot) _Held[i] = -1;
+}
+
+// ---------------------------------------------------------------- clips on the particles (-surgeo-dissect-world-clip-squeeze)
+// A clip takes the particles of the tube under its jaws (ClipPick: a slab across the tube's axis, within reach of its
+// centre) with their place squeezed flat along the jaws' closing way; each iteration they are drawn to that squeezed
+// shape where the clip's particles are now (ClipMatch: shape matching of the clip's group, its turn from the moment
+// matrix as a block's): the clip closes the tube and goes with it, in the solver, with no read-back between. Before,
+// the clip's holds were set from read-back positions a step or two old and fought the tube (twitching, run p32), so the
+// world left them out (dw32) and clips sat loose (A11).
+#define CLIP_CAP 256
+RWStructuredBuffer<uint> _ClipCount;       // particles a clip holds
+RWStructuredBuffer<int> _ClipItems;        // CLIP_CAP a clip: the particles
+RWStructuredBuffer<float3> _ClipRef;       // their squeezed places about the clip's centre (the clip's shape)
+RWStructuredBuffer<float4> _ClipQ;         // each clip's turn, warm started
+float4 _ClipAxis;                          // the tube's axis; w half the jaws' width along it
+float4 _ClipSqueeze;                       // the jaws' closing way; w what is left of the tube's depth (0.1: closed flat)
+float _ClipK;                              // how far a particle goes to its place an iteration (0..1)
+
+[numthreads(64, 1, 1)]
+void ClipPick(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    int f = _Info[i];
+    if ((f & (256 | 0x40000000)) != 0) return;
+    if (((f >> 16) & 0xFFF) != _PickOrgan) return;
+    float3 d = _X[i] - _PickAt.xyz;
+    float u = dot(d, _ClipAxis.xyz);
+    if (abs(u) > _ClipAxis.w) return;
+    float w = dot(d, _ClipSqueeze.xyz);
+    float3 v = d - u * _ClipAxis.xyz - w * _ClipSqueeze.xyz;
+    if (dot(v, v) + w * w > _PickAt.w * _PickAt.w) return;
+    uint at;
+    InterlockedAdd(_ClipCount[_PickSlot], 1, at);
+    if (at >= CLIP_CAP) return;
+    _ClipItems[_PickSlot * CLIP_CAP + at] = i;
+    _ClipRef[_PickSlot * CLIP_CAP + at] = u * _ClipAxis.xyz + v + w * _ClipSqueeze.w * _ClipSqueeze.xyz;
+}
+
+// One group a clip: its particles' mean and the reference's, the moment matrix, the turn, then each particle toward
+// its place.
+[numthreads(64, 1, 1)]
+void ClipMatch(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    int c = (int)gid.x;
+    uint n = min(_ClipCount[c], (uint)CLIP_CAP);
+    float3 sx = 0, sr = 0;
+    for (uint k = gi; k < n; k += 64) { int i = _ClipItems[c * CLIP_CAP + k]; sx += _X[i]; sr += _ClipRef[c * CLIP_CAP + k]; }
+    gr0[gi] = sx; gr1[gi] = sr; gr2[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce3(gi);
+    // no early return before the barriers below (a group's sync must be reached by all its threads)
+    float inv = n >= 3 ? 1.0 / n : 0.0;
+    float3 xm = gr0[0] * inv, rm = gr1[0] * inv;
+    GroupMemoryBarrierWithGroupSync();
+    float3 a0 = 0, a1 = 0, a2 = 0;
+    for (uint k2 = gi; k2 < n; k2 += 64)
+    {
+        int i = _ClipItems[c * CLIP_CAP + k2];
+        float3 dx = _X[i] - xm, dr = _ClipRef[c * CLIP_CAP + k2] - rm;
+        a0 += dx * dr.x; a1 += dx * dr.y; a2 += dx * dr.z;
+    }
+    gr0[gi] = a0; gr1[gi] = a1; gr2[gi] = a2;
+    GroupMemoryBarrierWithGroupSync();
+    Reduce3(gi);
+    M3 apq; apq.c0 = gr0[0]; apq.c1 = gr1[0]; apq.c2 = gr2[0];
+    float4 q = _ClipQ[c];
+    q = ExtractRotation(apq, q, 8);
+    if (any(isnan(q))) q = float4(0, 0, 0, 1);
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0 && n >= 3) _ClipQ[c] = q;
+    M3 rot = QToM3(q);
+    if (n < 3) return;
+    for (uint k3 = gi; k3 < n; k3 += 64)
+    {
+        int i = _ClipItems[c * CLIP_CAP + k3];
+        if (Pinned(i)) continue;
+        float3 goal = xm + MulM(rot, _ClipRef[c * CLIP_CAP + k3] - rm);
+        _X[i] = _X[i] + _ClipK * (goal - _X[i]);
+    }
 }

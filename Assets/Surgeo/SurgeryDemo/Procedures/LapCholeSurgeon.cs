@@ -1076,6 +1076,9 @@ namespace Surgeo.Demo
                 Clip.gameObject.SetActive(false);
             }
             Ligature clip = Ligature.TieClip(tube.Body, centre, axis, squeeze, 0.0012f, Mathf.Max(reach, tubeRadius * 3f), placed, barA, barB);
+            // -surgeo-dissect-world-clip-squeeze: the clip closes the tube's own particles in the solver (the tie's holds are
+            // left out of the world: set from read-back positions, they fought the tube and clips sat loose, A11)
+            if (DissectWorld.Instance != null) DissectWorld.Instance.Clip(tube.Body, centre, axis, squeeze, 0.0012f, tubeRadius * 1.8f);
             clip.name = placed != null ? placed.name + " (tie)" : "Clip";
             _clips.Add(clip);
             float r0 = clip.StartRadius;

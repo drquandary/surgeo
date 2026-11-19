@@ -277,6 +277,14 @@ namespace Surgeo.Runtime
                 Time.captureFramerate = fixedFps;
                 Debug.Log("Surgeo: demo surgery at a fixed " + fixedFps + " frames a game second, not recorded.");
             }
+            // -surgeo-vsync 0: no vertical sync and no frame cap, so each frame's time is its real cost (with vsync the
+            // frame costs came out in steps of 16.7 ms, 33.4 or 50.0, and a step near a boundary flipped between runs).
+            if (SurgeoCommandLine.Value("-surgeo-vsync") == "0")
+            {
+                QualitySettings.vSyncCount = 0;
+                Application.targetFrameRate = -1;
+                Debug.Log("Surgeo: no vertical sync, no frame cap (frame costs as computed).");
+            }
             // Fix-up layers switched off by type name (-surgeo-perf-off A,B,...) to measure what a frame costs without them
             // (a floor only: tissue may then go into the static anatomy).
             string offArg = SurgeoCommandLine.RawValue("-surgeo-perf-off");

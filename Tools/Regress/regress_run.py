@@ -179,7 +179,8 @@ class Run:
                 lprobe = os.path.join(self.od, "lprobe_%s.log" % cn)
                 shots = os.path.join(self.od, "shots_%s" % cn)
                 if not a.no_perf and not a.quick:
-                    self.player(exe, lperf, extra, a.limit)
+                    # no vsync in the timing run: real frame costs, not 16.7 ms steps (--vsync keeps it, as before)
+                    self.player(exe, lperf, extra + ([] if a.vsync else ["-surgeo-vsync", "0"]), a.limit)
                 if not a.no_probe:
                     os.makedirs(shots, exist_ok=True)
                     more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % cn), "-surgeo-step-shots", shots] \
@@ -212,6 +213,7 @@ def main():
     ap.add_argument("--builds", default="")
     ap.add_argument("--limit", "--frames", dest="limit", type=int, default=30000)
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--vsync", action="store_true", help="timing run with vsync on (as the fs1/fs2 baseline was)")
     ap.add_argument("--no-perf", action="store_true")
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
