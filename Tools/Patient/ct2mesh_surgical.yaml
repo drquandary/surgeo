@@ -1,0 +1,247 @@
+# Per-organ layer overlay for ct2mesh.
+#
+# The great vessels are split because a hilar dissection needs them apart:
+# the renal artery is where the kidney meets the AORTA and the renal vein is
+# where it meets the CAVA. Delivered as one `cardiovascular` layer they are
+# one interface, the vein pedicle is skipped on every case, and the hilum is
+# modelled as a single tether.
+#
+# Adrenals are here because a radical nephrectomy may take the gland en bloc,
+# and TotalSegmentator segments them.
+#
+# The portal and splenic veins are their own layer: folded into the cava they
+# put a 'vena cava' surface 0.55 cm from the LEFT kidney, which is the splenic
+# vein, not the cava.
+
+layers:
+- name: liver
+  system: digestive
+  sources:
+  - liver
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 125
+  - 45
+  - 40
+  mesh:
+    decimate_target_faces: 40000
+    keep_largest_components: 1
+  qa:
+    max_components: 1
+- name: gallbladder
+  system: digestive
+  sources:
+  - gallbladder
+  density_nominal: 1.03
+  density_method: hu
+  color:
+  - 95
+  - 140
+  - 55
+  mesh:
+    decimate_target_faces: 12000
+    min_component_volume_ml: 0.1
+    keep_largest_components: 1
+  qa:
+    max_components: 1
+    volume_ratio_tolerance: 0.35
+- name: stomach
+  system: digestive
+  sources:
+  - stomach
+  density_nominal: 1.04
+  density_method: hu
+  color:
+  - 200
+  - 150
+  - 110
+  qa:
+    max_components: 1
+- name: pancreas
+  system: digestive
+  sources:
+  - pancreas
+  density_nominal: 1.05
+  density_method: hu
+  color:
+  - 225
+  - 200
+  - 140
+  qa:
+    max_components: 1
+- name: duodenum
+  system: digestive
+  sources:
+  - duodenum
+  density_nominal: 1.03
+  density_method: hu
+  color:
+  - 190
+  - 140
+  - 100
+  qa:
+    max_components: 1
+    volume_ratio_tolerance: 0.35
+- name: spleen
+  system: lymphatic
+  sources:
+  - spleen
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 110
+  - 70
+  - 90
+  qa:
+    max_components: 1
+- name: kidney_left
+  system: urogenital
+  sources:
+  - kidney_left
+  density_nominal: 1.05
+  density_method: hu
+  color:
+  - 140
+  - 95
+  - 150
+  qa:
+    max_components: 1
+- name: kidney_right
+  system: urogenital
+  sources:
+  - kidney_right
+  density_nominal: 1.05
+  density_method: hu
+  color:
+  - 140
+  - 95
+  - 150
+  qa:
+    max_components: 1
+- name: bowel
+  system: digestive
+  sources:
+  - small_bowel
+  - colon
+  - esophagus
+  density_nominal: 1.03
+  density_method: hu
+  color:
+  - 175
+  - 130
+  - 95
+  qa:
+    max_components: 16
+    volume_ratio_tolerance: 0.4
+- name: aorta
+  system: circulatory
+  sources:
+  - aorta
+  - iliac_artery_*
+  - common_carotid_artery_*
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 190
+  - 35
+  - 40
+  qa:
+    max_components: 8
+- name: inferior_vena_cava
+  system: circulatory
+  sources:
+  - inferior_vena_cava
+  - iliac_vena_*
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 60
+  - 70
+  - 165
+  qa:
+    max_components: 8
+- name: portal_splenic_vein
+  system: circulatory
+  sources:
+  - portal_vein_and_splenic_vein
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 80
+  - 90
+  - 150
+  qa:
+    max_components: 6
+- name: heart
+  system: circulatory
+  sources:
+  - heart
+  density_nominal: 1.06
+  density_method: hu
+  color:
+  - 170
+  - 40
+  - 45
+  qa:
+    max_components: 4
+- name: adrenal_gland_left
+  system: endocrine
+  sources:
+  - adrenal_gland_left
+  density_nominal: 1.03
+  density_method: hu
+  color:
+  - 220
+  - 200
+  - 120
+  qa:
+    max_components: 2
+- name: adrenal_gland_right
+  system: endocrine
+  sources:
+  - adrenal_gland_right
+  density_nominal: 1.03
+  density_method: hu
+  color:
+  - 220
+  - 200
+  - 120
+  qa:
+    max_components: 2
+- name: skeleton
+  system: skeletal
+  sources:
+  - vertebrae_*
+  - rib_*
+  - sternum
+  - costal_cartilages
+  - sacrum
+  - hip_*
+  density_nominal: 1.42
+  density_method: hu
+  color:
+  - 230
+  - 230
+  - 220
+  mesh:
+    decimate_target_faces: 90000
+    min_component_volume_ml: 0.3
+  qa:
+    max_components: 60
+    volume_ratio_tolerance: 0.3
+- name: skin
+  system: integumentary
+  derive: body_surface
+  sources: []
+  density_nominal: 1.09
+  density_method: nominal
+  color:
+  - 222
+  - 184
+  - 160
+  mesh:
+    decimate_target_faces: 60000
+    keep_largest_components: 1
+  qa:
+    max_components: 2
