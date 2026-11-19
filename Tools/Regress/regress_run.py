@@ -68,6 +68,18 @@ def cases():
     }
 
 
+def patient_case(name):
+    """ct:PATIENT -- the cholecystectomy on a CT patient built by Tools/Patient/build_patient.py
+    (SampleModels/CtPatients/PATIENT): its CT organs replace the atlas's; liver, stomach and duodenum in the world."""
+    if not name.startswith("ct:"):
+        return None
+    pat = name[3:]
+    return dict(scene="Assets/Surgeo/Scenes/FullBodyLapCholecystectomy_CT_%s.unity" % pat,
+                build=["-surgeo-lap-case", "cholecystectomy", "-surgeo-patient", "SampleModels/CtPatients/" + pat], census=True,
+                extra=world_flags() + ["-surgeo-dissect-world-organs", "Liver_(CT",
+                                       "-surgeo-dissect-world-more", "Stomach_(CT*+Duodenum_(CT*;Transverse_colon+Ascending_colon"])
+
+
 class Run:
     def __init__(self, a):
         self.a = a
@@ -125,20 +137,21 @@ class Run:
         worst = 0
         try:
             for c in names:
-                k = cfg.get(c)
+                cn = c.replace(":", "_")      # file names (a ':' on NTFS is a stream, not a name)
+                k = cfg.get(c) or patient_case(c)
                 if not k:
                     self.log("unknown case " + c); worst = 1; continue
-                out = os.path.join(a.builds or r"D:\SurgeoBuilds", "%s_%s" % (self.tree, c))
+                out = os.path.join(a.builds or r"D:\SurgeoBuilds", "%s_%s" % (self.tree, c.replace(":", "_")))
                 self.log("== %s %s" % (c, datetime.datetime.now()))
                 if a.mode in ("build", "scene", "buildonly"):
-                    lg = os.path.join(self.od, "unity_scene_%s.log" % c)
+                    lg = os.path.join(self.od, "unity_scene_%s.log" % cn)
                     e = self.unity(lg, ["-quit", "-executeMethod",
                                         "Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine"]
                                    + k["build"])
                     self.log("  scene exit %s %s" % (e, datetime.datetime.now()))
                     if self.has(lg, "error CS"):
                         self.log("  FAIL: compile errors"); worst = 1; break
-                    e = self.unity(os.path.join(self.od, "unity_mats_%s.log" % c),
+                    e = self.unity(os.path.join(self.od, "unity_mats_%s.log" % cn),
                                    ["-quit", "-executeMethod",
                                     "Surgeo.Editor.Tissue.DissectSplatMaterials.BakeFromCommandLine",
                                     "-surgeo-scene", k["scene"]])
@@ -146,7 +159,7 @@ class Run:
                     if a.mode == "scene":
                         continue
                 if a.mode in ("build", "player", "buildonly"):
-                    lg = os.path.join(self.od, "unity_build_%s.log" % c)
+                    lg = os.path.join(self.od, "unity_build_%s.log" % cn)
                     e = self.unity(lg, ["-quit", "-executeMethod",
                                         "Surgeo.Editor.Rendering.SurgeoDesktopBuild.BuildFromCommandLine",
                                         "-surgeo-build-path", out, "-surgeo-scene", k["scene"]])
@@ -161,23 +174,23 @@ class Run:
                 extra = k["extra"] + (a.extra.split() if a.extra else [])
                 # warm-up: the first run after a build is much slower in the early steps (2 minutes cover them)
                 if not a.quick:
-                    self.player(exe, os.path.join(self.od, "lwarm_%s.log" % c), extra, 120)
-                lperf = os.path.join(self.od, "lperf_%s.log" % c)
-                lprobe = os.path.join(self.od, "lprobe_%s.log" % c)
-                shots = os.path.join(self.od, "shots_%s" % c)
+                    self.player(exe, os.path.join(self.od, "lwarm_%s.log" % cn), extra, 120)
+                lperf = os.path.join(self.od, "lperf_%s.log" % cn)
+                lprobe = os.path.join(self.od, "lprobe_%s.log" % cn)
+                shots = os.path.join(self.od, "shots_%s" % cn)
                 if not a.no_perf and not a.quick:
                     self.player(exe, lperf, extra, a.limit)
                 if not a.no_probe:
                     os.makedirs(shots, exist_ok=True)
-                    more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % c), "-surgeo-step-shots", shots] \
+                    more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % cn), "-surgeo-step-shots", shots] \
                         + (["-surgeo-gb-census"] if k["census"] else [])
                     self.player(exe, lprobe, more + extra, a.limit)
                 env = dict(os.environ, REGRESS_OUT=self.od)
-                pa = [sys.executable, os.path.join(HERE, "regress.py"), c, a.tag, lperf, lprobe, shots] \
+                pa = [sys.executable, os.path.join(HERE, "regress.py"), cn, a.tag, lperf, lprobe, shots] \
                     + (["--accept"] if a.accept else [])
                 rc = subprocess.run(pa, env=env, stdout=subprocess.DEVNULL).returncode
                 self.log("  regress.py exit %d (0 pass, 1 FAIL, 2 no baseline): %s" %
-                         (rc, os.path.join(self.od, "regress_%s_%s.md" % (c, a.tag))))
+                         (rc, os.path.join(self.od, "regress_%s_%s.md" % (cn, a.tag))))
                 worst = max(worst, rc)
         finally:
             try:
