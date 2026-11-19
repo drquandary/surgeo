@@ -1,0 +1,202 @@
+# One world: finish the Dissectible Anatomy method, for any CT scan and any surgery
+
+Plan, 2026-11-19 (revised the same day: fix, don't rebuild). Branch `one-world` (worktree `D:\SurgeoWork\Surgeo-world`),
+from `surgeo-full` ceba03d3. Defects referred to by number are in `Docs/OPEN-DEFECTS.md`.
+
+## Goal
+
+Load any CT scan and play any surgery on it without writing new C# for the patient or the operation. A patient is a
+data folder and a surgery is a procedure file. All tissue is particles in one GPU solver, done the Dissectible Anatomy
+way (McGraw and Myers, Purdue, SIGGRAPH 2026 Real-Time Live!; code `temcgraw/dissectible_anatomy`, built on the PC at
+`D:\DissectAnatomy`). Real time is judged at every phase. The budget is a median of 33.3 ms a step on the 4090.
+
+## Fix, don't rebuild
+
+The particle world is close. Drawn jumps fell from about 7,900 (dw18) to 342 (dw54), and the chole runs all 19 steps.
+This plan finishes that work. It does not start over.
+
+**Stays as it is (working, the base for everything below):**
+
+- The DissectWorld solver: lattice shape matching (Region/Goal kernels), splats bound to particles, the shell and
+  inside splats, cut-face splats and kerf.
+- Cuts on particles (blocks split along the sweep, worked off within 10 ms a step), bagging and the specimen logic
+  (dw28 to dw50).
+- Every jitter fix since dw18: the speed cap, the fine-vs-world contact distance, the lagged sheet links and clip holds
+  left out, the origin skip, and the long-frame fixes.
+- The CT world: `DissectWorld.Ct.cs`, `CtWorldColours.cs`, `CtSplatOrgan.cs`, and patient s1086 on the solver
+  (10 organs, 809k particles, about 3 ms of solver a step).
+- The CT tools: `ct2splat.py`, `ct_body.py`, `vessels.py`, `ct_case_to_surgeo.py`, `Tools/CtPatient`.
+- The procedure runner: ProcedureScript, the verbs and the port planner (ag5 played 19 of 19 actions).
+- The scenes, the scene builders and the regression gate (`Tools/Regress`, baseline fs1+fs2).
+
+**How a change goes in:**
+
+1. Every change is behind a run flag. The old path stays the default.
+2. The new path becomes the default only when it beats the old one on the gate.
+3. Old code is not removed in this plan. Removing anything needs the user's OK first.
+4. Git keeps every branch and commit, on the PC and on github.com/drquandary/surgeo.
+
+Each item below is marked **fix** (repairs a working piece), **add** (something that does not exist yet) or **swap**
+(a second way to do a working thing, kept only if it wins).
+
+## Where the port is not the paper yet
+
+| The paper | Ours today | Defects |
+|---|---|---|
+| Collision grid built by count, prefix sum and fill, with no cell limit | 8 slots a cell (`GS 8` since dw24; the chole's over-full cells went from 55,000 to 0). The cap still bites on the fine lattice for solid bodies (appendectomy ileum: 2.5 to 4 million over 150 steps), worked around with `-surgeo-dissect-world-coarse-bodies` | A7 (appendectomy) |
+| Every organ is particles; only a box is static | Small bowel, omentum and mesentery are meshes, not in the world. Some organs are static fields | A1, A5, A6, A8 |
+| Gravity moves tissue | World gravity is 0; the tilt is a drive (`_Info` bit 9) that does not reach the bowel | A6 |
+| Grabbing moves the particle directly | Grasps go through the old XPBD bodies' hold points (Embed/Gather), read back 1 to 2 steps late: the same lag bug already fixed for sheet links (dw27) and clip holds (dw32) | A7, A11 |
+| Cutting, fracture and peeling on the GPU | Cutting on the CPU: fine on the coarse lattice, but 5 to 12 s frames on the fine lattice. No tearing or peeling | A2, A4, B3 |
+| One resolution of bulk tissue | A second, fine lattice for thin tissue, coupled one way | A2, A7, A8 |
+
+## Phases
+
+### Phase 0: base on D: (start)
+
+- Worktree `D:\SurgeoWork\Surgeo-world`, branch `one-world` (done 2026-11-19).
+- Copy the ignored data from `D:\SurgeoWork\Surgeo-ctworld`: BodyParts3D meshes (293 MB), `SampleModels/CtPatients`
+  (53 MB) and `Generated/Patients` (58 MB). Seed `Library` from there too, which saves about 30 minutes on the first
+  import.
+- Build the three scenes and run `regress.ps1 TAG chole,ct,app build`. The result must reproduce the fs1+fs2 baseline
+  from a D: tree.
+- Two **benches** cut from the existing scenes for fast loops (minutes, not 40 minutes a scene), scored by the same
+  metrics as `regress.py`:
+  - **Calot bench:** liver bed, gall bladder, cystic duct, cystic artery, peritoneum and one bowel loop, with tilt,
+    fundus grasp and pull, clip, cut, and peel off the bed.
+  - **Bowel bench:** the appendectomy's ileum and caecum under tilt, and a grasper running the bowel.
+
+**Exit:** the baseline is reproduced, and both benches run and log their metrics.
+
+### Phase 1: finish the paper's core in the current scenes
+
+- **1a Collision grid (fix, small).** Port the paper's count, prefix sum and fill grid in place of the slot cap. One
+  kernel and one buffer change; the collision loop reads a range instead of slots. Then solid bodies can go back on the
+  fine lattice without overflowing.
+- **1b The tilt moves the bowel (fix, A6).** Give the tilt to the stomach, colon and bowel particles. Try rotated
+  gravity (the paper's way) behind a flag; the tilt drive stays the default until gravity beats it on the bench.
+- **1c Grasps and clips on particles (fix, A7, A11).** The jaws take the particles inside them directly, inside the
+  substeps, with no read-back lag. Clips squeeze particles again (they stopped when their lagged holds were left out in
+  dw32). The hold-point path stays behind a flag.
+- **1d Cut, tear and peel (add).** The CPU cut stays for the coarse lattice. Port the paper's GPU cut
+  (`set_cut_dist`, `region_cut`) for the fine lattice, where the CPU cut stalls (A4, B3). Add the paper's fracture
+  (tissue tears past its limit) and delaminate (release the gall bladder from its bed as a peel, A2). Those two don't
+  exist today.
+- **1e Thin tissue (fix first).** First try making the current fine lattice two-way, so it pushes back on the coarse
+  tissue. Only if that fails on the Calot bench, try sheets and tubes as particles with XPBD distance and bending
+  constraints.
+
+**Exit** (gate on all three scenes):
+
+- soft in static, behind lining and drawn jumps below the baseline;
+- gall bladder stretch under 10 mm, with no spike in inverted elements (A2);
+- appendectomy step 10 under 33 ms (A4, B3);
+- nothing else worse, and the frame median no worse than the baseline.
+
+**Addresses:** A2, A4, A6, A7, A11 and B3, plus part of A8.
+
+### Phase 2: add the missing tissue to the world (add)
+
+- Put small bowel, omentum and mesentery into the world as particle bodies, the same way stomach, duodenum and colon
+  went in (e6dab4f7), with their attachments as shared blocks (A1, A5, A6).
+- Today the lining exists three times: a mesh, a field and a pinned particle shell. Only if the "behind lining" count
+  stays high after Phase 1, make the particle shell the one that collides.
+- Dark wedge (A3): the camera clear colour shows through a hole in the lining as organs fall away in the tilt. It is
+  gone in the CT world, where the CT torso closes the cavity. Fix it as its own rendering item.
+
+**Exit:** tools pass through the bowel 0 times (A5), and bowel, colon and stomach leave the field in the tilt (A6).
+
+### Phase 3: any CT scan (builds on the CT world; Python, offline, runs alongside Phase 1)
+
+- **3a One command:** `Tools/Patient/build_patient.py SCAN` (NIfTI or DICOM) runs TotalSegmentator (total,
+  tissue_types, body) and the existing `ct_body.py`, `ct2splat.py`, `vessels.py` and `ct_case_to_surgeo.py`. It writes
+  the case folder that `DissectWorld.Ct.cs` already loads. Today s1086 was made by running those steps by hand.
+- **3b Completion,** for what a CT does not show:
+  - peritoneum as a shell on the cavity boundary;
+  - omentum and mesentery from the fat inside the cavity (tissue_types);
+  - attachments from label contact faces, typed by a pair table (liver/gall bladder = bed, colon/wall = Toldt's
+    fascia, and so on); `ct2splat.py` already makes glue where two organs touch;
+  - vessel trees grown (`vessels.py`, as for s1086);
+  - small structures (cystic duct and artery, CBD, appendicular artery, ureters): today these come from BodyParts3D,
+    shifted to the CT. Make that fit automatic, from anchor organs.
+- **3c QA:** a report and preview images per patient. Anything filled from a template or rule is marked, so it's
+  clear what is the patient's own anatomy.
+- **3d Setup from the patient:** the anchor, port sites and starting camera are derived from the patient. Today they
+  are constants: 8 to 23 hard-coded vectors per scene builder.
+
+**Exit:** at least three public TotalSegmentator cases never used before build with no hand edits, load at rest with
+0 overlaps and under 0.1 mm drift, and run in real time at rest.
+
+### Phase 4: any surgery, with Claude Code as the harness
+
+- **4a Procedure file:** it names anatomy by structure (resolved through the patient's structure table) and uses the
+  existing verbs: grasp, retract, release, divide sheet, clip/ligate, divide, dissect off, bag, suction and look. Add
+  dissect plane (peel A from B) and energy seal. Today 12 case hooks (`PlanClip`, `PlanBag` and so on) are C# per
+  surgery. Make each generic, with the chole's own code kept as the reference until the generic one matches it.
+- **4b Setup from the procedure and the patient:** patient position, port triangulation to the target, a tool per
+  port, and the camera.
+- **4c Generic checks for every procedure:**
+  - structure divided (particle graph connectivity);
+  - specimen free;
+  - collateral damage (cuts or grasps on tissue that isn't the target);
+  - a vessel cut without a clip;
+  - tissue torn past its limit;
+  - tools in tissue;
+  - frame cost.
+
+  `regress.py` reads these as well as the chole-only lines (the gall bladder census).
+- **4d The Claude Code harness.** No API key and no model call inside the game: Claude Code is the writer and the
+  operator.
+  - **Surgeo MCP server** on the PC. Tools: list patients; a patient's inventory (structures, tools, ports; from
+    `-surgeo-agent-plan-dump`); validate a procedure; build; run a patient and procedure with or without recording;
+    run status; the gate result; step stills (`-surgeo-step-shots`). It wraps the scripts that exist now
+    (`dw_build.ps1`, `dw_run.ps1`, `regress.ps1`) and keeps the PC lock (`pc_busy_*.txt`).
+  - **Surgeo skills:** how to write a procedure file (verbs, structure names, the checks), and how to build, run and
+    read a gate.
+  - **A mod:** a panel beside the chat with the PC lock, the run in progress and its gate lines.
+
+  This can start now: the MCP server only wraps scripts that already work. The same harness speeds the build, run and
+  gate loops of every other phase.
+
+**Exit:** lap chole, lap appendectomy and diagnostic laparoscopy (C1) run from procedure files with no case C#, and
+each passes the gate. A procedure written by Claude Code through the harness from a one-line description passes too.
+
+### Phase 5: proof of generality
+
+- **5a Blind test:** a CT never seen plus a surgery never coded (for example lap splenectomy or lap left nephrectomy),
+  with only a patient folder and a procedure file. It must finish, pass the generic checks, and run in real time.
+- **5b Docs:** regression baselines per patient and procedure made automatically, and the docs and OPEN-DEFECTS
+  updated. Old code paths that lost on the gate are listed for the user to decide on; none are removed without the
+  user's OK.
+
+**Exit:** the blind test passes with no code change.
+
+## Order and parallel tracks
+
+| Track | Work | Needs |
+|---|---|---|
+| A, solver | 0, then 1a to 1e, then 2 | the PC's GPU for runs |
+| B, CT pipeline | 3a to 3c now; 3d after Phase 2 | Python, offline |
+| C, harness and procedures | 4d (MCP server, skills, mod) now; 4a to 4c after 1c settles grasps and clips | the csc compile check, no Unity |
+
+The PC has one GPU, so runs go one at a time (`pc_busy_*.txt` locks). Code can be written in parallel.
+
+## Speed rules
+
+- Benches first (minutes). Full scenes only at the end of a phase, following the user's rule: batch the build, few full
+  runs.
+- Compile without Unity (the csc script) before every build.
+- Timing runs without recording. The recorded run is only for the end-of-phase video.
+- Each sub-phase is one branch off `one-world`, merged after its gate (`Docs/WORKFLOW.md`).
+- OPEN-DEFECTS is updated in the same commit as the fix.
+- Nothing runs on E:.
+
+## Risks
+
+- **Cost:** more tissue in the world raises the particle count. The CT world ran 809k particles at about 3 ms of solver
+  a step (cw2). Use the coarse lattice where tissue is bulky.
+- **Thin tissue** is settled on the Calot bench in 1e, not guessed.
+- **What a CT cannot see** is filled from rules and templates. It is plausible, not the patient's own anatomy, and QA
+  marks it.
+- **Not physically validated.** The paper's author says the same of his work. It is good for practising the motions,
+  not for force numbers.
