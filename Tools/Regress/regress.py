@@ -35,6 +35,9 @@ RULES = {
     "shown_hidden":          ("low", 1, 0),
     "gb_stretch_mm":         ("low", 1.5, 0),
     "gb_inverted":           ("low", 50, 0.20),
+    # the stretch while the gall bladder is still attached (steps before the bag, 15): from step 16 the census measures
+    # the specimen packed in its bag, which dominated gb_stretch_mm (w0: 13.4 mm attached, 30.5 mm in the bag)
+    "gb_stretch_attached_mm": ("low", 1.5, 0),
     "hole_px_max":           ("low", 1500, 0.25),  # pure-black pixels inside the scope circle (holes, dark wedge)
     "hole_shots":            ("low", 1, 0),        # stills with a hole over 2,000 px
     # the particle world's own overlap of two organs (the solver's stats, mean over 150 steps; the worst window of the
@@ -111,6 +114,10 @@ def probe_metrics(t):
     if cen:
         out["gb_inverted"] = max(int(a) for a, _ in cen)
         out["gb_stretch_mm"] = max(float(b) for _, b in cen)
+    cen2 = re.findall(r"Gall bladder census only, step (\d+) at [\d.]+ s.*?longest extension ([\d.]+) mm", t)
+    att = [float(b) for st, b in cen2 if int(st) < 15]
+    if att:
+        out["gb_stretch_attached_mm"] = max(att)
     return {k: v for k, v in out.items() if v is not None}
 
 def perf_metrics(t):
