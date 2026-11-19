@@ -151,7 +151,17 @@ Each item below is marked **fix** (repairs a working piece), **add** (something 
   dissect plane (peel A from B) and energy seal. Today 12 case hooks (`PlanClip`, `PlanBag` and so on) are C# per
   surgery. Make each generic, with the chole's own code kept as the reference until the generic one matches it.
 - **4b Setup from the procedure and the patient:** patient position, port triangulation to the target, a tool per
-  port, and the camera.
+  port, and the camera. Today each case is C# (`FullBodySurgerySceneBuilder.Lap*`, 270 to 636 lines), and most of it
+  is the case's soft bodies made by its own geometry code (`AppendixWallSurface`, the Calot sheet, the duct and artery
+  lines). The way to data:
+  1. lift that code into three reusable builders: a tube's wall from an atlas or CT part (with its centre line), a
+     solid organ from a part, a sheet between two parts (a fold of peritoneum: mesoappendix, Calot's peritoneum, the
+     gastrosplenic ligament);
+  2. a `DataCase` that reads a case file (target structures and their builders, which organs the tilt moves and which
+     way, port count and sizes) and calls them, with ports placed by triangulation to the target (3d) and the scope's
+     views from the target's place;
+  3. the same file then serves as the procedure's anatomy file (4a: names, kinds, lines), so one case file per surgery
+     plus one procedure file is the whole surgery.
 - **4c Generic checks for every procedure:**
   - structure divided (particle graph connectivity);
   - specimen free;
