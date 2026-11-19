@@ -2089,11 +2089,14 @@ namespace Surgeo.Runtime
                     int left0 = _cutLeft, reg0 = _cutRegions, sp0 = _cutSplats, pt0 = _cutPoints;
                     int done = 0;
                     // a backlog of over 16 sweeps is worked off at once (the cut must not fall behind the blade)
+                    Array.Clear(_cutMs, 0, _cutMs.Length);
                     while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
+                    long tf = Stopwatch.GetTimestamp();
                     FlushCut();
+                    _cutMs[5] = Ms(tf);
                     _cutSweeps += done;
                     if (_cutLogs++ < 60)
-                        Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
+                        Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms (finding blocks " + _cutMs[0].ToString("0.0") + ", parting " + _cutMs[1].ToString("0.0") + ", faces " + _cutMs[2].ToString("0.0") + ", splats " + _cutMs[3].ToString("0.0") + ", riding particles " + _cutMs[4].ToString("0.0") + ", upload " + _cutMs[5].ToString("0.0") + ").");
                     _sweeps.RemoveRange(0, done);
                     _cutTaken -= done;
                     if (_cutTaken <= 0) _cutHave = false;
@@ -2124,8 +2127,14 @@ namespace Surgeo.Runtime
             return CrossTri(p, d, w.B0, w.T0, w.T1) || CrossTri(p, d, w.B0, w.T1, w.B1);
         }
 
+        // where a sweep's main thread time goes (logged with the sweeps): finding the blocks, parting them, the cut faces,
+        // the splats, the riding particles, the upload
+        readonly double[] _cutMs = new double[6];
+        static double Ms(long t0) => (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+
         void ApplySweep(Vector3[] x, Sweep w)
         {
+            long tc = Stopwatch.GetTimestamp();
             Vector3 c = (w.B0 + w.T0 + w.B1 + w.T1) * 0.25f;
             float rad = Mathf.Sqrt(Mathf.Max(Mathf.Max((w.B0 - c).sqrMagnitude, (w.T0 - c).sqrMagnitude), Mathf.Max((w.B1 - c).sqrMagnitude, (w.T1 - c).sqrMagnitude)));
             float reach = rad + 7f * _h, reach2 = reach * reach;
@@ -2160,6 +2169,7 @@ namespace Surgeo.Runtime
                     }
                 }
             }
+            _cutMs[0] += Ms(tc); tc = Stopwatch.GetTimestamp();
             foreach (int r in _candRegions)
             {
                 Vector3 xm = Vector3.zero; int count = 0;
@@ -2204,6 +2214,7 @@ namespace Surgeo.Runtime
             // The faces the cut bares, the paper's way in small: each particle of the cut tissue within three quarters of a
             // spacing of the sweep gets splats on the sweep's plane over its own cell, facing the other side, carried by
             // it alone (their rest places through its deformation, read back with the positions).
+            _cutMs[1] += Ms(tc); tc = Stopwatch.GetTimestamp();
             Organ fo = _organs[w.Organ];
             if (fo.SpareCount > 0 && _fCut != null && nl > 1e-12f)
             {
@@ -2239,6 +2250,7 @@ namespace Surgeo.Runtime
                     _faced[a] = true;
                 }
             }
+            _cutMs[2] += Ms(tc); tc = Stopwatch.GetTimestamp();
             // the cut tissue's splats and its old particles near the sweep let go of the lattice particles across it; a
             // splat in the cut's own width is gone
             for (int i = fo.SplatFirst, iEnd = fo.SplatFirst + fo.SplatCount; i < iEnd; i++)
@@ -2267,6 +2279,7 @@ namespace Surgeo.Runtime
                 sp.W0 /= sum; sp.W1 /= sum;
                 _splatsA[i] = sp; _dirtySplats.Add(i); _cutSplats++;
             }
+            _cutMs[3] += Ms(tc); tc = Stopwatch.GetTimestamp();
             BodyRef cutBody = _bodies[w.Organ];
             for (int p = cutBody.First, pEnd = cutBody.First + cutBody.Count; p < pEnd; p++)
             {
@@ -2293,6 +2306,7 @@ namespace Surgeo.Runtime
                 SetPointFromWeights(p);
                 _embDirty = true; _cutPoints++;
             }
+            _cutMs[4] += Ms(tc);
         }
 
         /// <summary>A riding particle's sum of squared weights and its rest offset from its lattice particles, after its weights changed.</summary>
@@ -2496,6 +2510,7 @@ namespace Surgeo.Runtime
         /// <summary>The riding particles' weights to the GPU, and each lattice particle's list of them, after a change.</summary>
         void UploadPoints()
         {
+            long tu = Stopwatch.GetTimestamp();
             _embDirty = false;
             int n = _nodes, P = _points;
             var perNode = new int[n + 1];
@@ -2516,7 +2531,10 @@ namespace Surgeo.Runtime
             _gNodePtStart.SetData(perNode);
             if (_gNodePtItems.count < items.Length) { _gNodePtItems.Release(); _gNodePtItems = new ComputeBuffer(items.Length + items.Length / 4, 4); }
             _gNodePtItems.SetData(items);
+            double um = Ms(tu);
+            if (um > 5.0 && _uploadLogs++ < 30) Debug.Log("[Surgeo] Dissect world: the riding particles' lists rebuilt and uploaded after a cut in " + um.ToString("0.0") + " ms (" + n + " lattice particles, " + P + " riding).");
         }
+        int _uploadLogs;
 
         // ------------------------------------------------------------------ step
 
