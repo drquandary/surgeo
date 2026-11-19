@@ -132,9 +132,11 @@ def inventory(case: str) -> dict:
 
 
 @mcp.tool()
-def dump_inventory(case: str) -> dict:
+def dump_inventory(case: str, anatomy_json: str = "") -> dict:
     """Start a short run of the case's player that writes its inventory.json and its own procedure.json (the input a
-    procedure writer needs). Detached; waits for the PC. Check with run_status('inventory_<case>')."""
+    procedure writer needs). anatomy_json: an AnatomySpec (structures bound to the scene's soft bodies by name; see the
+    surgeo-procedure skill) to use instead of the case's own binding. Detached; waits for the PC. Check with
+    run_status('inventory_<case>')."""
     exe = _player(case)
     if not os.path.exists(exe):
         return {"error": "no player for %s: run regress(tag, '%s', 'buildonly') first" % (case, case)}
@@ -143,6 +145,11 @@ def dump_inventory(case: str) -> dict:
     od = os.path.join(PLAYS, tag)
     os.makedirs(od, exist_ok=True)
     args = k["extra"] + ["-surgeo-agent", "-surgeo-agent-plan", "-surgeo-agent-plan-dump", od]
+    if anatomy_json:
+        af = os.path.join(od, "anatomy.json")
+        with open(af, "w", encoding="utf-8") as f:
+            f.write(anatomy_json)
+        args += ["-surgeo-agent-anatomy", af]
     pid = _detach(os.path.join(od, "console.log"), [sys.executable, "-u", os.path.join(HERE, "play.py"), od, exe, "900", "busy_play"] + args)
     return {"started": tag, "pid": pid, "out": od}
 
@@ -201,7 +208,7 @@ def regress(tag: str, cases: str = "chole,ct,app", mode: str = "build", extra: s
 
 
 @mcp.tool()
-def run_procedure(case: str, procedure_json: str, tag: str, extra: str = "", frames: int = 30000) -> dict:
+def run_procedure(case: str, procedure_json: str, tag: str, extra: str = "", frames: int = 30000, anatomy_json: str = "") -> dict:
     """Play a procedure file on the case's built player (no recording): tool and surface probes, a still per step,
     the log. Validate it first (validate_procedure). Detached; waits for the PC. Then run_status(tag) and
     stills(tag)."""
@@ -218,6 +225,11 @@ def run_procedure(case: str, procedure_json: str, tag: str, extra: str = "", fra
     os.makedirs(shots, exist_ok=True)
     args = k["extra"] + ["-surgeo-agent", "-surgeo-agent-plan", "-surgeo-agent-plan-file", pf,
                          "-surgeo-lap-tool-check", os.path.join(od, "probe"), "-surgeo-step-shots", shots] + (extra.split() if extra else [])
+    if anatomy_json:
+        af = os.path.join(od, "anatomy.json")
+        with open(af, "w", encoding="utf-8") as f:
+            f.write(anatomy_json)
+        args += ["-surgeo-agent-anatomy", af]
     pid = _detach(os.path.join(od, "console.log"), [sys.executable, "-u", os.path.join(HERE, "play.py"), od, exe, str(frames), "busy_play"] + args)
     with open(os.path.join(od, "pid.txt"), "w") as f:
         f.write(str(pid))

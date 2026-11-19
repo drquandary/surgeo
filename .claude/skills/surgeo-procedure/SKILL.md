@@ -45,6 +45,24 @@ with which tool, in what order. Use the `surgeo` MCP tools.
 - Every grasper that grasps must be released by the end.
 - `effect` names come from the inventory's `Effects` (e.g. `table_tilt`, `liver_lift`).
 
+## Anatomy as data (a surgery the case's C# does not know)
+
+A case binds structure names in C#. For anything else, pass an anatomy file (`anatomy_json` to `dump_inventory` and
+`run_procedure`; flag `-surgeo-agent-anatomy`). Each structure names a soft body of the scene. Its centre line is found
+from the body itself, and `FromNear` says which end the line starts at:
+
+```json
+{"Structures": [
+  {"Name": "cystic_duct", "Kind": "tube", "Body": "Cystic duct", "LineFrom": "junction with the common hepatic duct",
+   "LineTo": "gall bladder neck", "FromNear": "Common hepatic duct", "NeedsClosure": true, "HalfWidthMm": 1.2, "ReachMm": 5},
+  {"Name": "calot_peritoneum", "Kind": "sheet", "Body": "Peritoneum over Calot", "SheetLines": 2}],
+ "Effects": ["table_tilt"]}
+```
+
+Without a `Tools` list, every instrument of the scene is named by kind: `grasper_1`, `grasper_2`, `hook_1`,
+`clip_applier_1`, `scissors_1`, `bag_1`, `suction_1`, `sealer_1`, `loop_applier_1`. The base knows the effect
+`table_tilt`. A worked example: `Tools/Harness/cases/cholecystectomy/` (anatomy.json and procedure.json).
+
 ## Judging a play
 
 - `plan_not_done` empty, the run finished (`player exit 0`), and the stills show each step done.
