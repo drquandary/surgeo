@@ -52,8 +52,11 @@ Findings while doing it:
   colon and liver segment V on its way out. The world's own overlap numbers above are what A8 means in the paper's
   method.
 - **A15 (new): an orange cone of tissue rises round the cystic duct and artery** to the gall bladder's neck from step 8
-  (w0 stills 08a to 13). Likely the cavity's lining: the scene builder opens the cavity 4 mm round the soft bodies
-  (`LiningSoftReach`) and the lining's surface follows it up the duct. Not yet checked.
+  (w0 stills 08a to 13). Probably the lining over the portal triad: CavityLining keeps its cover over the hilum's
+  vessels and ducts (`KeepCover`: Artery, Vein, Bile looks) while it opens 4 mm round the soft bodies, so it forms a
+  band from the duodenum up to the hilum. That is the hepatoduodenal ligament, real anatomy, but drawn as a smooth
+  cone in the wall's orange. Check what it is before changing anything (a fatty yellow-white colour and a flatter fold
+  would read right).
 
 ## A. What you see: hollow organs, holes, glitches (fix first)
 
@@ -73,7 +76,7 @@ Findings while doing it:
 | A12 | Patch on the liver in step 16 | Chole | organs list | Open | Organs |
 | A13 | CT body: dark picture; gall bladder stretches 13 mm in the bag | CT | cw7 | Open | CT |
 | A14 | Hook brushes the liver for 18 frames in step 10; wide tools look large in the picture | Chole | ag15 | Open | Agent |
-| A15 | Orange cone (lining?) rises round the cystic duct and artery to the gall bladder's neck from step 8 | Chole | w0 stills 08a-13 | Open; suspect LiningSoftReach | Organs |
+| A15 | Orange cone rises round the cystic duct and artery to the gall bladder's neck from step 8 | Chole | w0 stills 08a-13 | Open; probably the lining over the portal triad (hepatoduodenal ligament) drawn as a cone in wall colour | Organs |
 
 Fixed in a thread's own runs (watch for these coming back; the regression check guards the numbers):
 yellow Calot sheet hollow/blotchy (dw54), holes where the duct meets the gall bladder (dw54), artery not joined to the
