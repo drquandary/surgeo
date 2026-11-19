@@ -29,6 +29,8 @@
 #pragma kernel GridFill
 #pragma kernel ScanBlocks
 #pragma kernel ScanAdd
+#pragma kernel HoldPick
+#pragma kernel HoldDrop
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -75,6 +77,18 @@ RWStructuredBuffer<int> _GridItems;        // particles, by cell
 StructuredBuffer<float3> _Drive;           // where the table's tilt has taken each particle's place (zero for most)
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
+// Grasps on the particles (-surgeo-dissect-world-grasp): the paper's picked particle, for jaws. The particles of the
+// grasped tissue within reach of the jaws are taken (HoldPick) with their place in the jaws' frame, and from then on put
+// there each substep, the jaws' pose eased across the step, until let go (HoldDrop). Held, they are fixed points for
+// the shape matching and the collisions, as pinned ones are: the tissue round them follows through its blocks. Before,
+// a grasp held the old soft body's points (Embed/Gather), placed from read-back positions a step or two old.
+#define HOLDS 8
+StructuredBuffer<float4> _HoldPose;        // HOLDS x 4: position now (w 1: on), rotation now, position and rotation at the step's start
+RWStructuredBuffer<int> _Held;             // a particle: the hold it is in, -1 none
+RWStructuredBuffer<float3> _HeldOff;       // a held particle's place in its jaws' frame
+int _PickSlot, _PickOrgan;
+float4 _PickAt;                            // xyz the jaws' point, w reach
+float _SubT;                               // how far through the step this substep ends (0..1]
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 StructuredBuffer<WSplat> _Splats;
@@ -130,7 +144,7 @@ float4 ExtractRotation(M3 a, float4 q, int iterations)
     return q;
 }
 
-bool Pinned(int i) { return (_Info[i] & 256) != 0; }
+bool Pinned(int i) { return (_Info[i] & 256) != 0 || _Held[i] >= 0; }     // a held particle is fixed for the solver too
 int Group(int i) { return _Info[i] & 255; }
 // On its way out: a particle of the specimen in its bag (bit 28, set as it is bagged). Before run dw28 all of group 1 was,
 // and the stumps left behind let go of the fields and of each other with it.
@@ -139,11 +153,22 @@ bool Out(int i) { return _Leaving != 0 && (_Info[i] & 255) == 1 && (_BagMarks ==
 bool Fine(int i) { return (_Info[i] & 0x20000000) != 0; }      // a particle of the fine lattice (the thin tissues)
 float RadiusOf(int i) { return Fine(i) ? _RadiusF : _Radius; }
 
+// Where a held particle goes at the end of this substep: its place in the jaws, the jaws eased from the step's start.
+float3 HoldTarget(int slot, float3 off)
+{
+    float4 p1 = _HoldPose[slot * 4 + 0], q1 = _HoldPose[slot * 4 + 1], p0 = _HoldPose[slot * 4 + 2], q0 = _HoldPose[slot * 4 + 3];
+    float3 p = lerp(p0.xyz, p1.xyz, _SubT);
+    float4 q = normalize(lerp(q0, dot(q0, q1) < 0 ? -q1 : q1, _SubT));
+    return p + QRotate(q, off);
+}
+
 [numthreads(64, 1, 1)]
 void Predict(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
+    int held = _Held[i];
+    if (held >= 0) { _Prev[i] = _X[i]; _X[i] = HoldTarget(held, _HeldOff[i]); _V[i] = 0; return; }
     if (Pinned(i)) { float3 r = _Rest[i] + _Drive[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
     float3 x = _X[i];
     _Prev[i] = x;
@@ -842,4 +867,31 @@ void ScanAdd(uint3 gid : SV_GroupID, uint t : SV_GroupIndex)
     uint a = block * (2 * SCAN_T) + t, b = a + SCAN_T;
     if (a < (uint)_ScanN) _ScanData[a] += add;
     if (b < (uint)_ScanN) _ScanData[b] += add;
+}
+
+// ---------------------------------------------------------------- grasps on the particles
+// The particles of one organ (the tissue grasped) within reach of the jaws' point, not pinned, not cut loose and not held
+// already, are taken by hold _PickSlot with their place in the jaws' frame at the step's start.
+[numthreads(64, 1, 1)]
+void HoldPick(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    int f = _Info[i];
+    if ((f & (256 | 0x40000000)) != 0 || _Held[i] >= 0) return;
+    if (((f >> 16) & 0xFFF) != _PickOrgan) return;
+    float3 x = _X[i], d = x - _PickAt.xyz;
+    if (dot(d, d) > _PickAt.w * _PickAt.w) return;
+    float4 p0 = _HoldPose[_PickSlot * 4 + 2], q0 = _HoldPose[_PickSlot * 4 + 3];
+    _HeldOff[i] = QRotate(float4(-q0.xyz, q0.w), x - p0.xyz);
+    _Held[i] = _PickSlot;
+}
+
+// Hold _PickSlot lets go: its particles go on as the solver takes them (from rest: their speed was the jaws').
+[numthreads(64, 1, 1)]
+void HoldDrop(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    if (_Held[i] == _PickSlot) _Held[i] = -1;
 }

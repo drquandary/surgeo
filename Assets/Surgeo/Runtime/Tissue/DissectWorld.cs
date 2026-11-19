@@ -58,6 +58,71 @@ namespace Surgeo.Runtime
         static readonly bool RimFull = SurgeoCommandLine.Has("-surgeo-dissect-world-rim-full");
         static string[] s_OrganParts;
 
+        /// <summary>
+        /// Grasps on the particles (-surgeo-dissect-world-grasp): the jaws following the transform take the particles of the
+        /// body's tissue within reach of the point, on the GPU, at the next step. False when the world cannot (the flag is
+        /// off, the body is not in the world, or all holds are taken): the caller holds the old soft body's points instead.
+        /// </summary>
+        public bool Grasp(SoftBodyObject body, Vector3 point, float reach, int owner, Transform follow)
+        {
+            if (!_built || !GraspOnParticles || body == null || follow == null || _gHeld == null) return false;
+            int organ = -1;
+            foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, body)) { organ = _organs.IndexOf(r.Organ); break; }
+            if (organ < 0) return false;
+            int slot = -1;
+            for (int k = 0; k < HoldCount && slot < 0; k++) if (_holdSlots[k].On && _holdSlots[k].Owner == owner && _holdSlots[k].Follow == follow) slot = k;
+            for (int k = 0; k < HoldCount && slot < 0; k++) if (!_holdSlots[k].On) slot = k;
+            if (slot < 0) { Debug.LogWarning("[Surgeo] Dissect world: all " + HoldCount + " holds taken; " + body.name + " is held through its old points."); return false; }
+            if (!_holdSlots[slot].On) _holdSlots[slot] = new HoldSlot { Owner = owner, Follow = follow, On = true, Pos = follow.position, Rot = follow.rotation };
+            _holdReqs.Add(new HoldReq { Slot = slot, Organ = organ, At = point, Reach = reach });
+            Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + owner + ", " + follow.name + ") takes the particles of " + body.name + " within " + (reach * 1e3f).ToString("0.0") + " mm of " + point.ToString("F4") + ".");
+            return true;
+        }
+
+        /// <summary>The owner's jaws let go of the particles they hold.</summary>
+        public void LetGo(int owner)
+        {
+            for (int k = 0; k < HoldCount; k++)
+            {
+                if (!_holdSlots[k].On || _holdSlots[k].Owner != owner) continue;
+                _holdSlots[k].On = false;
+                _holdReqs.Add(new HoldReq { Slot = k, Drop = true });
+            }
+        }
+
+        /// <summary>True while the owner's jaws hold particles of the world.</summary>
+        public bool Holding(int owner) { for (int k = 0; k < HoldCount; k++) if (_holdSlots[k].On && _holdSlots[k].Owner == owner) return true; return false; }
+
+        void HoldUpkeep(CommandBuffer cmd, ComputeShader cs, int nodes)
+        {
+            bool any = _holdReqs.Count > 0;
+            for (int k = 0; k < HoldCount; k++)
+            {
+                HoldSlot h = _holdSlots[k];
+                if (h.On && h.Follow == null) { h.On = false; _holdReqs.Add(new HoldReq { Slot = k, Drop = true }); }
+                Vector3 p1 = h.On ? h.Follow.position : h.Pos; Quaternion q1 = h.On ? h.Follow.rotation : h.Rot;
+                _holdPose[k * 4 + 0] = new Vector4(p1.x, p1.y, p1.z, h.On ? 1f : 0f);
+                _holdPose[k * 4 + 1] = new Vector4(q1.x, q1.y, q1.z, q1.w);
+                _holdPose[k * 4 + 2] = new Vector4(h.Pos.x, h.Pos.y, h.Pos.z, 0f);
+                _holdPose[k * 4 + 3] = new Vector4(h.Rot.x, h.Rot.y, h.Rot.z, h.Rot.w);
+                if (h.On) { h.Pos = p1; h.Rot = q1; any = true; }
+                _holdSlots[k] = h;
+            }
+            if (!any && _holdReqs.Count == 0) return;
+            cmd.SetBufferData(_gHoldPose, _holdPose);
+            int groups = (nodes + 63) / 64;
+            foreach (HoldReq r in _holdReqs)
+            {
+                cmd.SetComputeIntParam(cs, "_PickSlot", r.Slot);
+                if (r.Drop) { cmd.DispatchCompute(cs, _kHoldDrop, groups, 1, 1); _holdDrops++; continue; }
+                cmd.SetComputeIntParam(cs, "_PickOrgan", r.Organ);
+                cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(r.At.x, r.At.y, r.At.z, r.Reach));
+                cmd.DispatchCompute(cs, _kHoldPick, groups, 1, 1);
+                _holdPicks++;
+            }
+            _holdReqs.Clear();
+        }
+
         /// <summary>Groups for a prefix sum over g blocks, as dispatched (rows of at most 65,535).</summary>
         static int ScanGroups(int g) { int gx = Mathf.Clamp(g, 1, 65535); return gx * ((g + gx - 1) / gx); }
 
@@ -333,7 +398,18 @@ namespace Surgeo.Runtime
         ComputeShader _cs;
         int _kPredict, _kRegion, _kGoal, _kEmbed, _kGather, _kShapes, _kClear, _kInsert, _kCollide, _kApply, _kVelocity, _kOutput, _kNodeF, _kSkin;
         // the paper's collision grid (count, prefix sum, fill; no cell limit): -surgeo-dissect-world-grid count
-        int _kFill, _kScan, _kScanAdd;
+        int _kFill, _kScan, _kScanAdd, _kHoldPick, _kHoldDrop;
+        // grasps on the particles (-surgeo-dissect-world-grasp): a hold a pair of jaws, the particles in it on the GPU
+        ComputeBuffer _gHeld, _gHeldOff, _gHoldPose;
+        const int HoldCount = 8;
+        struct HoldSlot { public int Owner; public Transform Follow; public bool On; public Vector3 Pos; public Quaternion Rot; }
+        readonly HoldSlot[] _holdSlots = new HoldSlot[HoldCount];
+        struct HoldReq { public int Slot, Organ; public Vector3 At; public float Reach; public bool Drop; }
+        readonly List<HoldReq> _holdReqs = new List<HoldReq>();
+        readonly Vector4[] _holdPose = new Vector4[HoldCount * 4];
+        int _holdPicks, _holdDrops;
+        /// <summary>-surgeo-dissect-world-grasp: jaws hold the world's particles directly, not the old soft body's points.</summary>
+        public static readonly bool GraspOnParticles = SurgeoCommandLine.Has("-surgeo-dissect-world-grasp");
         bool _gridCompact;
         ComputeBuffer _gGridStart, _gGridFill, _gGridItems, _gScan1, _gScan2, _gScan3;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,
@@ -405,6 +481,8 @@ namespace Surgeo.Runtime
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
+            R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose);
+            for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
@@ -1326,6 +1404,7 @@ namespace Surgeo.Runtime
             _kCollide = _cs.FindKernel("Collide"); _kApply = _cs.FindKernel("Apply"); _kVelocity = _cs.FindKernel("Velocity"); _kOutput = _cs.FindKernel("Output");
             _kNodeF = _cs.FindKernel("NodeF"); _kSkin = _cs.FindKernel("SkinWorld");
             _kFill = _cs.FindKernel("GridFill"); _kScan = _cs.FindKernel("ScanBlocks"); _kScanAdd = _cs.FindKernel("ScanAdd");
+            _kHoldPick = _cs.FindKernel("HoldPick"); _kHoldDrop = _cs.FindKernel("HoldDrop");
             _gX = Make(_rest, 12); _gPrev = Make(_rest, 12); _gV = Make(new Vector3[n], 12); _gDx = Make(new Vector3[n], 12); _gRest = Make(_rest, 12); _gInfo = Make(_info, 4);
             _nodeRegA = nodeReg; _regNodesA = regNodes.ToArray(); _regAltA = regAlt.ToArray(); _regRestMeanA = regRestMean; _regMassA = regMass; _regInvAqqA = regInvAqq;
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
@@ -1379,6 +1458,12 @@ namespace Surgeo.Runtime
                 _gScan1 = new ComputeBuffer(1, 4); _gScan2 = new ComputeBuffer(1, 4); _gScan3 = new ComputeBuffer(1, 4);
             }
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
+            {
+                var none = new int[Mathf.Max(1, n)];
+                for (int a = 0; a < none.Length; a++) none[a] = -1;
+                _gHeld = Make(none, 4); _gHeldOff = new ComputeBuffer(Mathf.Max(1, n), 12); _gHoldPose = new ComputeBuffer(HoldCount * 4, 16);
+                _gHoldPose.SetData(_holdPose);
+            }
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
             CtBuild();
@@ -2705,6 +2790,11 @@ namespace Surgeo.Runtime
             B(_kCollide, "_GridStart", _gGridStart); B(_kCollide, "_GridItems", _gGridItems);
             B(_kFill, "_X", _gX); B(_kFill, "_Info", _gInfo); B(_kFill, "_GridStart", _gGridStart); B(_kFill, "_GridFill", _gGridFill); B(_kFill, "_GridItems", _gGridItems);
             cmd.SetComputeIntParam(cs, "_GridCompact", _gridCompact ? 1 : 0);
+            foreach (int k in new[] { _kPredict, _kGoal, _kGather, _kShapes, _kCollide, _kVelocity, _kHoldPick, _kHoldDrop })   // the kernels that read Pinned
+                B(k, "_Held", _gHeld);
+            B(_kPredict, "_HeldOff", _gHeldOff); B(_kPredict, "_HoldPose", _gHoldPose);
+            B(_kHoldPick, "_HeldOff", _gHeldOff); B(_kHoldPick, "_HoldPose", _gHoldPose); B(_kHoldPick, "_X", _gX); B(_kHoldPick, "_Info", _gInfo);
+            HoldUpkeep(cmd, cs, nodes);
             B(_kApply, "_X", _gX); B(_kApply, "_Dx", _gDx);
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
@@ -2718,6 +2808,7 @@ namespace Surgeo.Runtime
             if (nodeGroups > 65535 || pointGroups > 65535) throw new InvalidOperationException("too many particles for one row of dispatch groups");
             for (int s = 0; s < _substeps * _repeat; s++)
             {
+                cmd.SetComputeFloatParam(cs, "_SubT", (s % _substeps + 1f) / _substeps);
                 cmd.DispatchCompute(cs, _kPredict, nodeGroups, 1, 1);
                 for (int it = 0; it < _iters; it++)
                 {
