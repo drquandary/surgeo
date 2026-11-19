@@ -431,6 +431,8 @@ namespace Surgeo.Runtime
         readonly HashSet<int> _pinOwners = new HashSet<int>();     // old pins whose rims the world pins itself
         bool _leavingForced;       // SpecimenLeaving: the bagged particles let go of the fields and the rest
         MeshBlend[] _driveBlends = new MeshBlend[0]; Vector3[][] _driveD; int[][] _driveIdx; float[] _driveW; Vector3[] _drive; float _pullMax;
+        // -surgeo-dissect-world-tilt-gravity A (m/s^2): the tilt as gravity on the particles it slides, not a pull to its places
+        float _tiltA; float[] _driveMax; Vector3[] _fall; ComputeBuffer _gFall;
         readonly List<MeshFilter> _otherMeshes = new List<MeshFilter>();
         readonly List<Vector3> _corners = new List<Vector3>(1 << 16), _fronts = new List<Vector3>(1 << 14), _vertsScratch = new List<Vector3>(1 << 14);
         readonly List<int> _ids = new List<int>(1 << 16);
@@ -481,7 +483,7 @@ namespace Surgeo.Runtime
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
-            R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose);
+            R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall);
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
             _cmd?.Release(); _cmd = null;
@@ -1236,6 +1238,8 @@ namespace Surgeo.Runtime
                     }
             }
             _driveBlends = driveBlends.ToArray(); _driveD = driveD.ToArray(); _driveIdx = null; _driveW = new float[_driveBlends.Length]; _drive = new Vector3[n];
+            _tiltA = Arg("-surgeo-dissect-world-tilt-gravity", 0f); _fall = new Vector3[n]; _driveMax = new float[_driveD.Length];
+            for (int b = 0; b < _driveD.Length; b++) { float m = 0f; foreach (Vector3 dv in _driveD[b]) m = Mathf.Max(m, dv.magnitude); _driveMax[b] = m; }
             _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
@@ -1418,7 +1422,7 @@ namespace Surgeo.Runtime
             _gEmbN = Make(embN, 4); _gEmbW = Make(embW, 4); _gEmbInvW2 = Make(embInvW2, 4); _gKind = Make(_kind, 4); _gKin = Make(_kin, 12); _gDp = Make(new Vector3[P], 12);
             _gNodePtStart = Make(perNode, 4); _gNodePtItems = Make(nodePtItems, 4); _gPtOff = Make(ptOff, 12);
             _gAtt = new ComputeBuffer(_att.Length, 48); _gAttStart = new ComputeBuffer(P + 1, 4); _gAttItems = new ComputeBuffer(_attItems.Length, 4); _gShapes = new ComputeBuffer(_shapes.Length, 96);
-            _gBaseA = Make(baseA, 4); _gBaseB = Make(baseB, 4); _gDrive = Make(_drive, 12);
+            _gBaseA = Make(baseA, 4); _gBaseB = Make(baseB, 4); _gDrive = Make(_drive, 12); _gFall = Make(_fall, 12);
             _gDistA = new ComputeBuffer(1, 4); _gDistB = new ComputeBuffer(1, 4);
             float margin = 0.04f;
             _gridOrigin = _origin - Vector3.one * (Mathf.Ceil(margin / h) * h + 0.5f * h);   // particles at rest in the middle of their cells (on a cell face they fell either side: 2,000 in cells over full at 2 mm, run dw7)
@@ -2735,6 +2739,18 @@ namespace Surgeo.Runtime
                         for (int q = 0; q < ix.Length; q++) { int a = ix[q]; _drive[a] += w * d[a]; }
                     }
                     cmd.SetBufferData(_gDrive, _drive);
+                    if (_tiltA > 0f)
+                    {
+                        // the tilt as gravity: each slid particle's way at the blend's weight, 1 where the blend slides furthest
+                        Array.Clear(_fall, 0, _fall.Length);
+                        for (int b = 0; b < _driveBlends.Length; b++)
+                        {
+                            float w = _driveW[b]; if (w == 0f || _driveMax[b] <= 1e-6f) continue;
+                            Vector3[] d = _driveD[b]; int[] ix = _driveIdx[b]; float k = w / _driveMax[b];
+                            for (int q = 0; q < ix.Length; q++) { int a = ix[q]; if ((_info[a] & 256) == 0) _fall[a] += k * d[a]; }
+                        }
+                        cmd.SetBufferData(_gFall, _fall);
+                    }
                 }
             }
             cmd.SetBufferData(_gStats, _zero);
@@ -2775,6 +2791,7 @@ namespace Surgeo.Runtime
             }
 
             void B(int k, string name, ComputeBuffer b) => cmd.SetComputeBufferParam(cs, k, name, b);
+            B(_kPredict, "_Fall", _gFall); cmd.SetComputeFloatParam(cs, "_TiltA", _tiltA);
             B(_kPredict, "_X", _gX); B(_kPredict, "_Drive", _gDrive); B(_kPredict, "_Prev", _gPrev); B(_kPredict, "_V", _gV); B(_kPredict, "_Rest", _gRest); B(_kPredict, "_Info", _gInfo);
             B(_kRegion, "_RegNodes", _gRegNodes); B(_kRegion, "_X", _gX); B(_kRegion, "_RegMass", _gRegMass); B(_kRegion, "_Rest", _gRest); B(_kRegion, "_RegOn", _gRegOn);
             B(_kRegion, "_RegRestMean", _gRegRestMean); B(_kRegion, "_RegInvAqq", _gRegInvAqq); B(_kRegion, "_RegQ", _gRegQ); B(_kRegion, "_RegF", _gRegF); B(_kRegion, "_RegXMean", _gRegXMean);

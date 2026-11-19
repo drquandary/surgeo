@@ -75,6 +75,11 @@ RWStructuredBuffer<uint> _GridStart;       // cells + 1
 RWStructuredBuffer<uint> _GridFill;        // cells: each cell's particles written so far
 RWStructuredBuffer<int> _GridItems;        // particles, by cell
 StructuredBuffer<float3> _Drive;           // where the table's tilt has taken each particle's place (zero for most)
+// -surgeo-dissect-world-tilt-gravity A: the tilt as gravity (the paper's way) instead of a pull to scripted places. Each
+// particle the tilt slides is pushed, A m/s^2 at full slide, the way the case's tilt blend slides it (_Fall: the blend's
+// way at its weight, 1 where the blend slides it furthest), and goes as far as the anatomy lets it.
+StructuredBuffer<float3> _Fall;
+float _TiltA;
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 // Grasps on the particles (-surgeo-dissect-world-grasp): the paper's picked particle, for jaws. The particles of the
@@ -174,7 +179,7 @@ void Predict(uint3 id : SV_DispatchThreadID)
     _Prev[i] = x;
     // a sliver cut loose stays where it was cut (it fell for good, and the old particles riding on it with it)
     if ((_Info[i] & 0x40000000) != 0) { _V[i] = 0; return; }
-    _X[i] = x + (_V[i] + _GravityH) * _H;
+    _X[i] = x + (_V[i] + _GravityH + _TiltA * _H * _Fall[i]) * _H;
 }
 
 // One block's best fit, a group a block, a thread a particle of its 4x4x4.
@@ -277,7 +282,7 @@ void Goal(uint3 id : SV_DispatchThreadID)
     if (ws <= 0) return;
     float3 x = _X[i];
     x += _AE * (goal / ws - x);
-    if ((_Info[i] & 512) != 0)
+    if ((_Info[i] & 512) != 0 && _TiltA <= 0)
     {
         // a body the table's tilt slides: drawn to its place there, no faster than the ceiling (it still collides)
         float3 e = r + _Drive[i] - x;
