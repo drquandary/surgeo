@@ -33,3 +33,6 @@ Assets/Surgeo/Generated/BodyParts3D/Meshes/
 SampleModels/CtPatients/
 # Patient catalogs built from them
 Assets/Surgeo/Generated/Patients/
+
+# Surgeo harness build output (Tools/Harness/build_proccheck.py)
+Tools/Harness/bin/

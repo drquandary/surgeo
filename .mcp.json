@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "surgeo": {
+      "command": "python",
+      "args": ["Tools/Harness/surgeo_mcp.py"]
+    }
+  }
+}
