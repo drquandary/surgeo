@@ -37,6 +37,12 @@ RULES = {
     "gb_inverted":           ("low", 50, 0.20),
     "hole_px_max":           ("low", 1500, 0.25),  # pure-black pixels inside the scope circle (holes, dark wedge)
     "hole_shots":            ("low", 1, 0),        # stills with a hole over 2,000 px
+    # the particle world's own overlap of two organs (the solver's stats, mean over 150 steps; the worst window of the
+    # run): what "organs inside organs" is in the paper's method. The surface probe's soft_in_static measures the old
+    # soft bodies against the static organs' meshes as built, which the world's organs have left (the tilt slides them).
+    "world_overlap_half":    ("low", 20, 0.25),    # pairs past half a particle's radius
+    "world_overlap_one":     ("low", 3, 0.25),     # pairs past a whole radius
+    "world_deepest_mm":      ("low", 0.25, 0),     # deepest overlap ever (mm)
     "frame_median_worst_ms": ("low", 4.0, 0),
     "frame_over_100":        ("low", 10, 0.30),
     "frame_over_250":        ("low", 2, 0),
@@ -96,6 +102,11 @@ def probe_metrics(t):
         s = m.group(1)
         out["drawn_jumps"] = count(s, "drawn jumps")
         out["shown_hidden"] = count(s, "shown or hidden in view")
+    ov = re.findall(r"overlapping at the end of a step \(mean over \d+ steps\): past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+); deepest [\d.]+ mm \(ever ([\d.]+) mm", t)
+    if ov:
+        out["world_overlap_half"] = round(max(float(o[1]) for o in ov), 1)
+        out["world_overlap_one"] = round(max(float(o[2]) for o in ov), 1)
+        out["world_deepest_mm"] = max(float(o[4]) for o in ov)
     cen = re.findall(r"Gall bladder census only, step \d+ at [\d.]+ s.*?not slivers \(rest volume at least 10 % of the median\) (\d+).*?longest extension ([\d.]+) mm", t)
     if cen:
         out["gb_inverted"] = max(int(a) for a, _ in cen)
