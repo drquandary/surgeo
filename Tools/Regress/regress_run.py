@@ -68,6 +68,31 @@ def cases():
     }
 
 
+def merge_flags(base, extra):
+    """The case's flags with extra's: a flag the case already has takes extra's value (a flag with no value is kept or
+    added); others are added. Values are single tokens (use _ for spaces: the solver's name lists read it as one)."""
+    out = list(base)
+    i = 0
+    while i < len(extra):
+        f = extra[i]
+        has_val = i + 1 < len(extra) and not extra[i + 1].startswith("-")
+        v = extra[i + 1] if has_val else None
+        if f in out:
+            j = out.index(f)
+            took = j + 1 < len(out) and not out[j + 1].startswith("-")
+            if v is not None:
+                if took:
+                    out[j + 1] = v
+                else:
+                    out.insert(j + 1, v)
+        else:
+            out.append(f)
+            if v is not None:
+                out.append(v)
+        i += 2 if has_val else 1
+    return out
+
+
 def patient_case(name):
     """ct:PATIENT -- the cholecystectomy on a CT patient built by Tools/Patient/build_patient.py
     (SampleModels/CtPatients/PATIENT): its CT organs replace the atlas's; liver, stomach and duodenum in the world."""
@@ -181,7 +206,7 @@ class Run:
                 exe = os.path.join(out, "Surgeo.exe")
                 if not os.path.exists(exe):
                     self.log("  FAIL: no player " + exe); worst = 1; continue
-                extra = k["extra"] + (a.extra.split() if a.extra else [])
+                extra = merge_flags(k["extra"], a.extra.split() if a.extra else [])
                 # warm-up: the first run after a build is much slower in the early steps (2 minutes cover them)
                 if not a.quick:
                     self.player(exe, os.path.join(self.od, "lwarm_%s.log" % cn), extra, 120)
