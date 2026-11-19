@@ -34,6 +34,27 @@ Numbers are now the locked floor in `Tools/Regress/baseline.json`.
 - Stills show no hole or dark wedge at any step in the three scenes (largest black patch 502 px). The dark wedge
   (A3) may still flash between stills; the check only looks at one frame per step.
 
+## One-world plan, Phase 0 (2026-11-19, run w0 from D:\SurgeoWork\Surgeo-world)
+
+Chole rebuilt from a fresh D: tree (Library seeded from Surgeo-ctworld) reproduces the fs1+fs2 floor: every clipping,
+jump, fill and hole number within its slack; gall bladder stretch 30.5 mm (floor 38.1). The gate's one "worse" line,
+steps 2 and 7 at 50.0 ms, is vsync rounding (frame costs land on 16.7 ms steps and a step near 33 ms flips to 50 run to
+run); timing runs now turn vsync off (`-surgeo-vsync 0`, regress_run.py). New numbers in regress.py from the solver's
+own stats: `world_overlap_half` 276, `world_overlap_one` 1.4, `world_deepest_mm` 1.27 (chole w0).
+
+Findings while doing it:
+- **B3 happens only in recorded runs.** aw3's 10 to 14 s frames at step 10 come before the first cut sweep, in the
+  recorded run only (lvid_aw3); the same build without recording cuts the mesoappendix at a 31.6 ms median (lperf_aw3,
+  sweeps 28 to 73 ms each). It is the recording path, not the solver's cut.
+- **A8's "soft in static" is partly a measuring artifact.** LapSurfaceProbe finds the old soft bodies inside the static
+  organs' meshes as built; in the particle world those organs move (the tilt slides them), so a body can count as
+  inside where the organ no longer is. All w0 rows are from step 15 on: the bagged duct piece drawn crossing stomach,
+  colon and liver segment V on its way out. The world's own overlap numbers above are what A8 means in the paper's
+  method.
+- **A15 (new): an orange cone of tissue rises round the cystic duct and artery** to the gall bladder's neck from step 8
+  (w0 stills 08a to 13). Likely the cavity's lining: the scene builder opens the cavity 4 mm round the soft bodies
+  (`LiningSoftReach`) and the lining's surface follows it up the duct. Not yet checked.
+
 ## A. What you see: hollow organs, holes, glitches (fix first)
 
 | # | Defect | Scene | Latest evidence | Status | Owner thread |
@@ -52,6 +73,7 @@ Numbers are now the locked floor in `Tools/Regress/baseline.json`.
 | A12 | Patch on the liver in step 16 | Chole | organs list | Open | Organs |
 | A13 | CT body: dark picture; gall bladder stretches 13 mm in the bag | CT | cw7 | Open | CT |
 | A14 | Hook brushes the liver for 18 frames in step 10; wide tools look large in the picture | Chole | ag15 | Open | Agent |
+| A15 | Orange cone (lining?) rises round the cystic duct and artery to the gall bladder's neck from step 8 | Chole | w0 stills 08a-13 | Open; suspect LiningSoftReach | Organs |
 
 Fixed in a thread's own runs (watch for these coming back; the regression check guards the numbers):
 yellow Calot sheet hollow/blotchy (dw54), holes where the duct meets the gall bladder (dw54), artery not joined to the
@@ -64,7 +86,7 @@ hepatic artery (dw53), floating pink flecks and holes (dw24), dark picture from 
 |---|--------|-----------------|--------|
 | B1 | Chole steps 2 (50 ms), 7 (44 ms), 8 (37 ms) over the 33.3 ms budget; 31 frames over 100 ms, 2 over 250 ms (OrganGive seam weights 300 ms in step 4) | p47 | Open |
 | B2 | **CT body runs at ~50 ms (20 fps)**: CPU 19 ms, then ~31 ms waiting on the GPU (3 million splats with ray tracing) | cw7t | Open; next step was timing the GPU parts |
-| B3 | Appendectomy fine-lattice mesoappendix: 5-12 s frames at the step 10 cut | aw3 | Open (= A4) |
+| B3 | Appendectomy fine-lattice mesoappendix: 5-12 s frames at the step 10 cut | aw3 | Recorded runs only (lperf_aw3: median 31.6 ms through the cut); the recording path, not the cut |
 
 ## C. Unfinished work and paused items
 
@@ -72,7 +94,7 @@ hepatic artery (dw53), floating pink flecks and holes (dw24), dark picture from 
 |---|------|--------|
 | C1 | Diagnostic laparoscopy on the particle world (branch dx-world, in this tree): edit-mode tests pass, scene built; **never had its load check, recorded run, gate or timing run** | Open |
 | C2 | v2-sdf mesh organ path (749a0d02, dark blotches explained) | Paused by the person (2026-11-09: organs as particles, not meshes) |
-| C3 | Robotic surgeon: AI writes the procedure description | Paused: needs an Anthropic API key on the PC from the person |
+| C3 | Robotic surgeon: AI writes the procedure description | No key needed: Claude Code is the writer through the Surgeo MCP server (Tools/Harness, .mcp.json) and the surgeo-procedure skill; procedures can bind anatomy from data (-surgeo-agent-anatomy) |
 | C4 | Robotic surgeon: hold tissue aside with a tool (needs a soft push from the organs thread); camera sight line remade as a soft push; spread path search over frames; name organs in the picture tally | Open |
 | C5 | Lining still drawn partly as a mesh; the paper method in full (all organs particles, grasps as particle contacts) | Open |
 
