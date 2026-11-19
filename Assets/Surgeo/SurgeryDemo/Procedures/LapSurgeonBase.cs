@@ -3176,9 +3176,11 @@ namespace Surgeo.Demo
             // not drawn out, Calot's triangle stayed shut and the clip applier went for the artery through the left portal
             // vein, c51): the free particles a little farther out; at the last the ones near the jaws, bed and all.
             int least = Mathf.Max(8, before / 3);
+            float reach = radius;
             for (int k = 1; k <= 2 && _scratch.Count < least; k++)
             {
                 float wider = radius * (k == 1 ? 1.5f : 2.25f);
+                reach = wider;
                 _scratch.Clear();
                 body.FindParticlesNear(point, wider, _scratch);
                 _scratch.RemoveAll(p => _stiff.Contains(p));
@@ -3190,7 +3192,12 @@ namespace Surgeo.Demo
                 body.FindParticlesNear(point, radius, _scratch);
                 Debug.Log("[Surgeo] Lap surgeon: " + body.name + ": the jaws take the " + _scratch.Count + " particles near them, held by its bed or not.");
             }
-            foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
+            // -surgeo-dissect-world-grasp: the jaws take the world's particles of this tissue directly (the paper's picked
+            // particle); the old soft body's points ride on them. Before, the hold was on those points, placed from read-back
+            // positions a step or two old, and reached the particles through their blocks (grasper pulled tissue it was not
+            // touching, A11).
+            bool onParticles = _scratch.Count > 0 && DissectWorld.Instance != null && DissectWorld.Instance.Grasp(body, point, reach, owner, follow);
+            if (!onParticles) foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
             if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
             // The rest support lets go round the jaws: held where they lay as built (0.05 m/N), the particles next to the
             // grasp stayed while the held ones went with the jaws, and the wall between them stretched 23 to 31 mm
@@ -3208,6 +3215,7 @@ namespace Surgeo.Demo
 
         protected void LetGo(int owner)
         {
+            DissectWorld.Instance?.LetGo(owner);
             for (int i = _holds.Count - 1; i >= 0; i--)
             {
                 if (_holds[i].Owner != owner) continue;
