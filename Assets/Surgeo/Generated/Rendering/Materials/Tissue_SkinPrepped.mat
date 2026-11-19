@@ -292,7 +292,7 @@ Material:
     - _SurgeoBloodCover: {r: 0.03, g: 0.09, b: 0, a: 0}
     - _SurgeoBloodNoise: {r: 220, g: 650, b: 0.3, a: 0}
     - _SurgeoPrep: {r: 0.62, g: 0.27, b: 0.09, a: 1}
-    - _SurgeoPrepArea: {r: -0.019999992, g: 0.998, b: -0.1955442, a: 0.24}
+    - _SurgeoPrepArea: {r: -0.029999994, g: 0.95000005, b: -0.19379169, a: 0.24}
     - _SurgeoPrepNoise: {r: 60, g: 0.5, b: 0.48, a: 0}
     - _SurgeoSkin: {r: 0.00004, g: 1400, b: 0.000012, a: 1}
     - _SurgeoTint: {r: 0, g: 1, b: 0, a: 0}
