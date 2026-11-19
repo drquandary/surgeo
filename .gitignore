@@ -36,3 +36,5 @@ Assets/Surgeo/Generated/Patients/
 
 # Surgeo harness build output (Tools/Harness/build_proccheck.py)
 Tools/Harness/bin/
+__pycache__/
+*.pyc
