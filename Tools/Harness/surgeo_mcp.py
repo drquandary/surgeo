@@ -185,13 +185,14 @@ def compile_check(project: str = "") -> dict:
 
 @mcp.tool()
 def regress(tag: str, cases: str = "chole,ct,app", mode: str = "build", extra: str = "", accept: bool = False,
-            frames: int = 30000, no_perf: bool = False) -> dict:
+            frames: int = 30000, no_perf: bool = False, quick: bool = False) -> dict:
     """Start the regression check, detached: per case build (mode build: scene, materials, player; buildonly: no
     runs; nobuild: run the players as built), a warm-up, a timing run and a probe run, then regress.py against
-    baseline.json. extra: flags added to every run (A/B test a switch). accept: lock better numbers in. Takes
-    20 to 45 minutes a case. Follow with run_status(tag) and gate(tag, case)."""
+    baseline.json. extra: flags added to every run (A/B test a switch). accept: lock better numbers in. frames:
+    wall-clock seconds a run may take. quick: bench mode (probe run only, no warm-up or timing run). Takes 15 to
+    40 minutes a case (quick: about 7). Follow with run_status(tag) and gate(tag, case)."""
     args = [sys.executable, "-u", os.path.join(REGRESS, "regress_run.py"), tag, cases, mode] + (["accept"] if accept else [""]) \
-        + ["--project", ROOT, "--frames", str(frames)] + (["--extra", extra] if extra else []) + (["--no-perf"] if no_perf else [])
+        + ["--project", ROOT, "--limit", str(frames)] + (["--extra", extra] if extra else []) + (["--no-perf"] if no_perf else []) + (["--quick"] if quick else [])
     log = os.path.join(REG, tag, "console.log")
     pid = _detach(log, args)
     with open(os.path.join(REG, tag, "pid.txt"), "w") as f:

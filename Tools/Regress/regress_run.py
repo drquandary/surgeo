@@ -13,7 +13,9 @@
   --extra  flags added to every player run (for A/B tests of a new switch)
   --project  the Unity project (default: the tree this script is in)
   --builds   player folder root (default D:\\SurgeoBuilds\\<tree name>_<case>, one per worktree so trees don't collide)
-  --frames   stop each run after N frames (default 30000 = the whole operation)
+  --limit    stop each run after N seconds of wall clock (default 30000 = the whole operation; -surgeo-demo-limit
+             counts seconds, not frames: the old warm-up "1500" played the whole operation)
+  --quick    bench mode: no warm-up, no timing run; the probe run only (stills, probes), cut at --limit
   --no-perf / --no-probe  skip the timing run / the probe run
 
 Per case: a short warm-up run, one timing run (no probes, no recording: the real frame cost) and one probe run (tool,
@@ -157,18 +159,19 @@ class Run:
                 if not os.path.exists(exe):
                     self.log("  FAIL: no player " + exe); worst = 1; continue
                 extra = k["extra"] + (a.extra.split() if a.extra else [])
-                # warm-up: the first run after a build is much slower in the early steps
-                self.player(exe, os.path.join(self.od, "lwarm_%s.log" % c), extra, 1500)
+                # warm-up: the first run after a build is much slower in the early steps (2 minutes cover them)
+                if not a.quick:
+                    self.player(exe, os.path.join(self.od, "lwarm_%s.log" % c), extra, 120)
                 lperf = os.path.join(self.od, "lperf_%s.log" % c)
                 lprobe = os.path.join(self.od, "lprobe_%s.log" % c)
                 shots = os.path.join(self.od, "shots_%s" % c)
-                if not a.no_perf:
-                    self.player(exe, lperf, extra, a.frames)
+                if not a.no_perf and not a.quick:
+                    self.player(exe, lperf, extra, a.limit)
                 if not a.no_probe:
                     os.makedirs(shots, exist_ok=True)
                     more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % c), "-surgeo-step-shots", shots] \
                         + (["-surgeo-gb-census"] if k["census"] else [])
-                    self.player(exe, lprobe, more + extra, a.frames)
+                    self.player(exe, lprobe, more + extra, a.limit)
                 env = dict(os.environ, REGRESS_OUT=self.od)
                 pa = [sys.executable, os.path.join(HERE, "regress.py"), c, a.tag, lperf, lprobe, shots] \
                     + (["--accept"] if a.accept else [])
@@ -194,7 +197,8 @@ def main():
     ap.add_argument("--extra", default="")
     ap.add_argument("--project", default="")
     ap.add_argument("--builds", default="")
-    ap.add_argument("--frames", type=int, default=30000)
+    ap.add_argument("--limit", "--frames", dest="limit", type=int, default=30000)
+    ap.add_argument("--quick", action="store_true")
     ap.add_argument("--no-perf", action="store_true")
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
