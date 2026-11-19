@@ -98,7 +98,17 @@ class Run:
     def unity(self, log, args):
         a = [pcutil.UNITY, "-batchmode", "-projectPath", self.project, "-logFile", log, "-buildTarget", "Win64"] + args
         p = subprocess.Popen(a)
-        rc = p.wait()
+        try:
+            rc = p.wait(timeout=self.a.unity_timeout)
+        except subprocess.TimeoutExpired:
+            # a batch Unity that hangs (w0, 2026-11-19: "IL Post Processor runner cannot be established" while the PC's
+            # disk stalled) would hold the chain forever: it and the helpers it started are stopped by exact id
+            kids = [c for c, pp, _ in pcutil.processes() if pp == p.pid]
+            for c in kids:
+                pcutil.kill(c)
+            pcutil.kill(p.pid)
+            self.log("  Unity timed out after %d s: stopped it and %d helpers" % (self.a.unity_timeout, len(kids)))
+            rc = "timeout"
         for c in pcutil.named("UnityCrashHandler64.exe"):
             if ('"%d"' % p.pid) in (pcutil.cmdline(c) or ""):
                 pcutil.kill(c)
@@ -217,6 +227,7 @@ def main():
     ap.add_argument("--no-perf", action="store_true")
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
+    ap.add_argument("--unity-timeout", dest="unity_timeout", type=int, default=3600, help="seconds a batch Unity step may take")
     a = ap.parse_args()
     a.accept = a.accept == "accept"
     sys.exit(Run(a).go())
