@@ -26,6 +26,9 @@
 #pragma kernel Output
 #pragma kernel NodeF
 #pragma kernel SkinWorld
+#pragma kernel GridFill
+#pragma kernel ScanBlocks
+#pragma kernel ScanAdd
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -60,6 +63,15 @@ StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<uint> _GridCount;
 #define GS 8
 RWStructuredBuffer<int> _GridSlots;        // GS a cell (4 until run dw19: after the table's tilt 55,000 particles a step found their cell full, were left out of the grid and were not collided with, and the organs sank into each other)
+// The paper's grid (-surgeo-dissect-world-grid count; uniform_grid_dissect_particles_cs, list_range_prefix_sum_cs): no
+// cell limit. Each cell's particles are counted (_GridStart), the counts summed in order (exclusive prefix sum, so
+// _GridStart[c] is where cell c's particles begin and _GridStart[c + 1] where they end), and each particle written to its
+// cell's range of _GridItems. On the fine lattice a solid body filled cells past any slot count (appendectomy ileum:
+// 2.5 to 4 million particles a 150 steps left out of the grid).
+int _GridCompact;
+RWStructuredBuffer<uint> _GridStart;       // cells + 1
+RWStructuredBuffer<uint> _GridFill;        // cells: each cell's particles written so far
+RWStructuredBuffer<int> _GridItems;        // particles, by cell
 StructuredBuffer<float3> _Drive;           // where the table's tilt has taken each particle's place (zero for most)
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
@@ -459,7 +471,26 @@ int CellOf(float3 x)
 void GridClear(uint3 id : SV_DispatchThreadID)
 {
     uint i = id.y * (uint)_ClearRow + id.x;      // rows: one row of groups holds at most 65,535 (run dw8: 4.4 million cells, never cleared)
+    if (_GridCompact != 0)
+    {
+        if ((int)i <= _GridTotal) _GridStart[i] = 0;
+        if ((int)i < _GridTotal) _GridFill[i] = 0;
+        return;
+    }
     if ((int)i < _GridTotal) _GridCount[i] = 0;
+}
+
+// The grid cell a particle goes in (its own lattice's grid), -1 none.
+int InsertCell(int i)
+{
+    if ((_Info[i] & 0x40000000) != 0) return -1;      // a sliver cut loose: taken away
+    if (Fine(i))
+    {
+        int3 cf = (int3)floor((_X[i] - _GridOriginF.xyz) / _GridOriginF.w);
+        if (any(cf < 0) || any(cf >= _GridDimsF.xyz)) return -1;
+        return _GridDimsF.w + cf.x + _GridDimsF.x * (cf.y + _GridDimsF.y * cf.z);
+    }
+    return CellOf(_X[i]);
 }
 
 [numthreads(64, 1, 1)]
@@ -467,21 +498,36 @@ void GridInsert(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
-    if ((_Info[i] & 0x40000000) != 0) return;      // a sliver cut loose: taken away
-    int c;
-    if (Fine(i))
-    {
-        int3 cf = (int3)floor((_X[i] - _GridOriginF.xyz) / _GridOriginF.w);
-        if (any(cf < 0) || any(cf >= _GridDimsF.xyz)) return;
-        c = _GridDimsF.w + cf.x + _GridDimsF.x * (cf.y + _GridDimsF.y * cf.z);
-    }
-    else c = CellOf(_X[i]);
+    int c = InsertCell(i);
     if (c < 0) return;
+    if (_GridCompact != 0) { InterlockedAdd(_GridStart[c], 1); return; }      // the count; ScanBlocks makes it the start
     uint at;
     InterlockedAdd(_GridCount[c], 1, at);
     if (at < GS) _GridSlots[c * GS + at] = i;
     else if (_StatsOn != 0) InterlockedAdd(_Stats[5], 1);
 }
+
+// The paper's grid, after the count is summed: each particle into its cell's range.
+[numthreads(64, 1, 1)]
+void GridFill(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    int c = InsertCell(i);
+    if (c < 0) return;
+    uint at;
+    InterlockedAdd(_GridFill[c], 1, at);
+    _GridItems[_GridStart[c] + at] = i;
+}
+
+// A cell's particles: where they begin in _GridSlots or _GridItems, and how many.
+uint GridBegin(int cell, out uint count)
+{
+    if (_GridCompact != 0) { uint s0 = _GridStart[cell]; count = _GridStart[cell + 1] - s0; return s0; }
+    count = min(_GridCount[cell], (uint)GS);
+    return (uint)cell * GS;
+}
+int GridItem(uint at) { return _GridCompact != 0 ? _GridItems[at] : _GridSlots[at]; }
 
 // One neighbour of particle i. Two of one lattice: the paper's rule. A fine particle against one of the world's lattice:
 // the fine one takes all of it (thin tissue against an organ), and they are never pushed farther apart than they lay
@@ -543,7 +589,7 @@ void Collide(uint3 id : SV_DispatchThreadID)
     bool fineI = Fine(i);
     int gi = Group(i);
     float3 ri = _Rest[i];
-    int ox, oy, oz, s;
+    int ox, oy, oz;
     // the world's particles round it
     int3 c = (int3)floor((x - _GridOrigin.xyz) / _GridOrigin.w);
     for (oz = -1; oz <= 1; oz++)
@@ -553,8 +599,8 @@ void Collide(uint3 id : SV_DispatchThreadID)
         int3 cc = c + int3(ox, oy, oz);
         if (any(cc < 0) || any(cc >= _GridDims.xyz)) continue;
         int cell = cc.x + _GridDims.x * (cc.y + _GridDims.y * cc.z);
-        int count = (int)min(_GridCount[cell], (uint)GS);
-        for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * GS + s], x, ri, fineI, pinned, gi, dx);
+        uint count; uint b0 = GridBegin(cell, count);
+        for (uint q = 0; q < count; q++) Visit(i, GridItem(b0 + q), x, ri, fineI, pinned, gi, dx);
     }
     // a fine particle: the fine ones round it too
     if (fineI)
@@ -567,8 +613,8 @@ void Collide(uint3 id : SV_DispatchThreadID)
             int3 cc = cf + int3(ox, oy, oz);
             if (any(cc < 0) || any(cc >= _GridDimsF.xyz)) continue;
             int cell = _GridDimsF.w + cc.x + _GridDimsF.x * (cc.y + _GridDimsF.y * cc.z);
-            int count = (int)min(_GridCount[cell], (uint)GS);
-            for (s = 0; s < count; s++) Visit(i, _GridSlots[cell * GS + s], x, ri, fineI, pinned, gi, dx);
+            uint count; uint b0 = GridBegin(cell, count);
+            for (uint q = 0; q < count; q++) Visit(i, GridItem(b0 + q), x, ri, fineI, pinned, gi, dx);
         }
     }
     if (_StatsOn != 0 && !(dot(x, x) < 1e12)) InterlockedAdd(_Stats[8], 1);      // not a number, or flown off
@@ -750,4 +796,50 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
     WriteVertex(4 * quad + 2, x + u + v, nw, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);
     WriteVertex(4 * quad + 3, x - u + v, nw, float2(-1, 1), float2(r3.z, rn.z), r3.xy, rn.xy);
+}
+
+// ---------------------------------------------------------------- the paper's prefix sum (list_range_prefix_sum_cs)
+// Exclusive prefix sum in place, 1024 values a group (Blelloch, GPU Gems 3 ch. 39); each group's total to _ScanSums.
+// Three levels (C#) cover 1024^3 cells: the block totals are summed the same way, then added back (ScanAdd).
+#define SCAN_T 512
+groupshared uint gscan[2 * SCAN_T];
+RWStructuredBuffer<uint> _ScanData;
+RWStructuredBuffer<uint> _ScanSums;
+int _ScanN, _ScanGroupsX;
+
+[numthreads(SCAN_T, 1, 1)]
+void ScanBlocks(uint3 gid : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint block = gid.y * (uint)_ScanGroupsX + gid.x;
+    uint a = block * (2 * SCAN_T) + t, b = a + SCAN_T;
+    gscan[t] = a < (uint)_ScanN ? _ScanData[a] : 0;
+    gscan[t + SCAN_T] = b < (uint)_ScanN ? _ScanData[b] : 0;
+    uint offset = 1;
+    for (uint d = SCAN_T; d > 0; d >>= 1)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < d) { uint ai = offset * (2 * t + 1) - 1, bi = offset * (2 * t + 2) - 1; gscan[bi] += gscan[ai]; }
+        offset <<= 1;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (t == 0) { _ScanSums[block] = gscan[2 * SCAN_T - 1]; gscan[2 * SCAN_T - 1] = 0; }
+    for (uint d2 = 1; d2 < 2 * SCAN_T; d2 <<= 1)
+    {
+        offset >>= 1;
+        GroupMemoryBarrierWithGroupSync();
+        if (t < d2) { uint ai = offset * (2 * t + 1) - 1, bi = offset * (2 * t + 2) - 1; uint v = gscan[ai]; gscan[ai] = gscan[bi]; gscan[bi] += v; }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (a < (uint)_ScanN) _ScanData[a] = gscan[t];
+    if (b < (uint)_ScanN) _ScanData[b] = gscan[t + SCAN_T];
+}
+
+[numthreads(SCAN_T, 1, 1)]
+void ScanAdd(uint3 gid : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint block = gid.y * (uint)_ScanGroupsX + gid.x;
+    uint add = _ScanSums[block];
+    uint a = block * (2 * SCAN_T) + t, b = a + SCAN_T;
+    if (a < (uint)_ScanN) _ScanData[a] += add;
+    if (b < (uint)_ScanN) _ScanData[b] += add;
 }

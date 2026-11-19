@@ -1,0 +1,207 @@
+"""Surgeo regression run, in Python (same steps and outputs as regress.ps1, which stays; this one needs no PowerShell).
+
+    python regress_run.py TAG [cases] [build|nobuild|scene|player|buildonly] [accept] [--extra "FLAGS"] [--project DIR]
+                          [--frames N] [--no-probe] [--no-perf] [--busy NAME]
+
+  cases    comma list of chole, ct, app (default chole,ct,app)
+  build    regenerate each scene from its builder, bake splat materials, build the player (default)
+  nobuild  run the players already built
+  scene    regenerate the scenes and bake only (no player build, no runs)
+  player   build the players from the scenes as they are, then run
+  buildonly  scene, bake and player build for every case, no runs (then edit sources freely and run with nobuild)
+  accept   lock better numbers into baseline.json (never loosens)
+  --extra  flags added to every player run (for A/B tests of a new switch)
+  --project  the Unity project (default: the tree this script is in)
+  --builds   player folder root (default D:\\SurgeoBuilds\\<tree name>_<case>, one per worktree so trees don't collide)
+  --frames   stop each run after N frames (default 30000 = the whole operation)
+  --no-perf / --no-probe  skip the timing run / the probe run
+
+Per case: a short warm-up run, one timing run (no probes, no recording: the real frame cost) and one probe run (tool,
+surface and jump probes, gall bladder census, a still per step). regress.py turns them into numbers and fails if any
+number got worse than baseline.json. Output: D:\\SurgeoArchive\\regress\\TAG\\ (logs, stills, regress_<case>_TAG.md,
+summary.txt). PC sharing: waits while any other pc_busy_*.txt, Surgeo.exe or batch Unity exists; holds
+C:\\Users\\jeffr\\SurgeoTest\\pc_busy_<busy>.txt while it runs and deletes it at the end.
+"""
+import argparse, datetime, os, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import pcutil  # noqa: E402
+
+
+def world_flags():
+    with open(os.path.join(HERE, "args_world.txt"), encoding="utf-8") as f:
+        return f.read().strip().split(" ")
+
+
+def without(lst, flag, takes_value):
+    if flag not in lst:
+        return lst
+    i = lst.index(flag)
+    return lst[:i] + lst[i + (2 if takes_value else 1):]
+
+
+def cases():
+    world = world_flags()
+    app = without(without(world, "-surgeo-dissect-world-vessels", False), "-surgeo-dissect-world-bodies", True)
+    return {
+        "chole": dict(scene="Assets/Surgeo/Scenes/FullBodyLapCholecystectomy.unity",
+                      build=["-surgeo-lap-case", "cholecystectomy"], census=True, extra=world),
+        "ct": dict(scene="Assets/Surgeo/Scenes/FullBodyLapCholecystectomy_CT_s1086_body.unity",
+                   build=["-surgeo-lap-case", "cholecystectomy", "-surgeo-patient", "SampleModels/CtPatients/s1086_body"],
+                   census=True,
+                   extra=world + ["-surgeo-agent", "-surgeo-dissect-world-ct", "s1086_body",
+                                  "-surgeo-dissect-world-organs", "Liver_(CT",
+                                  "-surgeo-dissect-world-more",
+                                  "Stomach_(CT*+Duodenum_(CT*;Colon_(CT*;Small_bowel_(CT*;Pancreas_(CT*;Spleen_(CT*;"
+                                  "Right_kidney_(CT*;Left_kidney_(CT*"]),
+        "app": dict(scene="Assets/Surgeo/Scenes/FullBodyLapAppendectomy.unity",
+                    build=["-surgeo-lap-case", "appendectomy"], census=False,
+                    extra=app + ["-surgeo-lap-case", "appendectomy", "-surgeo-dissect-world-main", "Appendix",
+                                 "-surgeo-dissect-world-organs", "Ascending colon",
+                                 "-surgeo-dissect-world-more",
+                                 "Distal part of ileum;Middle part of ileum;Transverse colon;Rectum",
+                                 "-surgeo-dissect-world-bodies", "Mesoappendix;Distal_part_of_ileum;Ileocecal_junction",
+                                 "-surgeo-dissect-world-coarse-bodies", "Distal_part_of_ileum;Ileocecal_junction"]),
+    }
+
+
+class Run:
+    def __init__(self, a):
+        self.a = a
+        self.project = os.path.abspath(a.project or os.path.join(HERE, "..", ".."))
+        self.tree = os.path.basename(self.project.rstrip("\\/"))
+        self.od = os.path.join(r"D:\SurgeoArchive\regress", a.tag)
+        os.makedirs(self.od, exist_ok=True)
+        self.sum = os.path.join(self.od, "summary.txt")
+        self.busy = os.path.join(pcutil.TEST, "pc_busy_%s.txt" % a.busy)
+
+    def log(self, s, new=False):
+        with open(self.sum, "w" if new else "a", encoding="utf-8") as f:
+            f.write(s + "\n")
+        print(s, flush=True)
+
+    def unity(self, log, args):
+        a = [pcutil.UNITY, "-batchmode", "-projectPath", self.project, "-logFile", log, "-buildTarget", "Win64"] + args
+        p = subprocess.Popen(a)
+        rc = p.wait()
+        for c in pcutil.named("UnityCrashHandler64.exe"):
+            if ('"%d"' % p.pid) in (pcutil.cmdline(c) or ""):
+                pcutil.kill(c)
+        return rc
+
+    def player(self, exe, log, more, limit):
+        a = ["-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720", "-surgeo-hud", "0",
+             "-surgeo-demo-surgery", "-surgeo-fixed-fps", "30", "-surgeo-demo-limit", str(limit), "-surgeo-quit",
+             "-logFile", log] + more
+        self.log("  args: " + subprocess.list2cmdline(a))
+        p = subprocess.Popen([exe] + a)
+        try:
+            rc = p.wait(timeout=5400)
+        except subprocess.TimeoutExpired:
+            pcutil.kill(p.pid); rc = "timeout (90 min)"
+        self.log("  player exit %s %s" % (rc, datetime.datetime.now()))
+
+    @staticmethod
+    def has(path, *pats):
+        if not os.path.exists(path):
+            return False
+        with open(path, "rb") as f:
+            t = f.read().decode("utf-8", "replace")
+        return any(p in t for p in pats)
+
+    def go(self):
+        a = self.a
+        names = a.cases.split(",")
+        cfg = cases()
+        self.log("regress %s cases %s %s waiting %s (project %s)" % (a.tag, ",".join(names), a.mode,
+                                                                    datetime.datetime.now(), self.project), new=True)
+        pcutil.wait_free(own=os.path.basename(self.busy))
+        with open(self.busy, "w", encoding="utf-8") as f:
+            f.write("regress_run.py %s (%s) %s started %s\n" % (a.tag, ",".join(names), self.project,
+                                                              datetime.datetime.now()))
+        worst = 0
+        try:
+            for c in names:
+                k = cfg.get(c)
+                if not k:
+                    self.log("unknown case " + c); worst = 1; continue
+                out = os.path.join(a.builds or r"D:\SurgeoBuilds", "%s_%s" % (self.tree, c))
+                self.log("== %s %s" % (c, datetime.datetime.now()))
+                if a.mode in ("build", "scene", "buildonly"):
+                    lg = os.path.join(self.od, "unity_scene_%s.log" % c)
+                    e = self.unity(lg, ["-quit", "-executeMethod",
+                                        "Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine"]
+                                   + k["build"])
+                    self.log("  scene exit %s %s" % (e, datetime.datetime.now()))
+                    if self.has(lg, "error CS"):
+                        self.log("  FAIL: compile errors"); worst = 1; break
+                    e = self.unity(os.path.join(self.od, "unity_mats_%s.log" % c),
+                                   ["-quit", "-executeMethod",
+                                    "Surgeo.Editor.Tissue.DissectSplatMaterials.BakeFromCommandLine",
+                                    "-surgeo-scene", k["scene"]])
+                    self.log("  mats exit %s %s" % (e, datetime.datetime.now()))
+                    if a.mode == "scene":
+                        continue
+                if a.mode in ("build", "player", "buildonly"):
+                    lg = os.path.join(self.od, "unity_build_%s.log" % c)
+                    e = self.unity(lg, ["-quit", "-executeMethod",
+                                        "Surgeo.Editor.Rendering.SurgeoDesktopBuild.BuildFromCommandLine",
+                                        "-surgeo-build-path", out, "-surgeo-scene", k["scene"]])
+                    if e != 0 or self.has(lg, "error CS", "Build Finished, Result: Failure"):
+                        self.log("  FAIL: player build (exit %s)" % e); worst = 1; continue
+                    self.log("  build done %s" % datetime.datetime.now())
+                    if a.mode == "buildonly":
+                        continue
+                exe = os.path.join(out, "Surgeo.exe")
+                if not os.path.exists(exe):
+                    self.log("  FAIL: no player " + exe); worst = 1; continue
+                extra = k["extra"] + (a.extra.split() if a.extra else [])
+                # warm-up: the first run after a build is much slower in the early steps
+                self.player(exe, os.path.join(self.od, "lwarm_%s.log" % c), extra, 1500)
+                lperf = os.path.join(self.od, "lperf_%s.log" % c)
+                lprobe = os.path.join(self.od, "lprobe_%s.log" % c)
+                shots = os.path.join(self.od, "shots_%s" % c)
+                if not a.no_perf:
+                    self.player(exe, lperf, extra, a.frames)
+                if not a.no_probe:
+                    os.makedirs(shots, exist_ok=True)
+                    more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % c), "-surgeo-step-shots", shots] \
+                        + (["-surgeo-gb-census"] if k["census"] else [])
+                    self.player(exe, lprobe, more + extra, a.frames)
+                env = dict(os.environ, REGRESS_OUT=self.od)
+                pa = [sys.executable, os.path.join(HERE, "regress.py"), c, a.tag, lperf, lprobe, shots] \
+                    + (["--accept"] if a.accept else [])
+                rc = subprocess.run(pa, env=env, stdout=subprocess.DEVNULL).returncode
+                self.log("  regress.py exit %d (0 pass, 1 FAIL, 2 no baseline): %s" %
+                         (rc, os.path.join(self.od, "regress_%s_%s.md" % (c, a.tag))))
+                worst = max(worst, rc)
+        finally:
+            try:
+                os.remove(self.busy)
+            except OSError:
+                pass
+            self.log("done %s, worst exit %d" % (datetime.datetime.now(), worst))
+        return worst
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("tag")
+    ap.add_argument("cases", nargs="?", default="chole,ct,app")
+    ap.add_argument("mode", nargs="?", default="build", choices=["build", "nobuild", "scene", "player", "buildonly"])
+    ap.add_argument("accept", nargs="?", default="")
+    ap.add_argument("--extra", default="")
+    ap.add_argument("--project", default="")
+    ap.add_argument("--builds", default="")
+    ap.add_argument("--frames", type=int, default=30000)
+    ap.add_argument("--no-perf", action="store_true")
+    ap.add_argument("--no-probe", action="store_true")
+    ap.add_argument("--busy", default="world")
+    a = ap.parse_args()
+    a.accept = a.accept == "accept"
+    sys.exit(Run(a).go())
+
+
+if __name__ == "__main__":
+    main()

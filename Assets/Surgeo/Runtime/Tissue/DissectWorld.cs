@@ -58,6 +58,35 @@ namespace Surgeo.Runtime
         static readonly bool RimFull = SurgeoCommandLine.Has("-surgeo-dissect-world-rim-full");
         static string[] s_OrganParts;
 
+        /// <summary>Groups for a prefix sum over g blocks, as dispatched (rows of at most 65,535).</summary>
+        static int ScanGroups(int g) { int gx = Mathf.Clamp(g, 1, 65535); return gx * ((g + gx - 1) / gx); }
+
+        /// <summary>
+        /// The paper's prefix sum over the grid's counts (list_range_prefix_sum_cs): _GridStart turns from each cell's
+        /// count into where its particles begin. Blocks of 1,024 summed in place; their totals summed the same way at the
+        /// next level, then added back (three levels: up to 1,024^3 cells).
+        /// </summary>
+        void GridPrefixSum(CommandBuffer cmd, ComputeShader cs, int count)
+        {
+            void Pass(int kernel, ComputeBuffer data, ComputeBuffer sums, int n)
+            {
+                int g = (n + 1023) / 1024, gx = Mathf.Clamp(g, 1, 65535), gy = (g + gx - 1) / gx;
+                cmd.SetComputeIntParam(cs, "_ScanN", n); cmd.SetComputeIntParam(cs, "_ScanGroupsX", gx);
+                cmd.SetComputeBufferParam(cs, kernel, "_ScanData", data); cmd.SetComputeBufferParam(cs, kernel, "_ScanSums", sums);
+                cmd.DispatchCompute(cs, kernel, gx, gy, 1);
+            }
+            int g0 = (count + 1023) / 1024, g1 = (g0 + 1023) / 1024;
+            Pass(_kScan, _gGridStart, _gScan1, count);
+            if (g0 <= 1) return;
+            Pass(_kScan, _gScan1, _gScan2, g0);
+            if (g1 > 1)
+            {
+                Pass(_kScan, _gScan2, _gScan3, g1);
+                Pass(_kScanAdd, _gScan1, _gScan2, g0);
+            }
+            Pass(_kScanAdd, _gGridStart, _gScan1, count);
+        }
+
         static float Arg(string flag, float fallback)
         {
             string s = SurgeoCommandLine.RawValue(flag);
@@ -303,6 +332,10 @@ namespace Surgeo.Runtime
 
         ComputeShader _cs;
         int _kPredict, _kRegion, _kGoal, _kEmbed, _kGather, _kShapes, _kClear, _kInsert, _kCollide, _kApply, _kVelocity, _kOutput, _kNodeF, _kSkin;
+        // the paper's collision grid (count, prefix sum, fill; no cell limit): -surgeo-dissect-world-grid count
+        int _kFill, _kScan, _kScanAdd;
+        bool _gridCompact;
+        ComputeBuffer _gGridStart, _gGridFill, _gGridItems, _gScan1, _gScan2, _gScan3;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,
             _gEmbN, _gEmbW, _gEmbInvW2, _gKind, _gKin, _gDp, _gNodePtStart, _gNodePtItems, _gAtt, _gAttStart, _gAttItems, _gShapes, _gDistA, _gDistB, _gBaseA, _gBaseB,
             _gGridCount, _gGridSlots, _gStats, _gOut, _gNodeF, _gSplats, _gPtOff, _gDrive;
@@ -371,6 +404,7 @@ namespace Surgeo.Runtime
             R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             CtRelease();
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
@@ -1291,6 +1325,7 @@ namespace Surgeo.Runtime
             _kGather = _cs.FindKernel("Gather"); _kShapes = _cs.FindKernel("NodeShapes"); _kClear = _cs.FindKernel("GridClear"); _kInsert = _cs.FindKernel("GridInsert");
             _kCollide = _cs.FindKernel("Collide"); _kApply = _cs.FindKernel("Apply"); _kVelocity = _cs.FindKernel("Velocity"); _kOutput = _cs.FindKernel("Output");
             _kNodeF = _cs.FindKernel("NodeF"); _kSkin = _cs.FindKernel("SkinWorld");
+            _kFill = _cs.FindKernel("GridFill"); _kScan = _cs.FindKernel("ScanBlocks"); _kScanAdd = _cs.FindKernel("ScanAdd");
             _gX = Make(_rest, 12); _gPrev = Make(_rest, 12); _gV = Make(new Vector3[n], 12); _gDx = Make(new Vector3[n], 12); _gRest = Make(_rest, 12); _gInfo = Make(_info, 4);
             _nodeRegA = nodeReg; _regNodesA = regNodes.ToArray(); _regAltA = regAlt.ToArray(); _regRestMeanA = regRestMean; _regMassA = regMass; _regInvAqqA = regInvAqq;
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
@@ -1326,7 +1361,23 @@ namespace Surgeo.Runtime
                 if ((long)_fgx * _fgy * _fgz > 24_000_000) throw new InvalidOperationException("the fine particles' grid would have " + (long)_fgx * _fgy * _fgz + " cells");
                 fineCells = _fgx * _fgy * _fgz;
             }
-            _gGridCount = new ComputeBuffer(gridCells + fineCells, 4); _gGridSlots = new ComputeBuffer((gridCells + fineCells) * 8, 4);
+            _gridCompact = string.Equals(SurgeoCommandLine.RawValue("-surgeo-dissect-world-grid"), "count", StringComparison.OrdinalIgnoreCase);
+            if (_gridCompact)
+            {
+                // the paper's grid: a start per cell (and one past the last), a fill count per cell, one item per particle,
+                // and the prefix sum's block totals at three levels (1,024 a block)
+                int total = gridCells + fineCells;
+                int g0 = (total + 1 + 1023) / 1024, g1 = (g0 + 1023) / 1024, g2 = (g1 + 1023) / 1024;
+                _gGridCount = new ComputeBuffer(1, 4); _gGridSlots = new ComputeBuffer(1, 4);
+                _gGridStart = new ComputeBuffer(total + 1, 4); _gGridFill = new ComputeBuffer(total, 4); _gGridItems = new ComputeBuffer(Mathf.Max(1, n), 4);
+                _gScan1 = new ComputeBuffer(ScanGroups(g0), 4); _gScan2 = new ComputeBuffer(ScanGroups(g1), 4); _gScan3 = new ComputeBuffer(ScanGroups(g2), 4);
+            }
+            else
+            {
+                _gGridCount = new ComputeBuffer(gridCells + fineCells, 4); _gGridSlots = new ComputeBuffer((gridCells + fineCells) * 8, 4);
+                _gGridStart = new ComputeBuffer(1, 4); _gGridFill = new ComputeBuffer(1, 4); _gGridItems = new ComputeBuffer(1, 4);
+                _gScan1 = new ComputeBuffer(1, 4); _gScan2 = new ComputeBuffer(1, 4); _gScan3 = new ComputeBuffer(1, 4);
+            }
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
@@ -1352,7 +1403,7 @@ namespace Surgeo.Runtime
                 .Append(_lining != null ? _lining.Size + " from " + liningTris + " triangles" : "none").Append("; as built ").Append(deepA).Append(" particles past 1 mm in the other organs, ").Append(deepB)
                 .Append(" behind the lining and ").Append(deepLet).Append(" deeper than its field reaches (let go by it); splats ").Append(splats.Count).Append(" (").Append(culledInside).Append(" inside faces left out, ").Append(bedSplats).Append(" bed splats added, ").Append(unbound).Append(" unbound); ")
                 .Append(_substeps).Append(" substeps, ").Append(_iters).Append(" shape passes, ").Append(_collide).Append(" collision passes, a_e ").Append(_ae).Append(", beta ").Append(_beta).Append(", omega ").Append(_omega)
-                .Append(", damping ").Append(_damp).Append(", gravity ").Append(_gravity).Append(_repeat > 1 ? ", solver passes recorded " + _repeat + " times a step (bench)" : "").Append(".");
+                .Append(", damping ").Append(_damp).Append(", gravity ").Append(_gravity).Append(_gridCompact ? ", the paper's collision grid (count, prefix sum, fill; no cell limit)" : "").Append(_repeat > 1 ? ", solver passes recorded " + _repeat + " times a step (bench)" : "").Append(".");
             Debug.Log(sb.ToString());
             Debug.Log("[Surgeo] Dissect world: vessels of the hilum " + (VesselsOn ? "in the liver's body" : "not in the world") + "; lining " + (liningOrgan != null ? liningNodes + " particles that go with the wall" : "a field only") + "; " + finePinned + " fine particles of thin vessels held (no particle of the liver's body near).");
             if (_fine != null) Debug.Log("[Surgeo] Dissect world: fine lattice for the thin tissues: " + (n - nc) + " particles " + (_fine.H * 1e3f).ToString("0.###") + " mm apart on " + _fine.Nx + " x " + _fine.Ny + " x " + _fine.Nz + " (the world's: " + nc + "), their grid " + _fgx + " x " + _fgy + " x " + _fgz + "; " + mixedBlocks + " blocks of the organs they lie on took in " + mixedNodes + " of them.");
@@ -2648,9 +2699,12 @@ namespace Surgeo.Runtime
             B(_kEmbed, "_Kin", _gKin); B(_kEmbed, "_AttStart", _gAttStart); B(_kEmbed, "_Att", _gAtt); B(_kEmbed, "_AttItems", _gAttItems); B(_kEmbed, "_NodeFRead", _gNodeF); B(_kEmbed, "_PtOff", _gPtOff);
             B(_kGather, "_NodePtStart", _gNodePtStart); B(_kGather, "_NodePtItems", _gNodePtItems); B(_kGather, "_Dp", _gDp); B(_kGather, "_EmbW", _gEmbW); B(_kGather, "_X", _gX); B(_kGather, "_Info", _gInfo);
             B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
-            B(_kClear, "_GridCount", _gGridCount);
-            B(_kInsert, "_X", _gX); B(_kInsert, "_Info", _gInfo); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats);
+            B(_kClear, "_GridCount", _gGridCount); B(_kClear, "_GridStart", _gGridStart); B(_kClear, "_GridFill", _gGridFill);
+            B(_kInsert, "_X", _gX); B(_kInsert, "_Info", _gInfo); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats); B(_kInsert, "_GridStart", _gGridStart);
             B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
+            B(_kCollide, "_GridStart", _gGridStart); B(_kCollide, "_GridItems", _gGridItems);
+            B(_kFill, "_X", _gX); B(_kFill, "_Info", _gInfo); B(_kFill, "_GridStart", _gGridStart); B(_kFill, "_GridFill", _gGridFill); B(_kFill, "_GridItems", _gGridItems);
+            cmd.SetComputeIntParam(cs, "_GridCompact", _gridCompact ? 1 : 0);
             B(_kApply, "_X", _gX); B(_kApply, "_Dx", _gDx);
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
@@ -2658,7 +2712,7 @@ namespace Surgeo.Runtime
             B(_kSkin, "_Splats", _gSplats); B(_kSkin, "_Info", _gInfo); B(_kSkin, "_X", _gX); B(_kSkin, "_Rest", _gRest); B(_kSkin, "_NodeFRead", _gNodeF);
             CtBind(cmd, cs);
 
-            int nodeGroups = (nodes + 63) / 64, pointGroups = (P + 63) / 64, gridGroups = (gridCells + fineCells + 63) / 64;
+            int nodeGroups = (nodes + 63) / 64, pointGroups = (P + 63) / 64, gridGroups = (gridCells + fineCells + 1 + 63) / 64;   // + 1: the paper's grid's start one past the last cell
             int clearX = Mathf.Min(gridGroups, 32768), clearY = (gridGroups + clearX - 1) / clearX;
             cmd.SetComputeIntParam(cs, "_ClearRow", clearX * 64);
             if (nodeGroups > 65535 || pointGroups > 65535) throw new InvalidOperationException("too many particles for one row of dispatch groups");
@@ -2701,6 +2755,11 @@ namespace Surgeo.Runtime
                     if (last) cmd.SetComputeIntParam(cs, "_StatsOn", 1);
                     cmd.DispatchCompute(cs, _kClear, clearX, clearY, 1);
                     cmd.DispatchCompute(cs, _kInsert, nodeGroups, 1, 1);
+                    if (_gridCompact)
+                    {
+                        GridPrefixSum(cmd, cs, gridCells + fineCells + 1);
+                        cmd.DispatchCompute(cs, _kFill, nodeGroups, 1, 1);
+                    }
                     cmd.DispatchCompute(cs, _kCollide, nodeGroups, 1, 1);
                     cmd.DispatchCompute(cs, _kApply, nodeGroups, 1, 1);
                 }
