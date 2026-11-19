@@ -50,6 +50,23 @@ Each item below is marked **fix** (repairs a working piece), **add** (something 
 | Cutting, fracture and peeling on the GPU | Cutting on the CPU: fine on the coarse lattice, but 5 to 12 s frames on the fine lattice. No tearing or peeling | A2, A4, B3 |
 | One resolution of bulk tissue | A second, fine lattice for thin tissue, coupled one way | A2, A7, A8 |
 
+## Progress (updated as work lands)
+
+| Item | State (2026-11-19) |
+|---|---|
+| 0 Base on D: | Worktree `Surgeo-world` (build) and `Surgeo-dev` (edit). Chole reproduces the fs1+fs2 floor (w0); ct, app running. `regress_run.py` (Python; PowerShell hangs on the PC), `csc_check.py`, `hlsl_check.py`, `compare_runs.py`. Timing runs without vsync. New metrics: the world's own overlap of two organs |
+| 1a Collision grid | Written: `-surgeo-dissect-world-grid count` (count, prefix sum, fill; no cell cap). A/B w1grid queued |
+| 1b Tilt | Written: `-surgeo-dissect-world-tilt-gravity A` (the tilt as a force along the blend's way, not a pull to scripted places). A/B w1tilt queued (A = 0.2) |
+| 1c Grasps and clips | Written: `-surgeo-dissect-world-grasp` (jaws hold the world's particles on the GPU, eased across substeps) and `-surgeo-dissect-world-clip-squeeze` (a clip is a shape-matched squeezed group of the tube's particles). A/B w1grasp, w1clip queued |
+| 1d Cut, tear, peel | Not started. B3 (5-12 s frames) turned out to be the recording path, not the cut: non-recorded runs cut at a 31.6 ms median |
+| 1e Thin tissue | Not started |
+| 2 Missing tissue | Small bowel into the chole world is a flag (`-more ...;jejunum*+ileum*`); A/B w1bowel queued |
+| 3a One command | Done: `Tools/Patient/build_patient.py` (ct2mesh with the dataset's masks or TotalSegmentator, then the Surgeo frame, QA report and preview). Four unseen TotalSegmentator patients built (s1233, s0461, s1336, s0912; 10 organs each, all usable); quick runs queued (`ct:PATIENT` cases) |
+| 3b-3d | Not started |
+| 4a Procedures as data | Written: `-surgeo-agent-anatomy FILE.json` binds structures to the scene's soft bodies by name, centre lines from the bodies; tools by kind. The chole as data only validates (10 steps, 19 actions); run w1data queued |
+| 4b Setup from data | Not started: a lap case (ports, tilt, soft bodies) is still C# per case (`FullBodySurgerySceneBuilder.Lap*`) |
+| 4d Harness | Done: Surgeo MCP server (14 tools) in `.mcp.json`, skills `surgeo-procedure` and `surgeo-run`, offline validator ProcCheck |
+
 ## Phases
 
 ### Phase 0: base on D: (start)
