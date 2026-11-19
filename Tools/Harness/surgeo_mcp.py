@@ -13,6 +13,7 @@ Tools
   run_procedure       play a procedure file on a case's built player (probes and a still per step), detached
   run_status          a run's summary, whether it still runs, and its log's last lines
   gate                a regression report (regress_<case>_<tag>.md)
+  compare             runs side by side: metrics table and per-step pictures of their stills
   stills              the stills a run took per step (paths: read them to see the picture)
   stop                stop a run this server started (by its exact process id)
 
@@ -268,6 +269,17 @@ def gate(tag: str, case: str) -> str:
     """The regression report of one case of a regress run: each number against the baseline, PASS or FAIL."""
     p = os.path.join(REG, tag, "regress_%s_%s.md" % (case, tag))
     return open(p, encoding="utf-8", errors="replace").read() if os.path.exists(p) else "no report yet: " + p
+
+
+@mcp.tool()
+def compare(case: str, tags: str, steps: str = "") -> dict:
+    """Regression runs side by side: one metrics table (baseline first, the best of each row in bold) and, per step,
+    one picture of the runs' stills (read the .jpg files). tags: comma list, e.g. "w0,w1grasp". steps: e.g. "09,11,13"."""
+    out = os.path.join(REG, "compare")
+    r = subprocess.run([sys.executable, os.path.join(REGRESS, "compare_runs.py"), case] + tags.split(",") + (["--steps", steps] if steps else []) + ["--out", out],
+                       capture_output=True, text=True, errors="replace")
+    pics = sorted(glob.glob(os.path.join(out, "compare_%s_*.jpg" % case)), key=os.path.getmtime, reverse=True)
+    return {"table": r.stdout[-8000:], "error": r.stderr[-2000:], "pictures": pics[:20]}
 
 
 @mcp.tool()
