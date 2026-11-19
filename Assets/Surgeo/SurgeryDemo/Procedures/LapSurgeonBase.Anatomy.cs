@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using Surgeo.Core.Tissue;
+using Surgeo.Runtime;
+
+namespace Surgeo.Demo
+{
+    /// <summary>
+    /// A procedure's anatomy as data (-surgeo-agent-anatomy FILE.json): the structures a procedure names, each bound to a
+    /// soft body of the scene by name, its centre line found from the body itself; the tools by name and kind; the
+    /// effects. With it the runner binds names without the case's C# (PlanFind, PlanInventory, PlanTool): Phase 4a of
+    /// Docs/PLAN-ONE-WORLD.md. Written by a person or by Claude Code (the surgeo-procedure skill).
+    /// </summary>
+    [Serializable]
+    public sealed class AnatomySpec
+    {
+        public AnatomyEntry[] Structures = Array.Empty<AnatomyEntry>();
+        /// <summary>Tools by name; none: every instrument of the scene as kind_1, kind_2, ...</summary>
+        public AnatomyTool[] Tools = Array.Empty<AnatomyTool>();
+        public string[] Effects = Array.Empty<string>();
+    }
+
+    [Serializable]
+    public sealed class AnatomyEntry
+    {
+        /// <summary>The name a procedure uses (e.g. gall_bladder).</summary>
+        public string Name = "";
+        /// <summary>organ, tube or sheet.</summary>
+        public string Kind = "organ";
+        /// <summary>The soft body's name in the scene, or a part of it (case does not matter).</summary>
+        public string Body = "";
+        /// <summary>What the centre line runs from and to, in words (for whoever writes a procedure).</summary>
+        public string LineFrom = "", LineTo = "";
+        /// <summary>A scene object (or part of its name) the line's start lies nearest (orients the line).</summary>
+        public string FromNear = "";
+        public bool NeedsClosure;
+        public string[] Frees = Array.Empty<string>();
+        /// <summary>A sheet: how many lines across it to divide it along (line_1, line_2, ...).</summary>
+        public int SheetLines = 2;
+        /// <summary>The part of the line the structure covers (shares).</summary>
+        public float From = 0f, To = 1f;
+        public float HalfWidthMm = 3f, ReachMm = 12f, GrabMm = 7f, CutHalfMm = 4f;
+        /// <summary>An organ on a bed: the side its bed lies on, and how far its holders draw it after each stroke (patient frame).</summary>
+        public float[] BedSide = { 0f, 0.6f, 0.8f };
+        public float[] StrokeDraw = { 0f, -0.002f, 0f };
+    }
+
+    [Serializable]
+    public sealed class AnatomyTool
+    {
+        public string Name = "";
+        /// <summary>grasper, hook, sealer, scissors, clip_applier, loop_applier, bag, suction.</summary>
+        public string Kind = "";
+        /// <summary>The instrument's name in the scene, or a part of it.</summary>
+        public string Object = "";
+    }
+
+    public abstract partial class LapSurgeonBase
+    {
+        static readonly string AnatomyFile = SurgeoCommandLine.RawValue("-surgeo-agent-anatomy");
+        AnatomySpec _anat;
+        bool _anatTried;
+        readonly Dictionary<string, PlanStructure> _anatS = new Dictionary<string, PlanStructure>();
+        readonly Dictionary<string, LapInstrument> _anatT = new Dictionary<string, LapInstrument>();
+        ProcedureInventory _anatInv;
+
+        /// <summary>The kind a procedure names an instrument by.</summary>
+        public static string ToolKind(LapTool t)
+        {
+            switch (t)
+            {
+                case LapTool.Grasper: case LapTool.Dissector: return "grasper";
+                case LapTool.Hook: return "hook";
+                case LapTool.Sealer: return "sealer";
+                case LapTool.Scissors: return "scissors";
+                case LapTool.ClipApplier: return "clip_applier";
+                case LapTool.LoopApplier: return "loop_applier";
+                case LapTool.BagIntroducer: return "bag";
+                case LapTool.Suction: return "suction";
+            }
+            return null;
+        }
+
+        protected ProcedureInventory PlanInventoryOf() => AnatomyLoad() ? _anatInv : PlanInventory();
+        protected PlanStructure PlanFindOf(string name) => AnatomyLoad() ? (_anatS.TryGetValue(name, out PlanStructure s) ? s : null) : PlanFind(name);
+        protected LapInstrument PlanToolOf(string name) => AnatomyLoad() ? (_anatT.TryGetValue(name, out LapInstrument t) ? t : null) : PlanTool(name);
+
+        /// <summary>Reads the anatomy file once and binds it to the scene; false when there is none (the case's own binding).</summary>
+        bool AnatomyLoad()
+        {
+            if (_anatTried) return _anat != null;
+            _anatTried = true;
+            if (string.IsNullOrEmpty(AnatomyFile)) return false;
+            try { _anat = JsonUtility.FromJson<AnatomySpec>(System.IO.File.ReadAllText(AnatomyFile)); }
+            catch (Exception e) { Debug.LogWarning("[Surgeo] Anatomy: could not read " + AnatomyFile + ": " + e.Message + "; the case's own binding is used."); _anat = null; return false; }
+            if (_anat == null) return false;
+            var structures = new List<ProcedureStructure>();
+            var bodies = FindObjectsByType<SoftBodyObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            foreach (AnatomyEntry e in _anat.Structures ?? Array.Empty<AnatomyEntry>())
+            {
+                SoftBodyObject body = null;
+                foreach (SoftBodyObject b in bodies) if (b != null && b.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) >= 0) { body = b; break; }
+                if (body == null || body.State == null) { Debug.LogWarning("[Surgeo] Anatomy: no soft body in the scene named like '" + e.Body + "' for '" + e.Name + "'."); continue; }
+                var s = new PlanStructure
+                {
+                    Name = e.Name, Tissue = body.GetComponent<LayeredTissueBody>(), From = e.From, To = e.To,
+                    HalfWidth = e.HalfWidthMm * 1e-3f, Reach = e.ReachMm * 1e-3f, GrabRadius = e.GrabMm * 1e-3f, CutHalf = e.CutHalfMm * 1e-3f,
+                    BedSide = V(e.BedSide, new Vector3(0f, 0.6f, 0.8f)), StrokeDraw = V(e.StrokeDraw, Vector3.zero),
+                };
+                if (s.Tissue == null) s.Body = body;
+                List<Vector3> pts = PatientPoints(body);
+                s.Line = CentreLine(pts, 12, out Vector3 axis1, out Vector3 axis2, out Vector3 mean);
+                Vector3? near = string.IsNullOrEmpty(e.FromNear) ? (Vector3?)null : NamedCentre(e.FromNear);
+                if (near.HasValue && s.Line.Length >= 2 && (s.Line[s.Line.Length - 1] - near.Value).sqrMagnitude < (s.Line[0] - near.Value).sqrMagnitude) Array.Reverse(s.Line);
+                var lineNames = new List<string>();
+                if (e.Kind == "sheet")
+                    for (int k = 1; k <= Mathf.Clamp(e.SheetLines, 1, 6); k++)
+                    {
+                        string ln = "line_" + k;
+                        s.Lines[ln] = SheetLine(pts, axis1, axis2, mean, k / (e.SheetLines + 1f));
+                        lineNames.Add(ln);
+                    }
+                _anatS[e.Name] = s;
+                structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
+                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + body.name + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + ".");
+            }
+            var tools = new List<ProcedureTool>();
+            if (_anat.Tools != null && _anat.Tools.Length > 0)
+            {
+                foreach (AnatomyTool t in _anat.Tools)
+                    foreach (LapInstrument i in Tools)
+                        if (i != null && i.name.IndexOf(t.Object, StringComparison.OrdinalIgnoreCase) >= 0) { _anatT[t.Name] = i; tools.Add(new ProcedureTool { Name = t.Name, Kind = t.Kind, DiameterMm = i.ShaftRadius * 2000f }); break; }
+            }
+            else
+            {
+                var count = new Dictionary<string, int>();
+                foreach (LapInstrument i in Tools)
+                {
+                    string kind = i != null ? ToolKind(i.Tool) : null;
+                    if (kind == null) continue;
+                    count[kind] = count.TryGetValue(kind, out int c) ? c + 1 : 1;
+                    string name = kind + "_" + count[kind];
+                    _anatT[name] = i;
+                    tools.Add(new ProcedureTool { Name = name, Kind = kind, DiameterMm = i.ShaftRadius * 2000f });
+                }
+            }
+            _anatInv = new ProcedureInventory { Structures = structures.ToArray(), Tools = tools.ToArray(), Effects = _anat.Effects ?? Array.Empty<string>() };
+            Debug.Log("[Surgeo] Anatomy: " + structures.Count + " structures and " + tools.Count + " tools bound from " + AnatomyFile + " (tools: " + string.Join(", ", _anatT.Keys) + ").");
+            return true;
+        }
+
+        static Vector3 V(float[] a, Vector3 fallback) => a != null && a.Length == 3 ? new Vector3(a[0], a[1], a[2]) : fallback;
+
+        static float Length(Vector3[] line) { float l = 0f; for (int i = 1; i < line.Length; i++) l += Vector3.Distance(line[i - 1], line[i]); return l; }
+
+        /// <summary>The body's particles as they lie now (at the start: as built), in the patient's frame.</summary>
+        List<Vector3> PatientPoints(SoftBodyObject body)
+        {
+            var pts = new List<Vector3>(body.State.ParticleCount);
+            for (int i = 0; i < body.State.ParticleCount; i++)
+            {
+                Vector3 w = body.GetParticleWorldPosition(i);
+                pts.Add(Patient != null ? Patient.InverseTransformPoint(w) : w);
+            }
+            return pts;
+        }
+
+        /// <summary>The centre of a scene object named like this (a soft body's particles, or a renderer's bounds), patient frame.</summary>
+        Vector3? NamedCentre(string like)
+        {
+            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                if (b != null && b.State != null && b.name.IndexOf(like, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    Vector3 s = Vector3.zero; List<Vector3> p = PatientPoints(b);
+                    foreach (Vector3 q in p) s += q;
+                    return p.Count > 0 ? s / p.Count : (Vector3?)null;
+                }
+            foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+                if (r != null && r.name.IndexOf(like, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return Patient != null ? Patient.InverseTransformPoint(r.bounds.center) : r.bounds.center;
+            return null;
+        }
+
+        /// <summary>
+        /// A centre line through the points: their main axis (power iteration on the covariance), the points cut in
+        /// bins along it (2nd to 98th percentile) and each bin's mean, so the line follows a curved tube. Also the second
+        /// axis (across a sheet) and the mean.
+        /// </summary>
+        static Vector3[] CentreLine(List<Vector3> pts, int bins, out Vector3 axis1, out Vector3 axis2, out Vector3 mean)
+        {
+            axis1 = Vector3.right; axis2 = Vector3.up; mean = Vector3.zero;
+            if (pts.Count < 4) return pts.ToArray();
+            foreach (Vector3 p in pts) mean += p;
+            mean /= pts.Count;
+            double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vector3 p in pts) { Vector3 d = p - mean; xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z; }
+            Vector3 Mul(Vector3 v) => new Vector3((float)(xx * v.x + xy * v.y + xz * v.z), (float)(xy * v.x + yy * v.y + yz * v.z), (float)(xz * v.x + yz * v.y + zz * v.z));
+            Vector3 a = new Vector3(0.577f, 0.577f, 0.577f);
+            for (int it = 0; it < 60; it++) { a = Mul(a); if (a.sqrMagnitude < 1e-30f) { a = Vector3.right; break; } a.Normalize(); }
+            Vector3 b = Vector3.Cross(a, Mathf.Abs(a.x) < 0.9f ? Vector3.right : Vector3.up).normalized;
+            for (int it = 0; it < 60; it++) { b = Mul(b); b -= Vector3.Dot(b, a) * a; if (b.sqrMagnitude < 1e-30f) { b = Vector3.Cross(a, Vector3.up).normalized; break; } b.Normalize(); }
+            axis1 = a; axis2 = b;
+            var ts = new List<float>(pts.Count);
+            foreach (Vector3 p in pts) ts.Add(Vector3.Dot(p - mean, a));
+            var sorted = new List<float>(ts); sorted.Sort();
+            float lo = sorted[(int)(0.02f * (sorted.Count - 1))], hi = sorted[(int)(0.98f * (sorted.Count - 1))];
+            var sum = new Vector3[bins]; var n = new int[bins];
+            for (int i = 0; i < pts.Count; i++)
+            {
+                if (ts[i] < lo || ts[i] > hi) continue;
+                int k = Mathf.Clamp((int)((ts[i] - lo) / Mathf.Max(1e-9f, hi - lo) * bins), 0, bins - 1);
+                sum[k] += pts[i]; n[k]++;
+            }
+            var line = new List<Vector3>(bins);
+            for (int k = 0; k < bins; k++) if (n[k] > 0) line.Add(sum[k] / n[k]);
+            return line.ToArray();
+        }
+
+        /// <summary>A line along a sheet's main axis at share f across it (its second axis, 5th to 95th percentile).</summary>
+        static Vector3[] SheetLine(List<Vector3> pts, Vector3 a, Vector3 b, Vector3 mean, float f)
+        {
+            var across = new List<float>(pts.Count);
+            foreach (Vector3 p in pts) across.Add(Vector3.Dot(p - mean, b));
+            var sorted = new List<float>(across); sorted.Sort();
+            float lo = sorted[(int)(0.05f * (sorted.Count - 1))], hi = sorted[(int)(0.95f * (sorted.Count - 1))];
+            float at = Mathf.Lerp(lo, hi, f), band = Mathf.Max(0.0015f, 0.12f * (hi - lo));
+            var near = new List<Vector3>();
+            for (int i = 0; i < pts.Count; i++) if (Mathf.Abs(across[i] - at) <= band) near.Add(pts[i]);
+            return CentreLine(near.Count >= 4 ? near : pts, 8, out _, out _, out _);
+        }
+    }
+}

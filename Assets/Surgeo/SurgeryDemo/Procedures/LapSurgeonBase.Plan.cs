@@ -53,7 +53,17 @@ namespace Surgeo.Demo
         protected virtual ProcedureScript PlanBuiltIn() => null;
         protected virtual PlanStructure PlanFind(string name) => null;
         protected virtual LapInstrument PlanTool(string name) => null;
-        protected virtual IEnumerator PlanEffect(string name) { yield break; }
+        /// <summary>A named change of the scene. The base knows "table_tilt" (the scene's table tilt blend, over 6 s); cases add their own.</summary>
+        protected virtual IEnumerator PlanEffect(string name)
+        {
+            if (name == "table_tilt" && Director != null && Director.TableTilt != null)
+            {
+                MeshBlend tilt = Director.TableTilt;
+                float w0 = tilt.Weight, t0 = Time.time;
+                while (Time.time - t0 < 6f) { float s = Mathf.Clamp01((Time.time - t0) / 6f); tilt.SetWeight(Mathf.Lerp(w0, 1f, s * s * (3f - 2f * s))); yield return null; }
+                tilt.SetWeight(1f);
+            }
+        }
         /// <summary>The working ports go in (the steps before the description's first); returns through its last step's Done.</summary>
         protected virtual IEnumerator PlanAccess()
         {
@@ -106,7 +116,7 @@ namespace Surgeo.Demo
             {
                 ProcedureAction y = _planFlat[j];
                 if (y.Verb == "release" && y.Tool == grasp.Tool) break;
-                LapInstrument t = string.IsNullOrEmpty(y.Tool) ? null : PlanTool(y.Tool);
+                LapInstrument t = string.IsNullOrEmpty(y.Tool) ? null : PlanToolOf(y.Tool);
                 if (t == null || y.Tool == grasp.Tool || t.Port != null) continue;
                 Trocar only = null;
                 int fits = 0;
@@ -122,7 +132,7 @@ namespace Surgeo.Demo
                 ProcedureAction y = _planFlat[j];
                 if (y.Verb == "release" && y.Tool == grasp.Tool) break;
                 if (y.Verb != "grasp" || y.Tool == grasp.Tool) continue;
-                LapInstrument t = PlanTool(y.Tool);
+                LapInstrument t = PlanToolOf(y.Tool);
                 if (t == null || t.Port != null) continue;
                 HashSet<Trocar> theirs = PlanKeepFree(y, false);
                 Trocar only = null;
@@ -166,7 +176,7 @@ namespace Surgeo.Demo
         /// <summary>The description to play, checked against the case's inventory; null (with the reasons logged) when there is none or it is not playable.</summary>
         protected ProcedureScript PlanLoad()
         {
-            ProcedureInventory inv = PlanInventory();
+            ProcedureInventory inv = PlanInventoryOf();
             if (inv == null) { Debug.LogWarning("[Surgeo] Plan: this case gives no inventory; its own script plays."); return null; }
             ProcedureScript script = PlanBuiltIn();
             string dump = SurgeoCommandLine.RawValue("-surgeo-agent-plan-dump");
@@ -192,10 +202,10 @@ namespace Surgeo.Demo
             foreach (string b in bad) Debug.LogWarning("[Surgeo] Plan: not playable: " + b);
             if (bad.Count > 0) return null;
             // Every name bound by the case.
-            foreach (ProcedureStructure st in inv.Structures) if (PlanFind(st.Name) == null) { Debug.LogWarning("[Surgeo] Plan: the scene has no '" + st.Name + "'."); bad.Add(st.Name); }
+            foreach (ProcedureStructure st in inv.Structures) if (PlanFindOf(st.Name) == null) { Debug.LogWarning("[Surgeo] Plan: the scene has no '" + st.Name + "'."); bad.Add(st.Name); }
             foreach (ProcedureScriptStep step in script.Steps)
                 foreach (ProcedureAction x in step.Actions)
-                    if (!string.IsNullOrEmpty(x.Tool) && PlanTool(x.Tool) == null) { Debug.LogWarning("[Surgeo] Plan: the scene has no tool '" + x.Tool + "'."); bad.Add(x.Tool); }
+                    if (!string.IsNullOrEmpty(x.Tool) && PlanToolOf(x.Tool) == null) { Debug.LogWarning("[Surgeo] Plan: the scene has no tool '" + x.Tool + "'."); bad.Add(x.Tool); }
             if (bad.Count > 0) return null;
             int actions = 0;
             foreach (ProcedureScriptStep step in script.Steps) actions += step.Actions.Length;
@@ -321,8 +331,8 @@ namespace Surgeo.Demo
 
         IEnumerator PlanAct(ProcedureAction x, bool keep)
         {
-            PlanStructure s = string.IsNullOrEmpty(x.Structure) ? null : PlanFind(x.Structure);
-            LapInstrument tool = string.IsNullOrEmpty(x.Tool) ? null : PlanTool(x.Tool);
+            PlanStructure s = string.IsNullOrEmpty(x.Structure) ? null : PlanFindOf(x.Structure);
+            LapInstrument tool = string.IsNullOrEmpty(x.Tool) ? null : PlanToolOf(x.Tool);
             SoftBodyObject body = s != null ? s.Soft : null;
             switch (x.Verb)
             {

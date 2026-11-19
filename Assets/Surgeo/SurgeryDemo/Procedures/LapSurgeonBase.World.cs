@@ -147,7 +147,7 @@ namespace Surgeo.Demo
             {
                 if (string.IsNullOrEmpty(x.Structure) || string.IsNullOrEmpty(x.Tool)) continue;
                 if (x.Verb == "grasp" || x.Verb == "retract" || x.Verb == "release") continue;
-                PlanStructure s = PlanFind(x.Structure);
+                PlanStructure s = PlanFindOf(x.Structure);
                 if (s == null) continue;
                 if (!string.IsNullOrEmpty(x.Line))
                 {
@@ -245,7 +245,7 @@ namespace Surgeo.Demo
             foreach (ProcedureAction x in _planFlat)
             {
                 if (string.IsNullOrEmpty(x.Tool) || x.Verb == "grasp" || x.Verb == "retract" || x.Verb == "release") continue;
-                LapInstrument t = PlanTool(x.Tool);
+                LapInstrument t = PlanToolOf(x.Tool);
                 if (t != null) reachMost = Mathf.Min(reachMost, t.TipDistance - 0.02f);
             }
             if (reachMost == float.MaxValue) reachMost = reach0 + 0.03f;
