@@ -2130,6 +2130,28 @@ namespace Surgeo.Runtime
         // where a sweep's main thread time goes (logged with the sweeps): finding the blocks, parting them, the cut faces,
         // the splats, the riding particles, the upload
         readonly double[] _cutMs = new double[6];
+        // -surgeo-dissect-world-cut-fast: the same cut with less looking (w2base: 55 ms a sweep, 30 of them walking every
+        // splat of the cut tissue for the few near the blade, 17 testing every particle of every block near it against the
+        // blade's quad). The splats are found through their first particle (an index made once), and a particle is tested
+        // against the quad only when it and its block's centre lie on two sides of the blade's plane (with the quad's
+        // own twist as slack, so nothing that crosses is missed).
+        static readonly bool CutFast = SurgeoCommandLine.Has("-surgeo-dissect-world-cut-fast");
+        readonly List<int> _nearList = new List<int>();
+        int[] _spByNodeStart, _spByNode;
+
+        /// <summary>Splats by their first particle (CSR over all splats), made at the first cut.</summary>
+        void SplatIndex()
+        {
+            if (_spByNodeStart != null && _spByNodeStart.Length == _nodes + 1) return;
+            int n = _nodes;
+            var start = new int[n + 1];
+            for (int i = 0; i < _splatNode0.Length; i++) { int a = _splatNode0[i]; if (a >= 0 && a < n) start[a + 1]++; }
+            for (int a = 0; a < n; a++) start[a + 1] += start[a];
+            var items = new int[start[n]];
+            var fill = new int[n];
+            for (int i = 0; i < _splatNode0.Length; i++) { int a = _splatNode0[i]; if (a >= 0 && a < n) items[start[a] + fill[a]++] = i; }
+            _spByNodeStart = start; _spByNode = items;
+        }
         static double Ms(long t0) => (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
 
         void ApplySweep(Vector3[] x, Sweep w)
@@ -2149,6 +2171,17 @@ namespace Surgeo.Runtime
             }
             _stamp++;
             _candRegions.Clear();
+            _nearList.Clear();
+            // the quad's twist off its mean plane: two points farther than this on one side of the plane cannot be joined
+            // across the quad
+            float twist = 0f;
+            if (nl > 1e-12f) twist = Mathf.Max(Mathf.Max(Mathf.Abs(Vector3.Dot(w.B0 - c, nAvg)), Mathf.Abs(Vector3.Dot(w.T0 - c, nAvg))), Mathf.Max(Mathf.Abs(Vector3.Dot(w.B1 - c, nAvg)), Mathf.Abs(Vector3.Dot(w.T1 - c, nAvg)))) + 1e-5f;
+            bool planeTest = CutFast && nl > 1e-12f;
+            bool OneSide(Vector3 p0, Vector3 p1)
+            {
+                float s0 = Vector3.Dot(p0 - c, nAvg), s1 = Vector3.Dot(p1 - c, nAvg);
+                return (s0 > twist && s1 > twist) || (s0 < -twist && s1 < -twist);
+            }
             List<int> cutNodes = _organNodes != null && w.Organ < _organNodes.Length ? _organNodes[w.Organ] : null;      // all 406,000 were scanned here, twice a sweep
             if (cutNodes == null) return;
             foreach (int a in cutNodes)
@@ -2157,6 +2190,7 @@ namespace Surgeo.Runtime
                 if ((xa - c).sqrMagnitude > reach2) continue;
                 if (Mathf.Abs(Vector3.Dot(xa - c, nAvg)) > slab) continue;
                 _nearStamp[a] = _stamp;
+                if (CutFast) _nearList.Add(a);
                 for (int sl = 0; sl < NR; sl++)
                 {
                     int r = _nodeRegA[NR * a + sl];
@@ -2180,7 +2214,9 @@ namespace Surgeo.Runtime
                 for (int q = 0; q < 64; q++)
                 {
                     int a = _regNodesA[r * 64 + q];
-                    if (a < 0 || ((_info[a] >> 16) & 0xFFF) != w.Organ || !Crosses(xm, x[a], in w)) continue;      // the cut parts the tissue it was made in
+                    if (a < 0 || ((_info[a] >> 16) & 0xFFF) != w.Organ) continue;
+                    if (planeTest && OneSide(xm, x[a])) continue;
+                    if (!Crosses(xm, x[a], in w)) continue;      // the cut parts the tissue it was made in
                     _regNodesA[r * 64 + q] = -1; removed++;
                     for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
                 }
@@ -2253,15 +2289,32 @@ namespace Surgeo.Runtime
             _cutMs[2] += Ms(tc); tc = Stopwatch.GetTimestamp();
             // the cut tissue's splats and its old particles near the sweep let go of the lattice particles across it; a
             // splat in the cut's own width is gone
-            for (int i = fo.SplatFirst, iEnd = fo.SplatFirst + fo.SplatCount; i < iEnd; i++)
+            if (CutFast) SplatIndex();
+            int iFirst = fo.SplatFirst, iEnd = fo.SplatFirst + fo.SplatCount;
+            int nearAt = 0, spAt = 0, spEnd = 0;
+            for (int i0 = iFirst; ; )
             {
+                int i;
+                if (CutFast)
+                {
+                    // the next splat of a near particle (each splat is listed under its first particle once)
+                    while (spAt >= spEnd && nearAt < _nearList.Count) { int nn = _nearList[nearAt++]; spAt = _spByNodeStart[nn]; spEnd = _spByNodeStart[nn + 1]; }
+                    if (spAt >= spEnd) break;
+                    i = _spByNode[spAt++];
+                    if (i < iFirst || i >= iEnd) continue;
+                }
+                else
+                {
+                    if (i0 >= iEnd) break;
+                    i = i0++;
+                }
                 int n0 = _splatNode0[i];
                 if (n0 < 0 || _nearStamp[n0] != _stamp) continue;
                 if (i >= fo.SpareFirst && fo.SpareCount > 0) continue;      // a cut face: carried by one particle
                 WSplat sp = _splatsA[i];
                 Vector3 pos = Vector3.zero;
                 for (int q = 0; q < 8; q++) { int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4]; if (a >= 0 && wq > 0f) pos += wq * x[a]; }
-                if (_kerf > 0f && Crosses(pos - nAvg * _kerf, pos + nAvg * _kerf, in w))
+                if (_kerf > 0f && !(planeTest && OneSide(pos - nAvg * _kerf, pos + nAvg * _kerf)) && Crosses(pos - nAvg * _kerf, pos + nAvg * _kerf, in w))
                 {
                     sp.N0 = new int4(-1, -1, -1, -1); sp.N1 = new int4(-1, -1, -1, -1); sp.W0 = 0f; sp.W1 = 0f;
                     _splatsA[i] = sp; _splatNode0[i] = -1; _dirtySplats.Add(i); _cutKerf++;
@@ -2272,7 +2325,7 @@ namespace Surgeo.Runtime
                 {
                     int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4];
                     if (a < 0 || wq <= 0f) continue;
-                    if (Crosses(pos, x[a], in w)) { if (q < 4) sp.W0[q] = 0f; else sp.W1[q - 4] = 0f; changed = true; }
+                    if (!(planeTest && OneSide(pos, x[a])) && Crosses(pos, x[a], in w)) { if (q < 4) sp.W0[q] = 0f; else sp.W1[q - 4] = 0f; changed = true; }
                     else sum += wq;
                 }
                 if (!changed || sum < 1e-5f) continue;
