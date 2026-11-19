@@ -253,7 +253,13 @@ def main():
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
     ap.add_argument("--unity-timeout", dest="unity_timeout", type=int, default=3600, help="seconds a batch Unity step may take")
-    a = ap.parse_args()
+    # "--extra -flag" would read as an option to argparse (a value starting with "-" and holding no space): glue it
+    argv = list(sys.argv[1:])
+    for i in range(len(argv) - 1):
+        if argv[i] == "--extra":
+            argv[i:i + 2] = ["--extra=" + argv[i + 1]]
+            break
+    a = ap.parse_args(argv)
     a.accept = a.accept == "accept"
     sys.exit(Run(a).go())
 
