@@ -1,0 +1,21 @@
+{
+ "Structures": [
+  {"Name": "appendix", "Kind": "tube", "Body": "Appendix", "LineFrom": "base on the caecum", "LineTo": "tip",
+   "FromNear": "Ileocecal junction", "NeedsClosure": true, "Frees": ["mesoappendix", "appendix"],
+   "HalfWidthMm": 3, "ReachMm": 12, "GrabMm": 6, "CutHalfMm": 9, "CutSteps": 24},
+  {"Name": "mesoappendix", "Kind": "sheet", "Body": "Mesoappendix", "LineFrom": "towards the appendix's tip", "LineTo": "towards its base",
+   "FromNear": "appendix@1", "AcrossFrom": "appendix@0.5", "SheetLines": 3},
+  {"Name": "terminal_ileum", "Kind": "organ", "Body": "ileum", "LineFrom": "where it lies nearest the appendix's base", "LineTo": "away from it",
+   "FromNear": "appendix@0", "From": 0, "To": 0.3, "HalfWidthMm": 8, "ReachMm": 12, "GrabMm": 10}
+ ],
+ "Tools": [
+  {"Name": "grasper_1", "Kind": "grasper", "Object": "Atraumatic grasper (left lower port)"},
+  {"Name": "grasper_2", "Kind": "grasper", "Object": "Atraumatic grasper (suprapubic port)"},
+  {"Name": "sealer_1", "Kind": "sealer", "Object": "Vessel sealer"},
+  {"Name": "loop_applier_1", "Kind": "loop_applier", "Object": "Endoloop"},
+  {"Name": "scissors_1", "Kind": "scissors", "Object": "Laparoscopic scissors"},
+  {"Name": "bag_1", "Kind": "bag", "Object": "Retrieval bag"},
+  {"Name": "suction_1", "Kind": "suction", "Object": "Suction irrigation"}
+ ],
+ "Effects": ["table_tilt"]
+}

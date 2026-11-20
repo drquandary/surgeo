@@ -32,8 +32,14 @@ namespace Surgeo.Demo
         public string Body = "";
         /// <summary>What the centre line runs from and to, in words (for whoever writes a procedure).</summary>
         public string LineFrom = "", LineTo = "";
-        /// <summary>A scene object (or part of its name) the line's start lies nearest (orients the line).</summary>
+        /// <summary>
+        /// A place the line's start lies nearest (orients the line, and a sheet's lines): a scene object (or part of its
+        /// name), or a point on a structure bound before this one, "name@share" (appendix@1: the appendix's tip). When
+        /// several soft bodies are named like Body, the one that comes nearest this place.
+        /// </summary>
         public string FromNear = "";
+        /// <summary>A sheet: the place its lines across begin nearest (line_1 nearest it); none: either side.</summary>
+        public string AcrossFrom = "";
         public bool NeedsClosure;
         public string[] Frees = Array.Empty<string>();
         /// <summary>A sheet: how many lines across it to divide it along (line_1, line_2, ...).</summary>
@@ -41,6 +47,8 @@ namespace Surgeo.Demo
         /// <summary>The part of the line the structure covers (shares).</summary>
         public float From = 0f, To = 1f;
         public float HalfWidthMm = 3f, ReachMm = 12f, GrabMm = 7f, CutHalfMm = 4f;
+        /// <summary>A tube divided across: the blade's sweeps.</summary>
+        public int CutSteps = 18;
         /// <summary>An organ on a bed: the side its bed lies on, and how far its holders draw it after each stroke (patient frame).</summary>
         public float[] BedSide = { 0f, 0.6f, 0.8f };
         public float[] StrokeDraw = { 0f, -0.002f, 0f };
@@ -100,25 +108,38 @@ namespace Surgeo.Demo
             foreach (AnatomyEntry e in _anat.Structures ?? Array.Empty<AnatomyEntry>())
             {
                 SoftBodyObject body = null;
-                foreach (SoftBodyObject b in bodies) if (b != null && b.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) >= 0) { body = b; break; }
+                Vector3? near = string.IsNullOrEmpty(e.FromNear) ? (Vector3?)null : NamedCentre(e.FromNear);
+                float bodyGap = float.MaxValue;
+                foreach (SoftBodyObject b in bodies)
+                {
+                    if (b == null || b.State == null || b.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (!near.HasValue) { body = b; break; }
+                    // of several bodies named alike (the ileum's parts), the one that comes nearest the place
+                    float gap = float.MaxValue;
+                    foreach (Vector3 q in PatientPoints(b)) gap = Mathf.Min(gap, (q - near.Value).sqrMagnitude);
+                    if (gap < bodyGap) { bodyGap = gap; body = b; }
+                }
                 if (body == null || body.State == null) { Debug.LogWarning("[Surgeo] Anatomy: no soft body in the scene named like '" + e.Body + "' for '" + e.Name + "'."); continue; }
                 var s = new PlanStructure
                 {
                     Name = e.Name, Tissue = body.GetComponent<LayeredTissueBody>(), From = e.From, To = e.To,
-                    HalfWidth = e.HalfWidthMm * 1e-3f, Reach = e.ReachMm * 1e-3f, GrabRadius = e.GrabMm * 1e-3f, CutHalf = e.CutHalfMm * 1e-3f,
+                    HalfWidth = e.HalfWidthMm * 1e-3f, Reach = e.ReachMm * 1e-3f, GrabRadius = e.GrabMm * 1e-3f, CutHalf = e.CutHalfMm * 1e-3f, CutSteps = Mathf.Clamp(e.CutSteps, 1, 60),
                     BedSide = V(e.BedSide, new Vector3(0f, 0.6f, 0.8f)), StrokeDraw = V(e.StrokeDraw, Vector3.zero),
                 };
                 if (s.Tissue == null) s.Body = body;
                 List<Vector3> pts = PatientPoints(body);
                 s.Line = CentreLine(pts, 12, out Vector3 axis1, out Vector3 axis2, out Vector3 mean);
-                Vector3? near = string.IsNullOrEmpty(e.FromNear) ? (Vector3?)null : NamedCentre(e.FromNear);
                 if (near.HasValue && s.Line.Length >= 2 && (s.Line[s.Line.Length - 1] - near.Value).sqrMagnitude < (s.Line[0] - near.Value).sqrMagnitude) Array.Reverse(s.Line);
                 var lineNames = new List<string>();
+                Vector3? acrossFrom = string.IsNullOrEmpty(e.AcrossFrom) ? (Vector3?)null : NamedCentre(e.AcrossFrom);
+                if (acrossFrom.HasValue && Vector3.Dot(acrossFrom.Value - mean, axis2) > 0f) axis2 = -axis2;
                 if (e.Kind == "sheet")
                     for (int k = 1; k <= Mathf.Clamp(e.SheetLines, 1, 6); k++)
                     {
                         string ln = "line_" + k;
-                        s.Lines[ln] = SheetLine(pts, axis1, axis2, mean, k / (e.SheetLines + 1f));
+                        Vector3[] sl = SheetLine(pts, axis1, axis2, mean, k / (e.SheetLines + 1f));
+                        if (near.HasValue && sl.Length >= 2 && (sl[sl.Length - 1] - near.Value).sqrMagnitude < (sl[0] - near.Value).sqrMagnitude) Array.Reverse(sl);
+                        s.Lines[ln] = sl;
                         lineNames.Add(ln);
                     }
                 _anatS[e.Name] = s;
@@ -166,9 +187,16 @@ namespace Surgeo.Demo
             return pts;
         }
 
-        /// <summary>The centre of a scene object named like this (a soft body's particles, or a renderer's bounds), patient frame.</summary>
+        /// <summary>
+        /// The centre of a scene object named like this (a soft body's particles, or a renderer's bounds), patient frame;
+        /// "name@share": the point at that share of a structure bound already.
+        /// </summary>
         Vector3? NamedCentre(string like)
         {
+            int at = like.IndexOf('@');
+            if (at > 0 && _anatS.TryGetValue(like.Substring(0, at), out PlanStructure bound) && bound.Line.Length > 0
+                && float.TryParse(like.Substring(at + 1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float share))
+                return PlanRest(bound.Line, bound.Share(share), out _);
             foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
                 if (b != null && b.State != null && b.name.IndexOf(like, StringComparison.OrdinalIgnoreCase) >= 0)
                 {

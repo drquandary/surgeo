@@ -1,0 +1,25 @@
+{
+ "Name": "Laparoscopic appendectomy (data only: generic anatomy binding)",
+ "Steps": [
+  {"Title": "Table tilted head down, left side down: the small bowel slides away", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Terminal ileum moved aside, appendix found", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "terminal_ileum", "Share": 0.2},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [20, 35, 11]},
+    {"Verb": "look", "Structure": "appendix", "Share": 0.5, "Distance": 70, "Seconds": 1.2}]},
+  {"Title": "Appendix grasped and lifted", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_2", "Structure": "appendix", "Share": 0.8},
+    {"Verb": "retract", "Tool": "grasper_2", "Move": [-10, 0, 27]}]},
+  {"Title": "Mesoappendix divided with the vessel sealer", "Actions": [
+    {"Verb": "release", "Tool": "grasper_1"},
+    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "mesoappendix", "Line": "line_1"}]},
+  {"Title": "Endoloops at the base of the appendix", "Actions": [
+    {"Verb": "ligate", "Tool": "loop_applier_1", "Structure": "appendix", "Shares": [0.08, 0.14, 0.32]}]},
+  {"Title": "Appendix divided between the loops", "Actions": [
+    {"Verb": "divide", "Tool": "scissors_1", "Structure": "appendix", "Share": 0.23}]},
+  {"Title": "Appendix in the bag, out through the left port", "Actions": [
+    {"Verb": "bag", "Tool": "bag_1", "Structure": "appendix"},
+    {"Verb": "release", "Tool": "grasper_2"}]},
+  {"Title": "Irrigation and suction", "Actions": [
+    {"Verb": "suction", "Tool": "suction_1", "Structure": "appendix", "Share": 0.05}]}
+ ]
+}
