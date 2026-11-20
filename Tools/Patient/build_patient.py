@@ -130,6 +130,11 @@ def main(argv=None) -> int:
     ap.add_argument("--work", default=r"D:\SurgeoData\patients_work")
     ap.add_argument("--layers", default=DEFAULT_LAYERS)
     ap.add_argument("--anchor", default="gallbladder:FJ2817")
+    ap.add_argument("--anchor-at", default="centre", choices=["centre", "neck"],
+                    help="the CT goes onto the atlas by the gall bladder's centre (default) or its neck (the cystic duct "
+                         "then has the atlas's length)")
+    ap.add_argument("--reuse", nargs="?", const="", default=None, metavar="NAME",
+                    help="keep the ct2mesh meshes already in the work folder (of patient NAME: another build of one scan)")
     ap.add_argument("--out", default=None, help="patient folder (default SampleModels/CtPatients/NAME)")
     a = ap.parse_args(argv)
 
@@ -150,14 +155,20 @@ def main(argv=None) -> int:
     cfg = surgical_config(a.ct2mesh, work)
     meshdir = os.path.join(work, "ct2mesh")
     print("[1/3] ct2mesh: %s -> %s (%s)" % (scan, meshdir, "masks " + seg if seg else "TotalSegmentator"), flush=True)
-    run_ct2mesh(a.ct2mesh, scan, seg, meshdir, cfg, name)
+    if a.reuse is not None:
+        meshdir = os.path.join(a.work, a.reuse or name, "ct2mesh")
+    if a.reuse is not None and os.path.exists(os.path.join(meshdir, "manifest.json")):
+        print("      reusing " + meshdir, flush=True)
+    else:
+        run_ct2mesh(a.ct2mesh, scan, seg, meshdir, cfg, name)
 
     patient = a.out or os.path.join(ROOT, "SampleModels", "CtPatients", name)
     print("[2/3] to the Surgeo frame: " + patient, flush=True)
     sys.path.insert(0, os.path.join(ROOT, "Tools", "CtPatient"))
     import ct_case_to_surgeo as conv  # noqa: E402
     anchor, anchor_id = a.anchor.split(":", 1)
-    rep = conv.convert(meshdir, patient, [s.strip() for s in a.layers.split(",") if s.strip()], anchor, anchor_id, CATALOG)
+    rep = conv.convert(meshdir, patient, [s.strip() for s in a.layers.split(",") if s.strip()], anchor, anchor_id, CATALOG,
+                       a.anchor_at)
 
     print("[3/3] QA", flush=True)
     with open(os.path.join(meshdir, "manifest.json"), "rb") as f:
@@ -172,7 +183,7 @@ def main(argv=None) -> int:
         organs[n] = {"from_scan": False, "usable": False, "note": "not in the scan's segmentation: the atlas part stays"}
     report = {
         "patient": name, "scan": os.path.abspath(scan), "segmentation": seg or "TotalSegmentator (local)",
-        "shift_mm": rep["shift_mm"], "anchor": rep["anchor"], "organs": organs,
+        "shift_mm": rep["shift_mm"], "anchor": rep["anchor"], "neck": rep.get("neck"), "organs": organs,
         "from_scan_usable": sorted(k for k, v in organs.items() if v.get("usable")),
         "atlas_fallback": sorted(k for k, v in organs.items() if not v.get("usable")),
         "not_from_any_ct": ["cystic duct", "cystic artery", "common bile duct", "Calot's peritoneum", "omentum",

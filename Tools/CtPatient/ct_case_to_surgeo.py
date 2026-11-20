@@ -10,6 +10,14 @@ The CT is then moved onto the BodyParts3D body by one translation: the anchor or
 part's centre (default the gall bladder, FJ2817, read from BodyPartCatalog.tsv). No scaling: the organs keep the
 patient's sizes.
 
+With --anchor-at neck the anchor is the gall bladder's neck instead of its centre: the end of its long axis that
+points the way the atlas's neck does from the atlas's gall bladder (the atlas's neck: its vertex nearest the cystic
+duct, as the scene builder takes it), the middle of its last 8 mm. The scene builder joins the atlas's common hepatic
+duct to the neck it finds, so with the centres put together a larger CT gall bladder reached its neck almost to the
+duct and the cystic duct came out 11 to 15 mm long (the atlas's: 21 mm) and barely showed at the critical view
+(patients s1233, s0461, s1336, s0912, 2026-11-19). The atlas's meshes are read from the Unity assets the catalog
+builder wrote (Assets/Surgeo/Generated/BodyParts3D/Meshes, text YAML).
+
 Each layer keeps its largest piece (ct2mesh's QA fails a liver or a kidney on a stray island; that is fixed here) and
 is marked usable when the result is closed. The output folder gets one OBJ per organ with the BodyParts3D header the
 catalog reader parses, a surgeo_patient.tsv (read by Surgeo.Core.Anatomy.CtPatientCase) and a report.
@@ -65,6 +73,40 @@ def catalog_centre(catalog_tsv: str, part_id: str) -> np.ndarray:
     raise KeyError(f"{part_id} not in {catalog_tsv}")
 
 
+def read_unity_mesh(path: str) -> np.ndarray:
+    """A Unity mesh asset (text YAML) as BodyParts3D millimetres: Unity (x, y, z) metres is BodyParts3D (x, z, y)."""
+    t = open(path, encoding="utf-8").read()
+    vd = t[t.index("m_VertexData:"):]
+    count = int(vd.split("m_VertexCount:")[1].split()[0])
+    stride = 0
+    for blk in vd.split("m_Channels:")[1].split("m_DataSize:")[0].split("- stream:")[1:]:
+        f = dict(l.strip().split(": ", 1) for l in blk.strip().splitlines()[1:] if ": " in l)
+        if int(f.get("dimension", 0)) > 0 and int(blk.split()[0]) == 0:
+            size = {0: 4, 1: 2}.get(int(f["format"]), 4) * int(f["dimension"])
+            stride = max(stride, int(f["offset"]) + size)
+    raw = bytes.fromhex(vd.split("_typelessdata:")[1].split()[0])
+    pos = np.frombuffer(raw[:count * stride], dtype=np.uint8).reshape(count, stride)[:, :12].copy().view(np.float32).reshape(count, 3)
+    return np.stack([pos[:, 0], pos[:, 2], pos[:, 1]], axis=1).astype(np.float64) * 1000.0
+
+
+def neck_cap(verts: np.ndarray, toward: np.ndarray, cap_mm: float = 8.0) -> np.ndarray:
+    """The middle of the last cap_mm of a gall bladder along its long axis, at the end that points along toward."""
+    c = verts.mean(axis=0)
+    _, _, vt = np.linalg.svd(verts - c, full_matrices=False)
+    a = vt[0] if np.dot(vt[0], toward) >= 0 else -vt[0]
+    t = (verts - c) @ a
+    return verts[t >= t.max() - cap_mm].mean(axis=0)
+
+
+def atlas_neck(meshes_dir: str, gb_id: str = "FJ2817", duct_id: str = "FJ3080") -> tuple:
+    """The atlas gall bladder's neck cap and the way it points from the gall bladder's centre (BodyParts3D mm)."""
+    gb = read_unity_mesh(os.path.join(meshes_dir, gb_id + ".asset"))
+    duct = read_unity_mesh(os.path.join(meshes_dir, duct_id + ".asset"))
+    near = gb[np.argmin(np.linalg.norm(gb - duct.mean(axis=0), axis=1))]
+    toward = near - gb.mean(axis=0)
+    return neck_cap(gb, toward), toward
+
+
 def load_layer(case_dir: str, layer: dict) -> trimesh.Trimesh | None:
     rel = (layer.get("files") or {}).get("stl")
     if not rel:
@@ -89,7 +131,8 @@ def write_obj(path: str, mesh: trimesh.Trimesh, file_id: str, name: str, extra: 
             f.write(f"f {t[0] + 1} {t[1] + 1} {t[2] + 1}\n")
 
 
-def convert(case_dir: str, out_dir: str, layers: list[str], anchor: str, anchor_id: str, catalog_tsv: str) -> dict:
+def convert(case_dir: str, out_dir: str, layers: list[str], anchor: str, anchor_id: str, catalog_tsv: str,
+            anchor_at: str = "centre", meshes_dir: str = "") -> dict:
     man = read_manifest(case_dir)
     by_name = {l["name"]: l for l in man.get("layers", [])}
     meshes: dict[str, trimesh.Trimesh] = {}
@@ -105,12 +148,23 @@ def convert(case_dir: str, out_dir: str, layers: list[str], anchor: str, anchor_
 
     lo, hi = meshes[anchor].bounds
     shift = catalog_centre(catalog_tsv, anchor_id) - (lo + hi) / 2.0
+    neck_note = None
+    if anchor_at == "neck":
+        a_neck, toward = atlas_neck(meshes_dir or os.path.join(os.path.dirname(catalog_tsv), "Meshes"), anchor_id)
+        c_neck = neck_cap(np.asarray(meshes[anchor].vertices), toward)
+        by_neck = a_neck - c_neck
+        neck_note = {"atlas_neck_mm": np.round(a_neck, 1).tolist(), "ct_neck_mm": np.round(c_neck, 1).tolist(),
+                     "shift_by_centre_mm": np.round(shift, 1).tolist(),
+                     "neck_minus_centre_mm": round(float(np.linalg.norm(by_neck - shift)), 1)}
+        shift = by_neck
 
     os.makedirs(out_dir, exist_ok=True)
     case_id = man.get("case_id", os.path.basename(os.path.normpath(case_dir)))
     rows = []
-    report = {"case": case_id, "source": os.path.abspath(case_dir), "anchor": [anchor, anchor_id],
+    report = {"case": case_id, "source": os.path.abspath(case_dir), "anchor": [anchor, anchor_id, anchor_at],
               "shift_mm": [round(float(s), 3) for s in shift], "missing_layers": missing, "layers": {}}
+    if neck_note:
+        report["neck"] = neck_note
     for n, m in meshes.items():
         m.vertices = m.vertices + shift
         pieces = m.split(only_watertight=False)
@@ -140,7 +194,7 @@ def convert(case_dir: str, out_dir: str, layers: list[str], anchor: str, anchor_
                                "bounds_mm": [np.round(m.bounds[0], 1).tolist(), np.round(m.bounds[1], 1).tolist()]}
 
     with open(os.path.join(out_dir, "surgeo_patient.tsv"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(f"# case\t{case_id}\n# source\t{os.path.abspath(case_dir)}\n# anchor\t{anchor}\t{anchor_id}\n")
+        f.write(f"# case\t{case_id}\n# source\t{os.path.abspath(case_dir)}\n# anchor\t{anchor}\t{anchor_id}\t{anchor_at}\n")
         f.write("# shift_mm\t" + "\t".join(f"{s:.3f}" for s in shift) + "\n")
         f.write("layer\tfile\tdensity\tvolume_cm3\tfaces\twatertight\tdropped_pieces\tct_qa_passed\tusable\tnote\n")
         for r in rows:
@@ -156,13 +210,20 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--out", help="output folder (default SampleModels/CtPatients/<case>)")
     ap.add_argument("--layers", default=",".join(DEFAULT_LAYERS))
     ap.add_argument("--anchor", default="gallbladder:FJ2817", help="LAYER:BP3D_ID whose centres are put together")
+    ap.add_argument("--anchor-at", default="centre", choices=["centre", "neck"],
+                    help="put the anchor's centres together (default) or the gall bladder's necks")
+    ap.add_argument("--meshes", default="", help="the atlas's Unity mesh assets (default: Meshes next to the catalog)")
     ap.add_argument("--catalog", default=os.path.join(ROOT, "Assets", "Surgeo", "Generated", "BodyParts3D", "BodyPartCatalog.tsv"))
     a = ap.parse_args(argv)
     anchor, anchor_id = a.anchor.split(":", 1)
     out = a.out or os.path.join(ROOT, "SampleModels", "CtPatients", os.path.basename(os.path.normpath(a.case_dir)))
-    rep = convert(a.case_dir, out, [s.strip() for s in a.layers.split(",") if s.strip()], anchor, anchor_id, a.catalog)
+    rep = convert(a.case_dir, out, [s.strip() for s in a.layers.split(",") if s.strip()], anchor, anchor_id, a.catalog,
+                  a.anchor_at, a.meshes)
     print(f"case {rep['case']}: {len(rep['layers'])} organs to {out}, shift {rep['shift_mm']} mm"
           + (f", not in the case: {', '.join(rep['missing_layers'])}" if rep["missing_layers"] else ""))
+    if rep.get("neck"):
+        print(f"  neck anchor: atlas neck {rep['neck']['atlas_neck_mm']}, CT neck {rep['neck']['ct_neck_mm']}, "
+              f"{rep['neck']['neck_minus_centre_mm']} mm from the centre anchor")
     for n, l in rep["layers"].items():
         print(f"  {n:20s} {l['volume_cm3']:8.1f} cm3  {'usable' if l['usable'] else 'NOT USABLE'}  {l['note']}")
     return 0
