@@ -59,13 +59,27 @@ from the body itself, and `FromNear` says which end the line starts at:
  "Effects": ["table_tilt"]}
 ```
 
+Places (`FromNear`, `AcrossFrom`) are a scene object's name (or part of it), or a point on a structure listed
+earlier in the file, `name@share` (`appendix@1` is the appendix's tip, `appendix@0` its base). More fields:
+
+- `FromNear` also picks the body when several are named like `Body` (the ileum is in parts): the one nearest the place.
+  On a sheet it orients each line across it too.
+- `AcrossFrom` (sheets): `line_1` is the line nearest this place, `line_N` the farthest.
+- `From`, `To`: the part of the centre line the structure covers (shares), e.g. the 30 % of an ileum nearest the appendix.
+- `CutHalfMm`, `CutSteps`: the blade's half length and sweeps when the tube is divided.
+
 Without a `Tools` list, every instrument of the scene is named by kind: `grasper_1`, `grasper_2`, `hook_1`,
-`clip_applier_1`, `scissors_1`, `bag_1`, `suction_1`, `sealer_1`, `loop_applier_1`. The base knows the effect
-`table_tilt`. A worked example: `Tools/Harness/cases/cholecystectomy/` (anatomy.json and procedure.json).
+`clip_applier_1`, `scissors_1`, `bag_1`, `suction_1`, `sealer_1`, `loop_applier_1`. With one, each tool names a scene
+instrument by `Object` (part of its name). The base knows the effect `table_tilt`. Worked examples:
+`Tools/Harness/cases/cholecystectomy/` and `Tools/Harness/cases/appendectomy/` (anatomy.json and procedure.json).
 
 ## Judging a play
 
-- `plan_not_done` empty, the run finished (`player exit 0`), and the stills show each step done.
+- The run finished (`player exit 0`), and the stills show each step done.
+- The log's `Plan check` lines (one per structure, then a total) and the gate's four plan metrics are all 0:
+  `plan_not_done` (actions the runner could not do), `plan_not_through` (divided but still in one piece),
+  `plan_unclosed` (divided without its clips or ties), `plan_collateral` (incisions in a structure the procedure never
+  set out to cut).
 - For numbers (clipping, jumps, stretch, frame cost) run `regress` on the case instead; `gate(tag, case)` reads them.
 - Don't change C# to make one surgery work. If a verb or structure is missing, report it: that's a gap in the
   generic layer (see `Docs/PLAN-ONE-WORLD.md`, Phase 4).
