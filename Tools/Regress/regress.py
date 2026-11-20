@@ -13,7 +13,7 @@ better number becomes the new floor. Real time is checked the same way, per step
 import json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = os.path.join(HERE, "baseline.json")
+BASE = os.environ.get("REGRESS_BASELINE") or os.path.join(HERE, "baseline.json")  # REGRESS_BASELINE: test with a temp copy
 
 # metric -> (direction, absolute slack, relative slack). "low" = lower is better.
 # Slack covers run-to-run noise measured on the PC (e.g. drawn jumps vary ~20 % between identical runs).
@@ -59,6 +59,14 @@ RULES = {
     "plan_not_through":      ("low", 0, 0),        # structures divided but still in one piece
     "plan_unclosed":         ("low", 0, 0),        # divided without their clips or ties
     "plan_collateral":       ("low", 0, 0),        # structures cut that the description never set out to cut
+    # the specimen check and splat census lines (the last check of the run; the worst census of the run)
+    "specimen_pinned_bagged": ("low", 0, 0),
+    "specimen_glue_left":    ("low", 0, 0),
+    "specimen_riders_both":  ("low", 0, 0),
+    "specimen_stump_held":   ("high", 0, 0.2),
+    "splat_unbound_most":    ("low", 50, 0.25),
+    "splat_spare_share_most": ("low", 0.1, 0),
+    "splat_both_sides_most": ("low", 20, 0.25),
     "frame_median_worst_ms": ("low", 4.0, 0),
     "frame_over_100":        ("low", 10, 0.30),
     "frame_over_250":        ("low", 2, 0),
@@ -138,6 +146,15 @@ def probe_metrics(t):
     m = last(r"Plan check total: \d+ structures, actions not done (\d+), divided but not through (\d+), divided unclosed (\d+), cut by mistake (\d+)", t)
     if m:
         out["plan_not_done"], out["plan_not_through"], out["plan_unclosed"], out["plan_collateral"] = (int(g) for g in m.groups())
+    m = last(r"\[Surgeo\] Specimen check: bagged (\d+); pinned bagged (\d+); glue left (\d+); stump held (\d+); riders both sides (\d+)", t)
+    if m:
+        (out["specimen_bagged"], out["specimen_pinned_bagged"], out["specimen_glue_left"],
+         out["specimen_stump_held"], out["specimen_riders_both"]) = (int(g) for g in m.groups())
+    cen3 = re.findall(r"\[Surgeo\] Splat census: unbound (\d+); spare used (\d+) of (\d+); both sides (\d+)", t)
+    if cen3:
+        out["splat_unbound_most"] = max(int(c[0]) for c in cen3)
+        out["splat_spare_share_most"] = round(max(int(c[1]) / int(c[2]) if int(c[2]) else 0.0 for c in cen3), 4)
+        out["splat_both_sides_most"] = max(int(c[3]) for c in cen3)
     return {k: v for k, v in out.items() if v is not None}
 
 def perf_metrics(t):
@@ -200,7 +217,26 @@ def compare(case, cur, base):
             elif c > b + slack: better.append(f"{k}: {c} (baseline {b})")
     return regress, better
 
+def selftest():
+    NL = chr(10)
+    log = NL.join(["noise",
+           "[Surgeo] Specimen check: bagged 5; pinned bagged 9; glue left 9; stump held 9; riders both sides 9",
+           "[Surgeo] Splat census: unbound 10; spare used 2 of 8; both sides 3",
+           "[Surgeo] Splat census: unbound 40; spare used 6 of 8; both sides 1",
+           "[Surgeo] Splat census: unbound 25; spare used 1 of 8; both sides 7",
+           "[Surgeo] Specimen check: bagged 120; pinned bagged 1; glue left 2; stump held 3; riders both sides 4", ""])
+    got = probe_metrics(log)
+    want = {"specimen_bagged": 120, "specimen_pinned_bagged": 1, "specimen_glue_left": 2, "specimen_stump_held": 3,
+            "specimen_riders_both": 4, "splat_unbound_most": 40, "splat_spare_share_most": 0.75, "splat_both_sides_most": 7}
+    bad = [f"{k}: got {got.get(k)} want {v}" for k, v in want.items() if got.get(k) != v]
+    old = probe_metrics("Dissect world: built in 5 ms: 100 particles")
+    if any(k.startswith(("specimen_", "splat_")) for k in old): bad.append("metrics appeared without the lines: %s" % old)
+    if old.get("world_particles") != 100: bad.append("existing metric changed")
+    print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
+    sys.exit(1 if bad else 0)
+
 def main():
+    if "--selftest" in sys.argv: selftest()
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     accept = "--accept" in sys.argv
     # --rebase=KEY,KEY: with --accept, take this run's value for these metrics even where it is worse (only when the way
