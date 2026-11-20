@@ -164,6 +164,11 @@ up to 16.7 ms steps).
   incisions) and every stroke still stopped 1-2 mm short of both edges. The line runs 2 mm past them, but each stroke's
   end went through CurrentNear (the mean of the places of the particles near it), which puts a point past an edge
   back on the sheet. The re-passes now place the ends by the tissue's move (MovedWith, feb59ba3); in w16 and w17.
+- **The same ports on CT s1233 (w16splct, against w9splct):** no handle in the abdomen (4,594 to 0), but the sealer from the
+  right paraumbilical port goes through 15 mm of the CT stomach and never reaches the ligament (0 cuts in all three
+  passes; the bag then refused, 9 of 10 actions), the lateral port runs in the wall (wall past its cannula 5,431), and
+  step 8 runs at 290-340 ms frames (98 over 100 ms; the splenic artery's soft body the slowest). Ports set in the
+  atlas's frame do not carry over to another body: w17 (the builder's own choice per body) is the test.
 - **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
   (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
   scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
