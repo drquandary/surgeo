@@ -67,7 +67,7 @@ def _tail(path, n=40):
 
 
 def _player(case, tree=TREE):
-    return os.path.join(BUILDS, "%s_%s" % (tree, case), "Surgeo.exe")
+    return os.path.join(BUILDS, "%s_%s" % (tree, case.replace(":", "_")), "Surgeo.exe")      # as regress_run names them (':' is a stream on NTFS)
 
 
 @mcp.tool()
@@ -104,7 +104,18 @@ def cases() -> dict:
         out[name] = {"scene": k["scene"], "player": exe if os.path.exists(exe) else None,
                      "player_built": datetime.datetime.fromtimestamp(os.path.getmtime(exe)).isoformat(timespec="minutes") if os.path.exists(exe) else None}
     pats = [os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "SampleModels", "CtPatients", "*")) if os.path.isdir(p)]
-    return {"cases": out, "ct_patients": pats}
+    # surgeries made from data (Tools/Harness/cases/NAME/case.json): data:NAME, or data:NAME@PATIENT on a CT patient
+    data = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(ROOT, "Tools", "Harness", "cases", "*", "case.json")))
+    for d in data:
+        exe = _player("data:" + d)
+        out["data:" + d] = {"scene": regress_run.data_case("data:" + d)["scene"], "player": exe if os.path.exists(exe) else None}
+    return {"cases": out, "ct_patients": pats, "data_cases": data,
+            "note": "ct:PATIENT plays the cholecystectomy on a CT patient; data:CASE@PATIENT a data case on one"}
+
+
+def _case(case: str) -> dict:
+    """A case the runner knows: chole, ct, app, ct:PATIENT, data:CASE or data:CASE@PATIENT."""
+    return regress_run.cases().get(case) or regress_run.patient_case(case) or regress_run.data_case(case)
 
 
 @mcp.tool()
@@ -141,7 +152,7 @@ def dump_inventory(case: str, anatomy_json: str = "") -> dict:
     exe = _player(case)
     if not os.path.exists(exe):
         return {"error": "no player for %s: run regress(tag, '%s', 'buildonly') first" % (case, case)}
-    k = regress_run.cases()[case]
+    k = _case(case)
     tag = "inventory_" + case
     od = os.path.join(PLAYS, tag)
     os.makedirs(od, exist_ok=True)
@@ -221,7 +232,7 @@ def run_procedure(case: str, procedure_json: str, tag: str, extra: str = "", fra
     pf = os.path.join(od, "procedure.json")
     with open(pf, "w", encoding="utf-8") as f:
         f.write(procedure_json)
-    k = regress_run.cases()[case]
+    k = _case(case)
     shots = os.path.join(od, "shots")
     os.makedirs(shots, exist_ok=True)
     args = k["extra"] + ["-surgeo-agent", "-surgeo-agent-plan", "-surgeo-agent-plan-file", pf,
