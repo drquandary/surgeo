@@ -24,6 +24,31 @@ namespace Surgeo.Runtime
         public Vector3[] Pinned = new Vector3[0];
         public float PinRadius = 0.003f;
 
+        [Tooltip("Optional, from the builder: the structure's centre line (world, at rest). When set, the plan uses it in place of the line it fits from the points (a folded slab or a tortuous tube has bin means off the tissue).")]
+        public Vector3[] Line = new Vector3[0];
+        [Tooltip("Optional: a sheet's lines across it (world, at rest), serialized flat: LinesFlat holds the points of every line one after another, LineCounts the number of points of each.")]
+        public Vector3[] LinesFlat = new Vector3[0];
+        public int[] LineCounts = new int[0];
+        /// <summary>A sheet's lines (world, at rest) set in code; when empty, AllLines reads LinesFlat and LineCounts.</summary>
+        [System.NonSerialized] public List<Vector3[]> Lines = new List<Vector3[]>();
+
+        /// <summary>The lines set in code, else those of the flat arrays (empty when the builder gave none).</summary>
+        public List<Vector3[]> AllLines()
+        {
+            if (Lines != null && Lines.Count > 0) return Lines;
+            var r = new List<Vector3[]>();
+            if (LinesFlat == null || LineCounts == null) return r;
+            int at = 0;
+            foreach (int c in LineCounts)
+            {
+                if (c < 0 || at + c > LinesFlat.Length) break;
+                var l = new Vector3[c];
+                System.Array.Copy(LinesFlat, at, l, 0, c);
+                r.Add(l); at += c;
+            }
+            return r;
+        }
+
         /// <summary>Every enabled one, in the order they were enabled.</summary>
         public static readonly List<WorldTissue> All = new List<WorldTissue>();
         void OnEnable() { if (!All.Contains(this)) All.Add(this); }

@@ -163,9 +163,45 @@ namespace Surgeo.Demo
                         s.Lines[ln] = sl;
                         lineNames.Add(ln);
                     }
+                // option C: lines the builder measured from the tissue (WorldTissue.Line / Lines, world at rest) stand in place of the fitted ones
+                string fromData = "";
+                if (world != null)
+                {
+                    if (world.Line != null && world.Line.Length >= 2)
+                    {
+                        s.Line = ToPatient(world.Line);
+                        if (near.HasValue && (s.Line[s.Line.Length - 1] - near.Value).sqrMagnitude < (s.Line[0] - near.Value).sqrMagnitude) Array.Reverse(s.Line);
+                        fromData += " (centre line from the builder's data)";
+                    }
+                    List<Vector3[]> wl = world.AllLines();
+                    if (e.Kind == "sheet" && wl.Count > 0)
+                    {
+                        // used only when their number is the fitted number (SheetLines), ordered by AcrossFrom so line_k keeps its meaning
+                        var good = new List<Vector3[]>();
+                        foreach (Vector3[] l in wl) if (l != null && l.Length >= 2) good.Add(ToPatient(l));
+                        if (good.Count != lineNames.Count) Debug.LogWarning("[Surgeo] Anatomy: '" + e.Name + "': the builder gave " + good.Count + " usable lines but " + lineNames.Count + " are fitted (SheetLines); the fitted lines are kept.");
+                        else
+                        {
+                            if (acrossFrom.HasValue)
+                            {
+                                Vector3 af = acrossFrom.Value;
+                                good.Sort((p, q) => ((p[0] + p[p.Length - 1]) * 0.5f - af).sqrMagnitude.CompareTo(((q[0] + q[q.Length - 1]) * 0.5f - af).sqrMagnitude));
+                            }
+                            s.Lines.Clear(); lineNames.Clear();
+                            foreach (Vector3[] sl in good)
+                            {
+                                if (near.HasValue && (sl[sl.Length - 1] - near.Value).sqrMagnitude < (sl[0] - near.Value).sqrMagnitude) Array.Reverse(sl);
+                                string ln = "line_" + (lineNames.Count + 1);
+                                s.Lines[ln] = sl; lineNames.Add(ln);
+                            }
+                            fromData += " (" + lineNames.Count + " lines across from the builder's data" + (acrossFrom.HasValue ? ", line_1 nearest " + e.AcrossFrom : "") + ")";
+                        }
+                    }
+                }
                 _anatS[e.Name] = s;
                 structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Through = e.Through, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
-                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + (world != null ? world.name : body.name) + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + ".");
+                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + (world != null ? world.name : body.name) + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + fromData + ".");
+                if (world != null) WorldPiecesOnce(s);
             }
             var tools = new List<ProcedureTool>();
             if (_anat.Tools != null && _anat.Tools.Length > 0)
@@ -214,6 +250,14 @@ namespace Surgeo.Demo
         static Vector3 V(float[] a, Vector3 fallback) => a != null && a.Length == 3 ? new Vector3(a[0], a[1], a[2]) : fallback;
 
         static float Length(Vector3[] line) { float l = 0f; for (int i = 1; i < line.Length; i++) l += Vector3.Distance(line[i - 1], line[i]); return l; }
+
+        /// <summary>World points to the patient's frame.</summary>
+        Vector3[] ToPatient(Vector3[] world)
+        {
+            var r = new Vector3[world.Length];
+            for (int i = 0; i < r.Length; i++) r[i] = Patient != null ? Patient.InverseTransformPoint(world[i]) : world[i];
+            return r;
+        }
 
         /// <summary>The body's particles as they lie now (at the start: as built), in the patient's frame.</summary>
         /// <summary>A world tissue's surface points at rest, patient frame (option C).</summary>

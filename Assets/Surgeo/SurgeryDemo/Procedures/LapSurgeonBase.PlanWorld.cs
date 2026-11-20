@@ -29,7 +29,7 @@ namespace Surgeo.Demo
         readonly Dictionary<string, KeyValuePair<bool, string>> _worldThroughSeen = new Dictionary<string, KeyValuePair<bool, string>>();
         readonly List<int> _worldSizes = new List<int>();
         Vector3 _worldLastNormal;
-        bool _worldNormalLogged, _worldSweepsPending;
+        bool _worldNormalLogged, _worldSweepsPending, _worldNormalFell, _worldCutTimedOut;
 
         struct WorldBaseline { public int Need, Big, Total; }
 
@@ -96,6 +96,7 @@ namespace Surgeo.Demo
         /// <summary>The structure's centre at share t now (world) and its direction there, from its handle.</summary>
         Vector3 WorldPlanNow(PlanStructure s, float t, out Vector3 axis)
         {
+            WorldPiecesOnce(s);
             float share = s.Share(t);
             float r = Mathf.Max(0.004f, 2.5f * s.HalfWidth);
             Vector3 c = WorldNow(s, PlanRest(s.Line, share, out Vector3 dir), r);
@@ -108,6 +109,7 @@ namespace Surgeo.Demo
         /// <summary>The best fitting plane's normal of the tissue's points now within radius of a point (world).</summary>
         Vector3 WorldNormal(ITissue t, Vector3 at, float radius, Vector3 stroke, Vector3 portAt)
         {
+            _worldNormalFell = false;
             Vector3 dir = stroke.normalized, n = Vector3.up;
             int found = 0; bool ok = false;
             // wider refits (2x, 4x the radius) before any fallback; a fit lying along the stroke would flatten the quad
@@ -118,6 +120,7 @@ namespace Surgeo.Demo
             }
             if (!ok)
             {
+                _worldNormalFell = true;
                 Vector3 f;
                 if (_worldLastNormal.sqrMagnitude > 0.5f && Vector3.Cross(_worldLastNormal, dir).sqrMagnitude > 0.09f) f = _worldLastNormal;
                 else
@@ -221,13 +224,202 @@ namespace Surgeo.Demo
             return best > 0f ? best : fallback;
         }
 
-        /// <summary>Waits until the world has applied the sweeps given to it (at most a few seconds).</summary>
+        /// <summary>Waits until nothing is pending in the world (every sweep given is applied), at most 30 s; after one timeout in a run, 4 s (a stalled world would cost 30 s a wait).</summary>
         IEnumerator WorldCutsApplied(ITissue t)
         {
-            float until = Time.time + 4f;
+            float cap = _worldCutTimedOut ? 4f : 30f;
+            float start = Time.time, until = start + cap;
             while (t.Cutting && Time.time < until) yield return null;
             _worldSweepsPending = t.Cutting;   // given up with sweeps still waiting: the numbers say so
+            if (_worldSweepsPending)
+            {
+                _worldCutTimedOut = true;
+                Debug.LogWarning("[Surgeo] Plan (world): " + t.TissueName + ": sweeps still pending after " + (Time.time - start).ToString("0.0") + " s (the " + cap.ToString("0") + " s cap" + (cap < 30f ? ", shortened after an earlier timeout" : "") + "); the pieces are counted with sweeps pending.");
+            }
             yield return Wait(0.2f);
+        }
+
+        readonly HashSet<string> _worldPiecesLogged = new HashSet<string>();
+
+        /// <summary>
+        /// The first time a world structure is bound (AnatomyLoad, or the first PlanNow on it once the world has built): its
+        /// pieces before any cut. ITissue gives sizes only (no point belongs to a piece there), so the share range of a big
+        /// piece along the line cannot be told from here; the sizes say how many big pieces stand at the build.
+        /// </summary>
+        void WorldPiecesOnce(PlanStructure s)
+        {
+            if (s == null || s.World == null || _worldPiecesLogged.Contains(s.Name)) return;
+            var sizes = new List<int>();
+            int count = s.World.Pieces(sizes);
+            if (count == 0) return;   // not built yet: asked again at the next PlanNow
+            _worldPiecesLogged.Add(s.Name);
+            int total = 0; foreach (int v in sizes) total += Mathf.Abs(v);
+            int need = Mathf.Max(20, Mathf.CeilToInt(0.03f * total)), big = 0;
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < sizes.Count && i < 12; i++) { if (i > 0) sb.Append(", "); sb.Append(sizes[i]); }
+            if (sizes.Count > 12) sb.Append(", ... " + (sizes.Count - 12) + " more");
+            foreach (int v in sizes) if (Mathf.Abs(v) >= need) big++;
+            Debug.Log("[Surgeo] Plan (world): " + s.Name + " at first bind: " + count + " pieces of " + total + " particles, " + big + " of at least " + need + " (sizes " + sb + "; negative = holds a pin); share range along its line per big piece: not available (ITissue reports sizes only, no per-piece points).");
+        }
+
+        /// <summary>The index of the tissue's point now nearest a place (-1 when it has none) and its distance.</summary>
+        static int WorldNearest(ITissue t, Vector3 p, out float dist)
+        {
+            int best = -1; float bd = float.MaxValue;
+            for (int i = 0; i < t.PointCount; i++) { float d = (t.PointNow(i) - p).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+            dist = best >= 0 ? Mathf.Sqrt(bd) : float.MaxValue;
+            return best;
+        }
+
+        /// <summary>The main (longest spread) axis of some points, by power iteration; ratio is the largest spread over the mean of the other two.</summary>
+        static Vector3 WorldMainAxis(List<Vector3> pts, Vector3 fallback, out float ratio)
+        {
+            ratio = 0f;
+            if (pts.Count < 6) return fallback;
+            Vector3 m = Vector3.zero; foreach (Vector3 p in pts) m += p; m /= pts.Count;
+            float xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vector3 p in pts) { Vector3 d = p - m; xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z; }
+            Vector3 Cm(Vector3 q) => new Vector3(xx * q.x + xy * q.y + xz * q.z, xy * q.x + yy * q.y + yz * q.z, xz * q.x + yz * q.y + zz * q.z);
+            Vector3 u = fallback.sqrMagnitude > 0.5f ? fallback.normalized : new Vector3(0.577f, 0.577f, 0.577f);
+            for (int k = 0; k < 32; k++) { Vector3 w = Cm(u); float l = w.magnitude; if (l < 1e-14f) return fallback; u = w / l; }
+            float lmax = Vector3.Dot(u, Cm(u)), tr = xx + yy + zz, other = Mathf.Max(0f, tr - lmax) * 0.5f;
+            ratio = other > 1e-14f ? lmax / other : 1e6f;
+            return u;
+        }
+
+        /// <summary>
+        /// Aims a cut at the tissue: the centroid of the cluster of the tissue's points now in a slab of +-1.5 mm about the cut
+        /// plane that the nearest slab point (within 15 mm of the planned point) belongs to, the cluster grown by flood through
+        /// slab points about 1.5 mm apart (3 and 5 mm when that leaves fewer than 4); then the axis refit from the points
+        /// round the centroid; twice, the second time in the refit's slab. A centroid further than maxMove from the planned
+        /// point is not taken (wanted says how far it lay). nearest is the planned point's distance to the nearest point of
+        /// the tissue before any snap. False (c, ax unchanged) when no cluster is found or it lies too far.
+        /// </summary>
+        static bool WorldRecentre(ITissue t, Vector3 planned, Vector3 axis, float maxMove, out Vector3 c, out Vector3 ax, out float nearest, out int used, out float wanted)
+        {
+            const float slab = 0.0015f, reach = 0.015f, ball = 0.008f, gather = 0.045f;
+            c = planned; ax = axis; used = 0; wanted = 0f; nearest = float.MaxValue;
+            int count = t.PointCount;
+            if (count == 0) return false;
+            bool any = false;
+            var cand = new List<Vector3>(); var near = new List<Vector3>(); var seen = new List<bool>(); var queue = new List<int>();
+            for (int iter = 0; iter < 2; iter++)
+            {
+                cand.Clear();
+                int seed = -1; float bd = float.MaxValue;
+                for (int i = 0; i < count; i++)
+                {
+                    Vector3 p = t.PointNow(i), d = p - c;
+                    if (iter == 0) nearest = Mathf.Min(nearest, (p - planned).magnitude);
+                    if (Mathf.Abs(Vector3.Dot(d, ax)) > slab || d.sqrMagnitude > gather * gather) continue;
+                    float m = d.sqrMagnitude;
+                    if (m <= reach * reach && m < bd) { bd = m; seed = cand.Count; }
+                    cand.Add(p);
+                }
+                if (seed < 0) break;
+                int size = 0;
+                foreach (float link in new[] { 0.0015f, 0.003f, 0.005f })
+                {
+                    seen.Clear(); for (int i = 0; i < cand.Count; i++) seen.Add(false);
+                    queue.Clear(); queue.Add(seed); seen[seed] = true;
+                    for (int qi = 0; qi < queue.Count; qi++)
+                        for (int j = 0; j < cand.Count; j++)
+                            if (!seen[j] && (cand[j] - cand[queue[qi]]).sqrMagnitude <= link * link) { seen[j] = true; queue.Add(j); }
+                    size = queue.Count;
+                    if (size >= 4) break;
+                }
+                Vector3 sum = Vector3.zero; foreach (int q in queue) sum += cand[q];
+                Vector3 cc = sum / queue.Count;
+                if ((cc - planned).magnitude > maxMove) { wanted = (cc - planned).magnitude; break; }
+                c = cc; used = queue.Count; any = true;
+                near.Clear();
+                for (int i = 0; i < count; i++) { Vector3 p = t.PointNow(i); if ((p - c).sqrMagnitude <= ball * ball) near.Add(p); }
+                Vector3 fit = WorldMainAxis(near, ax, out float ratio);
+                // a tube's points round a station are long along the tube; a blob or a fold gives no axis, so the planned one stays
+                if (ratio >= 4f) ax = Vector3.Dot(fit, ax) >= 0f ? fit : -fit;
+            }
+            return any;
+        }
+
+        /// <summary>The share of the whole line (0..1) nearest where tissue now at a place lay at rest; -1 when it has no line or points.</summary>
+        float WorldLineShare(PlanStructure s, Vector3 nowWorld)
+        {
+            if (s.World == null || s.World.PointCount == 0 || s.Line == null || s.Line.Length < 2) return -1f;
+            Vector3 r = RestNear(s.World, nowWorld);
+            if (Patient != null) r = Patient.InverseTransformPoint(r);
+            float total = 0f, arc = 0f, bestArc = 0f, bestD = float.MaxValue;
+            for (int i = 1; i < s.Line.Length; i++)
+            {
+                Vector3 a = s.Line[i - 1], b = s.Line[i], ab = b - a;
+                float len = ab.magnitude, u = len > 1e-9f ? Mathf.Clamp01(Vector3.Dot(r - a, ab) / (len * len)) : 0f;
+                float d = (a + ab * u - r).magnitude;
+                if (d < bestD) { bestD = d; bestArc = arc + u * len; }
+                arc += len;
+            }
+            total = arc;
+            return total > 1e-9f ? bestArc / total : 0f;
+        }
+
+        static string Pct(float share) => share < 0f ? "?" : (share * 100f).ToString("0.0");
+
+        /// <summary>
+        /// Aims a cross cut or a clip at the tissue (WorldRecentre; the centre may move at most 2 half-widths + 3 mm) and logs
+        /// how far the plan's point was from it, and the line share of the planned and the aimed point, so a divide can be
+        /// seen to sit between its clips.
+        /// </summary>
+        void WorldAim(PlanStructure s, string what, ref Vector3 at, ref Vector3 axis)
+        {
+            ITissue t = s.World;
+            float maxMove = 2f * s.HalfWidth + 0.003f;
+            float planShare = WorldLineShare(s, at);
+            if (WorldRecentre(t, at, axis, maxMove, out Vector3 c, out Vector3 ax, out float nearest, out int used, out float wanted))
+            {
+                float aimShare = WorldLineShare(s, c);
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " " + what + ": planned point " + (nearest * 1000f).ToString("0.0") + " mm from the nearest tissue point, centre moved " + ((c - at).magnitude * 1000f).ToString("0.0") + " mm to the tissue (" + used + " points in its cluster), axis turned " + Vector3.Angle(axis, ax).ToString("0") + " degrees; line share " + Pct(planShare) + " % planned, " + Pct(aimShare) + " % aimed.");
+                at = c; axis = ax;
+            }
+            else
+            {
+                string near = nearest >= float.MaxValue * 0.5f ? "no points" : (nearest * 1000f).ToString("0.0") + " mm from the nearest tissue point";
+                Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " " + what + ": planned point " + near + "; " + (wanted > 0f ? "the tissue's centre lies " + (wanted * 1000f).ToString("0.0") + " mm off, beyond the " + (maxMove * 1000f).ToString("0.0") + " mm allowed" : "no tissue cluster in the slab within 15 mm") + "; the planned centre is used (line share " + Pct(planShare) + " %).");
+            }
+        }
+
+        /// <summary>
+        /// A sheet line's point moved along the sheet's normal onto the surface now: the nearest surface point among those
+        /// within 3 mm of the normal's line, and only its offset along the normal is taken (the point keeps its place along
+        /// and across the line). off is the distance moved; the planned point is kept when no point lies there within 15 mm.
+        /// </summary>
+        static Vector3 WorldSnapAlong(ITissue t, Vector3 p, Vector3 n, out float off)
+        {
+            float best = float.MaxValue, bestAlong = 0f;
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 d = t.PointNow(i) - p;
+                float along = Vector3.Dot(d, n);
+                if ((d - along * n).sqrMagnitude > 0.003f * 0.003f || Mathf.Abs(along) > 0.015f) continue;
+                if (Mathf.Abs(along) < best) { best = Mathf.Abs(along); bestAlong = along; }
+            }
+            off = best < float.MaxValue ? best : 0f;
+            if (best == float.MaxValue) { WorldNearest(t, p, out off); return p; }
+            return p + n * bestAlong;
+        }
+
+        /// <summary>A sheet's thickness at a place along its normal (m): the spread of the points within 6 mm; 2.5 mm when too few. mid is where the middle of that spread lies along the normal from the place.</summary>
+        static float WorldThickness(ITissue t, Vector3 at, Vector3 n, out float mid)
+        {
+            float lo = float.MaxValue, hi = float.MinValue; int k = 0;
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 p = t.PointNow(i);
+                if ((p - at).sqrMagnitude > 0.006f * 0.006f) continue;
+                float d = Vector3.Dot(p - at, n);
+                lo = Mathf.Min(lo, d); hi = Mathf.Max(hi, d); k++;
+            }
+            mid = 0f;
+            if (k < 4) return 0.0025f;
+            mid = 0.5f * (lo + hi);
+            return Mathf.Clamp(hi - lo, 0.001f, 0.006f);
         }
 
         /// <summary>The verbs on a structure the world holds alone (s.World set). The verbs without a structure stay with PlanAct.</summary>
@@ -327,27 +519,52 @@ namespace Surgeo.Demo
                     for (int pass = 0; pass < 3; pass++)
                     {
                         float side = pass == 0 ? 0f : (pass == 1 ? 0.0015f : -0.0015f);
+                        // the line's points once per pass, moved along the sheet's normal onto its surface now (not along the line or
+                        // across it: the overshoot past the rim stays, shared ends stay shared); strokes join the points
+                        var sp = new Vector3[pts.Length]; var spOff = new float[pts.Length];
+                        for (int k = 0; k < pts.Length; k++)
+                        {
+                            Vector3 pw = WorldNow(s, pts[k], 0.004f);
+                            Vector3 dk = WorldNow(s, pts[Mathf.Min(k + 1, pts.Length - 1)], 0.004f) - WorldNow(s, pts[Mathf.Max(k - 1, 0)], 0.004f);
+                            sp[k] = pw;
+                            if (dk.sqrMagnitude < 1e-10f) continue;
+                            Vector3 nk = WorldNormal(t, pw, 0.008f, dk, port.transform.position);
+                            if (_worldNormalFell) { WorldNearest(t, pw, out spOff[k]); continue; }
+                            sp[k] = WorldSnapAlong(t, pw, nk, out spOff[k]);
+                        }
                         for (int k = 0; k + 1 < pts.Length; k++)
                         {
-                            Vector3 p0 = WorldNow(s, pts[k], 0.004f), p1 = WorldNow(s, pts[k + 1], 0.004f);
+                            Vector3 p0 = sp[k], p1 = sp[k + 1];
+                            float off0 = spOff[k], off1 = spOff[k + 1];
                             if ((p1 - p0).sqrMagnitude < 1e-10f) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' stroke " + k + " has no length (duplicate line points); skipped."); continue; }
                             Vector3 n = WorldNormal(t, (p0 + p1) * 0.5f, 0.008f, p1 - p0, port.transform.position);
+                            // the sheet's thickness from its points, the stroke centred in it (not when the normal is a fallback); the edge reaches thickness + 1 mm each way
+                            float thick = 0.0025f, midOff = 0f;
+                            if (!_worldNormalFell) thick = WorldThickness(t, (p0 + p1) * 0.5f, n, out midOff);
+                            p0 += n * midOff; p1 += n * midOff;
+                            float hd = thick + 0.001f;
+                            Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' pass " + (pass + 1) + " stroke " + k + ": planned ends " + (off0 * 1000f).ToString("0.0") + " and " + (off1 * 1000f).ToString("0.0") + " mm from the surface (along the normal) before the snap, thickness " + (thick * 1000f).ToString("0.0") + " mm, edge half-depth " + (hd * 1000f).ToString("0.0") + " mm.");
                             if (side != 0f) { Vector3 acr = Vector3.Cross(n, p1 - p0).normalized; p0 += acr * side; p1 += acr * side; }
                             // past the line's ends by two point spacings, along its direction there, so no rim bridge survives
                             Vector3 sd = (p1 - p0).normalized;
                             if (k == 0) p0 -= sd * ext;
                             if (k + 2 == pts.Length) p1 += sd * ext;
+                            // consecutive strokes overlap by about 1 mm
+                            if (k > 0) p0 -= sd * 0.0005f;
+                            if (k + 2 < pts.Length) p1 += sd * 0.0005f;
                             Scope((p0 + p1) * 0.5f, 0.055f);
                             Vector3 toPort = Vector3.Dot(port.transform.position - (p0 + p1) * 0.5f, n) >= 0f ? n : -n;
                             yield return MoveTip(tool, port, p0 + toPort * 0.002f, 0.9f);
                             if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
                             else yield return Jaws(tool, 1f, 0.2f);
-                            // the blade's edge through the sheet's thickness (3 mm each way), swept along the stroke
-                            const int steps = 6;
+                            // the blade's edge through the sheet's thickness (+ 1 mm each way), swept along the stroke in two quads (a 6 mm quad still crosses)
+                            const int steps = 2;
                             for (int q = 0; q < steps; q++)
                             {
                                 Vector3 a = Vector3.Lerp(p0, p1, (float)q / steps), b = Vector3.Lerp(p0, p1, (float)(q + 1) / steps);
-                                t.Cut(a - n * 0.003f, a + n * 0.003f, b - n * 0.003f, b + n * 0.003f);
+                                if (q > 0) a -= sd * 0.0005f;           // the two quads overlap by about 1 mm
+                                if (q + 1 < steps) b += sd * 0.0005f;
+                                t.Cut(a - n * hd, a + n * hd, b - n * hd, b + n * hd);
                                 Count(s.Name);
                                 Through(tool, port, b + toPort * 0.001f, 0f);
                                 if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position;
@@ -376,6 +593,15 @@ namespace Surgeo.Demo
 
                 case "dissect_off":
                 {
+                    // read before any stroke: a tissue with no bed has no glue to let go
+                    int glue0 = t.GlueLeft();
+                    if (glue0 == 0)
+                    {
+                        // 0 is also what GlueLeft says of a world not built, not in data mode or without this organ: passed only when it is built
+                        if (t.Ready && t.Pieces() > 0) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: no bed, nothing to release (no glue at all); passed."); break; }
+                        PlanFail(x, "cannot tell whether it has a bed: the world is not built for " + s.Name + " (not ready, or not live)");
+                        break;
+                    }
                     Trocar port = PlanPort(tool, WorldPlanNow(s, x.Share, out _), Mathf.Max(0.012f, s.Reach));
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);
@@ -425,7 +651,7 @@ namespace Surgeo.Demo
                     bool whole = Mathf.Min(x.Share, x.ShareTo) <= 0.001f && Mathf.Max(x.Share, x.ShareTo) >= 0.999f;
                     Debug.Log("[Surgeo] Plan (world): " + s.Name + " off its bed in " + strokes + " strokes, " + broke + " joins to the organs under it let go, " + glue + " left" + (whole ? " (whole line)." : "."));
                     // measured, not assumed: nothing let go, or glue left after a pass over the whole line, is not dissected off
-                    if (broke == 0) PlanFail(x, "bed not released: no join let go in " + strokes + " strokes (" + glue + " left)");
+                    if (broke == 0) PlanFail(x, "bed not released: no join let go in " + strokes + " strokes (" + glue + " of " + glue0 + " left)");
                     else if (whole && glue > 0) PlanFail(x, "bed not free: " + glue + " joins left after a pass over the whole line (" + broke + " let go)");
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
@@ -489,6 +715,7 @@ namespace Surgeo.Demo
             yield return PlanPortIn(port);
             if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
             at = WorldPlanNow(s, x.Share, out axis);
+            WorldAim(s, "approach at " + (x.Share * 100f).ToString("0") + " %", ref at, ref axis);
             Scope(at + Anterior * 0.003f, 0.05f);
             _planTool = tool;
             yield return Jaws(tool, 1f, 0.3f);
@@ -501,6 +728,7 @@ namespace Surgeo.Demo
             for (int round = 0; round < 3; round++)
             {
                 at = WorldPlanNow(s, x.Share, out axis);
+                WorldAim(s, "cut round " + (round + 1), ref at, ref axis);
                 float r = WorldRadius(t, at, axis, 0.003f);
                 Vector3 v = Vector3.ProjectOnPlane(tool.Tip.position - port.transform.position, axis).normalized;
                 if (v.sqrMagnitude < 0.5f) v = Vector3.ProjectOnPlane(Anterior, axis).normalized;
@@ -570,6 +798,7 @@ namespace Surgeo.Demo
         {
             ITissue t = s.World;
             Vector3 centre = WorldPlanNow(s, share, out Vector3 axis);
+            WorldAim(s, "clip at " + (share * 100f).ToString("0") + " % (first aim)", ref centre, ref axis);
             float radius = WorldRadius(t, centre, axis, 0.002f);
             Vector3 shaft = (centre - port.transform.position).normalized;
             Vector3 squeeze = Vector3.Cross(shaft, axis);
@@ -582,6 +811,10 @@ namespace Surgeo.Demo
             yield return Jaws(applier, 1f, 0.3f);
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
             centre = WorldPlanNow(s, share, out axis);
+            WorldAim(s, "clip at " + (share * 100f).ToString("0") + " % (placing)", ref centre, ref axis);
+            squeeze = Vector3.Cross(shaft, axis);
+            if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
+            squeeze.Normalize();
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
             _worldClipOn = on;
