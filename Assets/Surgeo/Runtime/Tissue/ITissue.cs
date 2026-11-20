@@ -44,8 +44,9 @@ namespace Surgeo.Runtime
         /// <summary>True while sweeps given to Cut are not yet applied (the world applies them a few steps later).</summary>
         bool Cutting { get; }
 
-        /// <summary>The pieces its particles are in, joined through the blocks that still hold them (largest first into
-        /// sizes when given). 0 when not built.</summary>
+        /// <summary>The pieces its particles are in, joined through the blocks that still hold them (largest first by size
+        /// into sizes when given). A piece holding a pinned particle (where the tissue goes on into the patient) is a
+        /// negative size there; the count returned is the number of pieces either way. 0 when not built.</summary>
         int Pieces(List<int> sizes = null);
 
         /// <summary>It and what is still joined to it through the world's blocks (the specimen: an organ with the pieces of
@@ -61,7 +62,11 @@ namespace Surgeo.Runtime
         bool IsGone(int i);
 
         /// <summary>Its glue to the organ it lies on (its bed) let go where a stroke passes: within radius of the segment
-        /// between two rest points (world). Returns the joins broken (0 when it has no bed).</summary>
+        /// between two rest points (world). Works for any data tissue. Returns the joins broken (0 when it has no bed).</summary>
         int ReleaseBed(Vector3 restA, Vector3 restB, float radius);
+
+        /// <summary>The joins to what it lies on still holding (its glue blocks not yet broken by ReleaseBed). 0 when it has
+        /// none or the world is not built.</summary>
+        int GlueLeft();
     }
 }

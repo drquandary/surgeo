@@ -1,0 +1,340 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using Debug = UnityEngine.Debug;
+
+namespace Surgeo.Runtime
+{
+    // The world's API for data tissues (option C, WorldTissue): what the surgeon does to tissue the world holds alone, the
+    // pieces it lies in, the bag, and the glue to the organs it lies on. Kept in its own file: the solver file builds the
+    // world; this one only reads its block tables and asks for the cuts, holds and releases.
+    public sealed partial class DissectWorld
+    {
+        /// <summary>The organ index a data tissue has in this build, or -1: its index must be a body of the world that holds it
+        /// (a tissue left over from an earlier build, or one the build left out, has none).</summary>
+        int LiveOrgan(WorldTissue t) => t != null && t.Organ >= 0 && t.Organ < _bodyCount && t.Organ < _bodies.Count && _bodies[t.Organ].Data == t ? t.Organ : -1;
+
+        /// <summary>A data tissue's grasp (option C): always on its particles.</summary>
+        public bool Grasp(WorldTissue tissue, Vector3 point, float reach, int owner, Transform follow)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || organ < 0 || follow == null || _gHeld == null) return false;
+            return GraspOrgan(organ, tissue.name, point, reach, owner, follow);
+        }
+
+        /// <summary>A data tissue's clip (option C): always on its particles.</summary>
+        public bool Clip(WorldTissue tissue, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || organ < 0 || _gClipCount == null) return false;
+            return ClipOrgan(organ, tissue.name, centre, axis, squeeze, half, reach);
+        }
+
+        /// <summary>One blade sweep through a data tissue (option C): the quad from (base0, tip0) to (base1, tip1), world.</summary>
+        public void Cut(WorldTissue tissue, Vector3 base0, Vector3 tip0, Vector3 base1, Vector3 tip1)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || organ < 0) return;
+            _sweeps.Add(new Sweep { Organ = organ, B0 = base0, T0 = tip0, B1 = base1, T1 = tip1 });
+        }
+
+        /// <summary>True while blade sweeps wait to be applied.</summary>
+        public bool CutPending => _built && (_sweeps.Count > 0 || _cutReading);
+
+        // ------------------------------------------------------------------ pieces
+
+        const int PinBit = 256;         // _Info bit: a pinned particle (where the tissue goes on into the patient)
+
+        readonly List<int> _floodQ = new List<int>(1024);
+        int[] _seenA; int _seenMark;        // the walks' marks, reused: a particle is seen when _seenA[it] == _seenMark
+
+        /// <summary>A fresh set of seen particles for the walks that follow (no allocation after the first).</summary>
+        void BeginSeen()
+        {
+            if (_seenA == null || _seenA.Length != _nodes) { _seenA = new int[_nodes]; _seenMark = 0; }
+            _seenMark++;
+        }
+
+        /// <summary>
+        /// The particles joined to a seed through the blocks that hold them (a block off for a released bed counts through
+        /// the part of the particle's own group, as the solver's RegOf does), of the organs keep allows; each found one is
+        /// seen. Particles cut loose are never joined; with skipPinned the pinned ones (bit 256) are not either, so a flood
+        /// does not run through the tissue's own roots: those it met are counted into pinnedMet (once each). Each walk takes
+        /// a new stamp, so a block is scanned once per walk. Returns the particles found.
+        /// </summary>
+        int Flood(int seed, Func<int, bool> keep, List<int> into, bool skipPinned, ref int pinnedMet)
+        {
+            if (seed < 0 || seed >= _nodes || _seenA[seed] == _seenMark) return 0;
+            if (skipPinned && (_info[seed] & PinBit) != 0) { _seenA[seed] = _seenMark; pinnedMet++; return 0; }
+            _stamp++;
+            _floodQ.Clear();
+            FloodCore(seed, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, keep, skipPinned, _floodQ, ref pinnedMet, out _);
+            int found = _floodQ.Count;
+            into?.AddRange(_floodQ);
+            return found;
+        }
+
+        /// <summary>
+        /// The flood on plain arrays (no Unity state, so PiecesSelfTest runs it): queue gets the seed and every particle
+        /// joined to it, each marked seen (seen[it] = mark); a block is scanned once while its regStamp differs from stamp.
+        /// held says the piece reached a pinned particle. A block that is off is walked through its part of the expanded
+        /// particle's group only (info bits 0 to 7 == 1: part 0, else part 1), the one the solver's RegOf uses, so a released
+        /// glue block no longer joins tissue to organ. Nothing is allocated here.
+        /// </summary>
+        static void FloodCore(int seed, int[] regNodes, int[] nodeReg, int[] regOn, int[] regAlt, int[] info, int nr, int[] seen, int mark, int[] regStamp, int stamp,
+            Func<int, bool> keep, bool skipPinned, List<int> queue, ref int pinnedMet, out bool held)
+        {
+            held = false;
+            queue.Add(seed);
+            seen[seed] = mark;
+            for (int h = 0; h < queue.Count; h++)
+            {
+                int a = queue[h];
+                if ((info[a] & PinBit) != 0) held = true;
+                for (int sl = 0; sl < nr; sl++)
+                {
+                    int r0 = nodeReg[nr * a + sl];
+                    if (r0 < 0) continue;
+                    int r = r0;
+                    if (regOn[r0] == 0)
+                    {
+                        r = regAlt[2 * r0 + ((info[a] & 255) == 1 ? 0 : 1)];
+                        if (r < 0 || regOn[r] == 0) continue;
+                    }
+                    ScanBlock(r, regNodes, info, seen, mark, regStamp, stamp, keep, skipPinned, queue, ref pinnedMet);
+                }
+            }
+        }
+
+        static void ScanBlock(int r, int[] regNodes, int[] info, int[] seen, int mark, int[] regStamp, int stamp, Func<int, bool> keep, bool skipPinned, List<int> queue, ref int pinnedMet)
+        {
+            if (regStamp[r] == stamp) return;
+            regStamp[r] = stamp;
+            for (int q = 0; q < 64; q++)
+            {
+                int b = regNodes[r * 64 + q];
+                if (b < 0 || seen[b] == mark || (info[b] & Loose) != 0 || (keep != null && !keep(b))) continue;
+                if (skipPinned && (info[b] & PinBit) != 0) { seen[b] = mark; pinnedMet++; continue; }
+                seen[b] = mark; queue.Add(b);
+            }
+        }
+
+        /// <summary>
+        /// The pieces the seeds' particles are in, on plain arrays: one entry in sizes per piece, its particle count, negative
+        /// when the piece holds a pinned particle (as BodyPieces reports a held piece), largest first by size. One stamp
+        /// serves all the walks: a block holds one piece's particles of the organs keep allows, so none is scanned twice.
+        /// seen (marked with mark) and regStamp are the caller's (regStamp's entries must differ from stamp). Returns the pieces.
+        /// </summary>
+        static int PieceSizes(IList<int> seeds, int[] regNodes, int[] nodeReg, int[] regOn, int[] regAlt, int[] info, int nr, int[] seen, int mark, int[] regStamp, int stamp,
+            Func<int, bool> keep, List<int> queue, List<int> sizes)
+        {
+            sizes.Clear();
+            int pinnedMet = 0;
+            for (int s = 0; s < seeds.Count; s++)
+            {
+                int a = seeds[s];
+                if (seen[a] == mark || (info[a] & Loose) != 0 || (keep != null && !keep(a))) continue;
+                queue.Clear();
+                FloodCore(a, regNodes, nodeReg, regOn, regAlt, info, nr, seen, mark, regStamp, stamp, keep, false, queue, ref pinnedMet, out bool held);
+                sizes.Add(held ? -queue.Count : queue.Count);
+            }
+            sizes.Sort((x, y) => Math.Abs(y).CompareTo(Math.Abs(x)));
+            return sizes.Count;
+        }
+
+        /// <summary>
+        /// The pieces a data tissue's particles are in, joined through its own blocks (not cut loose, not bagged). A piece
+        /// that holds a pinned particle (where the tissue goes on into the patient) is a negative size in sizes, as
+        /// BodyPieces reports one; sizes is largest first by size, and the return is the number of pieces either way.
+        /// </summary>
+        public int TissuePieces(WorldTissue tissue, List<int> sizes = null)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || organ < 0 || _organNodes == null || organ >= _organNodes.Length || _organNodes[organ] == null) return 0;
+            var found = new List<int>();
+            BeginSeen();
+            _stamp++;
+            Func<int, bool> mine = b => ((_info[b] >> 16) & 0xFFF) == organ && (_bagged == null || !_bagged[b]);
+            PieceSizes(_organNodes[organ], _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, mine, _floodQ, found);
+            sizes?.Clear(); sizes?.AddRange(found);
+            return found.Count;
+        }
+
+        /// <summary>The pieces test, on a few particles and blocks: one piece held by a pinned particle, one free, a sliver cut
+        /// loose, and a block off whose parts do not join. "ok" or what failed.</summary>
+        public static string PiecesSelfTest()
+        {
+            const int nr = NR, nodes = 7;
+            // blocks: 0 = {0,1,2}, 1 = {2,3}, 2 = {4,5,6}, 3 = {3,4} off, its parts 4 = {3} and 5 = {4}
+            var regNodes = new int[6 * 64]; for (int i = 0; i < regNodes.Length; i++) regNodes[i] = -1;
+            void Put(int r, params int[] ns) { for (int i = 0; i < ns.Length; i++) regNodes[r * 64 + i] = ns[i]; }
+            Put(0, 0, 1, 2); Put(1, 2, 3); Put(2, 4, 5, 6); Put(3, 3, 4); Put(4, 3); Put(5, 4);
+            var regOn = new[] { 1, 1, 1, 0, 1, 1 };
+            var regAlt = new[] { -1, -1, -1, -1, -1, -1, 4, 5, -1, -1, -1, -1 };
+            var nodeReg = new int[nr * nodes]; for (int i = 0; i < nodeReg.Length; i++) nodeReg[i] = -1;
+            void In(int a, params int[] rs) { for (int i = 0; i < rs.Length; i++) nodeReg[nr * a + i] = rs[i]; }
+            In(0, 0); In(1, 0); In(2, 0, 1); In(3, 1, 3); In(4, 2, 3); In(5, 2); In(6, 2);
+            // nodes 0 to 3 are organ 0, 4 to 6 organ 1 (_Info bits 16 up); node 0 is pinned, node 6 cut loose
+            var info = new int[nodes]; info[0] |= PinBit; info[6] |= Loose;
+            for (int i = 0; i < nodes; i++) info[i] |= i < 4 ? 1 : 2;   // group bits: the tissue's nodes are 1, the organ's 2
+            for (int i = 4; i < nodes; i++) info[i] |= 1 << 16;
+            var sizes = new List<int>(); var all = new[] { 0, 1, 2, 3, 4, 5, 6 };
+            // the block off: its parts hold one particle each, so the two organs are not joined through it
+            int n = PieceSizes(all, regNodes, nodeReg, regOn, regAlt, info, nr, new int[nodes], 1, new int[6], 1, b => ((info[b] >> 16) & 0xFFF) == 0, new List<int>(), sizes);
+            if (n != 1 || sizes[0] != -4) return "organ 0: expected one held piece of 4, got " + n + " / " + (sizes.Count > 0 ? sizes[0] : 0);
+            n = PieceSizes(all, regNodes, nodeReg, regOn, regAlt, info, nr, new int[nodes], 1, new int[6], 1, b => ((info[b] >> 16) & 0xFFF) == 1, new List<int>(), sizes);
+            if (n != 1 || sizes[0] != 2) return "organ 1: expected one free piece of 2 (the loose one left out), got " + n + " / " + (sizes.Count > 0 ? sizes[0] : 0);
+            // without the filter the off block still holds each group to its own part (the solver's RegOf): not joined
+            n = PieceSizes(all, regNodes, nodeReg, regOn, regAlt, info, nr, new int[nodes], 1, new int[6], 1, null, new List<int>(), sizes);
+            if (n != 2 || sizes[0] != -4 || sizes[1] != 2) return "no filter: expected -4 and 2, got " + n + " pieces / " + (sizes.Count > 0 ? sizes[0] : 0);
+            // a part off is not walked: both parts off leave the two pieces apart
+            regOn[4] = 0; regOn[5] = 0;
+            n = PieceSizes(all, regNodes, nodeReg, regOn, regAlt, info, nr, new int[nodes], 1, new int[6], 1, null, new List<int>(), sizes);
+            if (n != 2 || sizes[0] != -4 || sizes[1] != 2) return "parts off: expected -4 and 2, got " + n + " pieces";
+            // skipPinned: the pinned particle is not walked through
+            var seen = new int[nodes]; var q = new List<int>(); int pm = 0;
+            FloodCore(1, regNodes, nodeReg, regOn, regAlt, info, nr, seen, 1, new int[6], 1, null, true, q, ref pm, out bool held);
+            if (held || q.Count != 3 || pm != 1) return "skipPinned: expected {1,2,3} without node 0, got " + q.Count + " / pinned met " + pm;
+            return "ok";
+        }
+
+        // ------------------------------------------------------------------ the bag
+
+        int _bagOwner = -1; Transform _bagPouch;
+
+        /// <summary>Pinned particles (where a tissue goes on into the patient) the last BagTissue met and did not bag through:
+        /// above 0 the specimen is still held to the patient by them, so the bag is not clean.</summary>
+        public int LastBagPinnedMet { get; private set; }
+
+        /// <summary>
+        /// A data tissue and what is still joined to it through the blocks (of the data tissues: the pieces of the tubes and
+        /// sheets not yet cut from it) go into the bag (option C): marked bagged, the blocks they share with tissue that
+        /// stays let go of one side at the next step (BagUpkeep), held by the pouch from then, and left out of the fields'
+        /// and the others' way on their way out. The flood does not go through pinned particles (the tissue's roots): those
+        /// it met are counted in LastBagPinnedMet and warned about. Returns the particles bagged.
+        /// </summary>
+        public int BagTissue(WorldTissue tissue, int owner, Transform pouch)
+        {
+            int organ = LiveOrgan(tissue);
+            LastBagPinnedMet = 0;
+            if (!_built || organ < 0 || _organNodes == null || _organNodes[organ] == null || pouch == null) return 0;
+            if (_bagged == null) { _bagged = new bool[_nodes]; _bagStays = new bool[_nodes]; }
+            BeginSeen();
+            var spec = new List<int>();
+            Func<int, bool> tissueOnly = b =>
+            {
+                int ob = (_info[b] >> 16) & 0xFFF;
+                return ob < _bodyCount && _bodies[ob].Data != null;
+            };
+            int pinnedMet = 0;
+            foreach (int a in _organNodes[organ])
+                if (_seenA[a] != _seenMark && (_info[a] & Loose) == 0) Flood(a, tissueOnly, spec, true, ref pinnedMet);
+            LastBagPinnedMet = pinnedMet;
+            if (pinnedMet > 0) Debug.LogWarning("[Surgeo] Dissect world: bagging '" + tissue.name + "' met " + pinnedMet + " pinned particles (its roots); it was not bagged through them, so the bag is not clean.");
+            int before = _bagCount;
+            var organs = new Dictionary<int, int>();
+            foreach (int a in spec)
+            {
+                if (_bagged[a]) continue;
+                _bagged[a] = true; _bagCount++;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                organs.TryGetValue(ob, out int c); organs[ob] = c + 1;
+            }
+            // the rest of the partly bagged tissues stays
+            foreach (int ob in organs.Keys) foreach (int a in _organNodes[ob]) if (!_bagged[a]) _bagStays[a] = true;
+            _bagOwner = owner; _bagPouch = pouch;
+            _leavingForced = true;
+            _bagNew = true;
+            var sb = new System.Text.StringBuilder();
+            foreach (var kv in organs) sb.Append(" '" + _organs[kv.Key].Name + "' " + kv.Value + " of " + _organNodes[kv.Key].Count + ";");
+            Debug.Log("[Surgeo] Dissect world: bagged from data '" + tissue.name + "' and what is joined to it: " + (_bagCount - before) + " particles;" + sb);
+            return _bagCount - before;
+        }
+
+        // ------------------------------------------------------------------ the glue
+
+        // The blocks that hold a data tissue's particles and a group-2 one (an organ of the static lattice): its glue to
+        // what it lies on, set at the build. Each has two parts (regAlt), off until the block is broken.
+        int[] _crossRegs = new int[0];
+
+        // whether a block holds a particle of the tissue (its organ), by what the cuts have left in it
+        bool BlockHolds(int r, int organ)
+        {
+            for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && ((_info[a] >> 16) & 0xFFF) == organ) return true; }
+            return false;
+        }
+
+        /// <summary>
+        /// Data mode (option C): a tissue's glue to the organs it lies on (the blocks it shares with them) let go where a
+        /// stroke passes: the shared blocks that hold its particles and whose centre (of those particles) at rest lies
+        /// within radius of the segment (world, at rest) break into their parts, as the bed's bands do for an old body. A
+        /// block shared with another data tissue lets go of that one too. Returns the blocks broken.
+        /// </summary>
+        public int ReleaseGlueAlong(WorldTissue tissue, Vector3 restA, Vector3 restB, float radius)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regBand == null || _regOn == null) return 0;
+            int broke = 0; float r2 = radius * radius;
+            Vector3 ab = restB - restA;
+            foreach (int r in _crossRegs)
+            {
+                if (_regBand[r] < 0 || _regOn[r] == 0) continue;
+                Vector3 c = Vector3.zero; int cnt = 0;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a >= 0 && ((_info[a] >> 16) & 0xFFF) == organ) { c += _rest[a]; cnt++; }
+                }
+                if (cnt == 0) continue;
+                c /= cnt;
+                float u = Mathf.Clamp01(Vector3.Dot(c - restA, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+                if ((restA + ab * u - c).sqrMagnitude > r2) continue;
+                _regOn[r] = 0; broke++;
+                for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * r + part]; if (alt >= 0) _regOn[alt] = 1; }
+            }
+            if (broke > 0) { _gRegOn.SetData(_regOn); _glueBroken += broke; }
+            return broke;
+        }
+        int _glueBroken;
+
+        /// <summary>The glue blocks still on that hold a data tissue's particles (what ReleaseGlueAlong has not yet let go).</summary>
+        public int GlueLeft(WorldTissue tissue)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regOn == null) return 0;
+            int left = 0;
+            foreach (int r in _crossRegs) if (_regOn[r] != 0 && BlockHolds(r, organ)) left++;
+            return left;
+        }
+
+        // ------------------------------------------------------------------ build checks
+
+        /// <summary>
+        /// Data mode, at the build: the world needs one main tissue (organ 0). None marked: the first thin-less one is it
+        /// (else the first); several: the first by name keeps it. Any active old soft body in the scene (the world
+        /// claims none in data mode) would be a second representation of tissue the world holds. Each is an error in the log; the build goes on with the
+        /// choice made, the same one every time. data is sorted main first, then by name.
+        /// </summary>
+        void DataBuildChecks(List<WorldTissue> data)
+        {
+            int mains = 0;
+            foreach (WorldTissue t in data) if (t.Main) mains++;
+            if (mains == 0)
+            {
+                WorldTissue pick = data.Find(t => !t.Fine) ?? data[0];
+                Debug.LogError("[Surgeo] Dissect world: no data tissue is marked Main; '" + pick.name + "' is the main one (the first that is not fine, else the first).");
+                pick.Main = true;
+                data.Remove(pick); data.Insert(0, pick);
+            }
+            else if (mains > 1)
+            {
+                Debug.LogError("[Surgeo] Dissect world: " + mains + " data tissues are marked Main; '" + data[0].name + "' (first by name) keeps it.");
+                for (int i = 1; i < data.Count; i++) data[i].Main = false;
+            }
+            // in data mode the world claims no old body: any active one is a second representation of tissue the world holds
+            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                if (b.isActiveAndEnabled)
+                    Debug.LogError("[Surgeo] Dissect world: the old soft body '" + b.name + "' is active in a scene of data tissues; the world claims no old body in data mode, so it would be a second representation. Take it out of the scene.");
+        }
+    }
+}

@@ -82,6 +82,7 @@ namespace Surgeo.Runtime
         public int Pieces(List<int> sizes = null) => W != null ? W.TissuePieces(this, sizes) : 0;
         public int Bag(int owner, Transform pouch) => W != null ? W.BagTissue(this, owner, pouch) : 0;
         public void TakeOut() { if (W != null) W.SpecimenOut(); }
-        public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null && Main ? W.ReleaseGlueAlong(restA, restB, radius) : 0;
+        public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius) : 0;
+        public int GlueLeft() => W != null ? W.GlueLeft(this) : 0;
     }
 }
