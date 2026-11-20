@@ -193,6 +193,121 @@ def load_catalog():
     return cat
 
 
+# ---------------------------------------------------------------- CT patients (the C# resolver, offline)
+
+# CtAnatomyMap.Rules (Assets/Surgeo/Core/Anatomy/CtPatientCase.cs): layer, ids, look, new
+_SMALL = ["FJ%d" % i for i in range(2574, 2629)] + ["FJ3396"]
+CT_RULES = {r[0]: r for r in [
+    ("liver", None, "Liver", False), ("gallbladder", ["FJ2817"], None, False), ("stomach", ["FJ2564"], None, False),
+    ("duodenum", ["FJ2573"], None, False), ("pancreas", ["FJ1895"], None, False), ("spleen", ["FJ2561"], None, False),
+    ("kidney_left", ["FJ3145"], None, False), ("kidney_right", ["FJ3147"], None, False),
+    ("adrenal_gland_left", ["FJ3129"], None, False), ("adrenal_gland_right", ["FJ3130"], None, False),
+    ("colon", "FJ2565 FJ2566 FJ2567 FJ2571 FJ2572 FJ2568 FJ2569 FJ2570 FJ3398".split(), None, False),
+    ("small_bowel", _SMALL, None, False), ("skin", ["FJ2810"], None, False),
+    ("trunk_wall", None, "Muscle", True), ("thorax", None, "Muscle", True), ("skeleton", None, "Bone", True),
+    ("aorta", None, "Artery", True), ("vena_cava", None, "Vein", True), ("urinary_bladder", None, "Gland", True),
+    ("prostate", None, "Gland", True)]}
+
+
+def _inside_liver(name, look):
+    if look not in ("Artery", "Vein", "Bile"):
+        return False
+    n = (name or "").lower()
+    if "hepatic vein" in n:
+        return True
+    return any(w in n for w in ("hepatic", "portal", "biliary", "caudate", "lobe")) and \
+        any(w in n for w in ("segment", "tributary", "biliary tree", "branch", "sector"))
+
+
+def patient_dir(patient):
+    for base in (ROOT, os.path.join(ROOT, "..", "Surgeo-world")):
+        d = os.path.join(base, "SampleModels", "CtPatients", patient)
+        if os.path.exists(os.path.join(d, "surgeo_patient.tsv")):
+            return d
+    return None
+
+
+def patient_dropped(patient):
+    """{atlas id: ("rule", CT part id) | ("liver"|"torso", None)} for the ids the patient's catalog drops, replaying
+    CtAnatomyMap.Plan and CtPatientCatalogBuilder.Build; None when the patient's files are not found."""
+    import struct
+    d = patient_dir(patient)
+    if d is None or not os.path.exists(CATALOG_TSV):
+        return None
+    with open(CATALOG_TSV, encoding="utf-8") as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        col = {n: i for i, n in enumerate(head)}
+        rows = []
+        for line in fh:
+            v = line.rstrip("\n").split("\t")
+            if len(v) > col["look"]:
+                rows.append({"id": v[col["id"]].upper(), "name": v[col["name"]], "look": v[col["look"]], "v": v, "col": col})
+    lines = [l.rstrip("\r\n").split("\t") for l in open(os.path.join(d, "surgeo_patient.tsv"), encoding="utf-8")]
+    hdr = {l[0][2:].strip(): l[1:] for l in lines if l and l[0].startswith("#")}
+    layers = [l[0] for l in lines if l and not l[0].startswith("#") and l[0] != "layer" and len(l) > 8 and l[8] == "1"]
+    taken, plan = set(), []
+    for lay in layers:
+        rule = CT_RULES.get(lay)
+        if rule is None:
+            continue
+        _, ids, look, new = rule
+        if new:
+            plan.append(dict(layer=lay, pid="CT_" + lay, removed=[], new=True))
+            continue
+        m = [r for r in rows if r["id"] not in taken and (r["look"] == look if look else r["id"] in ids)]
+        if not m:
+            continue
+        taken.update(r["id"] for r in m)
+        plan.append(dict(layer=lay, pid=m[0]["id"] if len(m) == 1 else "CT_" + lay, removed=[] if len(m) == 1 else [r["id"] for r in m], new=False))
+    dropped = {x: ("rule", p["pid"]) for p in plan for x in p["removed"]}
+    if any(p["pid"] == "CT_liver" for p in plan):
+        for r in rows:
+            if _inside_liver(r["name"], r["look"]) and r["id"] not in dropped:
+                dropped[r["id"]] = ("liver", None)
+    kept_ids = {p["pid"] for p in plan if not p["removed"] and not p["new"]}
+    if "torso" in hdr and os.path.exists(os.path.join(d, hdr["torso"][0])):
+        f = open(os.path.join(d, hdr["torso"][0]), "rb")
+        if f.read(4) == b"CTMK":
+            nx, ny, nz = struct.unpack("<3i", f.read(12))
+            o = struct.unpack("<3f", f.read(12))
+            h = struct.unpack("<f", f.read(4))[0]
+            vox = f.read(nx * ny * nz)
+            kn = hdr.get("keep_near")
+            by = {r["id"]: r for r in rows}
+
+            def cen(r):
+                v, c = r["v"], r["col"]
+                try:
+                    return [(float(v[c["min_" + a + "_mm"]]) + float(v[c["max_" + a + "_mm"]])) / 2 for a in "xyz"]
+                except (ValueError, KeyError, IndexError):
+                    return None
+            nc = cen(by[kn[0].upper()]) if kn and kn[0].upper() in by else None
+            for r in rows:
+                if r["id"] in dropped or r["id"] in kept_ids or r["look"] in ("Skin", "Hair"):
+                    continue
+                c = cen(r)
+                if c is None:
+                    continue
+                i, j, k = [int(round((c[t] - o[t]) / h)) for t in range(3)]
+                if not (0 <= i < nx and 0 <= j < ny and 0 <= k < nz) or vox[i + nx * (j + ny * k)] == 0:
+                    continue
+                hil = nc is not None and r["look"] in ("Bile", "Artery", "Vein") and sum((c[t] - nc[t]) ** 2 for t in range(3)) ** .5 <= float(kn[1])
+                if not hil:
+                    dropped[r["id"]] = ("torso", None)
+    return dropped
+
+
+def patient_problem(dropped, pid, standin):
+    """Why an atlas id has no part on the patient (None when it has one): strict = the part is made soft, so a
+    dropped id has none; standin = a multi-part rule's CT part stands in for it."""
+    why = dropped.get(str(pid).upper())
+    if why is None:
+        return None
+    if why[0] == "rule":
+        return None if standin else "replaced by the CT part %s (several parts became one; no stand-in for a part the case makes soft)" % why[1]
+    return "left out by the patient's catalog (%s)" % ("a vessel or duct inside the CT liver" if why[0] == "liver" else "inside the CT body, not a hilum part kept")
+
+
 # ---------------------------------------------------------------- the checker
 
 class Report:
@@ -341,6 +456,9 @@ def check(case_dir, clean, patient=None):
     c_names = [s.get("Name", "") for s in c_structs]
     c_by = {s.get("Name", ""): s for s in c_structs}
     part_ok = (lambda pid: True) if cat is None else (lambda pid: pid.lower() in cat)
+    patient_gone = patient_dropped(patient) if (patient and case is not None) else None
+    if patient and case is not None and patient_gone is None:
+        rep.w("--patient %s: its surgeo_patient.tsv or the catalog TSV was not found; dropped parts and stand-ins are not checked" % patient)
     if case is not None:
         if cat is None:
             rep.w("BodyParts3D catalog TSV not found at %s: part ids and the lattice size are not checked" % os.path.relpath(CATALOG_TSV, ROOT))
@@ -349,6 +467,11 @@ def check(case_dir, clean, patient=None):
         for n in set(c_names):
             if c_names.count(n) > 1:
                 rep.e("case.json: structure '%s' is declared %d times" % (n, c_names.count(n)))
+        for bid in (case.get("Bed") or []):
+            if patient_gone is not None and re.match(r"FJ\d", str(bid), re.I):
+                why = patient_problem(patient_gone, bid, standin=True)
+                if why:
+                    rep.e("case.json Bed '%s' on patient %s: %s" % (bid, patient, why))
         for s in c_structs:
             if s.get("Builder", "organ") not in ("organ", "tube", "sheet"):
                 rep.e("case.json: structure '%s': Builder '%s' is not organ, tube or sheet" % (s.get("Name"), s.get("Builder")))
@@ -369,6 +492,11 @@ def check(case_dir, clean, patient=None):
             for pid in s.get("Parts", []) or []:
                 if not part_ok(pid):
                     rep.e("%s: part '%s' is not in the BodyParts3D catalog" % (where, pid))
+            if patient_gone is not None and (s.get("Parts") or []):
+                pid = s["Parts"][0]
+                why = patient_problem(patient_gone, pid, standin=(b == "sheet"))
+                if why:
+                    rep.e("%s: part '%s' on patient %s: %s" % (where, pid, patient, why))
             if b == "organ" and not s.get("Parts"):
                 rep.e("%s: an organ with no Parts" % where)
             ea = s.get("EndAt", "")
@@ -377,6 +505,10 @@ def check(case_dir, clean, patient=None):
                     rep.w("%s: EndAt '%s' is built after it (the tube does not follow it)" % (where, ea))
                 elif ea not in c_names and not part_ok(ea):
                     rep.e("%s: EndAt '%s' is neither a structure nor a catalog part" % (where, ea))
+                elif ea not in c_names and patient_gone is not None:
+                    why = patient_problem(patient_gone, ea, standin=True)
+                    if why:
+                        rep.e("%s: EndAt '%s' on patient %s: %s" % (where, ea, patient, why))
             if b == "tube":
                 path = s.get("Path") or []
                 if len(path) >= 2:

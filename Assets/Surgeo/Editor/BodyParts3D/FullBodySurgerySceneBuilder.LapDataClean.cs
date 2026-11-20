@@ -177,10 +177,13 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- CT patients (C2)
 
             /// <summary>The scene's catalog is a CT patient's (Generated/Patients/CASE/PatientCatalog.asset).</summary>
-            static bool IsPatient(LapContext x) => x.Catalog != null && x.Catalog.Parts.Any(IsCtPart);
+            // ReferenceEquals, not != null: the scene build's NewScene unloads unused assets, and the patient catalog (held only
+            // from C#) is unloaded with them - its fields still work but Unity's == says null, so on w28's CT chole IsPatient was
+            // false and every stand-in and Bed silently resolved to nothing
+            static bool IsPatient(LapContext x) => !ReferenceEquals(x.Catalog, null) && ((x.Catalog.Source ?? "").StartsWith("CT patient", StringComparison.Ordinal) || x.Catalog.Parts.Any(IsCtPart));
 
             /// <summary>A part made from a CT organ (CtPatientCatalogBuilder.FromCt sets LookRule "ct:LAYER").</summary>
-            static bool IsCtPart(BodyPartEntry p) => p != null && (p.LookRule ?? "").StartsWith("ct:", StringComparison.Ordinal);
+            static bool IsCtPart(BodyPartEntry p) => p != null && ((p.LookRule ?? "").StartsWith("ct:", StringComparison.Ordinal) || (p.Id ?? "").StartsWith("CT_", StringComparison.Ordinal) || (p.Name ?? "").Contains("(CT "));
 
             /// <summary>The BodyParts3D entry of an atlas id (the patient's catalog may have dropped it).</summary>
             static BodyPartEntry AtlasEntry(LapContext x, string id)
@@ -190,10 +193,11 @@ namespace Surgeo.Editor.BodyParts3D
             }
 
             readonly HashSet<string> _substLogged = new HashSet<string>();
-            void LogOnce(string msg, bool warn = false)
+            /// <summary>level 0 log, 1 warning, 2 error.</summary>
+            void LogOnce(string msg, int level = 0)
             {
                 if (!_substLogged.Add(msg)) return;
-                if (warn) Debug.LogWarning(msg); else Debug.Log(msg);
+                if (level == 2) Debug.LogError(msg); else if (level == 1) Debug.LogWarning(msg); else Debug.Log(msg);
             }
 
             /// <summary>
@@ -208,7 +212,8 @@ namespace Surgeo.Editor.BodyParts3D
                 foreach (BodyPartEntry q in x.Catalog.Parts)
                 {
                     if (!IsCtPart(q)) continue;
-                    Surgeo.Core.Anatomy.CtAnatomyMap.Rule rule = Surgeo.Core.Anatomy.CtAnatomyMap.RuleFor(q.LookRule.Substring(3));
+                    string layer = (q.LookRule ?? "").StartsWith("ct:", StringComparison.Ordinal) ? q.LookRule.Substring(3) : (q.Id ?? "").StartsWith("CT_", StringComparison.Ordinal) ? q.Id.Substring(3) : "";
+                    Surgeo.Core.Anatomy.CtAnatomyMap.Rule rule = Surgeo.Core.Anatomy.CtAnatomyMap.RuleFor(layer);
                     if (rule == null || rule.New) continue;
                     if (rule.Look != null ? atlas.Look == rule.Look : Array.Exists(rule.Ids, i => string.Equals(i, id, StringComparison.OrdinalIgnoreCase))) return q;
                 }
@@ -220,33 +225,35 @@ namespace Surgeo.Editor.BodyParts3D
             /// replaced it, or the atlas part the CT lacks), the CT identity logged once. Used where the part is made soft
             /// (an organ or a tube's part: NotStatic lists the raw id), so a dropped id stays "has no part".
             /// </summary>
-            BodyPartEntry PartFor(LapContext x, string id, string role)
+            BodyPartEntry PartFor(LapContext x, string id, string role, bool required = true)
             {
                 BodyPartEntry e = x.Catalog.Find(id);
-                if (e != null && IsCtPart(e) && IsPatient(x))
+                bool patient = IsPatient(x);
+                LogOnce("Surgeo: data case: PartFor probe: catalog '" + x.Catalog.Source + "', " + x.Catalog.Parts.Count + " parts, " + x.Catalog.Parts.Count(IsCtPart) + " CT parts, FJ2817 LookRule '" + x.Catalog.Find("FJ2817")?.LookRule + "', IsPatient " + patient + ".");
+                if (!patient) return e;
+                if (e != null && IsCtPart(e))
                     LogOnce("Surgeo: data case: CT substitution: " + role + ": " + id + " (" + (AtlasEntry(x, id)?.Name ?? "?") + ") -> the CT part " + e.Name + ".");
-                if (e == null && IsPatient(x) && AtlasEntry(x, id) != null)
-                    LogOnce("Surgeo: data case: " + role + ": " + id + " (" + AtlasEntry(x, id).Name + ") is not in the patient's catalog (replaced by a CT organ of several parts, or left out by the CT body); no part.", true);
+                if (e == null && required)
+                    LogOnce("Surgeo: data case: ERROR on the CT patient: " + role + ": part " + id + " (" + (AtlasEntry(x, id)?.Name ?? "not in the atlas") + ") is not in the patient's catalog (replaced by a CT organ of several parts, or left out by the CT body), and a part made soft has no stand-in.", 2);
                 return e;
             }
 
-            /// <summary>As PartFor, and an id a multi-part rule dropped resolves to its CT stand-in (a part the case only attaches to: a sheet's far part, a tube's EndAt, the Bed).</summary>
+            /// <summary>As PartFor, and an id a multi-part rule dropped resolves to its CT stand-in (a part the case only attaches to: a sheet's far part, a tube's EndAt, the Bed). On a patient, none is an error.</summary>
             BodyPartEntry StandInFor(LapContext x, string id, string role)
             {
-                BodyPartEntry e = PartFor(x, id, role);
+                BodyPartEntry e = PartFor(x, id, role, false);
                 if (e != null || !IsPatient(x)) return e;
                 BodyPartEntry atlas = AtlasEntry(x, id);
-                if (atlas == null) return null;
-                BodyPartEntry ct = CtStandIn(x, id, atlas);
+                BodyPartEntry ct = atlas != null ? CtStandIn(x, id, atlas) : null;
                 if (ct != null) LogOnce("Surgeo: data case: CT substitution: " + role + ": " + id + " (" + atlas.Name + ") -> " + ct.Id + " (" + ct.Name + ").");
-                else LogOnce("Surgeo: data case: " + role + ": " + id + " (" + atlas.Name + ") has no CT stand-in (left out with the liver's vessels or by the CT body).", true);
+                else LogOnce("Surgeo: data case: ERROR on the CT patient: " + role + ": part " + id + " (" + (atlas?.Name ?? "not in the atlas") + ") has no CT stand-in (left out with the liver's vessels or by the CT body).", 2);
                 return ct;
             }
 
             /// <summary>For a position only (a landmark, a centre, Tilt Keep): the part the catalog has, else the atlas entry itself with its own mesh (the CT is in the atlas frame).</summary>
             BodyPartEntry PositionFor(LapContext x, string id, string role)
             {
-                BodyPartEntry e = PartFor(x, id, role);
+                BodyPartEntry e = PartFor(x, id, role, false);
                 if (e != null || !IsPatient(x)) return e;
                 BodyPartEntry atlas = AtlasEntry(x, id);
                 if (atlas?.Mesh != null) LogOnce("Surgeo: data case: " + role + ": " + id + " (" + atlas.Name + ") is not in the patient's catalog; the atlas part's position is used.");
@@ -825,7 +832,12 @@ namespace Surgeo.Editor.BodyParts3D
                         BodyPartEntry ct = StandInFor(x, d, "Bed");
                         if (ct != null) found = candidates.Select(cd => cd.part).Where(q => q.Id == ct.Id).ToList();
                     }
-                    if (found.Count == 0) { Debug.LogWarning("Surgeo: data case '" + _f.Key + "': Bed '" + d + "' is not a static organ of this catalog; left out."); continue; }
+                    if (found.Count == 0)
+                    {
+                        string msg = "Surgeo: data case '" + _f.Key + "': Bed '" + d + "' is not a static organ of this catalog" + (IsPatient(x) ? " (the CT patient's): the case's bed does not resolve." : "; left out.");
+                        if (IsPatient(x)) Debug.LogError(msg); else Debug.LogWarning(msg);
+                        continue;
+                    }
                     foreach (BodyPartEntry q in found) if (bed.All(b => b.part.Id != q.Id)) bed.Add((q, touching.Where(t => t.part.Id == q.Id).Select(t => t.gap).DefaultIfEmpty(-1f).First()));
                 }
                 // the liver is one organ: when any of its segments is the bed, the segments within reach are all glued
