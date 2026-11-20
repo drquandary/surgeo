@@ -130,9 +130,12 @@ up to 16.7 ms steps).
   The chole keeps the old grasps; the fix is a retraction that stops where the held tissue meets the wall.
 - **Bag phase (A7) is now what fails the chole's gate** (w8chole: jumps 465, cannula in soft 38, all in steps 15-17):
   at 231.4 s the bagged cystic duct piece is drawn 67 mm in one step in every run (w4chole, w8chole), then a varying
-  number of smaller jumps. Cause not found yet: the duct's free piece is packed and its world particles are marked
-  bagged (`Pack` calls `DissectWorld.Bagged`), so the next suspects are the moment the specimen leaves the world
-  (`SpecimenOut`) and whether the jump probe still counts the drawn piece after it has gone.
+  number of smaller jumps. Narrowed: the duct's free piece is packed and marked bagged (`Pack` calls
+  `DissectWorld.Bagged`), and the drawn-jump probe already leaves bagged particles out (`LeavingParticles`), so what
+  jumps is duct that stays: the stump side, about a second after the world takes the specimen's 10,889 particles away
+  (step 6,899). At bagging the world logs 374 old particles that "rode on both the specimen and tissue that stays";
+  the likely fault is stump riders still tied to world particles that are then taken away. Next: log, at
+  `SpecimenOut`, the stump particles whose riders lose a lattice particle.
 - **The cholecystectomy and the appendectomy from data (w6choledata, w6appdata):** 19 of 19 and 13 of 13 actions,
   structures bound from anatomy.json by name; the chole's checks all 0 (duct in 2 pieces, bed released 100 %).
 - `organ_in_shaft_mm` slack 4 mm (was 1): the endoloop's path runs through 85 mm of organs to its goal at step 11,
