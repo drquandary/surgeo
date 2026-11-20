@@ -2459,7 +2459,7 @@ namespace Surgeo.Demo
         protected bool Squeezes(LapInstrument inst, Trocar port, Vector3 tip)
         {
             ScopeClearance clear = Director != null ? Director.Clearance : null;
-            if (clear == null || !clear.GasKnown || inst == null || port == null || Holding(inst)) return false;
+            if (clear == null || !clear.GasKnown || inst == null || port == null || HoldsAnything(inst)) return false;
             Transform t = inst.transform.Find("Shaft collider");
             if (t == null || !t.TryGetComponent(out CapsuleCollider cap)) return false;
             float half = Mathf.Max(0f, cap.height * 0.5f - cap.radius);
@@ -2659,7 +2659,7 @@ namespace Surgeo.Demo
         {
             if (inst == null || port == null) yield break;
             Vector3 from = inst.Tip.position;
-            if (Holding(inst)) to = HeldGoal(inst, from, OutOfStatic(inst, port, to));
+            if (HoldsAnything(inst)) to = HeldGoal(inst, from, OutOfStatic(inst, port, to));
             to = SoftClearGoal(inst, port, to);
             List<Vector3> way = Way(inst, port, from, to);
             Func<Vector3, Vector3> guard = SoftGuard(inst, port, from);
@@ -2708,7 +2708,7 @@ namespace Surgeo.Demo
         List<Vector3> Way(LapInstrument inst, Trocar port, Vector3 from, Vector3 to)
         {
             if (inst != null) inst.MustReach = false;
-            if (StraightPaths || Director == null || Director.Clearance == null || Holding(inst)) return null;
+            if (StraightPaths || Director == null || Director.Clearance == null || HoldsAnything(inst)) return null;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return null;
             long cost = FrameCost.Begin();

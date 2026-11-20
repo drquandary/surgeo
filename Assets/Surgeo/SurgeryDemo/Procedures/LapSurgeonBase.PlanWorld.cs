@@ -76,6 +76,9 @@ namespace Surgeo.Demo
             return false;
         }
 
+        /// <summary>Holds anything: old soft tissue (_holds) or the world's (the retract, carry and draw checks ask this).</summary>
+        bool HoldsAnything(LapInstrument inst) => Holding(inst) || WorldHolding(inst);
+
         /// <summary>True when the instrument holds tissue of the world through the plan (its jaws are to open on release).</summary>
         bool WorldHolding(LapInstrument tool) => tool != null && _worldHeld.ContainsKey(tool);
 
@@ -431,7 +434,8 @@ namespace Surgeo.Demo
                             float angle = (k % 2 == 1 ? 1f : -1f) * turn * 15f * ((k + 1) / 2);
                             side = Quaternion.AngleAxis(angle, ax0) * bedSide;
                             e0 = WorldSurface(t, c0, ax0, side, r0) + 0.001f; e1 = WorldSurface(t, c1, ax1, side, r0) + 0.001f;
-                            if (ShaftClearOfAll(port, c0 + side * e0, 0.002f) && ShaftClearOfAll(port, c1 + side * e1, 0.002f)) break;
+                            // the world's own test (ShaftClearOfAll knows only the old soft bodies, so here it was always true): the shaft meets at most 4 mm of particle tissue
+                            if (WorldShaftIn(port.transform.position, c0 + side * e0, 0.002f, tool.ShaftRadius, out _) <= 0.004f && WorldShaftIn(port.transform.position, c1 + side * e1, 0.002f, tool.ShaftRadius, out _) <= 0.004f) break;
                         }
                         Vector3 a = c0 + side * e0, b = c1 + side * e1;
                         Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
