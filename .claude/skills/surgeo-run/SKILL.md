@@ -23,6 +23,18 @@ Use the `surgeo` MCP tools. The rules come from `Docs/WORKFLOW.md` and `Docs/PLA
    `Tools/Regress/args_world.txt`, run `regress(..., accept=True)` to lock in the better floor, and update
    `Docs/OPEN-DEFECTS.md` in the same commit.
 
+## Cases
+
+- `chole`, `app`, `ct`: the cholecystectomy, the appendectomy and the CT-body cholecystectomy (C# cases).
+- `ct:PATIENT`: the cholecystectomy on a CT patient made by `Tools/Patient/build_patient.py SCAN` (SampleModels/CtPatients).
+- `data:CASE` and `data:CASE@PATIENT`: a surgery made from data only, `Tools/Harness/cases/CASE/case.json` with its
+  anatomy.json and procedure.json (LapDataCase builds the scene: organ, tube and sheet builders; LapDataSurgeon plays
+  the description). On a patient, its CT organs take the atlas parts' places. Build with mode `"build"` (scene, bake,
+  player); `"nobuild"` reruns the player. The case file's `World` (`WorldCt` on a patient) carries its dissect world
+  flags.
+- Timing numbers are with vsync off (`-surgeo-vsync 0`); a baseline whose way of measuring changed is re-made with
+  `regress.py --accept --rebase=KEYS`, never by loosening a slack silently.
+
 ## Rules
 
 - One GPU: every run waits for the others (`pc_busy_*.txt`); never start a player or Unity outside these tools.
