@@ -477,7 +477,13 @@ namespace Surgeo.Demo
                 if (t == null || !t.Ready || !t.isActiveAndEnabled) continue;
                 if (!_world.TryGetValue(t, out WorldDrawn wd)) _world[t] = wd = new WorldDrawn();
                 int n = t.PointCount;
-                float span = now - wd.At;
+                // The points stand still between readbacks and then move at once: a frame with no new readback shows what
+                // the frame before showed, so it is not judged. A fresh readback is judged over the span since the last
+                // one (its motion and speed over that span).
+                if (wd.Count == n && t.ReadSerial == wd.Serial) continue;
+                // The data's own span: the physics steps between the two readbacks' data (the time between applying them
+                // varies with the readback's lag, and requests are skipped while 6 are pending).
+                float span = (t.ReadStep - wd.Step) * Time.fixedDeltaTime;
                 bool compare = wd.Count == n && span > 0f;
                 if (wd.Seen.Length < n) { wd.Seen = new Vector3[n]; wd.SeenVel = new Vector3[n]; }
                 int over = 0, mostAt = -1;
@@ -486,6 +492,8 @@ namespace Surgeo.Demo
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 w = t.PointNow(i);
+                    // Points the world has taken out of play (cut away, in the bag) go where their carriers go: not drawn tissue.
+                    if (t.IsGone(i)) { wd.SeenVel[i] = Vector3.zero; wd.Seen[i] = w; continue; }
                     if (compare && Judge(w, ref wd.Seen[i], ref wd.SeenVel[i], span, out float jerk, out float speed))
                     {
                         over++;
@@ -494,7 +502,13 @@ namespace Surgeo.Demo
                     else if (!compare) wd.SeenVel[i] = Vector3.zero;
                     wd.Seen[i] = w;
                 }
-                wd.Count = n; wd.At = now;
+                wd.Count = n; wd.At = now; wd.Serial = t.ReadSerial;
+                if (compare && !_floorLogged)
+                {
+                    _floorLogged = true;
+                    Debug.Log("[Surgeo] Jump probe: world tissues are judged once per readback over its data span (" + (span * 1000f).ToString("0") + " ms the first time); a jump there must exceed " + (Mathf.Max(JumpDistance, JumpSpeed * span) * 1000f).ToString("0.0") + " mm (JumpSpeed x span, at least " + (JumpDistance * 1000f).ToString("0.0") + " mm): smaller pops inside a span are not seen.");
+                }
+                wd.Step = t.ReadStep;
                 if (!compare) continue;
                 measured = true;
                 string name = t.name + " (world)";
@@ -508,7 +522,8 @@ namespace Surgeo.Demo
             if (jumped) _step.DrawnJumps++;
         }
 
-        sealed class WorldDrawn { public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0]; public int Count = -1; public float At; }
+        sealed class WorldDrawn { public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0]; public int Count = -1, Serial = -1, Step; public float At; }
+        bool _floorLogged;
         readonly Dictionary<WorldTissue, WorldDrawn> _world = new Dictionary<WorldTissue, WorldDrawn>();
 
         bool _lateSinceStep;

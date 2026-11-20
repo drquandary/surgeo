@@ -43,9 +43,50 @@ namespace Surgeo.Demo
             public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible, GasLost;
             public float WShaft, WJawsFree, WJawsHeld, WCannula, WInOrgan, WBehind;
             public string NShaft = "", NJawsFree = "", NJawsHeld = "", NCannula = "", NInOrgan = "", NBehind = "";
+            // option C: per world tissue, the samples with a point deeper than the tolerance and the worst depth (m), in an organ and behind the lining.
+            public readonly Dictionary<string, (int n, float worst)> WorldIn = new Dictionary<string, (int, float)>(), WorldBehind = new Dictionary<string, (int, float)>();
+            public float WorstInDepth, WorstBehindDepth;
+            public string WorstInText = "", WorstBehindText = "";
+            public int WorldSkipped;
+            public readonly HashSet<string> SkippedOrgans = new HashSet<string>();
+
+            static void Bump(Dictionary<string, (int n, float worst)> d, string k, float depth, int samples)
+            {
+                d.TryGetValue(k, out var have);
+                d[k] = (have.n + samples, Mathf.Max(have.worst, depth));
+            }
+            public void CountWorld(Dictionary<string, (int n, float worst)> d, string k, float depth) => Bump(d, k, depth, 1);
+
+            void AddWorld(Tally t)
+            {
+                foreach (var kv in t.WorldIn) Bump(WorldIn, kv.Key, kv.Value.worst, kv.Value.n);
+                foreach (var kv in t.WorldBehind) Bump(WorldBehind, kv.Key, kv.Value.worst, kv.Value.n);
+                if (t.WorstInDepth > WorstInDepth) { WorstInDepth = t.WorstInDepth; WorstInText = t.WorstInText; }
+                if (t.WorstBehindDepth > WorstBehindDepth) { WorstBehindDepth = t.WorstBehindDepth; WorstBehindText = t.WorstBehindText; }
+                WorldSkipped += t.WorldSkipped;
+                foreach (string o in t.SkippedOrgans) SkippedOrgans.Add(o);
+            }
+
+            static string Per(Dictionary<string, (int n, float worst)> d)
+            {
+                if (d.Count == 0) return "none";
+                var b = new StringBuilder();
+                foreach (var kv in d) b.Append(b.Length > 0 ? ", " : "").Append(kv.Key).Append(" ").Append(kv.Value.n).Append(" samples, worst ").Append((kv.Value.worst * 1000f).ToString("0.0")).Append(" mm");
+                return b.ToString();
+            }
+
+            /// <summary>New detail line for world tissues (regress.py does not read it); "" when there is nothing to say.</summary>
+            public string WorldLine()
+            {
+                if (WorldIn.Count == 0 && WorldBehind.Count == 0 && WorldSkipped == 0 && WorstInText.Length == 0 && WorstBehindText.Length == 0) return "";
+                return "world tissues (points deeper than 3 mm past their as-built depth, per tissue): in an organ [" + Per(WorldIn) + "]; behind the lining [" + Per(WorldBehind) +
+                       "]; in-organ points skipped because the world holds that organ as particles (left to its own overlap statistics) " + WorldSkipped + (SkippedOrgans.Count > 0 ? " (" + string.Join(", ", SkippedOrgans) + ")" : "") +
+                       "; worst in-organ point: " + (WorstInText.Length > 0 ? WorstInText : "none") + "; worst behind-lining point: " + (WorstBehindText.Length > 0 ? WorstBehindText : "none");
+            }
 
             public void Add(Tally t)
             {
+                AddWorld(t);
                 Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible; GasLost += t.GasLost;
                 Max(ref WShaft, ref NShaft, t.WShaft, t.NShaft); Max(ref WJawsFree, ref NJawsFree, t.WJawsFree, t.NJawsFree); Max(ref WJawsHeld, ref NJawsHeld, t.WJawsHeld, t.NJawsHeld);
                 Max(ref WCannula, ref NCannula, t.WCannula, t.NCannula); Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind);
@@ -211,7 +252,71 @@ namespace Surgeo.Demo
         // known and a point in the abdomen reads as behind the lining (the ileocaecal junction at rest, 25.4 mm, inside the
         // cavity by a ray to the umbilicus: A9's samples in steps 15-17, w15appa9). Those samples are counted apart.
         int _gasFirst;
-        readonly Dictionary<WorldTissue, float[]> _worldBase = new Dictionary<WorldTissue, float[]>();
+        // Per world tissue: the baseline (m) of each (point, organ) read, kept; and the largest one, for the "as built" line.
+        sealed class WorldBase
+        {
+            public readonly Dictionary<(int, string), float> At = new Dictionary<(int, string), float>();
+            public float Max; public int MaxPoint = -1; public string MaxOrgan = ""; public string MaxRestClass = ""; public bool Warned;
+        }
+        readonly Dictionary<WorldTissue, WorldBase> _worldBase = new Dictionary<WorldTissue, WorldBase>();
+        // Static organs the world holds as particles (by name; rebuilt when the set of world tissues changes).
+        readonly Dictionary<string, bool> _heldByWorld = new Dictionary<string, bool>();
+        int _heldByWorldCount = -1;
+
+        /// <summary>True when the world holds this static organ as particles: it claims it (DissectWorld.ClaimsStatic: the liver and the other organs it simulates), or a world tissue is it (same name or FJ id). Its as-built mesh does not say where it is: the particles give way.</summary>
+        bool HeldByWorld(string organ)
+        {
+            if (WorldTissue.All.Count != _heldByWorldCount) { _heldByWorld.Clear(); _heldByWorldCount = WorldTissue.All.Count; }
+            if (_heldByWorld.TryGetValue(organ, out bool known)) return known;
+            bool held = DissectWorld.ClaimsStatic(organ);
+            string fj = FjId(organ);
+            foreach (WorldTissue t in WorldTissue.All)
+            {
+                if (held) break;
+                if (t == null) continue;
+                if (string.Equals(organ, t.name, System.StringComparison.OrdinalIgnoreCase) || string.Equals(organ, t.TissueName, System.StringComparison.OrdinalIgnoreCase)) held = true;
+                else if (fj.Length > 0 && (FjId(t.name) == fj || FjId(t.TissueName) == fj)) held = true;
+            }
+            _heldByWorld[organ] = held;
+            return held;
+        }
+
+        /// <summary>The FJ id in a name ("FJ2817"), or "".</summary>
+        static string FjId(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            int k = name.IndexOf("FJ", System.StringComparison.Ordinal);
+            if (k < 0) return "";
+            int e = k + 2;
+            while (e < name.Length && char.IsDigit(name[e])) e++;
+            return e > k + 2 ? name.Substring(k, e - k) : "";
+        }
+
+        static string ClassOf(ScopeClearance clear, Vector3 p)
+        {
+            int w = clear.Where(p);
+            if (w == 0) return "clear (gas)";
+            if (w == 1) return "on a surface voxel";
+            if (w == 2) { string o = clear.OrganAt(p); return o.Length > 0 ? "in organ " + o : "behind the lining (wall)"; }
+            return "unknown";
+        }
+
+        /// <summary>
+        /// The worst world point of a sample, for the step's detail line: its class now and at its rest place, how far it
+        /// has moved from rest, and the depths that made the count (drawn static mesh now, less the baseline from the
+        /// organ's reference shape; the reference shape's depth at the point now and at rest, mm). A point under 3 mm from
+        /// rest and counted deep would be a baseline or frame artefact, not tissue that went there.
+        /// </summary>
+        string WorldWorst(ScopeClearance clear, WorldTissue wt, string wname, int i, float counted, float raw, float baseDepth, string organ)
+        {
+            Vector3 p = wt.PointNow(i), r = wt.RestPoint(i);
+            StaticDrawn sd = organ.Length > 0 ? (_static.TryGetValue(organ, out StaticDrawn f) ? f : null) : _lining;
+            float refNow = sd != null ? RefDepth(sd, p) : float.NaN, refRest = sd != null ? RefDepth(sd, r) : float.NaN;
+            Transform patient = Surgeon.Director != null ? Surgeon.Director.Patient : null;
+            Vector3 c = patient != null ? patient.InverseTransformPoint(p) : p;
+            return wname + " point " + i + " of " + wt.PointCount + " at " + c.ToString("F3") + ": counted " + (counted * 1000f).ToString("0.0") + " mm (drawn " + (raw * 1000f).ToString("0.0") + " less baseline " + (baseDepth * 1000f).ToString("0.0") +
+                   "); now " + ClassOf(clear, p) + ", at rest " + ClassOf(clear, r) + ", moved from rest " + (Vector3.Distance(p, r) * 1000f).ToString("0.0") + " mm; reference shape depth now " + (refNow * 1000f).ToString("0.0") + " mm, at rest " + (refRest * 1000f).ToString("0.0") + " mm";
+        }
 
         void Sample(ScopeClearance clear)
         {
@@ -394,33 +499,52 @@ namespace Surgeo.Demo
                 {
                     if (wt == null || !wt.Ready) continue;
                     int np = wt.PointCount;
-                    if (!_worldBase.TryGetValue(wt, out float[] bases) || bases.Length != np)
-                    {
-                        bases = new float[np];
-                        for (int k = 0; k < np; k++) bases[k] = -1f;
-                        _worldBase[wt] = bases;
-                    }
+                    if (!_worldBase.TryGetValue(wt, out WorldBase wbase)) _worldBase[wt] = wbase = new WorldBase();
                     int every = Mathf.Max(1, np / 4000);
                     string wname = wt.name + " (world)";
+                    float wIn = 0f, wBeh = 0f, rawIn = 0f, rawBeh = 0f, baseIn = 0f, baseBeh = 0f;
+                    int iIn = -1, iBeh = -1;
+                    string orgIn = "";
                     for (int i = 0; i < np; i += every)
                     {
                         if (wt.IsGone(i)) continue;
                         Vector3 p = wt.PointNow(i);
                         if (clear.Where(p) != 2) continue;
                         string o = clear.OrganAt(p);
+                        // An organ the world holds as particles gives way: its as-built mesh is not where it is. Not measured
+                        // against it here (the world's own overlap statistics say how deep tissues lie in each other).
+                        if (o.Length > 0 && HeldByWorld(o)) { _step.WorldSkipped++; _step.SkippedOrgans.Add(o); continue; }
                         StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
                         if (sd == null) continue;
                         float depth = Behind(sd, p);
                         if (o.Length > 0 && depth > MaxDepthOf(sd)) { _step.Impossible++; continue; }
-                        if (bases[i] < 0f)
+                        // The baseline as the soft bodies have it: the rest place against the organ's reference shape (gas in,
+                        // table flat), whatever the grid calls the rest place now. (Against the drawn mesh at the first look,
+                        // and only where the rest place was in the same organ, the lining the gas lifts later read 22 mm.)
+                        if (!wbase.At.TryGetValue((i, o), out float bi))
                         {
-                            Vector3 r = wt.RestPoint(i);
-                            bases[i] = clear.Where(r) == 2 && clear.OrganAt(r) == o ? Behind(sd, r) : 0f;
+                            Vector3 rest = wt.RestPoint(i);
+                            bi = Mathf.Max(0f, RefDepth(sd, rest));
+                            wbase.At[(i, o)] = bi;
+                            if (bi > wbase.Max)
+                            {
+                                wbase.Max = bi; wbase.MaxPoint = i; wbase.MaxOrgan = o; wbase.MaxRestClass = ClassOf(clear, rest);
+                            }
+                            if (o.Length == 0 && bi > 0.003f && !wbase.Warned)
+                            {
+                                wbase.Warned = true;
+                                Debug.LogWarning("[Surgeo] Surface probe: world tissue " + wt.name + " has a lining baseline of " + (bi * 1000f).ToString("0.0") + " mm (point " + i + ", rest place " + ClassOf(clear, rest) + "): up to that much penetration of the lining there is not counted.");
+                            }
                         }
-                        depth -= bases[i];
-                        if (o.Length > 0) { if (depth > inOrgan) { inOrgan = depth; nOrgan = wname + " in " + o; } }
-                        else if (depth > behind) { behind = depth; nBehind = wname; }
+                        float raw = depth;
+                        depth -= bi;
+                        if (o.Length > 0) { if (depth > inOrgan) { inOrgan = depth; nOrgan = wname + " in " + o; } if (depth > wIn) { wIn = depth; rawIn = raw; baseIn = bi; iIn = i; orgIn = o; } }
+                        else { if (depth > behind) { behind = depth; nBehind = wname; } if (depth > wBeh) { wBeh = depth; rawBeh = raw; baseBeh = bi; iBeh = i; } }
                     }
+                    if (wIn > StaticTolerance) _step.CountWorld(_step.WorldIn, wname, wIn);
+                    if (wBeh > StaticTolerance && !gasLost) _step.CountWorld(_step.WorldBehind, wname, wBeh);
+                    if (iIn >= 0 && wIn > StaticTolerance && wIn > _step.WorstInDepth) { _step.WorstInDepth = wIn; _step.WorstInText = WorldWorst(clear, wt, wname, iIn, wIn, rawIn, baseIn, orgIn); }
+                    if (iBeh >= 0 && wBeh > StaticTolerance && !gasLost && wBeh > _step.WorstBehindDepth) { _step.WorstBehindDepth = wBeh; _step.WorstBehindText = WorldWorst(clear, wt, wname, iBeh, wBeh, rawBeh, baseBeh, ""); }
                 }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) { if (gasLost) _step.GasLost++; else _step.BehindLining++; }
@@ -1001,6 +1125,8 @@ namespace Surgeo.Demo
         {
             if (_phase < 0) return;
             Debug.Log("[Surgeo] Surface probe step " + _phase + " '" + _phaseName + "': " + _step.Line() + ".");
+            string wl = _step.WorldLine();
+            if (wl.Length > 0) Debug.Log("[Surgeo] Surface probe world step " + _phase + " '" + _phaseName + "': " + wl + ".");
             _total.Add(_step);
             _step = new Tally();
         }
@@ -1011,6 +1137,11 @@ namespace Surgeo.Demo
             _done = true;
             Flush();
             Debug.Log("[Surgeo] Surface probe total: " + _total.Line() + ".");
+            foreach (var kv in _worldBase)
+                if (kv.Key != null && kv.Value.MaxPoint >= 0)
+                    Debug.Log("[Surgeo] Surface probe: world tissue " + kv.Key.name + " as built lies at most " + (kv.Value.Max * 1000f).ToString("0.0") + " mm in the static anatomy (point " + kv.Value.MaxPoint + " in " + (kv.Value.MaxOrgan.Length > 0 ? kv.Value.MaxOrgan : "the lining") + ", its rest place " + kv.Value.MaxRestClass + "; " + kv.Value.At.Count + " baselines; only deeper than that counts).");
+            string twl = _total.WorldLine();
+            if (twl.Length > 0) Debug.Log("[Surgeo] Surface probe world total: " + twl + ".");
             if (_csv != null) { _csv.Flush(); _csv.Dispose(); _csv = null; }
         }
 

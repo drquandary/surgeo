@@ -4092,18 +4092,28 @@ namespace Surgeo.Runtime
             JoinsReport("after bagging");
             if (_dataMode)
             {
-                // which of the data tissues' points went with the specimen (all their particles bagged)
+                // which of the data tissues' points went with the specimen (most of their weight on bagged particles)
                 foreach (BodyRef br in _bodies)
                 {
                     if (br.Data == null) continue;
                     var wentOut = new bool[br.Count];
                     int g = 0;
+                    int ownOrgan = _bodies.IndexOf(br);
                     for (int lp = 0; lp < br.Count; lp++)
                     {
-                        int p = br.First + lp; bool any = false, all = true;
-                        // weight on a loose particle (a sliver cut away) counts for neither side
-                        for (int q = 0; q < 8; q++) { int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f || (_info[a] & Loose) != 0) continue; any = true; if (!_bagged[a]) all = false; }
-                        wentOut[lp] = any && all; if (wentOut[lp]) g++;
+                        int p = br.First + lp;
+                        float wBag = 0f, wStay = 0f, ownBag = 0f, ownStay = 0f;
+                        // weight on a loose particle (a sliver cut away) counts for neither side; a point is gone when most of its
+                        // weight is on bagged particles (a tie goes with its own organ's particles: DataResideRiders' rule)
+                        for (int q = 0; q < 8; q++)
+                        {
+                            int a = _embNA[8 * p + q]; float wq = _embWA[8 * p + q];
+                            if (a < 0 || wq <= 0f || (_info[a] & Loose) != 0) continue;
+                            if (_bagged[a]) wBag += wq; else wStay += wq;
+                            if (((_info[a] >> 16) & 0xFFF) == ownOrgan) { if (_bagged[a]) ownBag += wq; else ownStay += wq; }
+                        }
+                        wentOut[lp] = (wBag > 0f || wStay > 0f) && (wBag != wStay ? wBag > wStay : ownBag > ownStay);
+                        if (wentOut[lp]) g++;
                     }
                     br.Data.Gone = wentOut;
                     if (g > 0) Debug.Log("[Surgeo] Dissect world: '" + br.Organ.Name + "': " + g + " of its " + br.Count + " points went with the specimen.");
@@ -4188,6 +4198,7 @@ namespace Surgeo.Runtime
                     }
                     br.Data.Read = true;
                     br.Data.ReadSerial++;   // this readback wrote its points
+                    br.Data.ReadStep = last.Step;   // the physics step its data is from
                     continue;
                 }
                 if (br.Body == null || br.Body.State == null || !br.Body.isActiveAndEnabled) continue;

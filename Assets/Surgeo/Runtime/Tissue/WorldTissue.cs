@@ -83,6 +83,8 @@ namespace Surgeo.Runtime
         internal bool Built, Read;
         /// <summary>Counts the readbacks the world applied that wrote this tissue's points (a reader tells a fresh Current from the last one).</summary>
         [System.NonSerialized] public int ReadSerial;
+        /// <summary>The physics step the last readback's data is from (a reader's time base: the readback's lag varies).</summary>
+        [System.NonSerialized] public int ReadStep;
         internal bool[] Gone;
         public bool IsGone(int i) => Gone != null && i >= 0 && i < Gone.Length && Gone[i];
 
