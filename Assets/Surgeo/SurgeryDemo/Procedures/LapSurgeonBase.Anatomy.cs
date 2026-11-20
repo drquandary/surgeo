@@ -170,9 +170,28 @@ namespace Surgeo.Demo
             var tools = new List<ProcedureTool>();
             if (_anat.Tools != null && _anat.Tools.Length > 0)
             {
+                // by the Object substring first; an instrument is bound to one tool name only
+                var used = new HashSet<LapInstrument>();
+                var bound = new Dictionary<AnatomyTool, LapInstrument>();
                 foreach (AnatomyTool t in _anat.Tools)
                     foreach (LapInstrument i in Tools)
-                        if (i != null && i.name.IndexOf(t.Object, StringComparison.OrdinalIgnoreCase) >= 0) { _anatT[t.Name] = i; tools.Add(new ProcedureTool { Name = t.Name, Kind = t.Kind, DiameterMm = i.ShaftRadius * 2000f }); break; }
+                        if (i != null && !used.Contains(i) && !string.IsNullOrEmpty(t.Object) && i.name.IndexOf(t.Object, StringComparison.OrdinalIgnoreCase) >= 0) { bound[t] = i; used.Add(i); break; }
+                // a miss (the file names another scene's instruments) binds by kind and order: the first instrument of the
+                // tool's kind not yet bound (those an earlier miss took are already marked used, so the Nth miss gets the Nth)
+                foreach (AnatomyTool t in _anat.Tools)
+                {
+                    if (bound.ContainsKey(t)) continue;
+                    foreach (LapInstrument i in Tools)
+                    {
+                        if (i == null || used.Contains(i) || ToolKind(i.Tool) != t.Kind) continue;
+                        bound[t] = i; used.Add(i);
+                        Debug.LogWarning("[Surgeo] Anatomy: no instrument named like '" + t.Object + "' for tool '" + t.Name + "'; bound by kind and order to '" + i.name + "'.");
+                        break;
+                    }
+                    if (!bound.ContainsKey(t)) Debug.LogWarning("[Surgeo] Anatomy: no instrument for tool '" + t.Name + "' (" + t.Kind + ", '" + t.Object + "').");
+                }
+                foreach (AnatomyTool t in _anat.Tools)
+                    if (bound.TryGetValue(t, out LapInstrument i)) { _anatT[t.Name] = i; tools.Add(new ProcedureTool { Name = t.Name, Kind = t.Kind, DiameterMm = i.ShaftRadius * 2000f }); }
             }
             else
             {
