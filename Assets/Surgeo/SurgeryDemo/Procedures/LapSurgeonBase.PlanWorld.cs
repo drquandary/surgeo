@@ -23,6 +23,7 @@ namespace Surgeo.Demo
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
         readonly List<Transform> _worldClips = new List<Transform>();
         int _worldBagOwner;
+        string _worldBagKept;
         // what the verbs measured, kept for the plan's checks: once the specimen is bagged its pieces are out of the world,
         // so a re-count would read a clean division as one piece (review B1); a cut does not heal, so the measurement stands
         readonly Dictionary<string, KeyValuePair<bool, string>> _worldThroughSeen = new Dictionary<string, KeyValuePair<bool, string>>();
@@ -477,6 +478,7 @@ namespace Surgeo.Demo
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);
                     yield return WorldBag(s, tool, port);
+                    if (_worldBagKept != null) { PlanFail(x, _worldBagKept); _worldBagKept = null; }
                     break;
                 }
 
@@ -590,12 +592,15 @@ namespace Surgeo.Demo
                 Vector3 pivot = holderPort.transform.position;
                 yield return MoveTip(holder, holderPort, holder.Tip.position - (holder.Tip.position - pivot).normalized * 0.03f, 1.0f);
             }
-            Debug.Log("[Surgeo] Plan (world): " + n + " particles of " + s.Name + " and what is joined to it in the bag" + (lifted > 6 ? " (its pouch still meets the organs)" : "") + ".");
+            // what is in the bag now (the world keeps a piece still held by a pin or the bed's glue in the patient, A2)
+            int now = DissectWorld.Instance != null ? DissectWorld.Instance.BaggedNow : n;
+            Debug.Log("[Surgeo] Plan (world): " + now + " particles of " + s.Name + " and what is joined to it in the bag (" + n + " marked, " + (n - now) + " kept in the patient as still held)" + (lifted > 6 ? " (its pouch still meets the organs)" : "") + ".");
+            if (now <= 0) _worldBagKept = "the specimen is still held (by a pin or the bed's glue): " + n + " particles marked, none bagged";
             // the pouch closes over it and the specimen is taken out of the world then (held rigidly, a spleen would stand
             // out of the closed pouch and be drawn through the wall)
             Vector3 s0 = pouch.localScale;
             yield return Tween(0.8f, u => pouch.localScale = s0 * Mathf.Lerp(1f, 0.45f, u));
-            t.TakeOut();
+            if (now > 0) t.TakeOut();
             yield return Withdraw(bag, 2.4f);
         }
     }

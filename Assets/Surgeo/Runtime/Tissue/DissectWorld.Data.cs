@@ -201,6 +201,62 @@ namespace Surgeo.Runtime
         // ------------------------------------------------------------------ the bag
 
         int _bagOwner = -1; Transform _bagPouch;
+        // the tissues the bag reached part of (their staying part is what the specimen check looks at), and the hold slot the
+        // pouch took the specimen with (-1: none yet, or let go of)
+        readonly List<int> _bagOrganList = new List<int>();
+        int _bagSlot = -1; Transform _bagSlotFollow;
+        int _bagTarget = -1;            // the organ BagTissue was asked to bag
+        int _glueLeftAtBag, _bagTorn;   // glue blocks still on that held a bagged and a non-data particle, and blocks the bag parted between bagged and staying data tissue (both counted at the bag, before and in the parting)
+        bool[] _gluedA;                 // a data tissue's particle in an ON glue block that also holds a non-data particle: held by the bed
+
+        /// <summary>The particles the bag holds now (0 when nothing is bagged, or after a rebuild).</summary>
+        public int BaggedNow => _bagged == null ? 0 : _bagCount;
+
+        /// <summary>Fills _gluedA (reused): the data tissues' particles held by the bed through an ON glue block.</summary>
+        void ComputeGlued()
+        {
+            if (_gluedA == null || _gluedA.Length != _nodes) _gluedA = new bool[_nodes]; else Array.Clear(_gluedA, 0, _gluedA.Length);
+            foreach (int r in _crossRegs)
+            {
+                if (_regOn[r] == 0) continue;
+                bool other = false;
+                for (int q = 0; q < 64 && !other; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && !IsDataParticle(a)) other = true; }
+                if (!other) continue;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && IsDataParticle(a)) _gluedA[a] = true; }
+            }
+        }
+
+        bool IsDataParticle(int a) { int ob = (_info[a] >> 16) & 0xFFF; return (_info[a] & 255) == 1 && ob < _bodyCount && _bodies[ob].Data != null; }
+
+        /// <summary>A block that holds bagged and staying particles of data tissues: the bag's parting tears a join of tissue.</summary>
+        bool BlockTears(int r)
+        {
+            bool b = false, s = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q];
+                if (a < 0 || (_info[a] & Loose) != 0 || !IsDataParticle(a)) continue;
+                if (_bagged[a]) b = true; else s = true;
+            }
+            return b && s;
+        }
+
+        /// <summary>Glue blocks still on that hold a bagged particle and a non-data one (the specimen still glued to what stays).</summary>
+        int CountGlueLeft()
+        {
+            int g = 0;
+            foreach (int r in _crossRegs)
+            {
+                if (_regOn[r] == 0) continue;
+                bool b = false, o = false;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a < 0) continue; if (!IsDataParticle(a)) o = true; else if (_bagged[a]) b = true; }
+                if (b && o) g++;
+            }
+            return g;
+        }
+
+        /// <summary>True while the pouch's hold of the data specimen is on, the specimen not yet out.</summary>
+        bool BagSlotLive() => _dataMode && _bagged != null && !_specimenGone && _bagSlot >= 0 && _bagSlot < HoldCount && _holdSlots[_bagSlot].On && _bagSlotFollow != null && _holdSlots[_bagSlot].Follow == _bagSlotFollow;
 
         /// <summary>Pinned particles (where a tissue goes on into the patient) the last BagTissue met and did not bag through:
         /// above 0 the specimen is still held to the patient by them, so the bag is not clean.</summary>
@@ -218,7 +274,8 @@ namespace Surgeo.Runtime
             int organ = LiveOrgan(tissue);
             LastBagPinnedMet = 0;
             if (!_built || organ < 0 || _organNodes == null || _organNodes[organ] == null || pouch == null) return 0;
-            if (_bagged == null) { _bagged = new bool[_nodes]; _bagStays = new bool[_nodes]; }
+            if (_bagged == null) { _bagged = new bool[_nodes]; _bagStays = new bool[_nodes]; _bagOrganList.Clear(); _bagSlot = -1; _bagSlotFollow = null; }
+            _bagTarget = organ;
             BeginSeen();
             var spec = new List<int>();
             Func<int, bool> tissueOnly = b =>
@@ -241,7 +298,7 @@ namespace Surgeo.Runtime
                 organs.TryGetValue(ob, out int c); organs[ob] = c + 1;
             }
             // the rest of the partly bagged tissues stays
-            foreach (int ob in organs.Keys) foreach (int a in _organNodes[ob]) if (!_bagged[a]) _bagStays[a] = true;
+            foreach (int ob in organs.Keys) { foreach (int a in _organNodes[ob]) if (!_bagged[a]) _bagStays[a] = true; if (!_bagOrganList.Contains(ob)) _bagOrganList.Add(ob); }
             _bagOwner = owner; _bagPouch = pouch;
             _leavingForced = true;
             _bagNew = true;
@@ -249,6 +306,166 @@ namespace Surgeo.Runtime
             foreach (var kv in organs) sb.Append(" '" + _organs[kv.Key].Name + "' " + kv.Value + " of " + _organNodes[kv.Key].Count + ";");
             Debug.Log("[Surgeo] Dissect world: bagged from data '" + tissue.name + "' and what is joined to it: " + (_bagCount - before) + " particles;" + sb);
             return _bagCount - before;
+        }
+
+        void UnbagOne(int a)
+        {
+            _bagged[a] = false; _bagCount--; _bagStays[a] = true;
+            if ((_info[a] & BagBit) != 0) { _info[a] &= ~BagBit; _dirtyInfo.Add(a); }
+        }
+
+        /// <summary>
+        /// Data mode, at the bag: nothing pinned goes out, and a piece of a partly bagged tissue that is joined through its
+        /// blocks to a pinned particle, or held to the bed by glue still on (a tube with a free root has only that), stays whole. The flood does not walk through pinned particles, so it can still reach
+        /// part of such a piece through a bridge of blocks from the other side; that part is taken out of the bag again (the
+        /// stump belongs to the patient, as the cystic duct's did not in A7). A piece is what TissuePieces calls one: the
+        /// tissue's particles joined through its own blocks, pinned ones in it. Returns the particles let out of the bag.
+        /// </summary>
+        int DataBagStays(out int pinnedOut, out int heldPieces)
+        {
+            pinnedOut = 0; heldPieces = 0;
+            int freed = 0;
+            foreach (int ob in _bagOrganList)
+                foreach (int a in _organNodes[ob])
+                    if (_bagged[a] && (_info[a] & PinBit) != 0) { UnbagOne(a); pinnedOut++; freed++; }
+            ComputeGlued();
+            BeginSeen();
+            int pm = 0;
+            foreach (int ob in _bagOrganList)
+            {
+                int organ = ob;
+                Func<int, bool> mine = b => ((_info[b] >> 16) & 0xFFF) == organ;
+                _stamp++;       // a block holds particles of several tissues: each tissue's walk needs its own stamp
+                foreach (int a in _organNodes[ob])
+                {
+                    if (_seenA[a] == _seenMark || (_info[a] & Loose) != 0) continue;
+                    _floodQ.Clear();
+                    FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, mine, false, _floodQ, ref pm, out bool held);
+                    if (!held) foreach (int q in _floodQ) if (_gluedA[q]) { held = true; break; }
+                    if (!held) continue;
+                    int out0 = 0;
+                    foreach (int q in _floodQ) if (_bagged[q]) { UnbagOne(q); out0++; }
+                    if (out0 > 0) { heldPieces++; freed += out0; }
+                }
+            }
+            return freed;
+        }
+
+        /// <summary>
+        /// Data mode, at the bag: a rider point (a data tissue's mesh vertex, in 8 lattice particles) or a splat that rides on
+        /// both bagged particles and particles that stay rides on the side most of its weight lies on only, as the old
+        /// path's loop does with the packed mask. Riding on both, a point of the stump went out with the bag and was drawn
+        /// back through the body (A7). Splats are marked dirty; the points' upload is flagged. Returns the points re-sided;
+        /// splats gets the splats re-sided.
+        /// </summary>
+        int DataResideRiders(out int splats)
+        {
+            int points = 0; splats = 0;
+            for (int bi = 0; bi < _bodies.Count; bi++)
+            {
+                BodyRef br = _bodies[bi]; int ownOrgan = bi;
+                if (br.Data == null) continue;
+                for (int lp = 0; lp < br.Count; lp++)
+                {
+                    int p = br.First + lp;
+                    float wBag = 0f, wStay = 0f, ownBag = 0f, ownStay = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q]; float wq = _embWA[8 * p + q];
+                        if (a < 0 || wq <= 0f || (_info[a] & Loose) != 0) continue;      // a loose particle is on neither side
+                        if (_bagged[a]) wBag += wq; else wStay += wq;
+                        if (((_info[a] >> 16) & 0xFFF) == ownOrgan) { if (_bagged[a]) ownBag += wq; else ownStay += wq; }
+                    }
+                    if (wBag <= 0f || wStay <= 0f) continue;
+                    // a tie goes with the rider's own organ's particles, else it stays
+                    bool toBag = wBag != wStay ? wBag > wStay : ownBag > ownStay;
+                    float sum = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f) continue;
+                        if ((_info[a] & Loose) == 0 && _bagged[a] != toBag) { _embNA[8 * p + q] = -1; _embWA[8 * p + q] = 0f; } else sum += _embWA[8 * p + q];
+                    }
+                    for (int q = 0; q < 8; q++) _embWA[8 * p + q] /= sum;
+                    SetPointFromWeights(p);
+                    points++;
+                }
+            }
+            if (points > 0) _embDirty = true;
+            if (_splatsA != null)
+                for (int i = 0; i < _splatsA.Length; i++)
+                {
+                    WSplat sp = _splatsA[i];
+                    float wBag = 0f, wStay = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4];
+                        if (a < 0 || a >= _nodes || wq <= 0f || (_info[a] & Loose) != 0) continue;
+                        if (_bagged[a]) wBag += wq; else wStay += wq;
+                    }
+                    if (wBag <= 0f || wStay <= 0f) continue;
+                    bool toBag = wBag > wStay;
+                    float sum = 0f;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4];
+                        if (a < 0 || a >= _nodes || wq <= 0f) continue;
+                        if ((_info[a] & Loose) == 0 && _bagged[a] != toBag) { if (q < 4) sp.W0[q] = 0f; else sp.W1[q - 4] = 0f; } else sum += wq;
+                    }
+                    sp.W0 /= sum; sp.W1 /= sum;
+                    _splatsA[i] = sp; _dirtySplats.Add(i); splats++;
+                }
+            return points;
+        }
+
+        /// <summary>
+        /// The specimen check (data mode), at the bag and when the specimen is out: what the bag holds, whether anything of the
+        /// patient is in it (pinned particles, glue blocks still on, riders on both sides), and how much of the partly bagged
+        /// tissues' stump is still held by pinned particles or glue (its staying particles in pieces that hold one, pins counted).
+        /// Glue left and torn are those of the bag's step (counted before and in the parting).
+        /// The line's format is read by a parser.
+        /// </summary>
+        void SpecimenCheck()
+        {
+            if (!_dataMode || _bagged == null) return;
+            int n = 0, pinned = 0, glue = _glueLeftAtBag, held = 0, both = 0;
+            for (int a = 0; a < _nodes; a++)
+            {
+                if (!_bagged[a]) continue;
+                n++;
+                if ((_info[a] & PinBit) != 0) pinned++;
+            }
+            ComputeGlued();
+            BeginSeen();
+            int pm = 0;
+            foreach (int ob in _bagOrganList)
+            {
+                int organ = ob;
+                Func<int, bool> stays = b => ((_info[b] >> 16) & 0xFFF) == organ && !_bagged[b];
+                _stamp++;
+                foreach (int a in _organNodes[ob])
+                {
+                    if (_seenA[a] == _seenMark || _bagged[a] || (_info[a] & Loose) != 0) continue;
+                    _floodQ.Clear();
+                    FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, stays, false, _floodQ, ref pm, out bool isHeld);
+                    if (!isHeld) foreach (int q in _floodQ) if (_gluedA[q]) { isHeld = true; break; }
+                    if (isHeld) held += _floodQ.Count;
+                }
+            }
+            foreach (BodyRef br in _bodies)
+            {
+                if (br.Data == null) continue;
+                for (int lp = 0; lp < br.Count; lp++)
+                {
+                    int p = br.First + lp; bool b1 = false, b2 = false;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f || (_info[a] & Loose) != 0) continue;
+                        if (_bagged[a]) b1 = true; else b2 = true;
+                    }
+                    if (b1 && b2) both++;
+                }
+            }
+            Debug.Log("[Surgeo] Specimen check: bagged " + n + "; pinned bagged " + pinned + "; glue left " + glue + "; stump held " + held + "; riders both sides " + both + "; torn " + _bagTorn);
         }
 
         // ------------------------------------------------------------------ the glue

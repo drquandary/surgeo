@@ -91,6 +91,7 @@ namespace Surgeo.Runtime
             for (int k = 0; k < HoldCount; k++)
             {
                 if (!_holdSlots[k].On || _holdSlots[k].Owner != owner) continue;
+                if (k == _bagSlot && BagSlotLive()) continue;      // the pouch keeps the specimen until it is out (SpecimenOut)
                 _holdSlots[k].On = false;
                 _holdReqs.Add(new HoldReq { Slot = k, Drop = true });
             }
@@ -169,7 +170,21 @@ namespace Surgeo.Runtime
             foreach (HoldReq r in _holdReqs)
             {
                 cmd.SetComputeIntParam(cs, "_PickSlot", r.Slot);
-                if (r.Drop) { cmd.DispatchCompute(cs, _kHoldDrop, groups, 1, 1); _holdDrops++; continue; }
+                if (r.Drop)
+                {
+                    cmd.DispatchCompute(cs, _kHoldDrop, groups, 1, 1); _holdDrops++;
+                    // Option C: HoldPick skips particles another hold has, so what the grasper still held when the pouch took the
+                    // specimen was bagged but not taken. Now that one let go, the pouch takes the bagged particles again.
+                    if (r.Slot != _bagSlot && BagSlotLive())
+                    {
+                        Vector3 pp = _holdSlots[_bagSlot].Pos;
+                        cmd.SetComputeIntParam(cs, "_PickSlot", _bagSlot); cmd.SetComputeIntParam(cs, "_PickOrgan", -2);
+                        cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(pp.x, pp.y, pp.z, 100f));
+                        cmd.DispatchCompute(cs, _kHoldPick, groups, 1, 1);
+                        _holdPicks++;
+                    }
+                    continue;
+                }
                 cmd.SetComputeIntParam(cs, "_PickOrgan", r.Organ);
                 cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(r.At.x, r.At.y, r.At.z, r.Reach));
                 cmd.DispatchCompute(cs, _kHoldPick, groups, 1, 1);
@@ -404,6 +419,7 @@ namespace Surgeo.Runtime
             public bool Fine;            // on the fine lattice
             public bool Lining;          // the wall's lining: particles that go with the wall and are only collided with
             public int SpareFirst, SpareCount, SpareUsed;   // room for the splats of cut faces
+            public bool SpareWarned;                        // the log line for spares used up has been written once
             public int SubCount = 1;
             public int Nodes;
             public readonly List<Vector3> SplatAt = new List<Vector3>(), SplatN = new List<Vector3>();
@@ -1606,7 +1622,10 @@ namespace Surgeo.Runtime
                 if (o.IsTissue)
                 {
                     // room for the faces a cut bares (ApplySweep)
-                    o.SpareFirst = splats.Count; o.SpareCount = 4096; o.SpareUsed = 0;
+                    // A data tissue's room grows with its surface: a long sheet cut along its length bares many more faces than a
+                    // small one, and a fixed 4096 ran out (the cut faces then went undrawn). Twice its surface splats, between 1024
+                    // and 32768 (never under the old 4096, so small tubes get no fewer). The old path keeps 4096 so its splat buffers are as before.
+                    o.SpareFirst = splats.Count; o.SpareCount = o.Data != null ? Mathf.Clamp(2 * o.SplatAt.Count, 4096, 32768) : 4096; o.SpareUsed = 0; o.SpareWarned = false;
                     var empty = new WSplat { Rest = o.V[0], N = Vector3.up, N0 = new int4(-1, -1, -1, -1), N1 = new int4(-1, -1, -1, -1) };
                     for (int e = 0; e < o.SpareCount; e++) splats.Add(empty);
                 }
@@ -1628,7 +1647,7 @@ namespace Surgeo.Runtime
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
             _splatNode0 = new int[_splatsA.Length];
             for (int i = 0; i < _splatsA.Length; i++) _splatNode0[i] = _splatsA[i].N0.x >= 0 ? _splatsA[i].N0.x : _splatsA[i].N1.x;
-            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _bagSpread.Clear(); _bagSide.Clear(); _bagWhole = null;
+            _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _specimenGone = false; _bagSlot = -1; _bagSlotFollow = null; _bagOrganList.Clear(); _bagTarget = -1; _bagSpread.Clear(); _bagSide.Clear(); _bagWhole = null;
             JoinsReport("as built");
             _kerf = Arg("-surgeo-dissect-world-kerf", 0.2f) * 1e-3f;
             _gNodeReg = Make(nodeReg, 4); _gRegNodes = Make(_regNodesA, 4); _gRegRestMean = Make(regRestMean, 12); _gRegMass = Make(regMass, 4);
@@ -2333,6 +2352,7 @@ namespace Surgeo.Runtime
 
         void ApplySweep(Vector3[] x, Sweep w)
         {
+            _splatEdits++;
             long tc = Stopwatch.GetTimestamp();
             Vector3 c = (w.B0 + w.T0 + w.B1 + w.T1) * 0.25f;
             float rad = Mathf.Sqrt(Mathf.Max(Mathf.Max((w.B0 - c).sqrMagnitude, (w.T0 - c).sqrMagnitude), Mathf.Max((w.B1 - c).sqrMagnitude, (w.T1 - c).sqrMagnitude)));
@@ -2484,6 +2504,12 @@ namespace Surgeo.Runtime
                     }
                     _faced[a] = true;
                 }
+                // Out of room: the faces of further cuts are not made, so they show as a hole. Said once for each tissue.
+                if (_dataMode && fo.SpareUsed >= fo.SpareCount && !fo.SpareWarned)
+                {
+                    fo.SpareWarned = true;
+                    Debug.LogWarning("[Surgeo] Dissect world: " + fo.Name + " has used all " + fo.SpareCount + " spare splats for cut faces; later cuts of it bare faces that are not drawn.");
+                }
             }
             _cutMs[2] += Ms(tc); tc = Stopwatch.GetTimestamp();
             // the cut tissue's splats and its old particles near the sweep let go of the lattice particles across it; a
@@ -2600,7 +2626,15 @@ namespace Surgeo.Runtime
         public void SpecimenOut()
         {
             if (!_built || _bagged == null || SurgeoCommandLine.Has("-surgeo-dissect-world-specimen-stays")) return;
-            _specimenGone = true;
+            _specimenGone = true; _splatEdits++;
+            // a bag still waiting for its step (a cut in flight): its pieces held by the patient stay and its riders go to one side first
+            if (_dataMode && _bagNew && _bagged != null) { DataBagStays(out _, out _); DataResideRiders(out _); _bagNew = false; _bagPouch = null; }
+            // the pouch's hold (one of the 8) is done with: the specimen's particles are loose from here
+            if (_dataMode && _bagSlot >= 0)
+            {
+                if (_bagSlot < HoldCount && _holdSlots[_bagSlot].On && _holdSlots[_bagSlot].Follow == _bagSlotFollow) { _holdSlots[_bagSlot].On = false; _holdReqs.Add(new HoldReq { Slot = _bagSlot, Drop = true }); }
+                _bagSlot = -1; _bagSlotFollow = null;
+            }
             int n = 0;
             var gone = new List<int>();
             for (int a = 0; a < _bagged.Length; a++)
@@ -2661,6 +2695,7 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away; " + sharedBlocks + " blocks held them with particles that stay (" +
                       string.Join(", ", System.Linq.Enumerable.Select(stayByOrgan, kv => (kv.Key < _organs.Count ? _organs[kv.Key].Name : "organ " + kv.Key) + " " + kv.Value)) + ")" +
                       (unblock ? "; " + left + " places in them let go" : " (left in them)") + ".");
+            if (_dataMode) SpecimenCheck();
         }
 
         /// <summary>
@@ -3496,6 +3531,7 @@ namespace Surgeo.Runtime
                       " mm across); farthest from rest: static organs " + (_farStatic * 1e-3f).ToString("0.0") + " mm, the body " + (_farBody * 1e-3f).ToString("0.0") + " mm; particles in cells over full " + _overfull + "; not a number or flown off (most in a step) " + _nan + "; pushed by a field in the last substep of each step: other organs " + _pushA + ", lining " + _pushB + "; field rebuilds " + _fieldBuilds + (_leaving != 0 ? "; the body is on its way out" : "") + ".");
             if (_frames > 0)
                 Debug.Log("[Surgeo] Dissect world: main thread by part, mean over " + _frames + " steps (ms): holds " + (_partMs[0] / _frames).ToString("0.00") + ", shapes " + (_partMs[1] / _frames).ToString("0.00") + ", fields " + (_partMs[2] / _frames).ToString("0.00") + ", bed " + (_partMs[3] / _frames).ToString("0.00") + ", cuts " + (_partMs[4] / _frames).ToString("0.00") + ", bag " + (_partMs[5] / _frames).ToString("0.00") + ", checks " + (_partMs[6] / _frames).ToString("0.00") + ", solver commands " + (_partMs[7] / _frames).ToString("0.00") + ".");
+            SplatCensus();
             Array.Clear(_partMs, 0, _partMs.Length);
             _mainMs = _gpuMs = _applyMs = 0; _frames = _gpuFrames = 0; _lagSum = 0; _statSteps = 0; _deepest = 0; _overfull = 0; _farStatic = 0; _farBody = 0; _nan = 0; _pushA = 0; _pushB = 0;
             for (int i = 0; i < 4; i++) _pairSum[i] = 0;
@@ -3740,9 +3776,26 @@ namespace Surgeo.Runtime
         void BagUpkeep()
         {
             if (!_bagNew || _sweeps.Count > 0 || _cutReading) return;
-            _bagNew = false;
+            _bagNew = false; _splatEdits++;
             _bagDiagUntil = _step + 300;
             long t0 = Stopwatch.GetTimestamp();
+            if (_dataMode)
+            {
+                // Option C: nothing pinned and no piece held by a pinned particle goes out, then each rider rides on one side only
+                // (before the blocks are parted and the points that went out are worked out below).
+                int freed = DataBagStays(out int pinnedOut, out int heldPieces);
+                int ridersResided = DataResideRiders(out int splatsResided);
+                // the glue still holding the specimen to what stays, counted now: the parting below lets go of it
+                _glueLeftAtBag = CountGlueLeft(); _bagTorn = 0;
+                if (_bagTarget >= 0 && _bagTarget < _organNodes.Length && _organNodes[_bagTarget] != null)
+                {
+                    int inBag = 0;
+                    foreach (int a in _organNodes[_bagTarget]) if (_bagged[a]) inBag++;
+                    if (inBag == 0) Debug.LogWarning("[Surgeo] Dissect world: the specimen is kept whole: none of '" + _organs[_bagTarget].Name + "' is in the bag (a piece of it is held by a pinned particle or by glue still on); nothing goes out.");
+                }
+                if (freed > 0 || ridersResided > 0 || splatsResided > 0)
+                    Debug.Log("[Surgeo] Dissect world: the specimen kept " + freed + " particles of " + heldPieces + " pieces held by the patient (" + pinnedOut + " pinned) out of the bag; " + ridersResided + " points and " + splatsResided + " splats that rode on both sides now ride on one.");
+            }
             // The particles no old particle rides on (the old bodies have fewer particles than the world has of them) go with
             // their side: with most of the settled particles of their own tissue in their blocks, which a cut has parted from
             // the other side. In run dw28 some 280 such particles of the duct were neither bagged nor held, and drifted.
@@ -3916,6 +3969,7 @@ namespace Surgeo.Runtime
                     if (_bagged[a]) { if (fine) fb++; else cb++; } else { if (fine) fn++; else cn++; }
                 }
                 if (cb + fb == 0 || cn + fn == 0) continue;
+                if (_dataMode && BlockTears(r)) _bagTorn++;
                 // the block stays with the organ whose block it is (the world lattice's particles in it), a block of thin tissue alone with most of it
                 bool keepBagged = cb + cn > 0 ? cb > cn : fb > fn;
                 for (int q = 0; q < 64; q++)
@@ -3966,6 +4020,7 @@ namespace Surgeo.Runtime
                 if (stay > 0) sb.Append(" '" + _organs[o].Name + "' " + stay + " stay (" + other + " in blocks of the organ they lie on, " + own + " in their own blocks only)");
             }
             FlushCut();
+            if (_dataMode && _embDirty) UploadPoints();      // the re-sided riders reach the GPU this step
             JoinsReport("after bagging");
             if (_dataMode)
             {
@@ -3978,7 +4033,8 @@ namespace Surgeo.Runtime
                     for (int lp = 0; lp < br.Count; lp++)
                     {
                         int p = br.First + lp; bool any = false, all = true;
-                        for (int q = 0; q < 8; q++) { int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f) continue; any = true; if (!_bagged[a]) all = false; }
+                        // weight on a loose particle (a sliver cut away) counts for neither side
+                        for (int q = 0; q < 8; q++) { int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f || (_info[a] & Loose) != 0) continue; any = true; if (!_bagged[a]) all = false; }
                         wentOut[lp] = any && all; if (wentOut[lp]) g++;
                     }
                     br.Data.Gone = wentOut;
@@ -3992,6 +4048,7 @@ namespace Surgeo.Runtime
                 if (slot >= 0)
                 {
                     _holdSlots[slot] = new HoldSlot { Owner = _bagOwner, Follow = _bagPouch, On = true, Pos = _bagPouch.position, Rot = _bagPouch.rotation };
+                    _bagSlot = slot; _bagSlotFollow = _bagPouch;
                     _holdReqs.Add(new HoldReq { Slot = slot, Organ = -2, At = _bagPouch.position, Reach = 100f });
                     Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + _bagOwner + ", " + _bagPouch.name + ") takes the bagged specimen.");
                 }
@@ -3999,6 +4056,7 @@ namespace Surgeo.Runtime
                 _bagPouch = null;
             }
             Debug.Log("[Surgeo] Dissect world: the specimen bagged at step " + _step + ": " + _bagCount + " particles (" + spread + " taken with their side); " + parted + " blocks held both it and tissue that stays and let go of " + letGo + " particles (" + letGoStay + " that stay), " + gone + " left in no block and taken away (" + goneStay + " that stay);" + sb + " in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
+            if (_dataMode) SpecimenCheck();
         }
 
         // ------------------------------------------------------------------ the old body's state, from the GPU
