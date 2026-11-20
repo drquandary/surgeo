@@ -2456,10 +2456,65 @@ namespace Surgeo.Runtime
         {
             if (!_built || _bagged == null || SurgeoCommandLine.Has("-surgeo-dissect-world-specimen-stays")) return;
             int n = 0;
+            var gone = new List<int>();
             for (int a = 0; a < _bagged.Length; a++)
-                if (_bagged[a] && (_info[a] & Loose) == 0) { _info[a] |= Loose; _dirtyInfo.Add(a); n++; }
+                if (_bagged[a] && (_info[a] & Loose) == 0) { _info[a] |= Loose; _dirtyInfo.Add(a); n++; gone.Add(a); }
+            // A sliver cut loose is in no block (that is why it is loose); the specimen's particles were made loose still in
+            // their blocks, so a block they shared with tissue that stays went on fitting both: the stays' goals followed
+            // the specimen's frozen particles (A7: the duct's stump jumped 67 mm a second after the specimen went out, chole
+            // step 15-16, w0 and w4ct). Counted always; with -surgeo-dissect-world-specimen-unblock they leave their blocks
+            // as a cut's parted particles do and the blocks are fitted again to what stays.
+            bool unblock = SurgeoCommandLine.Has("-surgeo-dissect-world-specimen-unblock");
+            _stamp++;
+            int sharedBlocks = 0, left = 0;
+            var stayByOrgan = new Dictionary<int, int>();
+            void Block(int r)
+            {
+                if (r < 0 || _regStamp[r] == _stamp) return;
+                _regStamp[r] = _stamp;
+                int stay = 0, out0 = 0;
+                for (int q = 0; q < 64; q++)
+                {
+                    int b = _regNodesA[r * 64 + q];
+                    if (b < 0) continue;
+                    if ((_info[b] & Loose) != 0) out0++;
+                    else { stay++; if (_nearStamp[b] != _stamp) { _nearStamp[b] = _stamp; int ob = (_info[b] >> 16) & 0xFFF; stayByOrgan.TryGetValue(ob, out int c0); stayByOrgan[ob] = c0 + 1; } }
+                }
+                if (stay == 0 || out0 == 0) return;
+                sharedBlocks++;
+                if (!unblock) return;
+                for (int q = 0; q < 64; q++)
+                {
+                    int b = _regNodesA[r * 64 + q];
+                    if (b < 0 || (_info[b] & Loose) == 0) continue;
+                    _regNodesA[r * 64 + q] = -1; left++;
+                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * b + sl] == r) { _nodeRegA[NR * b + sl] = -1; _dirtyNodes.Add(b); }
+                }
+                Vector3 mean = Vector3.zero; int cnt = 0;
+                for (int q = 0; q < 64; q++) { int b = _regNodesA[r * 64 + q]; if (b >= 0) { mean += _rest[b]; cnt++; } }
+                if (cnt > 0) mean /= cnt;
+                float3x3 aqq = float3x3.zero;
+                for (int q = 0; q < 64; q++)
+                {
+                    int b = _regNodesA[r * 64 + q]; if (b < 0) continue;
+                    float3 d = _rest[b] - mean;
+                    aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+                }
+                _regRestMeanA[r] = mean; _regMassA[r] = Mathf.Max(1, cnt); _regInvAqqA[r] = PseudoInverse(aqq);
+                _dirtyRegions.Add(r);
+            }
+            foreach (int a in gone)
+                for (int sl = 0; sl < NR; sl++)
+                {
+                    int r = _nodeRegA[NR * a + sl];
+                    if (r < 0) continue;
+                    Block(r);
+                    Block(_regAltA[2 * r]); Block(_regAltA[2 * r + 1]);
+                }
             FlushCut();
-            Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away.");
+            Debug.Log("[Surgeo] Dissect world: the specimen is out at step " + _step + ": " + n + " of its particles taken away; " + sharedBlocks + " blocks held them with particles that stay (" +
+                      string.Join(", ", System.Linq.Enumerable.Select(stayByOrgan, kv => (kv.Key < _organs.Count ? _organs[kv.Key].Name : "organ " + kv.Key) + " " + kv.Value)) + ")" +
+                      (unblock ? "; " + left + " places in them let go" : " (left in them)") + ".");
         }
 
         /// <summary>
