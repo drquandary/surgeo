@@ -114,7 +114,18 @@ up to 16.7 ms steps).
   behind the lining 1,416 and 1,436 (311 and 246); in s0461n and s0912n 271 (886 and 581). The centre line itself is
   that near the wall, so the wall's squash in towards it (OutOfOrgans) cannot clear it. Fix written: the gall
   bladder past its neck turns about the neck towards the scope until its fundal half is out of the wall parts
-  (FundusOffWall; nothing moves when none of it is in them). Run w10. The neck anchor stays opt-in until then.
+  (FundusOffWall; nothing moves when none of it is in them). The neck anchor stays opt-in until it wins.
+- **The fundus turned towards the scope (w10neck):** s1233n turned 30 degrees (91 vertices in the diaphragm and
+  intercostals, 17 left), s1336n 20 (70, none left); s0461n and s0912n as built. Behind the lining 272 and 270 (1,416
+  and 1,436); all four 19/19, the attached stretch 6.8, 8.0, 13.8, 11.6 mm (w4pat: 12.2, 18.7, 17.8, 20.6). Against
+  w4pat (centres together) the gate still finds worse numbers: soft in static 265, 272, 338, 270 (257, 220, 277, 232),
+  a cannula in soft tissue 60 and 740 in s1233n and s0461n (0 and 0). Drawn jumps and the bag's stretch swing as much
+  between w5neck and w10neck in the two patients the turn left alone (290 and 545; 24 and 41 mm), so they decide
+  nothing. And s1336n's critical view is dark: turned towards the scope, its fundus came 25 mm nearer the scope's
+  line to the neck, the retraction lifts it from where it starts, and the gall bladder hung between the scope and
+  Calot's triangle from step 9 (3 stills with holes, 13,389 px). Fix: twelve axes round the gall bladder's own,
+  each turned until out of the wall; the fewest left, then the least turn plus a degree per mm nearer the scope's
+  line (c10d7660). Run w20 (s1336n, s1233n).
 - **Where the tilt's time goes (w9chole, the world's main thread by part, 150-step means):** holds 1.1-1.5 ms,
   checks 0.1-0.4, cuts up to 4.6 during the Calot cut, everything else under 0.4; the solver's commands 1.4-1.8 ms
   except two windows of 5-11 ms (the gas in and the table's tilt). They are the drives: each step a blend moves, the
