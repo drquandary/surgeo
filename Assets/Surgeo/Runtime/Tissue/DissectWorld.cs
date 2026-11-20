@@ -74,6 +74,7 @@ namespace Surgeo.Runtime
             for (int k = 0; k < HoldCount && slot < 0; k++) if (!_holdSlots[k].On) slot = k;
             if (slot < 0) { Debug.LogWarning("[Surgeo] Dissect world: all " + HoldCount + " holds taken; " + body.name + " is held through its old points."); return false; }
             if (!_holdSlots[slot].On) _holdSlots[slot] = new HoldSlot { Owner = owner, Follow = follow, On = true, Pos = follow.position, Rot = follow.rotation };
+            reach = Mathf.Min(reach, GraspReachMax);
             _holdReqs.Add(new HoldReq { Slot = slot, Organ = organ, At = point, Reach = reach });
             Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + owner + ", " + follow.name + ") takes the particles of " + body.name + " within " + (reach * 1e3f).ToString("0.0") + " mm of " + point.ToString("F4") + ".");
             return true;
@@ -462,6 +463,11 @@ namespace Surgeo.Runtime
         int _holdPicks, _holdDrops;
         /// <summary>-surgeo-dissect-world-grasp: jaws hold the world's particles directly, not the old soft body's points.</summary>
         public static readonly bool GraspOnParticles = SurgeoCommandLine.Has("-surgeo-dissect-world-grasp");
+        /// <summary>
+        /// The most the jaws take hold of round their point (m; -surgeo-dissect-world-grasp MM, default 4): what lies between
+        /// them. The old grab reach (10 mm for the ileum) held so much rigidly that it was swung through the lining (w2grasp).
+        /// </summary>
+        static readonly float GraspReachMax = Arg("-surgeo-dissect-world-grasp", 4f) * 1e-3f;
         bool _gridCompact;
         ComputeBuffer _gGridStart, _gGridFill, _gGridItems, _gScan1, _gScan2, _gScan3;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,

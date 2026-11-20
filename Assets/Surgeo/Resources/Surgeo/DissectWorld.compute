@@ -467,10 +467,14 @@ bool Push(int which, float3 origin, int3 dims, float cell, float limit, float ma
 void NodeShapes(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
-    if (i >= _Nodes || Pinned(i)) return;
+    if (i >= _Nodes) return;
+    // a held particle is not pushed by the instruments (it is between the jaws) but still by the lining and the anatomy
+    // not in the world (held rigidly, tissue was swung through them: w2grasp, appendix and ileum 25.6 mm behind the lining)
+    bool held = _Held[i] >= 0;
+    if (!held && Pinned(i)) return;
     float3 y = _X[i];
     float rad = RadiusOf(i);
-    for (int s = 0; s < _ShapeCount; s++)
+    for (int s = 0; s < _ShapeCount && !held; s++)
     {
         float3 n;
         if (_Shapes[s].he.w > 0.5 && (_Info[i] & 255) == 1) continue;      // the line of sight's room: not against the tissues operated on
