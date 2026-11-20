@@ -207,7 +207,7 @@ class Run:
                     lg = os.path.join(self.od, "unity_scene_%s.log" % cn)
                     e = self.unity(lg, ["-quit", "-executeMethod",
                                         "Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine"]
-                                   + k["build"])
+                                   + k["build"] + (a.scene_extra.split() if a.scene_extra else []))
                     self.log("  scene exit %s %s" % (e, datetime.datetime.now()))
                     if self.has(lg, "error CS"):
                         self.log("  FAIL: compile errors"); worst = 1; break
@@ -269,6 +269,7 @@ def main():
     ap.add_argument("mode", nargs="?", default="build", choices=["build", "nobuild", "scene", "player", "buildonly"])
     ap.add_argument("accept", nargs="?", default="")
     ap.add_argument("--extra", default="")
+    ap.add_argument("--scene-extra", dest="scene_extra", default="", help="more flags for the scene's build (build, scene, buildonly)")
     ap.add_argument("--project", default="")
     ap.add_argument("--builds", default="")
     ap.add_argument("--limit", "--frames", dest="limit", type=int, default=30000)
@@ -280,10 +281,11 @@ def main():
     ap.add_argument("--unity-timeout", dest="unity_timeout", type=int, default=3600, help="seconds a batch Unity step may take")
     # "--extra -flag" would read as an option to argparse (a value starting with "-" and holding no space): glue it
     argv = list(sys.argv[1:])
-    for i in range(len(argv) - 1):
-        if argv[i] == "--extra":
-            argv[i:i + 2] = ["--extra=" + argv[i + 1]]
-            break
+    for flag in ("--extra", "--scene-extra"):
+        for i in range(len(argv) - 1):
+            if argv[i] == flag:
+                argv[i:i + 2] = [flag + "=" + argv[i + 1]]
+                break
     a = ap.parse_args(argv)
     a.accept = a.accept == "accept"
     sys.exit(Run(a).go())

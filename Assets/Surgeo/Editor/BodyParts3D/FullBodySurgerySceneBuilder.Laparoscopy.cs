@@ -234,6 +234,14 @@ namespace Surgeo.Editor.BodyParts3D
             public virtual float LiningSoftReach => 0.004f;
             /// <summary>How far (m) the cavity opens round LapContext.SoftDeepRest (CavityLiningSettings.SoftDeepReach; 0: off).</summary>
             public virtual float LiningDeepReach => 0f;
+            /// <summary>
+            /// When the gas goes out the lining goes back to its flat shape (the dome taken back off). Where a soft body lies
+            /// against the wall (the terminal ileum, the appendix) the flat lining came down 12 to 25 mm through it, and the
+            /// probe found the soft bodies behind the lining from the gas out to the end (appendectomy aw1, aw2, c5). Above 0:
+            /// each lining vertex goes back from its domed place toward its flat one only until it is this far (m) in front
+            /// of the soft bodies' rest surfaces. 0 (default): as before.
+            /// </summary>
+            public virtual float LiningFlatClearsSoft => 0f;
             /// <summary>The drape's window over the abdomen (catalog x and y).</summary>
             public virtual Rect DrapeWindow => Rect.MinMaxRect(-0.15f, 0.79f, 0.15f, 1.10f);
             public abstract LapDirector.ScopeShot[] Shots(LapContext x);
@@ -663,6 +671,10 @@ namespace Surgeo.Editor.BodyParts3D
             // The lining is also written as an OBJ (catalog frame) next to the editor's logs, to look at views offline.
             string liningObj = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs", System.IO.Path.GetFileNameWithoutExtension(c.ScenePath) + "_lining.obj"));
             s_LiningSoftReach = c.LiningSoftReach;
+            // A9's fix (the app-world thread, 2026-11-18): opt in with -surgeo-lining-flat-clears-soft until it wins its A/B on
+            // the gate; -surgeo-lining-flat-through-soft keeps it off whatever the case asks.
+            s_LiningFlatClear = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-flat-through-soft") >= 0
+                                || Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-flat-clears-soft") < 0 ? 0f : c.LiningFlatClearsSoft;
             s_LiningDeepReach = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-no-deep") >= 0 ? 0f : c.LiningDeepReach;
             s_SoftDeepRest = x.SoftDeepRest;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
@@ -1088,8 +1100,102 @@ namespace Surgeo.Editor.BodyParts3D
         /// saw edge and no dark slit into the gap behind it. Added to the
         /// insufflation blend (its flat shape is the dome taken back off; it is shown only when the abdomen is full).
         /// </summary>
+        /// <summary>
+        /// LapCase.LiningFlatClearsSoft: each flat lining vertex is held back on its way from the domed place to the flat
+        /// one where that way meets a soft body's rest surface, clearance (m) in front of it. A vertex whose way meets a
+        /// soft surface within the clearance of its domed place (it starts at or in the body) is left as it is.
+        /// </summary>
+        static string FlatClearsSoft(Vector3[] flat, Vector3[] domed, List<MeshData> softRest, float clearance)
+        {
+            var tris = new List<(Vec3 a, Vec3 b, Vec3 c)>();
+            float lx = float.MaxValue, ly = float.MaxValue, lz = float.MaxValue, hx = float.MinValue, hy = float.MinValue, hz = float.MinValue;
+            foreach (MeshData m in softRest)
+            {
+                if (m == null || m.Triangles == null) continue;
+                for (int t = 0; t + 2 < m.Triangles.Length; t += 3)
+                {
+                    Vec3 a = m.Positions[m.Triangles[t]], b = m.Positions[m.Triangles[t + 1]], c = m.Positions[m.Triangles[t + 2]];
+                    tris.Add((a, b, c));
+                    foreach (Vec3 v in new[] { a, b, c })
+                    {
+                        lx = Math.Min(lx, v.x); ly = Math.Min(ly, v.y); lz = Math.Min(lz, v.z);
+                        hx = Math.Max(hx, v.x); hy = Math.Max(hy, v.y); hz = Math.Max(hz, v.z);
+                    }
+                }
+            }
+            if (tris.Count == 0) return "no soft surfaces for the flat lining";
+            // The triangles on a grid of 1 cm cells: each vertex's way is tested against the triangles near it only.
+            const float cell = 0.01f;
+            var grid = new Dictionary<long, List<int>>();
+            long Key(int x, int y, int z) => ((long)(x + 4096) << 26) | ((long)(y + 4096) << 13) | (long)(z + 4096);
+            int C(float f) => Mathf.FloorToInt(f / cell);
+            for (int k = 0; k < tris.Count; k++)
+            {
+                var (a, b, c) = tris[k];
+                for (int x = C(Math.Min(a.x, Math.Min(b.x, c.x))); x <= C(Math.Max(a.x, Math.Max(b.x, c.x))); x++)
+                    for (int y = C(Math.Min(a.y, Math.Min(b.y, c.y))); y <= C(Math.Max(a.y, Math.Max(b.y, c.y))); y++)
+                        for (int z = C(Math.Min(a.z, Math.Min(b.z, c.z))); z <= C(Math.Max(a.z, Math.Max(b.z, c.z))); z++)
+                        {
+                            long key = Key(x, y, z);
+                            if (!grid.TryGetValue(key, out List<int> list)) grid[key] = list = new List<int>(8);
+                            list.Add(k);
+                        }
+            }
+            int held = 0, inside = 0;
+            float most = 0f;
+            var seen = new HashSet<int>();
+            for (int i = 0; i < flat.Length; i++)
+            {
+                Vec3 p = CoreConvert.ToVec3(domed[i]), q = CoreConvert.ToVec3(flat[i]);
+                Vec3 d = q - p;
+                float len = (float)Math.Sqrt(Vec3.Dot(d, d));
+                if (len < 1e-5f) continue;
+                float pad = clearance + cell;
+                if (Math.Max(p.x, q.x) < lx - pad || Math.Min(p.x, q.x) > hx + pad || Math.Max(p.y, q.y) < ly - pad || Math.Min(p.y, q.y) > hy + pad || Math.Max(p.z, q.z) < lz - pad || Math.Min(p.z, q.z) > hz + pad) continue;
+                Vec3 dir = d * (1f / len);
+                seen.Clear();
+                float best = float.MaxValue;
+                int steps = Mathf.CeilToInt((len + clearance) / (0.5f * cell)) + 1;
+                for (int st = 0; st <= steps; st++)
+                {
+                    Vec3 at = p + dir * Math.Min(len + clearance, st * 0.5f * cell);
+                    int cx = C(at.x), cy = C(at.y), cz = C(at.z);
+                    for (int x = cx - 1; x <= cx + 1; x++) for (int y = cy - 1; y <= cy + 1; y++) for (int z = cz - 1; z <= cz + 1; z++)
+                    {
+                        if (!grid.TryGetValue(Key(x, y, z), out List<int> list)) continue;
+                        foreach (int k in list)
+                        {
+                            if (!seen.Add(k)) continue;
+                            var (a, b, c) = tris[k];
+                            Vec3 e1 = b - a, e2 = c - a, h = Vec3.Cross(dir, e2);
+                            float det = Vec3.Dot(e1, h);
+                            if (Math.Abs(det) < 1e-14f) continue;
+                            float inv = 1f / det;
+                            Vec3 sv = p - a;
+                            float uu = Vec3.Dot(sv, h) * inv;
+                            if (uu < 0f || uu > 1f) continue;
+                            Vec3 qv = Vec3.Cross(sv, e1);
+                            float vv = Vec3.Dot(dir, qv) * inv;
+                            if (vv < 0f || uu + vv > 1f) continue;
+                            float tt = Vec3.Dot(e2, qv) * inv;
+                            if (tt >= 0f && tt <= len + clearance && tt < best) best = tt;
+                        }
+                    }
+                }
+                if (best == float.MaxValue) continue;
+                if (best < clearance) { inside++; continue; }
+                float keep = best - clearance;
+                if (keep >= len) continue;
+                flat[i] = CoreConvert.ToVector3(p + dir * keep);
+                held++;
+                most = Math.Max(most, len - keep);
+            }
+            return "flat lining held in front of the soft bodies at " + held + " vertices (up to " + (most * 1000f).ToString("0.0") + " mm short of flat; " + inside + " start at a soft body, left)";
+        }
+
         static float s_LiningSoftReach = 0.004f;
         static float s_LiningDeepReach;
+        static float s_LiningFlatClear;
         static List<MeshData> s_SoftDeepRest;
 
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
@@ -1217,6 +1323,7 @@ namespace Surgeo.Editor.BodyParts3D
                 flat[i] = CoreConvert.ToVector3(q);
                 domed[i] = CoreConvert.ToVector3(p);
             }
+            if (s_LiningFlatClear > 0f && softRest != null && softRest.Count > 0) note += ", " + FlatClearsSoft(flat, domed, softRest, s_LiningFlatClear);
             Mesh toMesh = LiningMesh(domed, lm.Triangles, colors, "PeritonealLining");
             Mesh fromMesh = LiningMesh(flat, lm.Triangles, colors, "PeritonealLining_Flat");
             toMesh = SurgeoEditorUtil.SaveMeshAsset(toMesh, Folder, "PeritonealLining");
