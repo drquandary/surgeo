@@ -3658,6 +3658,33 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: the bed released to " + released.ToString("0.00") + ": " + broke + " shared blocks broken, " + left + " still hold the body.");
         }
 
+        /// <summary>
+        /// Data mode (option C): the main tissue's glue to the organs it lies on (the blocks it shares with them) let go
+        /// where a stroke passes: the shared blocks whose centre at rest lies within radius of the segment (world, at rest)
+        /// break into their parts, as the bed's bands do for an old body. Returns the blocks broken.
+        /// </summary>
+        public int ReleaseGlueAlong(Vector3 restA, Vector3 restB, float radius)
+        {
+            if (!_built || _regBand == null || _regOn == null) return 0;
+            int broke = 0; float r2 = radius * radius;
+            Vector3 ab = restB - restA;
+            for (int r = 0; r < _regions; r++)
+            {
+                if (_regBand[r] < 0 || _regOn[r] == 0) continue;
+                Vector3 c = Vector3.zero; int cnt = 0;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0) { c += _rest[a]; cnt++; } }
+                if (cnt == 0) continue;
+                c /= cnt;
+                float u = Mathf.Clamp01(Vector3.Dot(c - restA, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+                if ((restA + ab * u - c).sqrMagnitude > r2) continue;
+                _regOn[r] = 0; broke++;
+                for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * r + part]; if (alt >= 0) _regOn[alt] = 1; }
+            }
+            if (broke > 0) { _gRegOn.SetData(_regOn); _glueBroken += broke; }
+            return broke;
+        }
+        int _glueBroken;
+
         // ------------------------------------------------------------------ the specimen in its bag
 
         const int BagBit = 1 << 28;     // _Info bit: a particle of the specimen in its bag

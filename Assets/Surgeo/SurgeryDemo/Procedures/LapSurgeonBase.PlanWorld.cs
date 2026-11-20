@@ -246,6 +246,53 @@ namespace Surgeo.Demo
                     break;
                 }
 
+                case "dissect_off":
+                {
+                    Trocar port = PlanPort(tool, WorldPlanNow(s, x.Share, out _), Mathf.Max(0.012f, s.Reach));
+                    if (port == null) { PlanFail(x, "no port"); break; }
+                    yield return PlanPortIn(port);
+                    if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
+                    _planTool = tool;
+                    int strokes = Mathf.Clamp(x.Strokes, 1, 40), broke = 0;
+                    for (int i = 0; i < strokes; i++)
+                    {
+                        float t0 = Mathf.Lerp(x.Share, x.ShareTo, (float)i / strokes), t1 = Mathf.Lerp(x.Share, x.ShareTo, (float)(i + 1) / strokes);
+                        Vector3 c0 = WorldPlanNow(s, t0, out Vector3 ax0), c1 = WorldPlanNow(s, t1, out _);
+                        // on the organ's rim on its bed's side, turned towards the port until the shaft reaches it clear
+                        Vector3 bedSide = Vector3.ProjectOnPlane(D(s.BedSide), ax0).normalized;
+                        float r0 = WorldRadius(t, c0, ax0, 0.008f);
+                        Vector3 toPort = Vector3.ProjectOnPlane(port.transform.position - c0, ax0);
+                        float turn = Vector3.SignedAngle(bedSide, toPort, ax0) >= 0f ? 1f : -1f;
+                        Vector3 side = bedSide;
+                        for (int k = 0; k <= 16; k++)
+                        {
+                            float angle = (k % 2 == 1 ? 1f : -1f) * turn * 15f * ((k + 1) / 2);
+                            side = Quaternion.AngleAxis(angle, ax0) * bedSide;
+                            if (ShaftClearOfAll(port, c0 + side * (r0 + 0.001f), 0.002f) && ShaftClearOfAll(port, c1 + side * (r0 + 0.001f), 0.002f)) break;
+                        }
+                        Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
+                        Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
+                        yield return MoveTip(tool, port, a, 0.8f);
+                        tool.Active = true;
+                        if (Smoke != null) { Smoke.transform.position = a; Smoke.Play(); }
+                        yield return Tween(1.4f, u =>
+                        {
+                            Through(tool, port, Vector3.Lerp(a, b, u), 0f);
+                            if (Smoke != null) Smoke.transform.position = tool.Tip.position;
+                        });
+                        tool.Active = false;
+                        if (Smoke != null) Smoke.Stop();
+                        // the glue under the stroke lets go (at rest: the structure's line there, out to its rim and the bed)
+                        Vector3 ra = W(PlanRest(s.Line, s.Share(t0), out _)), rb = W(PlanRest(s.Line, s.Share(t1), out _));
+                        broke += t.ReleaseBed(ra, rb, r0 + 0.008f);
+                        Vector3 draw = -bedSide * 0.004f + D(s.StrokeDraw) * s.StrokeDraw.magnitude;
+                        foreach (var kv in _worldHeld) if (kv.Value == s && kv.Key != null && kv.Key.Port != null) StartCoroutine(MoveTip(kv.Key, kv.Key.Port, kv.Key.Tip.position + draw, 0.6f));
+                    }
+                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " off its bed in " + strokes + " strokes, " + broke + " joins to the organs under it let go.");
+                    if (!keep) yield return Withdraw(tool, 1.6f);
+                    break;
+                }
+
                 case "bag":
                 {
                     ProcedureStructure known = _planInv != null ? _planInv.Structure(s.Name) : null;
@@ -370,10 +417,12 @@ namespace Surgeo.Demo
                 yield return MoveTip(holder, holderPort, holder.Tip.position - (holder.Tip.position - pivot).normalized * 0.03f, 1.0f);
             }
             Debug.Log("[Surgeo] Plan (world): " + n + " particles of " + s.Name + " and what is joined to it in the bag" + (lifted > 6 ? " (its pouch still meets the organs)" : "") + ".");
+            // the pouch closes over it and the specimen is taken out of the world then (held rigidly, a spleen would stand
+            // out of the closed pouch and be drawn through the wall)
             Vector3 s0 = pouch.localScale;
             yield return Tween(0.8f, u => pouch.localScale = s0 * Mathf.Lerp(1f, 0.45f, u));
-            yield return Withdraw(bag, 2.4f);
             t.TakeOut();
+            yield return Withdraw(bag, 2.4f);
         }
     }
 

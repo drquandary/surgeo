@@ -55,5 +55,9 @@ namespace Surgeo.Runtime
 
         /// <summary>The bagged specimen is out of the body: its particles are taken away (not drawn, not met).</summary>
         void TakeOut();
+
+        /// <summary>Its glue to the organ it lies on (its bed) let go where a stroke passes: within radius of the segment
+        /// between two rest points (world). Returns the joins broken (0 when it has no bed).</summary>
+        int ReleaseBed(Vector3 restA, Vector3 restB, float radius);
     }
 }
