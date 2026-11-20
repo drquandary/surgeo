@@ -565,6 +565,7 @@ namespace Surgeo.Runtime
 
         struct Pending { public AsyncGPUReadbackRequest Out, Stats; public int Step; public bool HasOut; }
         readonly List<Pending> _pending = new List<Pending>(8);
+        int _readbacksSkipped;   // requests not made because six were pending (whole run)
         Action _afterStep;
         int _step, _applied, _leaving;
         float _dt;
@@ -996,10 +997,16 @@ namespace Surgeo.Runtime
                     fl.Owner = new int[fcells]; fl.NodeAt = new int[fcells];
                     Use(fl);
                     var fvotes = new byte[fcells];
-                    for (int bi = 0; bi < _organs.Count; bi++)
+                    // the fill is first come: a cell taken by one tissue stays its. The tubes fill first, then the sheets, then
+                    // by organ index (main, then name, as before): a sheet lying on a tube must not cut cells out of its rod (the
+                    // gastrosplenic ligament took 1,352 of the splenic artery's 5,048 cells and parted it, w26)
+                    var fineOrder = new List<int>();
+                    for (int bi = 0; bi < _organs.Count; bi++) if (_organs[bi].Fine) fineOrder.Add(bi);
+                    int FillRank(int bi) { string kd = _organs[bi].Data != null ? _organs[bi].Data.Kind : null; return kd == "tube" ? 0 : kd == "sheet" ? 1 : 2; }
+                    fineOrder.Sort((a, b) => { int ra = FillRank(a), rb = FillRank(b); return ra != rb ? ra.CompareTo(rb) : a.CompareTo(b); });
+                    foreach (int bi in fineOrder)
                     {
                         Organ o = _organs[bi];
-                        if (!o.Fine) continue;
                         Array.Clear(fvotes, 0, fvotes.Length);
                         if (o.Tets != null) FillTets(o.V, o.Tets, bi + 1);
                         else
@@ -3420,10 +3427,15 @@ namespace Surgeo.Runtime
             Graphics.ExecuteCommandBuffer(cmd);
 
             _step++;
-            if (_pending.Count >= 6) _pending.RemoveAt(0);
-            var pend = new Pending { Step = _step, Stats = AsyncGPUReadback.Request(_gStats, 12 * 4, 0) };
-            if (bodyOn && P > 0) { pend.Out = AsyncGPUReadback.Request(_gOut, 2 * P * 12, 0); pend.HasOut = true; }
-            _pending.Add(pend);
+            // six requests pending: the new one is skipped, the queue kept (dropping the oldest, still in flight, left none to
+            // finish and the state fell behind without bound); ApplyReadback takes the newest finished one
+            if (_pending.Count >= 6) _readbacksSkipped++;
+            else
+            {
+                var pend = new Pending { Step = _step, Stats = AsyncGPUReadback.Request(_gStats, 12 * 4, 0) };
+                if (bodyOn && P > 0) { pend.Out = AsyncGPUReadback.Request(_gOut, 2 * P * 12, 0); pend.HasOut = true; }
+                _pending.Add(pend);
+            }
             _shapeCount = shapeCount;
 
             _mainMs += _watch.Elapsed.TotalMilliseconds; _frames++;
@@ -3582,7 +3594,7 @@ namespace Surgeo.Runtime
                       " mm across); farthest from rest: static organs " + (_farStatic * 1e-3f).ToString("0.0") + " mm, the body " + (_farBody * 1e-3f).ToString("0.0") + " mm; particles in cells over full " + _overfull + "; not a number or flown off (most in a step) " + _nan + "; pushed by a field in the last substep of each step: other organs " + _pushA + ", lining " + _pushB + "; field rebuilds " + _fieldBuilds + (_leaving != 0 ? "; the body is on its way out" : "") + ".");
             if (_frames > 0)
                 Debug.Log("[Surgeo] Dissect world: main thread by part, mean over " + _frames + " steps (ms): holds " + (_partMs[0] / _frames).ToString("0.00") + ", shapes " + (_partMs[1] / _frames).ToString("0.00") + ", fields " + (_partMs[2] / _frames).ToString("0.00") + ", bed " + (_partMs[3] / _frames).ToString("0.00") + ", cuts " + (_partMs[4] / _frames).ToString("0.00") + ", bag " + (_partMs[5] / _frames).ToString("0.00") + ", checks " + (_partMs[6] / _frames).ToString("0.00") + ", solver commands " + (_partMs[7] / _frames).ToString("0.00") + ".");
-            Debug.Log("[Surgeo] Dissect world: readbacks applied " + _readbacksEver + " (whole run, step " + _step + ").");
+            Debug.Log("[Surgeo] Dissect world: readbacks applied " + _readbacksEver + ", requests skipped " + _readbacksSkipped + " (whole run, step " + _step + ").");
             SplatCensus();
             Array.Clear(_partMs, 0, _partMs.Length);
             _mainMs = _gpuMs = _applyMs = 0; _frames = _gpuFrames = 0; _lagSum = 0; _statSteps = 0; _deepest = 0; _overfull = 0; _farStatic = 0; _farBody = 0; _nan = 0; _pushA = 0; _pushB = 0;
@@ -4175,6 +4187,7 @@ namespace Surgeo.Runtime
                         cur[lp] = new Vector3(xw.x, xw.y, xw.z);
                     }
                     br.Data.Read = true;
+                    br.Data.ReadSerial++;   // this readback wrote its points
                     continue;
                 }
                 if (br.Body == null || br.Body.State == null || !br.Body.isActiveAndEnabled) continue;

@@ -93,6 +93,25 @@ def readback_gate(cur):
         return "dissect world built but applied %d GPU readbacks (floor 1): the tissue never read back" % cur.get("world_readbacks", 0)
     return None
 
+BUILT_PIECES_TARGET = 0   # extra pieces over all tubes at the build: a tube is one rod
+READBACK_LAG_MAX = 8      # steps the state may lag the solver, mean of the periodic lines over the run
+
+def pieces_gate(cur):
+    """Gate: a tube built in more than one piece of 50 particles or more (the plan's 'built pieces' error lines). None when fine."""
+    n = cur.get("built_pieces_extra")
+    if n is not None and n > BUILT_PIECES_TARGET:
+        return "tubes built in pieces: %d extra pieces of at least 50 particles over the tubes (target %d)" % (n, BUILT_PIECES_TARGET)
+    return None
+
+def lag_gate(cur):
+    """Gate: the state read back must not run far behind the solver. world_readback_lag is the mean over the run of the
+    periodic lines' 'state N steps behind' (each a mean over 150 steps): the median over the run without its first and last
+    window, set only when at least 3 windows remain (else not gated). None when fine or not gated."""
+    v = cur.get("world_readback_lag")
+    if v is not None and v > READBACK_LAG_MAX:
+        return "the world's state ran %.1f steps behind the solver (mean over the run, allowed %d)" % (v, READBACK_LAG_MAX)
+    return None
+
 def read(path):
     if not path or not os.path.exists(path):
         return ""
@@ -129,6 +148,17 @@ def probe_metrics(t):
     m = last(r"Dissect world: readbacks applied (\d+)", t)
     if m: out["world_readbacks"] = int(m.group(1))
     elif "world_particles" in out: out["world_readbacks"] = 0   # a world was built and never logged a readback
+    # a tube's extra pieces at the build (LapSurgeonBase.PlanWorld WorldPiecesOnce): one error line per tube, N pieces of >= 50 particles
+    tubes = {}
+    for mm in re.finditer(r"Dissect world: built pieces: '([^']*)' \(tube\) is (\d+) pieces", t): tubes[mm.group(1)] = int(mm.group(2))
+    if tubes or "world_particles" in out: out["built_pieces_extra"] = sum(max(0, n - 1) for n in tubes.values())
+    lags = [float(x) for x in re.findall(r"Dissect world: step \d+, \d+ particles, .*?, state ([\d.]+) steps behind", t)]
+    # the first window (the build) and the last (the close) read far above the steady middle: dropped; the median of the rest,
+    # gated only with at least 3 left. Stall windows ("mean over 0 steps") are kept: they are what this gate is for.
+    if lags:
+        mid = sorted(lags[1:-1])
+        out["world_readback_lag_windows"] = len(mid)
+        if len(mid) >= 3: out["world_readback_lag"] = round(mid[len(mid) // 2] if len(mid) % 2 else 0.5 * (mid[len(mid) // 2 - 1] + mid[len(mid) // 2]), 2)
     m = last(r"Surface probe total: (.*)", t)
     if m:
         s = m.group(1)
@@ -272,6 +302,24 @@ def selftest():
     if rb(B) is None: bad.append("readback gate: world built with no line must fail")
     if rb("noise") is not None: bad.append("readback gate: no world must not be gated")
     if probe_metrics(B + NL + "[Surgeo] Dissect world: readbacks applied 7 (whole run, step 9, final).").get("world_readbacks") != 7: bad.append("world_readbacks not read")
+    # built pieces: extra pieces summed over the tubes (a tube of N pieces adds N - 1), gated at 0
+    PL = "[Surgeo] Dissect world: built pieces: '%s' (tube) is %d pieces of >= 50 particles (sizes 3457, 1466)"
+    one = probe_metrics(B + NL + PL % ("Splenic artery", 2))
+    if one.get("built_pieces_extra") != 1 or pieces_gate(one) is None: bad.append("built pieces: one tube in 2 pieces must read 1 and fail")
+    two = probe_metrics(B + NL + PL % ("Splenic artery", 2) + NL + PL % ("Cystic duct", 3))
+    if two.get("built_pieces_extra") != 3: bad.append("built pieces: 2 + 3 pieces must sum to 3 extra, got %s" % two.get("built_pieces_extra"))
+    zero = probe_metrics(B)
+    if zero.get("built_pieces_extra") != 0 or pieces_gate(zero) is not None: bad.append("built pieces: a built world with no error line must read 0 and pass")
+    if "built_pieces_extra" in probe_metrics("noise") or pieces_gate(probe_metrics("noise")) is not None: bad.append("built pieces: no world must not be gated")
+    # readback lag: mean of the periodic lines' 'state N steps behind', gated at 8
+    LG = "[Surgeo] Dissect world: step %d, 1000 particles, main thread 1.0 ms a step (apply 0.1 ms), GPU 1.00 ms, state %s steps behind, 3 instrument shapes, 0 holds; x"
+    lo = probe_metrics(B + NL + NL.join(LG % (150 * (i + 1), v) for i, v in enumerate(("24.0", "4.6", "4.4", "4.8", "30.0"))))
+    if lo.get("world_readback_lag") != 4.6 or lag_gate(lo) is not None: bad.append("readback lag: short run, high first/last, steady middle must pass at 4.6, got %s" % lo.get("world_readback_lag"))
+    st = probe_metrics(B + NL + NL.join(LG % (150 * (i + 1), v) for i, v in enumerate(("20.0", "40.0", "55.0", "60.0", "58.0"))))
+    if st.get("world_readback_lag") != 55.0 or lag_gate(st) is None: bad.append("readback lag: stall windows must fail, got %s" % st.get("world_readback_lag"))
+    few = probe_metrics(B + NL + NL.join(LG % (150 * (i + 1), v) for i, v in enumerate(("20.0", "50.0", "50.0", "9.0"))))
+    if "world_readback_lag" in few or lag_gate(few) is not None: bad.append("readback lag: fewer than 3 middle windows must not be gated")
+    if "world_readback_lag" in probe_metrics(B) or lag_gate(probe_metrics(B)) is not None: bad.append("readback lag: no periodic line must not be gated")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
     sys.exit(1 if bad else 0)
 
@@ -299,6 +347,9 @@ def main():
     if not perf.get("perf_finished"): hard.append("the timing run did not finish")
     g = torn_gate(cur)
     if g: hard.append(g)
+    for gate in (pieces_gate, lag_gate):
+        g = gate(cur)
+        if g: hard.append(g)
     g = readback_gate(cur)
     if g and cur.get("finished") and perf.get("perf_finished"): hard.append(g)   # a run that did not finish already has its own failure
     if perf.get("steps_over_33ms"):

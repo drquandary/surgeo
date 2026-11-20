@@ -283,6 +283,14 @@ namespace Surgeo.Demo
                 where.Append("line share " + Pct(shares[0]) + " to " + Pct(shares[shares.Count - 1]) + " % (middle 90 %: " + Pct(shares[(int)(0.05f * (shares.Count - 1))]) + " to " + Pct(shares[(int)(0.95f * (shares.Count - 1))]) + ");");
             }
             Debug.Log("[Surgeo] Plan (world): " + s.Name + " at first bind: " + count + " pieces of " + total + " particles, " + big + " of at least " + need + " (sizes " + sb + "; negative = holds a pin);" + where);
+            // a tube is one rod: more than one piece of this many particles at the build is an error (regress: built_pieces_extra)
+            const int BuiltPieceMin = 50;
+            if (s.World is Surgeo.Runtime.WorldTissue made && made.Kind == "tube")
+            {
+                int solid = 0; var sz = new System.Text.StringBuilder();
+                foreach (int v in sizes) if (Mathf.Abs(v) >= BuiltPieceMin) { if (solid++ > 0) sz.Append(", "); sz.Append(Mathf.Abs(v)); }
+                if (solid > 1) Debug.LogError("[Surgeo] Dissect world: built pieces: '" + s.Name + "' (tube) is " + solid + " pieces of >= " + BuiltPieceMin + " particles (sizes " + sz + ")");
+            }
         }
 
         /// <summary>The index of the tissue's point now nearest a place (-1 when it has none) and its distance.</summary>

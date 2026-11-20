@@ -44,6 +44,10 @@ namespace Surgeo.Editor.BodyParts3D
             /// <summary>How far (m) a clean tube's end goes on into the tissue it ends at (EndAt), so their particles touch and
             /// the two share blocks (the old path linked them with SheetAnchors instead).</summary>
             const float WorldInto = 0.002f;
+            /// <summary>The fine lattice's spacing (m): the world's coarse 2 mm over the default divisor 4 (-surgeo-dissect-world-fine; WriteWorldArgs raises the divisor for thinner tissue, which only makes it finer). The pin reach and the slab thickness take it from here; if the coarse spacing or the default divisor change, change this.</summary>
+            const float FineH = 0.0005f;
+            /// <summary>How far (m) the cut's passes 2 and 3 shift a seam sideways; the pin drop widens by it.</summary>
+            const float SeamShift = 0.0015f;
 
             /// <summary>
             /// Clean mode: the world's main tissue as the old path chose its main organ, the target when it is an organ,
@@ -80,7 +84,7 @@ namespace Surgeo.Editor.BodyParts3D
                 Material mat = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
                 var mats = new Material[Math.Max(1, surface.SubMeshCount)];
                 for (int i = 0; i < mats.Length; i++) mats[i] = mat;
-                WorldTissue t = MakeTissue(Pretty(s.Name) + " " + e.Id, s.Name, surface, Pretty(s.Name) + "_" + e.Id, x.Group(look), mats, false);
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " " + e.Id, s.Name, surface, Pretty(s.Name) + "_" + e.Id, x.Group(look), mats, false, "organ");
                 t.Main = s.Name == _f.Target;
                 x.SoftRest.Add(rest);
                 _world[s.Name] = t;
@@ -152,7 +156,7 @@ namespace Surgeo.Editor.BodyParts3D
                 Material outer = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
                 var mats = new[] { outer };
                 ResetBloodLook(mats);
-                WorldTissue t = MakeTissue(Pretty(s.Name) + " (vessel)", s.Name, rod, Pretty(s.Name) + "_Rod", x.Group(look), mats, true);
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " (vessel)", s.Name, rod, Pretty(s.Name) + "_Rod", x.Group(look), mats, true, "tube");
                 Matrix4x4 l2w = t.transform.localToWorldMatrix;
                 bool free = string.Equals(s.Root, "free", StringComparison.OrdinalIgnoreCase);
                 // a free-ended tube (the appendix) has no root: its start is the tip, its base is at EndAt
@@ -344,13 +348,13 @@ namespace Surgeo.Editor.BodyParts3D
                 var grid = new Vec3[rows * cols];
                 for (int r = 0; r < rows; r++)
                     for (int c = 0; c < cols; c++) grid[r * cols + c] = CoreConvert.ToVec3(At(ks[c], (float)r / across));
-                float thick = Mathf.Max(0.0015f, 0.0005f + 0.002f);
+                float thick = Mathf.Max(0.0015f, FineH + 0.002f);
                 MeshData slab = Slab(grid, rows, cols, thick, WorldSpacing, Pretty(s.Name) + "Slab");
                 string look = string.IsNullOrEmpty(s.Look) ? "Fat" : s.Look;
                 Material fat = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
                 var mats = new[] { fat };
                 ResetBloodLook(mats);
-                WorldTissue t = MakeTissue(Pretty(s.Name) + " (fold)", s.Name, slab, Pretty(s.Name) + "_Slab", x.Group(look), mats, true);
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " (fold)", s.Name, slab, Pretty(s.Name) + "_Slab", x.Group(look), mats, true, "sheet");
                 Matrix4x4 l2w = t.transform.localToWorldMatrix;
                 t.Pinned = ks.Select(kf => l2w.MultiplyPoint3x4(Far(kf))).ToArray();
                 t.PinRadius = 0.002f;
@@ -376,7 +380,9 @@ namespace Surgeo.Editor.BodyParts3D
                     var pinSeamD = new float[cols]; for (int c = 0; c < cols; c++) pinSeamD[c] = float.MaxValue;   // each pin's distance to the nearest seam of the target
                     // the world pins the particles within max(PinRadius + h, 3 h) of a pin (h = the fine lattice's 0.5 mm): 2.5 mm; a pin nearer a seam than that
                     // (plus 0.5 mm) holds particles on both sides of it, so the strip it should free stays held
-                    float pinReach = Mathf.Max(t.PinRadius + 0.0005f, 3f * 0.0005f) + 0.0005f;
+                    // a pin within this of the seam is dropped: its radius plus a fine spacing (at least 3), one more, and SeamShift,
+                    // since passes 2 and 3 of the cut shift it sideways by that much and a seam must go through
+                    float pinReach = Mathf.Max(t.PinRadius + FineH, 3f * FineH) + FineH + SeamShift;
                     int inw = Mathf.Clamp(Mathf.CeilToInt(0.0015f / WorldSpacing), 1, 3);
                     // point-to-triangle distance on each tissue's catalog mesh (its edges are up to 14 mm: its vertices alone leave holes)
                     Vector3 gLo = Vector3.one * float.MaxValue, gHi = -gLo;
@@ -468,7 +474,7 @@ namespace Surgeo.Editor.BodyParts3D
             /// asset in the case's World folder, a renderer with the materials (the world draws the tissue with its splats in
             /// them and turns the renderer off).
             /// </summary>
-            static WorldTissue MakeTissue(string objectName, string tissueName, MeshData mesh, string assetName, Transform parent, Material[] mats, bool fine)
+            static WorldTissue MakeTissue(string objectName, string tissueName, MeshData mesh, string assetName, Transform parent, Material[] mats, bool fine, string kind)
             {
                 var go = new GameObject(objectName);
                 go.transform.SetParent(parent, false);
@@ -477,6 +483,7 @@ namespace Surgeo.Editor.BodyParts3D
                 var t = go.AddComponent<WorldTissue>();
                 t.TissueName = tissueName;
                 t.Fine = fine;
+                t.Kind = kind;
                 return t;
             }
 

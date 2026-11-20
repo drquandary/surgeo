@@ -20,6 +20,8 @@ namespace Surgeo.Runtime
         public bool Main;
         [Tooltip("Thin (a tube's wall, a sheet): on the world's fine lattice (-surgeo-dissect-world-fine).")]
         public bool Fine;
+        [Tooltip("What the builder made it as: organ, tube or sheet. The world fills the fine lattice in the order tube, sheet, then the rest, so a sheet lying on a tube leaves the rod whole.")]
+        public string Kind = "";
         [Tooltip("Where it goes on into the patient (world, as built): its particles within PinRadius of these are pinned there (a vessel's root, a ligament's far edge), as the old rest supports and rim pins held them.")]
         public Vector3[] Pinned = new Vector3[0];
         public float PinRadius = 0.003f;
@@ -79,6 +81,8 @@ namespace Surgeo.Runtime
         internal int Organ = -1;
         internal Vector3[] Rest = new Vector3[0], Current = new Vector3[0];
         internal bool Built, Read;
+        /// <summary>Counts the readbacks the world applied that wrote this tissue's points (a reader tells a fresh Current from the last one).</summary>
+        [System.NonSerialized] public int ReadSerial;
         internal bool[] Gone;
         public bool IsGone(int i) => Gone != null && i >= 0 && i < Gone.Length && Gone[i];
 
