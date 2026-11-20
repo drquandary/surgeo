@@ -497,6 +497,13 @@ namespace Surgeo.Runtime
         MeshBlend[] _driveBlends = new MeshBlend[0]; Vector3[][] _driveD; int[][] _driveIdx; float[] _driveW; Vector3[] _drive; float _pullMax;
         // -surgeo-dissect-world-tilt-gravity A (m/s^2): the tilt as gravity on the particles it slides, not a pull to its places
         float _tiltA; float[] _driveMax; Vector3[] _fall; ComputeBuffer _gFall;
+        /// <summary>
+        /// The particles a drive ever moves (a rim's base drive, found once) and the range of particle numbers all the
+        /// drives touch: only that range is cleared and uploaded when a blend moves. All of the drive and the fall (5.7 MB
+        /// each at 480,000 particles) were cleared, looped and uploaded every frame of the tilt: the solver's main thread
+        /// went from 3 to 13-15 ms a step in the chole's step 7 with the small bowel in the world (w4chole).
+        /// </summary>
+        int[] _driveBaseIdx; int _driveLo = -1, _driveHi = -2;
         readonly List<MeshFilter> _otherMeshes = new List<MeshFilter>();
         readonly List<Vector3> _corners = new List<Vector3>(1 << 16), _fronts = new List<Vector3>(1 << 14), _vertsScratch = new List<Vector3>(1 << 14);
         readonly List<int> _ids = new List<int>(1 << 16);
@@ -2860,24 +2867,33 @@ namespace Surgeo.Runtime
                 }
                 if (moved)
                 {
-                    Array.Clear(_drive, 0, _drive.Length);
-                    if (_driveBase != null)
-                    {
-                        float e = _baseEase * _baseEase * (3f - 2f * _baseEase);
-                        for (int a = 0; a < _drive.Length; a++) if (_driveBase[a].x != 0f || _driveBase[a].y != 0f || _driveBase[a].z != 0f) _drive[a] = _driveBase[a] * e;
-                    }
                     if (_driveIdx == null || _driveIdx.Length != _driveBlends.Length)
                     {
                         // the particles each blend moves, found once (all 406,000 summed every frame of a blend took 9 to 14 ms)
                         _driveIdx = new int[_driveBlends.Length][];
                         var tmpIdx = new List<int>();
+                        _driveLo = int.MaxValue; _driveHi = -1;
                         for (int b = 0; b < _driveBlends.Length; b++)
                         {
                             tmpIdx.Clear();
                             Vector3[] d0 = _driveD[b];
                             for (int a = 0; a < d0.Length; a++) if (d0[a].x != 0f || d0[a].y != 0f || d0[a].z != 0f) tmpIdx.Add(a);
                             _driveIdx[b] = tmpIdx.ToArray();
+                            if (tmpIdx.Count > 0) { _driveLo = Math.Min(_driveLo, tmpIdx[0]); _driveHi = Math.Max(_driveHi, tmpIdx[tmpIdx.Count - 1]); }
                         }
+                        tmpIdx.Clear();
+                        if (_driveBase != null)
+                            for (int a = 0; a < _driveBase.Length; a++) if (_driveBase[a].x != 0f || _driveBase[a].y != 0f || _driveBase[a].z != 0f) tmpIdx.Add(a);
+                        _driveBaseIdx = tmpIdx.ToArray();
+                        if (_driveBaseIdx.Length > 0) { _driveLo = Math.Min(_driveLo, _driveBaseIdx[0]); _driveHi = Math.Max(_driveHi, _driveBaseIdx[_driveBaseIdx.Length - 1]); }
+                        if (_driveHi < 0) { _driveLo = 0; _driveHi = -1; }
+                    }
+                    int lo = _driveLo, cnt = _driveHi - _driveLo + 1;
+                    if (cnt > 0) Array.Clear(_drive, lo, cnt);
+                    if (_driveBase != null && _driveBaseIdx != null)
+                    {
+                        float e = _baseEase * _baseEase * (3f - 2f * _baseEase);
+                        foreach (int a in _driveBaseIdx) _drive[a] = _driveBase[a] * e;
                     }
                     for (int b = 0; b < _driveBlends.Length; b++)
                     {
@@ -2886,18 +2902,18 @@ namespace Surgeo.Runtime
                         int[] ix = _driveIdx[b];
                         for (int q = 0; q < ix.Length; q++) { int a = ix[q]; _drive[a] += w * d[a]; }
                     }
-                    cmd.SetBufferData(_gDrive, _drive);
+                    if (cnt > 0) cmd.SetBufferData(_gDrive, _drive, lo, lo, cnt);
                     if (_tiltA > 0f)
                     {
                         // the tilt as gravity: each slid particle's way at the blend's weight, 1 where the blend slides furthest
-                        Array.Clear(_fall, 0, _fall.Length);
+                        if (cnt > 0) Array.Clear(_fall, lo, cnt);
                         for (int b = 0; b < _driveBlends.Length; b++)
                         {
                             float w = _driveW[b]; if (w == 0f || _driveMax[b] <= 1e-6f) continue;
                             Vector3[] d = _driveD[b]; int[] ix = _driveIdx[b]; float k = w / _driveMax[b];
                             for (int q = 0; q < ix.Length; q++) { int a = ix[q]; if ((_info[a] & 256) == 0) _fall[a] += k * d[a]; }
                         }
-                        cmd.SetBufferData(_gFall, _fall);
+                        if (cnt > 0) cmd.SetBufferData(_gFall, _fall, lo, lo, cnt);
                     }
                 }
             }
