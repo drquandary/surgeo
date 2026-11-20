@@ -235,7 +235,7 @@ namespace Surgeo.Demo
         /// <summary>Plays the description: the opening, the working ports, its steps, the closing.</summary>
         protected IEnumerator RunPlan(ProcedureScript script)
         {
-            _planFlat.Clear(); _planClosed.Clear(); _planDivided.Clear(); _planFailed.Clear();
+            _planFlat.Clear(); _planClosed.Clear(); _planDivided.Clear(); _planFailed.Clear(); _worldThroughSeen.Clear();
             foreach (ProcedureScriptStep step in script.Steps) _planFlat.AddRange(step.Actions);
             yield return OpenAbdomen();
             yield return PlanAccess();
@@ -307,8 +307,11 @@ namespace Surgeo.Demo
                     int incisions = model != null ? model.Incisions.Count : (s != null && s.World != null && _worldCuts.TryGetValue(st.Name, out int wc) ? wc : 0);
                     bool divided = _planDivided.Contains(st.Name);
                     var notes = new List<string>();
+                    string worldNumbers = "";
+                    bool worldThrough = s != null && s.World != null ? WorldThroughSeen(st.Name, out worldNumbers) : true;
                     foreach (ProcedureAction x in _planFlat)
-                        if ((x.Verb == "divide" || (x.Verb == "divide_sheet" && st.Through)) && x.Structure == st.Name && divided && pieces >= 0 && pieces < 2) { notThrough++; notes.Add("divided but in one piece"); break; }
+                        if ((x.Verb == "divide" || (x.Verb == "divide_sheet" && st.Through)) && x.Structure == st.Name && divided && pieces >= 0
+                            && (s != null && s.World != null ? !worldThrough : pieces < 2)) { notThrough++; notes.Add("divided but in one piece" + (worldNumbers.Length > 0 ? " (" + worldNumbers + ")" : "")); break; }
                     if (divided && st.NeedsClosure && !_planClosed.Contains(st.Name)) { unclosed++; notes.Add("divided without its clips or ties"); }
                     if (!meant.Contains(st.Name) && incisions > 0) { collateral++; notes.Add(incisions + " incisions it was not meant to have"); }
                     checkedN++;

@@ -112,6 +112,13 @@ namespace Surgeo.Demo
             if (_anat == null) return false;
             var structures = new List<ProcedureStructure>();
             var bodies = FindObjectsByType<SoftBodyObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            // the world's tissues by exact name for ALL structures first: a tissue some structure names exactly is not up for
+            // another's substring ("Appendix" is a substring of "Mesoappendix", review B1)
+            var exact = new Dictionary<string, WorldTissue>();
+            var claimed = new HashSet<WorldTissue>();
+            foreach (AnatomyEntry e0 in _anat.Structures ?? Array.Empty<AnatomyEntry>())
+                foreach (WorldTissue wt in WorldTissue.All)
+                    if (wt != null && wt.TissueName == e0.Name) { exact[e0.Name] = wt; claimed.Add(wt); break; }
             foreach (AnatomyEntry e in _anat.Structures ?? Array.Empty<AnatomyEntry>())
             {
                 SoftBodyObject body = null;
@@ -128,8 +135,10 @@ namespace Surgeo.Demo
                 }
                 // option C: a tissue the world holds alone (made from data), by the structure's name or the body's
                 WorldTissue world = null;
-                foreach (WorldTissue wt in WorldTissue.All)
-                    if (wt != null && (wt.TissueName == e.Name || (!string.IsNullOrEmpty(e.Body) && wt.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) >= 0))) { world = wt; break; }
+                exact.TryGetValue(e.Name, out world);
+                if (world == null)
+                    foreach (WorldTissue wt in WorldTissue.All)
+                        if (wt != null && !claimed.Contains(wt) && !string.IsNullOrEmpty(e.Body) && wt.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) >= 0) { world = wt; break; }
                 if (world == null && (body == null || body.State == null)) { Debug.LogWarning("[Surgeo] Anatomy: no soft body in the scene named like '" + e.Body + "' for '" + e.Name + "'."); continue; }
                 var s = new PlanStructure
                 {
@@ -156,7 +165,7 @@ namespace Surgeo.Demo
                     }
                 _anatS[e.Name] = s;
                 structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Through = e.Through, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
-                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + body.name + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + ".");
+                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + (world != null ? world.name : body.name) + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + ".");
             }
             var tools = new List<ProcedureTool>();
             if (_anat.Tools != null && _anat.Tools.Length > 0)

@@ -23,6 +23,58 @@ namespace Surgeo.Demo
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
         readonly List<Transform> _worldClips = new List<Transform>();
         int _worldBagOwner;
+        // what the verbs measured, kept for the plan's checks: once the specimen is bagged its pieces are out of the world,
+        // so a re-count would read a clean division as one piece (review B1); a cut does not heal, so the measurement stands
+        readonly Dictionary<string, KeyValuePair<bool, string>> _worldThroughSeen = new Dictionary<string, KeyValuePair<bool, string>>();
+        readonly List<int> _worldSizes = new List<int>();
+        Vector3 _worldLastNormal;
+        bool _worldNormalLogged, _worldSweepsPending;
+
+        struct WorldBaseline { public int Need, Big, Total; }
+
+        /// <summary>
+        /// The pieces before the first sweep: need is max(20, 3 % of the particles), big the number of pieces with at least
+        /// that many (sizes by absolute value: a piece holding a pinned particle may be reported negative).
+        /// </summary>
+        WorldBaseline WorldBefore(ITissue t)
+        {
+            _worldSizes.Clear();
+            t.Pieces(_worldSizes);
+            int total = 0; foreach (int v in _worldSizes) total += Mathf.Abs(v);
+            int need = Mathf.Max(20, Mathf.CeilToInt(0.03f * total)), big = 0;
+            foreach (int v in _worldSizes) if (Mathf.Abs(v) >= need) big++;
+            return new WorldBaseline { Need = need, Big = big, Total = total };
+        }
+
+        /// <summary>
+        /// Through when the pieces of at least the baseline's need rose above the baseline's number of them: fragments
+        /// present at the build, slivers off the rim, a sheet built in two leaves and a second division do not fool it.
+        /// </summary>
+        bool WorldThrough(ITissue t, WorldBaseline b, out string numbers)
+        {
+            _worldSizes.Clear();
+            int count = t.Pieces(_worldSizes), big = 0;
+            foreach (int v in _worldSizes) if (Mathf.Abs(v) >= b.Need) big++;
+            numbers = big + " pieces of at least " + b.Need + " particles (before " + b.Big + ", of " + b.Total + " particles), " + count + " in all" + (_worldSweepsPending ? " (sweeps pending)" : "");
+            return big > b.Big;
+        }
+
+        /// <summary>What the verb measured of the structure (true when it measured nothing: the plan never cut it).</summary>
+        bool WorldThroughSeen(string name, out string numbers)
+        {
+            numbers = "";
+            if (!_worldThroughSeen.TryGetValue(name, out KeyValuePair<bool, string> v)) return true;
+            numbers = v.Value;
+            return v.Key;
+        }
+
+        /// <summary>A structure that must be measured through: a sheet flagged Through, or one that frees a specimen (named in any Frees).</summary>
+        bool PlanMustBeThrough(string name)
+        {
+            if (PlanThroughSheet(name)) return true;
+            if (_planInv != null) foreach (ProcedureStructure st in _planInv.Structures) if (st.Frees != null && System.Array.IndexOf(st.Frees, name) >= 0) return true;
+            return false;
+        }
 
         /// <summary>True when the instrument holds tissue of the world through the plan (its jaws are to open on release).</summary>
         bool WorldHolding(LapInstrument tool) => tool != null && _worldHeld.ContainsKey(tool);
@@ -50,11 +102,43 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The best fitting plane's normal of the tissue's points now within radius of a point (world).</summary>
-        static Vector3 WorldNormal(ITissue t, Vector3 at, float radius)
+        Vector3 WorldNormal(ITissue t, Vector3 at, float radius, Vector3 stroke, Vector3 portAt)
+        {
+            Vector3 dir = stroke.normalized, n = Vector3.up;
+            int found = 0; bool ok = false;
+            // wider refits (2x, 4x the radius) before any fallback; a fit lying along the stroke would flatten the quad
+            for (int widen = 1; widen <= 4 && !ok; widen *= 2)
+            {
+                n = WorldNormalFit(t, at, radius * widen, out found, out ok);
+                if (ok && Vector3.Cross(n, dir).sqrMagnitude < 0.09f) ok = false;
+            }
+            if (!ok)
+            {
+                Vector3 f;
+                if (_worldLastNormal.sqrMagnitude > 0.5f && Vector3.Cross(_worldLastNormal, dir).sqrMagnitude > 0.09f) f = _worldLastNormal;
+                else
+                {
+                    // the quad stands across the sheet, its normal in the plane of the stroke and the port's direction,
+                    // square to the stroke (a cross product here would lay the quad in the sheet, review B1)
+                    f = Vector3.ProjectOnPlane(portAt - at, dir);
+                    if (f.sqrMagnitude < 1e-8f) f = Vector3.ProjectOnPlane(Anterior, dir);
+                    if (f.sqrMagnitude < 1e-8f) f = Vector3.ProjectOnPlane(Vector3.right, dir);
+                    f.Normalize();
+                }
+                if (!_worldNormalLogged) { _worldNormalLogged = true; Debug.LogWarning("[Surgeo] Plan (world): a sheet stroke found no usable plane in " + found + " points (refit at 2x and 4x too); its normal is taken from the last stroke or the port direction."); }
+                n = f;
+            }
+            _worldLastNormal = n;
+            return n;
+        }
+
+        /// <summary>The plane's normal from the points near a point; ok false for fewer than 3 points or points on a line.</summary>
+        static Vector3 WorldNormalFit(ITissue t, Vector3 at, float radius, out int found, out bool ok)
         {
             var pts = new List<Vector3>();
             float r2 = radius * radius;
             for (int i = 0; i < t.PointCount; i++) { Vector3 p = t.PointNow(i); if ((p - at).sqrMagnitude <= r2) pts.Add(p); }
+            found = pts.Count; ok = false;
             if (pts.Count < 3) return Vector3.up;
             Vector3 m = Vector3.zero; foreach (Vector3 p in pts) m += p; m /= pts.Count;
             // the covariance's smallest axis: power iteration on (trace I - C), whose largest axis it is
@@ -67,6 +151,12 @@ namespace Surgeo.Demo
                 Vector3 w = new Vector3((tr - xx) * v.x - xy * v.y - xz * v.z, -xy * v.x + (tr - yy) * v.y - yz * v.z, -xz * v.x - yz * v.y + (tr - zz) * v.z);
                 float l = w.magnitude; if (l < 1e-12f) break; v = w / l;
             }
+            Vector3 Cm(Vector3 q) => new Vector3(xx * q.x + xy * q.y + xz * q.z, xy * q.x + yy * q.y + yz * q.z, xz * q.x + yz * q.y + zz * q.z);
+            // the largest spread by power iteration, the smallest at v: points on a line have both the other spreads tiny
+            Vector3 u = new Vector3(0.577f, 0.577f, 0.577f);
+            for (int k = 0; k < 32; k++) { Vector3 w = Cm(u); float l = w.magnitude; if (l < 1e-12f) break; u = w / l; }
+            float lmax = Cm(u).magnitude, lmin = Vector3.Dot(v, Cm(v)), lmid = tr - lmax - lmin;
+            ok = lmax > 1e-12f && lmid > 0.01f * lmax;
             return v;
         }
 
@@ -86,11 +176,53 @@ namespace Surgeo.Demo
             return n > 0 ? sum / n : fallback;
         }
 
+        /// <summary>
+        /// A big organ's real half-width at a station, from its rest points (the bed's glue is tested at rest) about the line's
+        /// rest point, within 1.5 mm along the axis, with no cap (WorldRadius drops points past 12 mm, so on a spleen the bed's
+        /// release reached almost nothing). The sorted off-axis distances stop at the first gap of 5 mm, so the far pole of a
+        /// curved organ is not counted.
+        /// </summary>
+        static float WorldHalfWidth(ITissue t, Vector3 restC, Vector3 restAxis, float fallback)
+        {
+            var offs = new List<float>();
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 d = t.RestPoint(i) - restC;
+                float along = Vector3.Dot(d, restAxis);
+                if (Mathf.Abs(along) > 0.0015f) continue;
+                offs.Add((d - along * restAxis).magnitude);
+            }
+            if (offs.Count == 0) return fallback;
+            offs.Sort();
+            float best = offs[0];
+            for (int k = 1; k < offs.Count; k++) { if (offs[k] - offs[k - 1] >= 0.005f) break; best = offs[k]; }
+            return best;
+        }
+
+        /// <summary>How far the tissue's surface stands from the centre towards a side now: the largest reach of its points
+        /// within 1.5 mm along the axis and about 30 degrees of the side (a stroke goes on the measured surface, not at a mean radius).</summary>
+        static float WorldSurface(ITissue t, Vector3 c, Vector3 axis, Vector3 side, float fallback)
+        {
+            float best = float.MinValue;
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 d = t.PointNow(i) - c;
+                float along = Vector3.Dot(d, axis);
+                if (Mathf.Abs(along) > 0.0015f) continue;
+                Vector3 off = d - along * axis;
+                float m = off.magnitude;
+                if (m < 1e-6f || Vector3.Dot(off / m, side) < 0.866f) continue;
+                best = Mathf.Max(best, Vector3.Dot(off, side));
+            }
+            return best > 0f ? best : fallback;
+        }
+
         /// <summary>Waits until the world has applied the sweeps given to it (at most a few seconds).</summary>
         IEnumerator WorldCutsApplied(ITissue t)
         {
             float until = Time.time + 4f;
             while (t.Cutting && Time.time < until) yield return null;
+            _worldSweepsPending = t.Cutting;   // given up with sweeps still waiting: the numbers say so
             yield return Wait(0.2f);
         }
 
@@ -168,6 +300,9 @@ namespace Surgeo.Demo
                     _planTool = tool;
                     yield return Jaws(tool, 1f, 0.3f);
                     yield return MoveTip(tool, port, at, 1.2f);
+                    // the pieces it is in before the first sweep: "through" is a rise above this, not pieces >= 2
+                    WorldBaseline before = WorldBefore(t);
+                    bool through = false; string numbers = "";
                     // across the tube: the blade's edge along the shaft's way through it, swept across the tube's width as the
                     // jaws close; again wider while it is still in one piece
                     for (int round = 0; round < 3; round++)
@@ -188,15 +323,18 @@ namespace Surgeo.Demo
                             yield return null;
                         }
                         yield return WorldCutsApplied(t);
-                        int pieces = t.Pieces();
-                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, " + steps + " sweeps " + (2000f * half).ToString("0") + " mm wide): " + pieces + " pieces.");
-                        if (pieces >= 2) break;
+                        through = WorldThrough(t, before, out numbers);
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, " + steps + " sweeps " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
+                        if (through) break;
                         yield return Jaws(tool, 1f, 0.2f);
                     }
                     yield return Jaws(tool, 0f, 0.3f);
                     yield return Withdraw(tool, 1.6f);
                     _planTool = null;
-                    _planDivided.Add(s.Name);
+                    // not through means not divided: the bag and the checks trust this set
+                    _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
+                    if (through) _planDivided.Add(s.Name);
+                    else PlanFail(x, "not through: " + numbers);
                     break;
                 }
 
@@ -209,14 +347,29 @@ namespace Surgeo.Demo
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
                     bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
                     _planTool = tool;
+                    WorldBaseline before = WorldBefore(t);
+                    bool through = false; string numbers = "";
+                    bool must = PlanMustBeThrough(s.Name);
+                    _worldLastNormal = Vector3.zero;
+                    // the point spacing of the line, for running the first and last strokes past its ends
+                    float spacing = 0f;
+                    for (int k = 0; k + 1 < pts.Length; k++) spacing += (WorldNow(s, pts[k + 1], 0.004f) - WorldNow(s, pts[k], 0.004f)).magnitude;
+                    spacing /= pts.Length - 1;
+                    // two point spacings past the ends, but no more than 4 mm: on a long ligament that would drive the tip into the organs beside it
+                    float ext = Mathf.Min(2f * spacing, 0.004f);
                     for (int pass = 0; pass < 3; pass++)
                     {
                         float side = pass == 0 ? 0f : (pass == 1 ? 0.0015f : -0.0015f);
                         for (int k = 0; k + 1 < pts.Length; k++)
                         {
                             Vector3 p0 = WorldNow(s, pts[k], 0.004f), p1 = WorldNow(s, pts[k + 1], 0.004f);
-                            Vector3 n = WorldNormal(t, (p0 + p1) * 0.5f, 0.008f);
+                            if ((p1 - p0).sqrMagnitude < 1e-10f) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' stroke " + k + " has no length (duplicate line points); skipped."); continue; }
+                            Vector3 n = WorldNormal(t, (p0 + p1) * 0.5f, 0.008f, p1 - p0, port.transform.position);
                             if (side != 0f) { Vector3 acr = Vector3.Cross(n, p1 - p0).normalized; p0 += acr * side; p1 += acr * side; }
+                            // past the line's ends by two point spacings, along its direction there, so no rim bridge survives
+                            Vector3 sd = (p1 - p0).normalized;
+                            if (k == 0) p0 -= sd * ext;
+                            if (k + 2 == pts.Length) p1 += sd * ext;
                             Scope((p0 + p1) * 0.5f, 0.055f);
                             Vector3 toPort = Vector3.Dot(port.transform.position - (p0 + p1) * 0.5f, n) >= 0f ? n : -n;
                             yield return MoveTip(tool, port, p0 + toPort * 0.002f, 0.9f);
@@ -237,12 +390,20 @@ namespace Surgeo.Demo
                             else yield return Jaws(tool, 0f, 0.2f);
                         }
                         yield return WorldCutsApplied(t);
-                        int pieces = t.Pieces();
-                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "', pass " + (pass + 1) + ": " + pieces + " pieces.");
-                        if (pieces >= 2 || !PlanThroughSheet(s.Name)) break;
+                        through = WorldThrough(t, before, out numbers);
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "', pass " + (pass + 1) + ": " + numbers + (through ? ": through." : ": not through."));
+                        if (through || !must) break;
                     }
-                    _planDivided.Add(s.Name);
                     if (!keep) yield return Withdraw(tool, 1.6f);
+                    // a sheet that must come through (flagged Through, or named in a Frees) is divided only when measured so; any
+                    // other is opened once its strokes are given, and logged as opened, not as divided through
+                    if (must)
+                    {
+                        _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
+                        if (through) _planDivided.Add(s.Name);
+                        else PlanFail(x, "not through: " + numbers);
+                    }
+                    else Debug.Log("[Surgeo] Plan (world): " + s.Name + " opened along '" + x.Line + "' (" + numbers + "); not counted as divided through.");
                     break;
                 }
 
@@ -257,20 +418,22 @@ namespace Surgeo.Demo
                     for (int i = 0; i < strokes; i++)
                     {
                         float t0 = Mathf.Lerp(x.Share, x.ShareTo, (float)i / strokes), t1 = Mathf.Lerp(x.Share, x.ShareTo, (float)(i + 1) / strokes);
-                        Vector3 c0 = WorldPlanNow(s, t0, out Vector3 ax0), c1 = WorldPlanNow(s, t1, out _);
+                        Vector3 c0 = WorldPlanNow(s, t0, out Vector3 ax0), c1 = WorldPlanNow(s, t1, out Vector3 ax1);
                         // on the organ's rim on its bed's side, turned towards the port until the shaft reaches it clear
                         Vector3 bedSide = Vector3.ProjectOnPlane(D(s.BedSide), ax0).normalized;
-                        float r0 = WorldRadius(t, c0, ax0, 0.008f);
+                        float r0 = WorldRadius(t, c0, ax0, 0.008f);   // only the fallback: the stroke goes on the measured surface
                         Vector3 toPort = Vector3.ProjectOnPlane(port.transform.position - c0, ax0);
                         float turn = Vector3.SignedAngle(bedSide, toPort, ax0) >= 0f ? 1f : -1f;
                         Vector3 side = bedSide;
+                        float e0 = r0 + 0.001f, e1 = e0;
                         for (int k = 0; k <= 16; k++)
                         {
                             float angle = (k % 2 == 1 ? 1f : -1f) * turn * 15f * ((k + 1) / 2);
                             side = Quaternion.AngleAxis(angle, ax0) * bedSide;
-                            if (ShaftClearOfAll(port, c0 + side * (r0 + 0.001f), 0.002f) && ShaftClearOfAll(port, c1 + side * (r0 + 0.001f), 0.002f)) break;
+                            e0 = WorldSurface(t, c0, ax0, side, r0) + 0.001f; e1 = WorldSurface(t, c1, ax1, side, r0) + 0.001f;
+                            if (ShaftClearOfAll(port, c0 + side * e0, 0.002f) && ShaftClearOfAll(port, c1 + side * e1, 0.002f)) break;
                         }
-                        Vector3 a = c0 + side * (r0 + 0.001f), b = c1 + side * (r0 + 0.001f);
+                        Vector3 a = c0 + side * e0, b = c1 + side * e1;
                         Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
                         yield return MoveTip(tool, port, a, 0.8f);
                         tool.Active = true;
@@ -283,12 +446,19 @@ namespace Surgeo.Demo
                         tool.Active = false;
                         if (Smoke != null) Smoke.Stop();
                         // the glue under the stroke lets go (at rest: the structure's line there, out to its rim and the bed)
-                        Vector3 ra = W(PlanRest(s.Line, s.Share(t0), out _)), rb = W(PlanRest(s.Line, s.Share(t1), out _));
-                        broke += t.ReleaseBed(ra, rb, r0 + 0.008f);
+                        Vector3 ra = W(PlanRest(s.Line, s.Share(t0), out Vector3 dr0)), rb = W(PlanRest(s.Line, s.Share(t1), out Vector3 dr1));
+                        // the organ's real half-width at both stations, measured at rest (where the glue is tested), no cap
+                        float hw = Mathf.Max(WorldHalfWidth(t, ra, D(dr0).normalized, r0), WorldHalfWidth(t, rb, D(dr1).normalized, r0));
+                        broke += t.ReleaseBed(ra, rb, hw + 0.008f);
                         Vector3 draw = -bedSide * 0.004f + D(s.StrokeDraw) * s.StrokeDraw.magnitude;
                         foreach (var kv in _worldHeld) if (kv.Value == s && kv.Key != null && kv.Key.Port != null) StartCoroutine(MoveTip(kv.Key, kv.Key.Port, kv.Key.Tip.position + draw, 0.6f));
                     }
-                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " off its bed in " + strokes + " strokes, " + broke + " joins to the organs under it let go.");
+                    int glue = t.GlueLeft();
+                    bool whole = Mathf.Min(x.Share, x.ShareTo) <= 0.001f && Mathf.Max(x.Share, x.ShareTo) >= 0.999f;
+                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " off its bed in " + strokes + " strokes, " + broke + " joins to the organs under it let go, " + glue + " left" + (whole ? " (whole line)." : "."));
+                    // measured, not assumed: nothing let go, or glue left after a pass over the whole line, is not dissected off
+                    if (broke == 0) PlanFail(x, "bed not released: no join let go in " + strokes + " strokes (" + glue + " left)");
+                    else if (whole && glue > 0) PlanFail(x, "bed not free: " + glue + " joins left after a pass over the whole line (" + broke + " let go)");
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
                 }
