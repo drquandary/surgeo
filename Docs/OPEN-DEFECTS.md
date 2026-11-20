@@ -104,6 +104,17 @@ up to 16.7 ms steps).
   the gate flags it until it is fixed (A8).
 - The stills (`compare_app_13`): the old default draws the small bowel as a lattice with stripes (A1); the bowel in the
   world alone buries the field; with the new defaults the field shows between the loops.
+- **CT patients (w4pat, vsync off):** all four play the whole operation (19/19); the median step 28.6-31.4 ms, the
+  tilt (step 7) 34-39 ms in every one, the Calot cut (step 10) 30-36 ms. Baselines per patient (`ct_s1233` and so on).
+- **CT body scene (w4ct, s1086, 3 million splats):** worst step 47.2 ms (59.3), longest frame 204 ms (1,842), but about
+  41 ms in every step (B2: GPU bound). Fails on drawn jumps 207 (148): steps 15-16, the cystic duct's stump jumping as
+  the bag leaves, up to 89 mm (A7); not accepted.
+- **Surgery from data, the splenectomy (w7spl):** built by LapDataCase from case.json (spleen 893 particles; the splenic
+  artery a 41 mm tube; the gastrosplenic ligament a 98 mm fold) and played by LapDataSurgeon: 10 of 10 actions, the
+  artery 3 clips and 2 pieces, the spleen bagged, the generic checks all 0, to the operation's end. Seen in the
+  stills: the stomach crowds the field; the epigastric port's line runs 78-87 mm through the stomach; the bed strokes
+  found no clear turn; the ligament stayed one piece (its division line stopped short of its ends: fixed). On CT
+  patient s1233 the scene built but went to the atlas case's path and the player had an empty scene (fixed); rerun w9.
 - `organ_in_shaft_mm` slack 4 mm (was 1): the endoloop's path runs through 85 mm of organs to its goal at step 11,
   6 to 16 mm left in the shaft in identical builds. `gb_stretch_mm` slack 10 mm: bimodal from the bag step (29-32 or
   39-48 mm); the attached stretch is the guarded one.
