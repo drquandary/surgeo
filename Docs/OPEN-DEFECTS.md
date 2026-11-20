@@ -169,6 +169,13 @@ up to 16.7 ms steps).
   passes; the bag then refused, 9 of 10 actions), the lateral port runs in the wall (wall past its cannula 5,431), and
   step 8 runs at 290-340 ms frames (98 over 100 ms; the splenic artery's soft body the slowest). Ports set in the
   atlas's frame do not carry over to another body: w17 (the builder's own choice per body) is the test.
+- **Ports chosen by the builder (w17, `--scene-extra -surgeo-data-auto-ports`):** atlas (against w14spl): no shaft in
+  the wall (wall past a cannula 5,539 to 0), the world's overlaps 673 (1,161), 10 of 10 actions; worse: soft in static
+  1,011 (401), a shaft in soft tissue 28 (9), lining in a shaft 40 mm (32). CT s1233 (against w16splct): the worst
+  step's median 38.1 ms (59.8), frames over 100 ms 9 (98), drawn jumps 0 (479), wall past a cannula 1,647 (5,431).
+  **The ligament still stays whole:** on the atlas the re-passes with the ends past the edges (feb59ba3) still leave
+  it in one piece (63 cuts, 21 incisions), so the snapped ends were not the whole cause; on CT the sealer still makes
+  0 cuts (bag refused, 9 of 10).
 - **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
   (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
   scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
