@@ -97,6 +97,7 @@ int _PickSlot, _PickOrgan;
 float4 _PickAt;                            // xyz the jaws' point, w reach
 float _SubT;                               // how far through the step this substep ends (0..1]
 float _HoldStep;                           // the most a held particle moves to its place in the jaws in a substep (m; 0: all the way)
+float _HoldSoft;                           // > 0: a held particle is not fixed; each iteration it goes this share of the way to its place in the jaws
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 StructuredBuffer<WSplat> _Splats;
@@ -152,7 +153,7 @@ float4 ExtractRotation(M3 a, float4 q, int iterations)
     return q;
 }
 
-bool Pinned(int i) { return (_Info[i] & 256) != 0 || _Held[i] >= 0; }     // a held particle is fixed for the solver too
+bool Pinned(int i) { return (_Info[i] & 256) != 0 || (_Held[i] >= 0 && _HoldSoft <= 0); }     // a held particle is fixed for the solver too (unless holds are soft)
 int Group(int i) { return _Info[i] & 255; }
 // On its way out: a particle of the specimen in its bag (bit 28, set as it is bagged). Before run dw28 all of group 1 was,
 // and the stumps left behind let go of the fields and of each other with it.
@@ -176,7 +177,7 @@ void Predict(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes) return;
     int held = _Held[i];
-    if (held >= 0)
+    if (held >= 0 && _HoldSoft <= 0)
     {
         // the jaws' particles go to their place in the jaws, but no faster than the fields can push them back out: a
         // scripted jaw that went 11 mm into the wall took them past the lining's band in one substep, where the lining
@@ -292,9 +293,14 @@ void Goal(uint3 id : SV_DispatchThreadID)
         goal += gk;
         ws += 1;
     }
-    if (ws <= 0) return;
+    int held = _Held[i];
+    if (ws <= 0 && !(held >= 0 && _HoldSoft > 0)) return;
     float3 x = _X[i];
-    x += _AE * (goal / ws - x);
+    if (ws > 0) x += _AE * (goal / ws - x);
+    // a soft hold (-surgeo-dissect-world-grasp-soft): the jaws draw the particle towards its place in them, one more
+    // constraint among the block's and the fields', so tissue pressed against the wall gives there instead of being
+    // carried through it as a fixed part (the fundus 11 mm behind the lining with fixed holds, w3graspchole, w4graspchole)
+    if (held >= 0 && _HoldSoft > 0) x += _HoldSoft * (HoldTarget(held, _HeldOff[i]) - x);
     if ((_Info[i] & 512) != 0 && _TiltA <= 0)
     {
         // a body the table's tilt slides: drawn to its place there, no faster than the ceiling (it still collides)

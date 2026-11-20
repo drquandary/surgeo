@@ -474,6 +474,12 @@ namespace Surgeo.Runtime
         /// pressed on the lining (w3graspchole: held exactly, the fundus went 11 mm behind it).
         /// </summary>
         static readonly float GraspSlip = Arg("-surgeo-dissect-world-grasp-slip", 0.8f) * 1e-3f;
+        /// <summary>
+        /// -surgeo-dissect-world-grasp-soft K: a held particle is not fixed in the solver; each iteration it goes the share K
+        /// of the way to its place in the jaws (0: fixed, the default). Fixed holds carried the fundus through the lining
+        /// as a rigid part however slowly they moved (w4graspchole: behind the lining 998, most 11 mm).
+        /// </summary>
+        static readonly float GraspSoft = Mathf.Clamp01(Arg("-surgeo-dissect-world-grasp-soft", 0f));
         bool _gridCompact;
         ComputeBuffer _gGridStart, _gGridFill, _gGridItems, _gScan1, _gScan2, _gScan3;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,
@@ -2974,6 +2980,7 @@ namespace Surgeo.Runtime
             foreach (int k in new[] { _kPredict, _kGoal, _kGather, _kShapes, _kCollide, _kVelocity, _kHoldPick, _kHoldDrop })   // the kernels that read Pinned
                 B(k, "_Held", _gHeld);
             B(_kPredict, "_HeldOff", _gHeldOff); B(_kPredict, "_HoldPose", _gHoldPose);
+            B(_kGoal, "_HeldOff", _gHeldOff); B(_kGoal, "_HoldPose", _gHoldPose);      // soft holds pull in Goal
             B(_kHoldPick, "_HeldOff", _gHeldOff); B(_kHoldPick, "_HoldPose", _gHoldPose); B(_kHoldPick, "_X", _gX); B(_kHoldPick, "_Info", _gInfo);
             HoldUpkeep(cmd, cs, nodes);
             ClipUpkeep(cmd, cs, nodes);
@@ -2989,6 +2996,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_ClearRow", clearX * 64);
             if (nodeGroups > 65535 || pointGroups > 65535) throw new InvalidOperationException("too many particles for one row of dispatch groups");
             cmd.SetComputeFloatParam(cs, "_HoldStep", GraspSlip);
+            cmd.SetComputeFloatParam(cs, "_HoldSoft", GraspSoft);
             for (int s = 0; s < _substeps * _repeat; s++)
             {
                 cmd.SetComputeFloatParam(cs, "_SubT", (s % _substeps + 1f) / _substeps);
