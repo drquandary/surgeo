@@ -211,6 +211,7 @@ namespace Surgeo.Demo
         // known and a point in the abdomen reads as behind the lining (the ileocaecal junction at rest, 25.4 mm, inside the
         // cavity by a ray to the umbilicus: A9's samples in steps 15-17, w15appa9). Those samples are counted apart.
         int _gasFirst;
+        readonly Dictionary<WorldTissue, float[]> _worldBase = new Dictionary<WorldTissue, float[]>();
 
         void Sample(ScopeClearance clear)
         {
@@ -298,6 +299,14 @@ namespace Surgeo.Demo
                 if (!anyBox) { _queryBox = d.Box; anyBox = true; }
                 else _queryBox.Encapsulate(d.Box);
             }
+            // option C: the world's data tissues (their surface points) in the box too
+            foreach (WorldTissue wt in WorldTissue.All)
+            {
+                if (wt == null || !wt.Ready || wt.PointCount == 0) continue;
+                var wb = new Bounds(wt.PointNow(0), Vector3.zero);
+                for (int i = 0; i < wt.PointCount; i += 7) wb.Encapsulate(wt.PointNow(i));
+                if (!anyBox) { _queryBox = wb; anyBox = true; } else _queryBox.Encapsulate(wb);
+            }
             _queryBox.Expand(2f * 0.025f);
             float inOrgan = 0f, behind = 0f;
             string nOrgan = "", nBehind = "";
@@ -378,6 +387,41 @@ namespace Surgeo.Demo
                 if (wb > 0.006f && _liningLooks < 12 && _lining != null && clear != null) LiningLook(d, atB, wb, clear);
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f, HoldsOf(d, iB));
             }
+            // option C: the world's data tissues, by their surface points (at most about 4,000 a tissue a sample), each
+            // counted only deeper than its rest place lay in the same organ (as built)
+            if (clear != null)
+                foreach (WorldTissue wt in WorldTissue.All)
+                {
+                    if (wt == null || !wt.Ready) continue;
+                    int np = wt.PointCount;
+                    if (!_worldBase.TryGetValue(wt, out float[] bases) || bases.Length != np)
+                    {
+                        bases = new float[np];
+                        for (int k = 0; k < np; k++) bases[k] = -1f;
+                        _worldBase[wt] = bases;
+                    }
+                    int every = Mathf.Max(1, np / 4000);
+                    string wname = wt.name + " (world)";
+                    for (int i = 0; i < np; i += every)
+                    {
+                        if (wt.IsGone(i)) continue;
+                        Vector3 p = wt.PointNow(i);
+                        if (clear.Where(p) != 2) continue;
+                        string o = clear.OrganAt(p);
+                        StaticDrawn sd = o.Length > 0 ? (_static.TryGetValue(o, out StaticDrawn f) ? f : null) : _lining;
+                        if (sd == null) continue;
+                        float depth = Behind(sd, p);
+                        if (o.Length > 0 && depth > MaxDepthOf(sd)) { _step.Impossible++; continue; }
+                        if (bases[i] < 0f)
+                        {
+                            Vector3 r = wt.RestPoint(i);
+                            bases[i] = clear.Where(r) == 2 && clear.OrganAt(r) == o ? Behind(sd, r) : 0f;
+                        }
+                        depth -= bases[i];
+                        if (o.Length > 0) { if (depth > inOrgan) { inOrgan = depth; nOrgan = wname + " in " + o; } }
+                        else if (depth > behind) { behind = depth; nBehind = wname; }
+                    }
+                }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
             if (behind > StaticTolerance) { if (gasLost) _step.GasLost++; else _step.BehindLining++; }
             Tally.Max(ref _step.WInOrgan, ref _step.NInOrgan, inOrgan, nOrgan);

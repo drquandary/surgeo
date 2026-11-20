@@ -4084,6 +4084,24 @@ namespace Surgeo.Runtime
             }
             FlushCut();
             JoinsReport("after bagging");
+            if (_dataMode)
+            {
+                // which of the data tissues' points went with the specimen (all their particles bagged)
+                foreach (BodyRef br in _bodies)
+                {
+                    if (br.Data == null) continue;
+                    var wentOut = new bool[br.Count];
+                    int g = 0;
+                    for (int lp = 0; lp < br.Count; lp++)
+                    {
+                        int p = br.First + lp; bool any = false, all = true;
+                        for (int q = 0; q < 8; q++) { int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f) continue; any = true; if (!_bagged[a]) all = false; }
+                        wentOut[lp] = any && all; if (wentOut[lp]) g++;
+                    }
+                    br.Data.Gone = wentOut;
+                    if (g > 0) Debug.Log("[Surgeo] Dissect world: '" + br.Organ.Name + "': " + g + " of its " + br.Count + " points went with the specimen.");
+                }
+            }
             if (_dataMode && _bagPouch != null)
             {
                 int slot = -1;

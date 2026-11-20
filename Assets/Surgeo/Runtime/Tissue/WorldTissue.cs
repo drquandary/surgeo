@@ -33,6 +33,8 @@ namespace Surgeo.Runtime
         internal int Organ = -1;
         internal Vector3[] Rest = new Vector3[0], Current = new Vector3[0];
         internal bool Built, Read;
+        internal bool[] Gone;
+        public bool IsGone(int i) => Gone != null && i >= 0 && i < Gone.Length && Gone[i];
 
         string ITissue.TissueName => TissueName;
         public bool Ready => Built && Read && DissectWorld.Instance != null;
