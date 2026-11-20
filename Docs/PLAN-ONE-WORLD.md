@@ -36,6 +36,19 @@ This plan finishes that work. It does not start over.
 3. Old code is not removed in this plan. Removing anything needs the user's OK first.
 4. Git keeps every branch and commit, on the PC and on github.com/drquandary/surgeo.
 
+**Work in other branches, not in one-world (checked 2026-11-20).** Each branch has one commit one-world lacks: the
+snapshot of its worktree's uncommitted edits made before the GitHub push (2026-11-18 and 19).
+- app-world `ae22fcb0`: A9's fix (LiningFlatClearsSoft). Brought over, opt-in; A/B w15.
+- ct-patient-import `0f30b186`: already in one-world (the squash spread, the field tolerance flags, ClipAudit's soft
+  checks; one-world's ClipAudit is newer).
+- v2-sdf `fae90ca8`: XPBD soft contact in every substep with held particles kept (SoftContact.cs +228,
+  XPBDSolverJobs, SoftBodyManager, SoftBodyObject, SheetAnchors, RestFieldSkin.compute). Not in one-world; it
+  conflicts in XPBDSolverJobs and SheetAnchors. The old soft bodies still ride on the world, so it may matter for
+  their contact; to merge behind its flag (`-surgeo-soft-contact-held-stays`) with the user's say.
+- surgeo-platform-20261004 `d845712e`: InstrumentContactRuntimeTests.cs and Docs/InstrumentContactEngine.md (tests
+  and notes only).
+- dx-world: two performance-test settings files. ct-world, ct-splat, lsm-dissectible, surgery-agent-2: no source.
+
 Each item below is marked **fix** (repairs a working piece), **add** (something that does not exist yet) or **swap**
 (a second way to do a working thing, kept only if it wins).
 
