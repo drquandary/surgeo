@@ -41,6 +41,8 @@ namespace Surgeo.Demo
         /// <summary>A sheet: the place its lines across begin nearest (line_1 nearest it); none: either side.</summary>
         public string AcrossFrom = "";
         public bool NeedsClosure;
+        /// <summary>A sheet its division must part (two pieces or more; ProcedureStructure.Through).</summary>
+        public bool Through;
         public string[] Frees = Array.Empty<string>();
         /// <summary>A sheet: how many lines across it to divide it along (line_1, line_2, ...).</summary>
         public int SheetLines = 2;
@@ -148,7 +150,7 @@ namespace Surgeo.Demo
                         lineNames.Add(ln);
                     }
                 _anatS[e.Name] = s;
-                structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
+                structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Through = e.Through, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
                 Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + body.name + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + ".");
             }
             var tools = new List<ProcedureTool>();

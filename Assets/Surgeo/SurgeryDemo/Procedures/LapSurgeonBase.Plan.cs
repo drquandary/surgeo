@@ -264,6 +264,13 @@ namespace Surgeo.Demo
         /// description never set out to cut (collateral damage: incisions in it); the specimen bagged only once free.
         /// One line each, then a total line regress.py reads.
         /// </summary>
+        /// <summary>True for a sheet whose division must part it (ProcedureStructure.Through).</summary>
+        bool PlanThroughSheet(string name)
+        {
+            if (_planInv != null) foreach (ProcedureStructure st in _planInv.Structures) if (st.Name == name) return st.Through;
+            return false;
+        }
+
         void PlanChecks()
         {
             var meant = new HashSet<string>();
@@ -280,7 +287,7 @@ namespace Surgeo.Demo
                     bool divided = _planDivided.Contains(st.Name);
                     var notes = new List<string>();
                     foreach (ProcedureAction x in _planFlat)
-                        if (x.Verb == "divide" && x.Structure == st.Name && divided && pieces >= 0 && pieces < 2) { notThrough++; notes.Add("divided but in one piece"); break; }
+                        if ((x.Verb == "divide" || (x.Verb == "divide_sheet" && st.Through)) && x.Structure == st.Name && divided && pieces >= 0 && pieces < 2) { notThrough++; notes.Add("divided but in one piece"); break; }
                     if (divided && st.NeedsClosure && !_planClosed.Contains(st.Name)) { unclosed++; notes.Add("divided without its clips or ties"); }
                     if (!meant.Contains(st.Name) && incisions > 0) { collateral++; notes.Add(incisions + " incisions it was not meant to have"); }
                     checkedN++;
@@ -441,10 +448,18 @@ namespace Surgeo.Demo
                     bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
                     int cuts = 0;
                     _planTool = tool;
+                    // One pass of strokes along the line, beside it by side (m, across the line on the sheet).
+                    IEnumerator Pass(float side)
+                    {
                     for (int k = 0; k + 1 < pts.Length; k++)
                     {
                         Vector3 p0 = CurrentNear(body, W(pts[k]), 0.003f), p1 = CurrentNear(body, W(pts[k + 1]), 0.003f);
                         Vector3 normal = SheetNormal(body, (p0 + p1) * 0.5f);
+                        if (side != 0f)
+                        {
+                            Vector3 acr = Vector3.Cross(normal, p1 - p0);
+                            if (acr.sqrMagnitude > 1e-12f) { acr.Normalize(); p0 += acr * side; p1 += acr * side; }
+                        }
                         Scope((p0 + p1) * 0.5f, 0.055f);
                         // The stroke drawn out of the sheet towards the port until the shaft reaches both its ends clear.
                         Vector3 toPort = Vector3.Dot(port.transform.position - (p0 + p1) * 0.5f, normal) >= 0f ? normal : -normal;
@@ -472,6 +487,19 @@ namespace Surgeo.Demo
                         if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
                         else yield return Jaws(tool, 0f, 0.2f);
                     }
+                    }
+                    yield return Pass(0f);
+                    // A sheet its division must part (ProcedureStructure.Through: a ligament between two organs) still whole:
+                    // the strokes left bridges between their incisions (the gastrosplenic ligament: 22 cuts in 9 incisions,
+                    // one piece, w9spl). Again along the line, 1.5 mm to one side and then the other, as a tube is cut
+                    // again until it is in two.
+                    LayeredTissueModel sheetModel = s.Tissue != null ? s.Tissue.Model : null;
+                    if (PlanThroughSheet(s.Name) && sheetModel != null)
+                        for (int pass = 1; pass <= 2 && sheetModel.CountPieces(_planPieces) < 2; pass++)
+                        {
+                            Debug.Log("[Surgeo] Plan: " + s.Name + " still in one piece after " + cuts + " cuts (" + sheetModel.Incisions.Count + " incisions); along '" + x.Line + "' again, " + (pass == 1 ? "1.5 mm to one side" : "1.5 mm to the other") + ".");
+                            yield return Pass(pass == 1 ? 0.0015f : -0.0015f);
+                        }
                     if (cuts > 0) _planDivided.Add(s.Name);
                     Debug.Log("[Surgeo] Plan: " + s.Name + " cut " + cuts + " times along '" + x.Line + "'" + (s.Tissue.Model != null ? ", " + s.Tissue.Model.Incisions.Incisions.Count + " incisions" : "") + ".");
                     if (!keep) yield return Withdraw(tool, 1.6f);

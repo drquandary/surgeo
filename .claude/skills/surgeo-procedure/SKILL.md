@@ -41,6 +41,10 @@ with which tool, in what order. Use the `surgeo` MCP tools.
 - `divide_sheet` needs a `Line` the sheet lists. `dissect_off` takes an organ off its bed from `Share` to `ShareTo`
   in `Strokes` (1..40).
 - A tube with `NeedsClosure` must have a clip or tie on each side of where it is divided.
+- A sheet with `Through` (a ligament between two organs, e.g. the gastrosplenic ligament) must end in two pieces or
+  more when divided: `divide_sheet` goes along its line again (1.5 mm to each side) while it is whole, and the plan
+  check counts it under "divided but not through" if it stays whole. A sheet only opened along its lines (the
+  peritoneum over Calot's triangle) leaves `Through` off.
 - `bag` only after every structure in its `Frees` list is divided.
 - Every grasper that grasps must be released by the end.
 - `effect` names come from the inventory's `Effects` (e.g. `table_tilt`, `liver_lift`).

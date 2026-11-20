@@ -5,7 +5,7 @@
    "BedSide": [0.6, 0, 0.8], "StrokeDraw": [-0.002, 0, -0.002]},
   {"Name": "splenic_artery", "Kind": "tube", "Body": "Splenic artery", "LineFrom": "towards the coeliac trunk", "LineTo": "the splenic hilum",
    "FromNear": "Celiac trunk", "NeedsClosure": true, "HalfWidthMm": 1.5, "ReachMm": 5, "CutHalfMm": 5},
-  {"Name": "gastrosplenic_ligament", "Kind": "sheet", "Body": "Gastrosplenic ligament", "SheetLines": 1}
+  {"Name": "gastrosplenic_ligament", "Kind": "sheet", "Body": "Gastrosplenic ligament", "SheetLines": 1, "Through": true}
  ],
  "Effects": ["table_tilt"]
 }

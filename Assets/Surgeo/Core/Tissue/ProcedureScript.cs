@@ -188,6 +188,9 @@ namespace Surgeo.Core.Tissue
         public string[] Lines = Array.Empty<string>();
         /// <summary>A tube that bleeds or leaks when cut: needs a clip or tie on each side of a division.</summary>
         public bool NeedsClosure;
+        /// <summary>A sheet whose division parts it (a ligament between two organs): divided, it must lie in two pieces or more
+        /// (a sheet only opened along its lines, the peritoneum over Calot's triangle, is not).</summary>
+        public bool Through;
         /// <summary>The tubes and sheets that must be divided before this structure is free to be bagged (its own name: it is cut off itself).</summary>
         public string[] Frees = Array.Empty<string>();
     }
