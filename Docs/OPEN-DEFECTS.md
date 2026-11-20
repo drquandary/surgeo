@@ -106,6 +106,15 @@ up to 16.7 ms steps).
   world alone buries the field; with the new defaults the field shows between the loops.
 - **CT patients (w4pat, vsync off):** all four play the whole operation (19/19); the median step 28.6-31.4 ms, the
   tilt (step 7) 34-39 ms in every one, the Calot cut (step 10) 30-36 ms. Baselines per patient (`ct_s1233` and so on).
+- **CT gall bladder by its neck (w5neck, `--anchor-at neck`, the same four patients):** all four 19/19. The cystic
+  duct 15, 13, 15, 14 mm (centres together: 11, 15, 11, 11). At the critical view (11_critical_view) s1233n and
+  s1336n show a neck tapering into a duct with the artery beside it; with the centres together a round sac and a
+  stub in fat. Drawn jumps 437, 290, 574, 287 (433, 2,920, 451, 793). But in s1233n and s1336n the fundus lies in
+  the wall under the right costal margin from the first look (8.6 and 6.9 mm behind the lining, every step):
+  behind the lining 1,416 and 1,436 (311 and 246); in s0461n and s0912n 271 (886 and 581). The centre line itself is
+  that near the wall, so the wall's squash in towards it (OutOfOrgans) cannot clear it. Fix written: the gall
+  bladder past its neck turns about the neck towards the scope until its fundal half is out of the wall parts
+  (FundusOffWall; nothing moves when none of it is in them). Run w10. The neck anchor stays opt-in until then.
 - **CT body scene (w4ct, s1086, 3 million splats):** worst step 47.2 ms (59.3), longest frame 204 ms (1,842), but about
   41 ms in every step (B2: GPU bound). Fails on drawn jumps 207 (148): steps 15-16, the cystic duct's stump jumping as
   the bag leaves, up to 89 mm (A7); not accepted.
