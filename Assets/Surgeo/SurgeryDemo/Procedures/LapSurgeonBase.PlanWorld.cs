@@ -240,6 +240,29 @@ namespace Surgeo.Demo
             yield return Wait(0.2f);
         }
 
+        /// <summary>The dry run's staying pieces (top 6 by blocks shared with the specimen), one line each: the piece, where it lies along its structure's line, why it stays.</summary>
+        void WorldLogStays(PlanStructure specimen)
+        {
+            var w = DissectWorld.Instance;
+            if (w == null) return;
+            foreach (DissectWorld.BagStay st in w.LastBagStays)
+            {
+                PlanStructure ps = PlanFindOf(st.Tissue);
+                string range = "no line";
+                if (ps != null)
+                {
+                    var shares = new List<float>();
+                    foreach (Vector3 q in st.Rest) { float sh = LineShareOfRest(ps, q); if (sh >= 0f) shares.Add(sh); }
+                    if (shares.Count > 0) { shares.Sort(); range = Pct(shares[0]) + "-" + Pct(shares[shares.Count - 1]) + " %"; }
+                }
+                var glue = new System.Text.StringBuilder();
+                var names = new List<KeyValuePair<string, int>>(st.GlueTo);
+                names.Sort((x, y) => y.Value != x.Value ? y.Value.CompareTo(x.Value) : string.CompareOrdinal(x.Key, y.Key));
+                foreach (var kv in names) { if (glue.Length > 0) glue.Append(", "); glue.Append(kv.Key + " " + kv.Value); }
+                Debug.Log("[Surgeo] Plan (world): bag of " + specimen.Name + ": stays: " + st.Tissue + " piece " + st.Size + " particles (share " + range + "): glue " + st.GlueBlocks + " blocks" + (glue.Length > 0 ? " to " + glue : "") + ", pins " + st.Pins + "; shares " + st.Shared + " blocks with the specimen.");
+            }
+        }
+
         /// <summary>True when the tissue has points and every one went with the bagged specimen.</summary>
         static bool WorldAllGone(ITissue t)
         {
@@ -771,6 +794,7 @@ namespace Surgeo.Demo
                         yield return WorldCutsApplied(t);
                         int tears = t.BagTears(perTissue, out int bagJoins);
                         const int allowed = 10;
+                        if (tears > 0) WorldLogStays(s);
                         if (tears > allowed)
                         {
                             var tb = new System.Text.StringBuilder();

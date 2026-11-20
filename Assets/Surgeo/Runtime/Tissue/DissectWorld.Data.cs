@@ -275,8 +275,76 @@ namespace Surgeo.Runtime
             return b && s;
         }
 
-        /// <summary>Adds each staying data tissue (organ) of a torn block once to by.</summary>
+        /// <summary>A staying piece of data tissue that shares blocks with the specimen a dry run (BagTears) would bag, and why it stays.</summary>
+        public sealed class BagStay
+        {
+            public string Tissue; public int Size, Shared, Pins, GlueBlocks;
+            public readonly Dictionary<string, int> GlueTo = new Dictionary<string, int>();
+            public readonly List<Vector3> Rest = new List<Vector3>();
+        }
+
+        /// <summary>The staying pieces the last BagTears met, most shared blocks first (at most 6; empty when nothing would tear).</summary>
+        public List<BagStay> LastBagStays { get; } = new List<BagStay>();
+
+        /// <summary>
+        /// Called inside the dry run, with its scratch bag in place: the pieces (joined through their own blocks, not bagged) of the
+        /// tissues the torn blocks reach, each with the torn blocks it shares with the specimen, its pinned particles and the ON glue
+        /// blocks it holds to static organs (named).
+        /// </summary>
+        void CollectBagStays(List<int> tornRegs, Dictionary<int, int> by)
+        {
+            LastBagStays.Clear();
+            if (tornRegs.Count == 0) return;
+            var pieceOf = new int[_nodes]; for (int i = 0; i < pieceOf.Length; i++) pieceOf[i] = -1;
+            var pieces = new List<BagStay>();
+            BeginSeen();
+            int pm = 0;
+            foreach (int ob in by.Keys)
+            {
+                int organ = ob;
+                Func<int, bool> mine = b => ((_info[b] >> 16) & 0xFFF) == organ && !_bagged[b];
+                _stamp++;
+                foreach (int a in _organNodes[ob])
+                {
+                    if (_seenA[a] == _seenMark || _bagged[a] || (_info[a] & Loose) != 0) continue;
+                    _floodQ.Clear();
+                    FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, mine, false, _floodQ, ref pm, out bool held);
+                    var st = new BagStay { Tissue = TissueLabel(ob), Size = _floodQ.Count };
+                    foreach (int q in _floodQ) { pieceOf[q] = pieces.Count; if ((_info[q] & PinBit) != 0) st.Pins++; st.Rest.Add(_rest[q]); }
+                    pieces.Add(st);
+                }
+            }
+            var inBlock = new HashSet<int>();
+            foreach (int r in tornRegs)
+            {
+                inBlock.Clear();
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && !_bagged[a] && pieceOf[a] >= 0) inBlock.Add(pieceOf[a]); }
+                foreach (int pi in inBlock) pieces[pi].Shared++;
+            }
+            foreach (int r in _crossRegs)
+            {
+                if (_regOn[r] == 0) continue;
+                inBlock.Clear(); string names = null;
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q]; if (a < 0 || (_info[a] & Loose) != 0) continue;
+                    if (IsDataParticle(a)) { if (!_bagged[a] && pieceOf[a] >= 0) inBlock.Add(pieceOf[a]); }
+                    else { string n = _organs[(_info[a] >> 16) & 0xFFF].Name; if (names == null) names = n; else if (!(";" + names + ";").Contains(";" + n + ";")) names += ";" + n; }
+                }
+                if (names == null) continue;
+                foreach (int pi in inBlock)
+                {
+                    pieces[pi].GlueBlocks++;
+                    foreach (string n in names.Split(';')) { pieces[pi].GlueTo.TryGetValue(n, out int c); pieces[pi].GlueTo[n] = c + 1; }
+                }
+            }
+            pieces.RemoveAll(p => p.Shared == 0);
+            pieces.Sort((x, y) => y.Shared != x.Shared ? y.Shared.CompareTo(x.Shared) : string.CompareOrdinal(x.Tissue, y.Tissue));
+            for (int i = 0; i < pieces.Count && i < 6; i++) LastBagStays.Add(pieces[i]);
+        }
+
         readonly List<int> _tearOwnersTmp = new List<int>();
+        /// <summary>Adds each staying data tissue (organ) of a torn block once to by.</summary>
         void AddTearOwners(int r, Dictionary<int, int> by)
         {
             _tearOwnersTmp.Clear();
@@ -331,6 +399,8 @@ namespace Surgeo.Runtime
             var sList = new List<int>(_bagOrganList);
             int tears = 0;
             var by = new Dictionary<int, int>();
+            var tornRegs = new List<int>();
+            LastBagStays.Clear();
             try
             {
                 _bagDry = true;
@@ -368,8 +438,9 @@ namespace Surgeo.Runtime
                 {
                     if (_regOn[r] == 0) continue;
                     if (BlockJoinsStay(r)) joins++;
-                    if (BlockTears(r)) { tears++; AddTearOwners(r, by); }
+                    if (BlockTears(r)) { tears++; AddTearOwners(r, by); tornRegs.Add(r); }
                 }
+                CollectBagStays(tornRegs, by);
             }
             finally
             {
