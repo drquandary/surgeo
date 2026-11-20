@@ -600,8 +600,30 @@ namespace Surgeo.Runtime
                 if (_failed && WorldTissue.All.Count > 0) SurgeoPlayerAutomation.FailFast("[Surgeo] Dissect world: clean scene without a world: " + (_failWhy ?? "see the lines above"));
                 return;
             }
+            if (ProbeSkipStep) { ProbeApplyDraw(); if (_afterStep == null) ApplyReadback(); return; }
             Step(Time.fixedDeltaTime);
             if (_afterStep == null) ApplyReadback();
+        }
+
+        // Frame-cost probe (LapPerfProbe, -surgeo-perf-probe): both false means the code path is as before.
+        /// <summary>Probe: true skips the step (no solver, skin or readback dispatches); the particles stay where they are.</summary>
+        public static bool ProbeSkipStep;
+        /// <summary>Probe: true hides the splat draw objects (no splat draw calls); the step still skins them.</summary>
+        public static bool ProbeHideDraw;
+        /// <summary>Probe: the steps taken so far, and whether the build failed (read only).</summary>
+        public int ProbeSteps => _step;
+        public bool ProbeFailed => _failed;
+        /// <summary>Probe: the substep count (read, and set for a phase; restored by the caller).</summary>
+        public int ProbeSubsteps { get => _substeps; set => _substeps = Mathf.Max(1, value); }
+        // With the step skipped, Step's own draw loop does not run: this keeps the draw objects in step with ProbeHideDraw.
+        void ProbeApplyDraw()
+        {
+            foreach (Organ o in _organs)
+            {
+                if (o.Draw == null) continue;
+                bool shown = !ProbeHideDraw && (o.Renderer == null || (o.Renderer.enabled && o.Renderer.gameObject.activeInHierarchy));
+                if (o.Draw.activeSelf != shown) o.Draw.SetActive(shown);
+            }
         }
 
         void Release()
@@ -3348,7 +3370,7 @@ namespace Surgeo.Runtime
             {
                 if (o.Draw == null) continue;
                 bool shown = o.Renderer == null || (o.Renderer.enabled && o.Renderer.gameObject.activeInHierarchy);
-                if (o.Draw.activeSelf != shown) o.Draw.SetActive(shown);
+                if (o.Draw.activeSelf != (shown && !ProbeHideDraw)) o.Draw.SetActive(shown && !ProbeHideDraw);
                 if (o.Renderer != null && !o.Renderer.forceRenderingOff) o.Renderer.forceRenderingOff = true;
                 if (!shown) continue;
                 Matrix4x4 m = o.ToLocal, nm = m.inverse.transpose;

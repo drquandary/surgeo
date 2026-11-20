@@ -348,6 +348,7 @@ namespace Surgeo.Demo
         IEnumerator Play()
         {
             _running = true;
+            while (LapPerfProbe.Holding) yield return null;   // -surgeo-perf-probe holds the surgeon at rest while it measures
             yield return RunOrFuzz();
             ScriptedRunFinished = true;
             _running = false;
