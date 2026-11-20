@@ -36,9 +36,21 @@ namespace Surgeo.Runtime
 
         string ITissue.TissueName => TissueName;
         public bool Ready => Built && Read && DissectWorld.Instance != null;
-        public int PointCount => Rest.Length;
-        public Vector3 RestPoint(int i) => Rest[i];
-        public Vector3 PointNow(int i) => Read ? Current[i] : Rest[i];
+        public int PointCount { get { EnsureRest(); return Rest.Length; } }
+        public Vector3 RestPoint(int i) { EnsureRest(); return Rest[i]; }
+
+        /// <summary>Before the world has built, its rest points from its own mesh where it is now (the plan may bind it first).</summary>
+        void EnsureRest()
+        {
+            if (Built || Rest.Length > 0) return;
+            MeshFilter f = GetComponent<MeshFilter>();
+            if (f == null || f.sharedMesh == null || !f.sharedMesh.isReadable) return;
+            Vector3[] v = f.sharedMesh.vertices;
+            Rest = new Vector3[v.Length];
+            for (int i = 0; i < v.Length; i++) Rest[i] = transform.TransformPoint(v[i]);
+            Current = (Vector3[])Rest.Clone();
+        }
+        public Vector3 PointNow(int i) { EnsureRest(); return Read ? Current[i] : Rest[i]; }
 
         public Vector3 Now(Vector3 restWorld, float radius)
         {
