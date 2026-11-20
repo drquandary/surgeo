@@ -105,6 +105,8 @@ def probe_metrics(t):
         out["cannula_in_soft"] = count(s, "a cannula in a soft body")
         out["soft_in_static"] = count(s, "a soft body drawn inside a static organ, more than 3 mm,")
         out["behind_lining"] = count(s, "behind the lining, more than 3 mm,")
+        # counted apart by the probe (not gated): once the clearance grid's gas leaked out of the body at the gas out
+        if "gas leaked out of the body" in s: out["behind_lining_gas_lost"] = count(s, "behind the lining with the clearance grid's gas leaked out of the body, not counted,")
         out["jaws_most_mm"] = most(s, "jaws in soft tissue they do not hold")
     m = last(r"Tool probe total: (.*)", t)
     if m:

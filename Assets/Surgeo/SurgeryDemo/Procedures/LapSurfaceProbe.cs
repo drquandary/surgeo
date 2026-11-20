@@ -40,13 +40,13 @@ namespace Surgeo.Demo
 
         sealed class Tally
         {
-            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible;
+            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible, GasLost;
             public float WShaft, WJawsFree, WJawsHeld, WCannula, WInOrgan, WBehind;
             public string NShaft = "", NJawsFree = "", NJawsHeld = "", NCannula = "", NInOrgan = "", NBehind = "";
 
             public void Add(Tally t)
             {
-                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible;
+                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible; GasLost += t.GasLost;
                 Max(ref WShaft, ref NShaft, t.WShaft, t.NShaft); Max(ref WJawsFree, ref NJawsFree, t.WJawsFree, t.NJawsFree); Max(ref WJawsHeld, ref NJawsHeld, t.WJawsHeld, t.NJawsHeld);
                 Max(ref WCannula, ref NCannula, t.WCannula, t.NCannula); Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind);
             }
@@ -57,7 +57,8 @@ namespace Surgeo.Demo
                 Samples + " samples: a shaft in a soft body's drawn surface " + Shaft + " (most " + W(WShaft, NShaft) + "); jaws in soft tissue they do not hold " + JawsFree +
                 " (most " + W(WJawsFree, NJawsFree) + "); jaws in the tissue they hold, more than 2 mm, " + JawsHeld + " (most " + W(WJawsHeld, NJawsHeld) + "); a cannula in a soft body " + Cannula +
                 " (most " + W(WCannula, NCannula) + "); a soft body drawn inside a static organ, more than 3 mm, " + InOrgan + " (most " + W(WInOrgan, NInOrgan) + "); behind the lining, more than 3 mm, " +
-                BehindLining + " (most " + W(WBehind, NBehind) + "); readings deeper than the organ can hold, not counted, " + Impossible;
+                BehindLining + " (most " + W(WBehind, NBehind) + "); readings deeper than the organ can hold, not counted, " + Impossible +
+                "; behind the lining with the clearance grid's gas leaked out of the body, not counted, " + GasLost;
         }
 
         public struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
@@ -205,9 +206,21 @@ namespace Surgeo.Demo
             }
         }
 
+        // The clearance grid's first gas (voxels): once its flood holds over 4 times that, it has leaked out of the body
+        // (the lining flat when the gas goes out: 22 l against 2 to 3.4 in every case, w10-w15), the lining's side is not
+        // known and a point in the abdomen reads as behind the lining (the ileocaecal junction at rest, 25.4 mm, inside the
+        // cavity by a ray to the umbilicus: A9's samples in steps 15-17, w15appa9). Those samples are counted apart.
+        int _gasFirst;
+
         void Sample(ScopeClearance clear)
         {
             _step.Samples++;
+            bool gasLost = false;
+            if (clear != null && clear.GasKnown)
+            {
+                if (_gasFirst == 0 && clear.GasVoxels > 0) _gasFirst = clear.GasVoxels;
+                gasLost = _gasFirst > 0 && clear.GasVoxels > 4 * _gasFirst;
+            }
             // The drawn soft bodies now (world).
             foreach (Drawn d in _drawn) Refresh(d);
             long costTools = FrameCost.Begin();
@@ -366,9 +379,9 @@ namespace Surgeo.Demo
                 if (wb > StaticTolerance) Row("soft behind lining", d.Body.name, "", wb, atB, -1f, _lining != null ? BuiltBehind(_lining, atB, RestBase(d, iB, "")) : -1f, RestBase(d, iB, ""), iB >= 0 && iB < d.RestCount ? Vector3.Distance(atB, d.RestWorld[iB]) : -1f, HoldsOf(d, iB));
             }
             if (inOrgan > StaticTolerance) _step.InOrgan++;
-            if (behind > StaticTolerance) _step.BehindLining++;
+            if (behind > StaticTolerance) { if (gasLost) _step.GasLost++; else _step.BehindLining++; }
             Tally.Max(ref _step.WInOrgan, ref _step.NInOrgan, inOrgan, nOrgan);
-            Tally.Max(ref _step.WBehind, ref _step.NBehind, behind, nBehind);
+            if (!gasLost) Tally.Max(ref _step.WBehind, ref _step.NBehind, behind, nBehind);
             FrameCost.End("Surface probe organs", costOrgans);
         }
 
