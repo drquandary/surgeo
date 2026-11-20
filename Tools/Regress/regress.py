@@ -64,6 +64,10 @@ RULES = {
     "specimen_glue_left":    ("low", 0, 0),
     "specimen_riders_both":  ("low", 0, 0),
     "specimen_stump_held":   ("high", 0, 0.2),
+    # the bag's joins torn between bagged and staying tissue (0 when every join was divided first), and the specimen
+    # actually bagged (0 when a held specimen was kept in the patient: it must not read as a better run)
+    "specimen_torn":         ("low", 0, 0),
+    "specimen_bagged":       ("high", 0, 0.2),
     "splat_unbound_most":    ("low", 50, 0.25),
     "splat_spare_share_most": ("low", 0.1, 0),
     "splat_both_sides_most": ("low", 20, 0.25),
@@ -147,6 +151,8 @@ def probe_metrics(t):
     if m:
         out["plan_not_done"], out["plan_not_through"], out["plan_unclosed"], out["plan_collateral"] = (int(g) for g in m.groups())
     m = last(r"\[Surgeo\] Specimen check: bagged (\d+); pinned bagged (\d+); glue left (\d+); stump held (\d+); riders both sides (\d+)", t)
+    mt = last(r"\[Surgeo\] Specimen check: .*?; torn (\d+)", t)
+    if mt: out["specimen_torn"] = int(mt.group(1))
     if m:
         (out["specimen_bagged"], out["specimen_pinned_bagged"], out["specimen_glue_left"],
          out["specimen_stump_held"], out["specimen_riders_both"]) = (int(g) for g in m.groups())
@@ -224,10 +230,10 @@ def selftest():
            "[Surgeo] Splat census: unbound 10; spare used 2 of 8; both sides 3",
            "[Surgeo] Splat census: unbound 40; spare used 6 of 8; both sides 1",
            "[Surgeo] Splat census: unbound 25; spare used 1 of 8; both sides 7",
-           "[Surgeo] Specimen check: bagged 120; pinned bagged 1; glue left 2; stump held 3; riders both sides 4", ""])
+           "[Surgeo] Specimen check: bagged 120; pinned bagged 1; glue left 2; stump held 3; riders both sides 4; torn 6", ""])
     got = probe_metrics(log)
     want = {"specimen_bagged": 120, "specimen_pinned_bagged": 1, "specimen_glue_left": 2, "specimen_stump_held": 3,
-            "specimen_riders_both": 4, "splat_unbound_most": 40, "splat_spare_share_most": 0.75, "splat_both_sides_most": 7}
+            "specimen_riders_both": 4, "specimen_torn": 6, "splat_unbound_most": 40, "splat_spare_share_most": 0.75, "splat_both_sides_most": 7}
     bad = [f"{k}: got {got.get(k)} want {v}" for k, v in want.items() if got.get(k) != v]
     old = probe_metrics("Dissect world: built in 5 ms: 100 particles")
     if any(k.startswith(("specimen_", "splat_")) for k in old): bad.append("metrics appeared without the lines: %s" % old)
