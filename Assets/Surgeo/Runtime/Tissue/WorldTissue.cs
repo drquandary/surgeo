@@ -20,6 +20,9 @@ namespace Surgeo.Runtime
         public bool Main;
         [Tooltip("Thin (a tube's wall, a sheet): on the world's fine lattice (-surgeo-dissect-world-fine).")]
         public bool Fine;
+        [Tooltip("Where it goes on into the patient (world, as built): its particles within PinRadius of these are pinned there (a vessel's root, a ligament's far edge), as the old rest supports and rim pins held them.")]
+        public Vector3[] Pinned = new Vector3[0];
+        public float PinRadius = 0.003f;
 
         /// <summary>Every enabled one, in the order they were enabled.</summary>
         public static readonly List<WorldTissue> All = new List<WorldTissue>();

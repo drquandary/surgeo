@@ -1333,19 +1333,33 @@ namespace Surgeo.Runtime
             if (!SurgeoCommandLine.Has("-surgeo-dissect-world-pin-holds"))
                 for (int bi = 0; bi < B; bi++)
                 {
-                    SheetAnchors sa = _organs[bi].Body != null ? _organs[bi].Body.GetComponent<SheetAnchors>() : null;
-                    if (sa == null || sa.Follow != null || sa.Pinned == null || sa.Pinned.Length == 0) continue;
                     float spc = _organs[bi].Fine && _fine != null ? _fine.H : h;
-                    float reach = Mathf.Max(sa.Radius + spc, 3f * spc), reach2 = reach * reach;
-                    var pts = new Vector3[sa.Pinned.Length];
-                    for (int k = 0; k < pts.Length; k++) pts[k] = sa.Space != null ? sa.Space.TransformPoint(sa.Pinned[k]) : sa.Pinned[k];
+                    float reach;
+                    Vector3[] pts;
+                    WorldTissue dtis = _organs[bi].Data;
+                    if (dtis != null)
+                    {
+                        // a data tissue's own pins (option C): where it goes on into the patient
+                        if (dtis.Pinned == null || dtis.Pinned.Length == 0) continue;
+                        reach = Mathf.Max(dtis.PinRadius + spc, 3f * spc);
+                        pts = dtis.Pinned;
+                    }
+                    else
+                    {
+                        SheetAnchors sa = _organs[bi].Body != null ? _organs[bi].Body.GetComponent<SheetAnchors>() : null;
+                        if (sa == null || sa.Follow != null || sa.Pinned == null || sa.Pinned.Length == 0) continue;
+                        reach = Mathf.Max(sa.Radius + spc, 3f * spc);
+                        pts = new Vector3[sa.Pinned.Length];
+                        for (int k = 0; k < pts.Length; k++) pts[k] = sa.Space != null ? sa.Space.TransformPoint(sa.Pinned[k]) : sa.Pinned[k];
+                        _pinOwners.Add(sa.PinOwner);
+                    }
+                    float reach2 = reach * reach;
                     int got = 0;
                     for (int a = 0; a < n; a++)
                     {
                         if (((_info[a] >> 16) & 0xFFF) != bi || pin[a]) continue;
                         foreach (Vector3 w in pts) if ((_rest[a] - w).sqrMagnitude <= reach2) { pin[a] = true; rimNodes.Add(a); got++; break; }
                     }
-                    if (got > 0) _pinOwners.Add(sa.PinOwner);
                     rimHow += " '" + _organs[bi].Name + "' " + got + " particles within " + (reach * 1e3f).ToString("0.0") + " mm of its " + pts.Length + " rim points;";
                 }
             pinned = 0;
