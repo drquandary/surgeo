@@ -27,6 +27,7 @@ namespace Surgeo.Core.Tissue
             ("clip",     "tube",             "clip_applier",     "puts a clip across a tube at each of Shares along its line"),
             ("ligate",   "tube",             "loop_applier",     "ties a loop round a tube at each of Shares"),
             ("divide",   "tube",             "scissors",         "cuts a tube across at Share"),
+            ("staple",   "tube",             "stapler|clip_applier", "fires two rows of clips across a tube 3 mm either side of Share and divides it between them"),
             ("dissect_off", "organ",         "hook|sealer",      "takes an organ off its bed from Share to ShareTo of its line in Strokes strokes"),
             ("bag",      "organ|tube",       "bag",              "puts the freed specimen in a bag and takes it out through the tool's port"),
             ("suction",  "organ|tube|sheet", "suction",          "irrigates and sucks dry round the structure at Share"),
@@ -110,6 +111,15 @@ namespace Surgeo.Core.Tissue
                                 closures.TryGetValue(st.Name, out List<float> list);
                                 bool below = list != null && list.Exists(t => t < x.Share), above = list != null && list.Exists(t => t > x.Share);
                                 if (st.NeedsClosure && !(below && above)) bad.Add(where + ": '" + st.Name + "' divided at " + x.Share + " without a clip or tie on each side");
+                                divided.Add(st.Name);
+                            }
+                            break;
+                        case "staple":
+                            Share(x.Share, "Share");
+                            if (st != null)
+                            {
+                                if (!closures.TryGetValue(st.Name, out List<float> sl)) closures[st.Name] = sl = new List<float>();
+                                sl.Add(Math.Max(0f, x.Share - 0.01f)); sl.Add(Math.Min(1f, x.Share + 0.01f));   // its own two rows, either side of the cut
                                 divided.Add(st.Name);
                             }
                             break;
@@ -199,7 +209,7 @@ namespace Surgeo.Core.Tissue
     public sealed class ProcedureTool
     {
         public string Name = "";
-        /// <summary>grasper, hook, sealer, scissors, clip_applier, loop_applier, bag, suction.</summary>
+        /// <summary>grasper, hook, sealer, scissors, clip_applier, stapler, loop_applier, bag, suction.</summary>
         public string Kind = "";
         public float DiameterMm = 5f;
     }

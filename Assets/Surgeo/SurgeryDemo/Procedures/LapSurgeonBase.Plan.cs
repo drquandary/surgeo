@@ -296,7 +296,7 @@ namespace Surgeo.Demo
         {
             var meant = new HashSet<string>();
             foreach (ProcedureAction x in _planFlat)
-                if ((x.Verb == "divide" || x.Verb == "divide_sheet" || x.Verb == "dissect_off") && !string.IsNullOrEmpty(x.Structure)) meant.Add(x.Structure);
+                if ((x.Verb == "divide" || x.Verb == "staple" || x.Verb == "divide_sheet" || x.Verb == "dissect_off") && !string.IsNullOrEmpty(x.Structure)) meant.Add(x.Structure);
             int notThrough = 0, unclosed = 0, collateral = 0, checkedN = 0;
             if (_planInv != null)
                 foreach (ProcedureStructure st in _planInv.Structures)
@@ -310,7 +310,7 @@ namespace Surgeo.Demo
                     string worldNumbers = "";
                     bool worldThrough = s != null && s.World != null ? WorldThroughSeen(st.Name, out worldNumbers) : true;
                     foreach (ProcedureAction x in _planFlat)
-                        if ((x.Verb == "divide" || (x.Verb == "divide_sheet" && st.Through)) && x.Structure == st.Name && divided && pieces >= 0
+                        if ((x.Verb == "divide" || x.Verb == "staple" || (x.Verb == "divide_sheet" && st.Through)) && x.Structure == st.Name && divided && pieces >= 0
                             && (s != null && s.World != null ? !worldThrough : pieces < 2)) { notThrough++; notes.Add("divided but in one piece" + (worldNumbers.Length > 0 ? " (" + worldNumbers + ")" : "")); break; }
                     if (divided && st.NeedsClosure && !_planClosed.Contains(st.Name)) { unclosed++; notes.Add("divided without its clips or ties"); }
                     if (!meant.Contains(st.Name) && incisions > 0) { collateral++; notes.Add(incisions + " incisions it was not meant to have"); }
@@ -649,6 +649,10 @@ namespace Surgeo.Demo
                     yield return PlanBag(s, tool, port);
                     break;
                 }
+
+                case "staple":
+                    PlanFail(x, "staple is not on the old path (world tissue only)");
+                    break;
 
                 case "suction":
                 {

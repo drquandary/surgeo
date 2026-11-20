@@ -577,6 +577,11 @@ def check(case_dir, clean, patient=None):
                     elif not (any(t < sv for t in lst) and any(t > sv for t in lst)):
                         rep.e("%s: '%s' divided at %s without a clip or tie on each side" % (where, sname, sv))
                 divided.add(sname)
+            elif verb == "staple" and st_entry is not None:
+                share(x.get("Share", 0), "Share")
+                sv = x.get("Share", 0)
+                closures.setdefault(sname, []).extend([max(0.0, sv - 0.01), min(1.0, sv + 0.01)])   # its own two rows
+                divided.add(sname)
             elif verb == "grasp":
                 share(x.get("Share", 0), "Share")
                 if tname:

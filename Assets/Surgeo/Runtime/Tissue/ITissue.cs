@@ -68,5 +68,10 @@ namespace Surgeo.Runtime
         /// <summary>The joins to what it lies on still holding (its glue blocks not yet broken by ReleaseBed). 0 when it has
         /// none or the world is not built.</summary>
         int GlueLeft();
+
+        /// <summary>The glue still on under its specimen: its pieces minus the stump (a piece holding a pinned particle, or,
+        /// with hasStump, the particle nearest stumpRest: world, at rest). specimenPieces is how many pieces are left
+        /// (0: no specimen). Without a stump it is GlueLeft over its unpinned pieces.</summary>
+        int SpecimenGlue(bool hasStump, Vector3 stumpRest, out int specimenPieces);
     }
 }

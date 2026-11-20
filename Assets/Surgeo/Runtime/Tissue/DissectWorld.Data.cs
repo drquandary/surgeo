@@ -524,6 +524,54 @@ namespace Surgeo.Runtime
             return left;
         }
 
+        /// <summary>
+        /// The glue still on under a data tissue's specimen: its own pieces (joined through its own blocks, as DataBagStays
+        /// walks them) minus the stump. A piece is the stump when it holds a pinned particle or, with hasStump, the
+        /// particle nearest stumpRest (world, at rest; a tube with a free root held only by its bed glue). Counts the
+        /// glue blocks still on that hold a particle of a specimen piece. specimenPieces gets the pieces left; 0 means
+        /// nothing here is a specimen. With no stump named this is the tissue's GlueLeft in its unpinned pieces.
+        /// </summary>
+        public int SpecimenGlue(WorldTissue tissue, bool hasStump, Vector3 stumpRest, out int specimenPieces)
+        {
+            specimenPieces = 0;
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regOn == null || _organNodes == null || _organNodes[organ] == null) return 0;
+            int stumpNode = -1;
+            if (hasStump)
+            {
+                float bd = float.MaxValue;
+                foreach (int a in _organNodes[organ])
+                {
+                    if ((_info[a] & Loose) != 0) continue;
+                    float d = (_rest[a] - stumpRest).sqrMagnitude;
+                    if (d < bd) { bd = d; stumpNode = a; }
+                }
+            }
+            BeginSeen();
+            _stamp++;
+            int pm = 0;
+            Func<int, bool> mine = b => ((_info[b] >> 16) & 0xFFF) == organ;
+            var specimen = new HashSet<int>();
+            foreach (int a in _organNodes[organ])
+            {
+                if (_seenA[a] == _seenMark || (_info[a] & Loose) != 0) continue;
+                _floodQ.Clear();
+                FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, mine, false, _floodQ, ref pm, out bool held);
+                if (!held && stumpNode >= 0 && _floodQ.Contains(stumpNode)) held = true;
+                if (held) continue;
+                specimenPieces++;
+                foreach (int q in _floodQ) specimen.Add(q);
+            }
+            if (specimenPieces == 0) return 0;
+            int left = 0;
+            foreach (int r in _crossRegs)
+            {
+                if (_regOn[r] == 0) continue;
+                for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && specimen.Contains(a)) { left++; break; } }
+            }
+            return left;
+        }
+
         // ------------------------------------------------------------------ build checks
 
         /// <summary>

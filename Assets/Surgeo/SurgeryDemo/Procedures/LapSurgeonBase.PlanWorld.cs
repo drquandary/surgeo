@@ -284,8 +284,9 @@ namespace Surgeo.Demo
                     yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
                     _planTool = tool;
-                    foreach (float share in x.Shares) yield return WorldClip(s, share, tool, port);
-                    _planClosed.Add(s.Name);
+                    bool allOn = true;
+                    foreach (float share in x.Shares) { yield return WorldClip(s, share, tool, port); if (!_worldClipOn) { allOn = false; PlanFail(x, "the world took no clip at " + (share * 100f).ToString("0") + " %"); } }
+                    if (allOn) _planClosed.Add(s.Name);
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
                 }
@@ -294,51 +295,13 @@ namespace Surgeo.Demo
                 {
                     ProcedureStructure known = _planInv != null ? _planInv.Structure(s.Name) : null;
                     if (known != null && known.NeedsClosure && !_planClosed.Contains(s.Name)) { PlanFail(x, "its clips or ties are not on"); break; }
-                    Vector3 at = WorldPlanNow(s, x.Share, out Vector3 axis);
-                    Trocar port = PlanPort(tool, at, 0.004f);
-                    if (port == null) { PlanFail(x, "no port"); break; }
-                    yield return PlanPortIn(port);
-                    if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
-                    at = WorldPlanNow(s, x.Share, out axis);
-                    Scope(at + Anterior * 0.003f, 0.05f);
-                    _planTool = tool;
-                    yield return Jaws(tool, 1f, 0.3f);
-                    yield return MoveTip(tool, port, at, 1.2f);
-                    // the pieces it is in before the first sweep: "through" is a rise above this, not pieces >= 2
-                    WorldBaseline before = WorldBefore(t);
-                    bool through = false; string numbers = "";
-                    // across the tube: the blade's edge along the shaft's way through it, swept across the tube's width as the
-                    // jaws close; again wider while it is still in one piece
-                    for (int round = 0; round < 3; round++)
-                    {
-                        at = WorldPlanNow(s, x.Share, out axis);
-                        float r = WorldRadius(t, at, axis, 0.003f);
-                        Vector3 v = Vector3.ProjectOnPlane(tool.Tip.position - port.transform.position, axis).normalized;
-                        if (v.sqrMagnitude < 0.5f) v = Vector3.ProjectOnPlane(Anterior, axis).normalized;
-                        Vector3 u = Vector3.Cross(axis, v).normalized;
-                        float half = (r + s.CutHalf) * (1f + 0.5f * round);
-                        int steps = Mathf.Clamp(s.CutSteps / 3, 3, 12);
-                        for (int k = 0; k < steps; k++)
-                        {
-                            float a0 = Mathf.Lerp(-half, half, (float)k / steps), a1 = Mathf.Lerp(-half, half, (float)(k + 1) / steps);
-                            t.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
-                            Count(s.Name);
-                            tool.Jaw = 1f - (k + 1f) / steps;
-                            yield return null;
-                        }
-                        yield return WorldCutsApplied(t);
-                        through = WorldThrough(t, before, out numbers);
-                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, " + steps + " sweeps " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
-                        if (through) break;
-                        yield return Jaws(tool, 1f, 0.2f);
-                    }
-                    yield return Jaws(tool, 0f, 0.3f);
-                    yield return Withdraw(tool, 1.6f);
-                    _planTool = null;
-                    // not through means not divided: the bag and the checks trust this set
-                    _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
-                    if (through) _planDivided.Add(s.Name);
-                    else PlanFail(x, "not through: " + numbers);
+                    yield return WorldDivide(x, s, tool);
+                    break;
+                }
+
+                case "staple":
+                {
+                    yield return WorldStaple(x, s, tool);
                     break;
                 }
 
@@ -474,10 +437,21 @@ namespace Surgeo.Demo
                     bool free = true;
                     if (known != null && known.Frees != null) foreach (string f in known.Frees) if (!_planDivided.Contains(f)) { free = false; PlanFail(x, "still attached by " + f); }
                     if (!free) break;
+                    // its own glue to the bed: a specimen still joined is not bagged (the world would keep it in the patient)
+                    // (a stump the target names itself for, Root free, is held by its bed on purpose: it stays, so it is not counted)
+                    bool hasStump = known != null && known.Frees != null && System.Array.IndexOf(known.Frees, s.Name) >= 0;
+                    Vector3 stumpRest = hasStump ? W(PlanRest(s.Line, s.Share(0f), out _)) : Vector3.zero;
+                    int glueLeft = t.SpecimenGlue(hasStump, stumpRest, out int specimenPieces);
+                    if (specimenPieces == 0) { PlanFail(x, "no specimen: all of it is held (pinned" + (hasStump ? " or its stump" : "") + ")"); break; }
+                    if (glueLeft > 0) { PlanFail(x, "still glued to its bed: " + glueLeft + " joins"); break; }
                     Trocar port = PlanPort(tool, WorldPlanNow(s, 0.5f, out _), 0.03f);
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);
                     yield return WorldBag(s, tool, port);
+                    {
+                        var w = DissectWorld.Instance;
+                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": bagged now " + (w != null ? w.BaggedNow : 0) + ", pinned particles the bag met " + (w != null ? w.LastBagPinnedMet : 0) + ", glue left before " + glueLeft + ".");
+                    }
                     if (_worldBagKept != null) { PlanFail(x, _worldBagKept); _worldBagKept = null; }
                     break;
                 }
@@ -505,6 +479,90 @@ namespace Surgeo.Demo
             }
         }
 
+        /// <summary>Cuts a tube across at x.Share (the sweeps and the through-measure): through only when the world's pieces rose above the baseline.</summary>
+        IEnumerator WorldDivide(ProcedureAction x, PlanStructure s, LapInstrument tool)
+        {
+            ITissue t = s.World;
+            Vector3 at = WorldPlanNow(s, x.Share, out Vector3 axis);
+            Trocar port = PlanPort(tool, at, 0.004f);
+            if (port == null) { PlanFail(x, "no port"); yield break; }
+            yield return PlanPortIn(port);
+            if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
+            at = WorldPlanNow(s, x.Share, out axis);
+            Scope(at + Anterior * 0.003f, 0.05f);
+            _planTool = tool;
+            yield return Jaws(tool, 1f, 0.3f);
+            yield return MoveTip(tool, port, at, 1.2f);
+            // the pieces it is in before the first sweep: "through" is a rise above this, not pieces >= 2
+            WorldBaseline before = WorldBefore(t);
+            bool through = false; string numbers = "";
+            // across the tube: the blade's edge along the shaft's way through it, swept across the tube's width as the
+            // jaws close; again wider while it is still in one piece
+            for (int round = 0; round < 3; round++)
+            {
+                at = WorldPlanNow(s, x.Share, out axis);
+                float r = WorldRadius(t, at, axis, 0.003f);
+                Vector3 v = Vector3.ProjectOnPlane(tool.Tip.position - port.transform.position, axis).normalized;
+                if (v.sqrMagnitude < 0.5f) v = Vector3.ProjectOnPlane(Anterior, axis).normalized;
+                Vector3 u = Vector3.Cross(axis, v).normalized;
+                float half = (r + s.CutHalf) * (1f + 0.5f * round);
+                int steps = Mathf.Clamp(s.CutSteps / 3, 3, 12);
+                for (int k = 0; k < steps; k++)
+                {
+                    float a0 = Mathf.Lerp(-half, half, (float)k / steps), a1 = Mathf.Lerp(-half, half, (float)(k + 1) / steps);
+                    t.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
+                    Count(s.Name);
+                    tool.Jaw = 1f - (k + 1f) / steps;
+                    yield return null;
+                }
+                yield return WorldCutsApplied(t);
+                through = WorldThrough(t, before, out numbers);
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, " + steps + " sweeps " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
+                if (through) break;
+                yield return Jaws(tool, 1f, 0.2f);
+            }
+            yield return Jaws(tool, 0f, 0.3f);
+            yield return Withdraw(tool, 1.6f);
+            _planTool = null;
+            // not through means not divided: the bag and the checks trust this set
+            _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
+            if (through) _planDivided.Add(s.Name);
+            else PlanFail(x, "not through: " + numbers);
+        }
+
+        /// <summary>
+        /// A stapler (the "stapler" tool kind is reserved: no instrument is built for it yet, so the clip applier stands in): two rows of clips across the tube (3 mm either side of x.Share along it) and a division between them,
+        /// one action with one tool. The tool is a stapler when the case lays one, else the clip applier's shape.
+        /// </summary>
+        IEnumerator WorldStaple(ProcedureAction x, PlanStructure s, LapInstrument tool)
+        {
+            Vector3 mid = WorldPlanNow(s, x.Share, out _);
+            // share per millimetre along the tube, from a probe a hundredth of the line away (no tool needed: checked before
+            // the stapler goes in, so a row off the tube's end fails with nothing left in the port)
+            float probe = x.Share + 0.01f <= 1f ? 0.01f : -0.01f;
+            float metres = (WorldPlanNow(s, x.Share + probe, out _) - mid).magnitude;
+            float want = metres > 1e-5f ? 0.003f * Mathf.Abs(probe) / metres : 0.03f;
+            float d = Mathf.Clamp(want, 0.002f, 0.2f);
+            if (d != want) Debug.Log("[Surgeo] Plan (world): stapler on " + s.Name + ": row spacing clamped from " + (want * 100f).ToString("0.0") + " % to " + (d * 100f).ToString("0.0") + " % of the line (" + (metres > 1e-5f ? (d * metres / Mathf.Abs(probe) * 1000f).ToString("0.0") + " mm" : "no line length") + " not 3 mm).");
+            float lo = x.Share - d, hi = x.Share + d;
+            if (lo < 0f || hi > 1f) { PlanFail(x, "a row would fall off the tube's ends (rows at " + (lo * 100f).ToString("0.0") + " % and " + (hi * 100f).ToString("0.0") + " %)"); yield break; }
+            Trocar port = PlanPort(tool, mid, 0.004f);
+            if (port == null) { PlanFail(x, "no port"); yield break; }
+            yield return PlanPortIn(port);
+            if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
+            _planTool = tool;
+            float rowMm = metres > 1e-5f ? d * metres / Mathf.Abs(probe) * 1000f : 0f;
+            Debug.Log("[Surgeo] Plan (world): stapler on " + s.Name + ": rows at " + (lo * 100f).ToString("0.0") + " % and " + (hi * 100f).ToString("0.0") + " %, cut at " + (x.Share * 100f).ToString("0.0") + " % (" + (metres > 1e-5f ? rowMm.ToString("0.0") + " mm either side" : "line has no length: default spacing") + ").");
+            yield return WorldClip(s, lo, tool, port);
+            bool lowOn = _worldClipOn;
+            yield return WorldClip(s, hi, tool, port);
+            if (!lowOn || !_worldClipOn) { PlanFail(x, "the world took no clip on a row"); yield return Withdraw(tool, 1.6f); _planTool = null; yield break; }
+            _planClosed.Add(s.Name);
+            yield return WorldDivide(x, s, tool);
+        }
+
+        bool _worldClipOn;   // the last WorldClip: did the world take the clip
+
         void Count(string name) { _worldCuts.TryGetValue(name, out int c); _worldCuts[name] = c + 1; }
 
         /// <summary>A clip across the tube at share t: the applier's jaws across it, closed, the world's squeezed group; the clip drawn follows the tissue.</summary>
@@ -526,6 +584,7 @@ namespace Surgeo.Demo
             centre = WorldPlanNow(s, share, out axis);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
+            _worldClipOn = on;
             Transform placed = null;
             if (clip)
             {
@@ -560,7 +619,7 @@ namespace Surgeo.Demo
         {
             ITissue t = s.World;
             Transform pouch = PlanBagPouch;
-            if (bag == null || port == null || pouch == null) { Debug.LogWarning("[Surgeo] Plan (world): no bag or pouch; " + s.Name + " is not bagged."); yield break; }
+            if (bag == null || port == null || pouch == null) { Debug.LogWarning("[Surgeo] Plan (world): no bag or pouch; " + s.Name + " is not bagged."); _worldBagKept = "no bag or pouch: " + s.Name + " not bagged"; yield break; }
             if (_worldBagOwner == 0) _worldBagOwner = GrabOwnerIds.Next();
             LapInstrument holder = null;
             foreach (var kv in _worldHeld) if (kv.Value == s && kv.Key != null && kv.Key.Port != null) { holder = kv.Key; break; }

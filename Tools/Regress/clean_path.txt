@@ -2,3 +2,9 @@
 Assets/Surgeo/Runtime/Tissue/ITissue.cs
 Assets/Surgeo/Runtime/Tissue/WorldTissue.cs
 Assets/Surgeo/SurgeryDemo/Procedures/LapSurgeonBase.PlanWorld.cs
+Assets/Surgeo/Runtime/Tissue/DissectWorld.Splats.cs
+Assets/Surgeo/Runtime/Tissue/DissectWorld.Ct.cs
+Assets/Surgeo/Runtime/Tissue/DissectWorld.App.cs
+Assets/Surgeo/Runtime/Tissue/CtWorldColours.cs
+Assets/Surgeo/SurgeryDemo/Procedures/LapSurgeonBase.World.cs
+Assets/Surgeo/Core/Tissue/ProcedureScript.cs

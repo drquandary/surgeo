@@ -84,5 +84,6 @@ namespace Surgeo.Runtime
         public void TakeOut() { if (W != null) W.SpecimenOut(); }
         public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius) : 0;
         public int GlueLeft() => W != null ? W.GlueLeft(this) : 0;
+        public int SpecimenGlue(bool hasStump, Vector3 stumpRest, out int specimenPieces) { specimenPieces = 0; return W != null ? W.SpecimenGlue(this, hasStump, stumpRest, out specimenPieces) : 0; }
     }
 }
