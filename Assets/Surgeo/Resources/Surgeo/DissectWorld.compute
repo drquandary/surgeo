@@ -96,6 +96,7 @@ RWStructuredBuffer<float3> _HeldOff;       // a held particle's place in its jaw
 int _PickSlot, _PickOrgan;
 float4 _PickAt;                            // xyz the jaws' point, w reach
 float _SubT;                               // how far through the step this substep ends (0..1]
+float _HoldStep;                           // the most a held particle moves to its place in the jaws in a substep (m; 0: all the way)
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 StructuredBuffer<WSplat> _Splats;
@@ -175,7 +176,17 @@ void Predict(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes) return;
     int held = _Held[i];
-    if (held >= 0) { _Prev[i] = _X[i]; _X[i] = HoldTarget(held, _HeldOff[i]); _V[i] = 0; return; }
+    if (held >= 0)
+    {
+        // the jaws' particles go to their place in the jaws, but no faster than the fields can push them back out: a
+        // scripted jaw that went 11 mm into the wall took them past the lining's band in one substep, where the lining
+        // no longer reads as a distance (w3graspchole: the fundus 11 mm behind the lining, steps 8 to 14). So the tissue
+        // slips in the jaws against the wall instead of going through it.
+        float3 x0 = _X[i], d = HoldTarget(held, _HeldOff[i]) - x0;
+        float dl = length(d);
+        if (_HoldStep > 0 && dl > _HoldStep) d *= _HoldStep / dl;
+        _Prev[i] = x0; _X[i] = x0 + d; _V[i] = 0; return;
+    }
     if (Pinned(i)) { float3 r = _Rest[i] + _Drive[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
     float3 x = _X[i];
     _Prev[i] = x;

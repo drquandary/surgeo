@@ -48,7 +48,8 @@ def cases():
     app = without(without(world, "-surgeo-dissect-world-vessels", False), "-surgeo-dissect-world-bodies", True)
     return {
         "chole": dict(scene="Assets/Surgeo/Scenes/FullBodyLapCholecystectomy.unity",
-                      build=["-surgeo-lap-case", "cholecystectomy"], census=True, extra=world),
+                      build=["-surgeo-lap-case", "cholecystectomy"], census=True,
+                      extra=world + ["-surgeo-dissect-world-more", "Stomach+Duodenum;Transverse_colon+Ascending_colon;jejunum*+ileum*"]),
         "ct": dict(scene="Assets/Surgeo/Scenes/FullBodyLapCholecystectomy_CT_s1086_body.unity",
                    build=["-surgeo-lap-case", "cholecystectomy", "-surgeo-patient", "SampleModels/CtPatients/s1086_body"],
                    census=True,
@@ -62,7 +63,7 @@ def cases():
                     extra=app + ["-surgeo-lap-case", "appendectomy", "-surgeo-dissect-world-main", "Appendix",
                                  "-surgeo-dissect-world-organs", "Ascending colon",
                                  "-surgeo-dissect-world-more",
-                                 "Distal part of ileum;Middle part of ileum;Transverse colon;Rectum",
+                                 "Distal_part_of_ileum;Middle_part_of_ileum;Proximal_part_of_ileum;jejunum*;Transverse_colon;Rectum",
                                  "-surgeo-dissect-world-bodies", "Mesoappendix;Distal_part_of_ileum;Ileocecal_junction",
                                  "-surgeo-dissect-world-coarse-bodies", "Distal_part_of_ileum;Ileocecal_junction"]),
     }

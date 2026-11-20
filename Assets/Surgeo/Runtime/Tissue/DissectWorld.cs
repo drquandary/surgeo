@@ -468,6 +468,12 @@ namespace Surgeo.Runtime
         /// them. The old grab reach (10 mm for the ileum) held so much rigidly that it was swung through the lining (w2grasp).
         /// </summary>
         static readonly float GraspReachMax = Arg("-surgeo-dissect-world-grasp", 4f) * 1e-3f;
+        /// <summary>
+        /// The most a held particle moves towards its place in the jaws in one substep (m; -surgeo-dissect-world-grasp-slip
+        /// MM, default 0.8, 0 holds exactly): under the fields' 1 mm push, so a jaw driven into the wall leaves its tissue
+        /// pressed on the lining (w3graspchole: held exactly, the fundus went 11 mm behind it).
+        /// </summary>
+        static readonly float GraspSlip = Arg("-surgeo-dissect-world-grasp-slip", 0.8f) * 1e-3f;
         bool _gridCompact;
         ComputeBuffer _gGridStart, _gGridFill, _gGridItems, _gScan1, _gScan2, _gScan3;
         ComputeBuffer _gX, _gPrev, _gV, _gDx, _gRest, _gInfo, _gNodeReg, _gRegNodes, _gRegRestMean, _gRegMass, _gRegInvAqq, _gRegOn, _gRegAlt, _gRegXMean, _gRegF, _gRegQ,
@@ -2960,6 +2966,7 @@ namespace Surgeo.Runtime
             int clearX = Mathf.Min(gridGroups, 32768), clearY = (gridGroups + clearX - 1) / clearX;
             cmd.SetComputeIntParam(cs, "_ClearRow", clearX * 64);
             if (nodeGroups > 65535 || pointGroups > 65535) throw new InvalidOperationException("too many particles for one row of dispatch groups");
+            cmd.SetComputeFloatParam(cs, "_HoldStep", GraspSlip);
             for (int s = 0; s < _substeps * _repeat; s++)
             {
                 cmd.SetComputeFloatParam(cs, "_SubT", (s % _substeps + 1f) / _substeps);
