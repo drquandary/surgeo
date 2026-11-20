@@ -131,6 +131,12 @@ up to 16.7 ms steps).
   Calot's triangle from step 9 (3 stills with holes, 13,389 px). Fix: twelve axes round the gall bladder's own,
   each turned until out of the wall; the fewest left, then the least turn plus a degree per mm nearer the scope's
   line (c10d7660). Run w20 (s1336n, s1233n).
+- **The turn that least hides the triangle (w20neck):** s1336n turned 20 degrees, 30 round from towards the scope,
+  none left in the wall: its critical view is clear again (holes 412 px in no still, w10neck 13,389 in 3), behind the
+  lining 232 + 38 after the gas leak (270), the attached stretch 6.3 mm (8.0). s1233n turned 30 degrees, 330 round, 15
+  left: a still with a 2,566 px hole, a shaft in soft tissue 26 (9). Drawn jumps 1,125 and 404 (341 and 585): within
+  this case's run-to-run spread (290-1,125 over w5-w20). The neck anchor with this turn is the better CT setup for the
+  critical view; it becomes the default when the CT patients move to the clean path (option C).
 - **Where the tilt's time goes (w9chole, the world's main thread by part, 150-step means):** holds 1.1-1.5 ms,
   checks 0.1-0.4, cuts up to 4.6 during the Calot cut, everything else under 0.4; the solver's commands 1.4-1.8 ms
   except two windows of 5-11 ms (the gas in and the table's tilt). They are the drives: each step a blend moves, the
