@@ -2102,13 +2102,14 @@ namespace Surgeo.Runtime
                     int done = 0;
                     // a backlog of over 16 sweeps is worked off at once (the cut must not fall behind the blade)
                     Array.Clear(_cutMs, 0, _cutMs.Length);
+                    _cutNearN = _cutCandN = _cutSplatN = _cutFaceSkipN = 0;
                     while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
                     long tf = Stopwatch.GetTimestamp();
                     FlushCut();
                     _cutMs[5] = Ms(tf);
                     _cutSweeps += done;
                     if (_cutLogs++ < 60)
-                        Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms (finding blocks " + _cutMs[0].ToString("0.0") + ", parting " + _cutMs[1].ToString("0.0") + ", faces " + _cutMs[2].ToString("0.0") + ", splats " + _cutMs[3].ToString("0.0") + ", riding particles " + _cutMs[4].ToString("0.0") + ", upload " + _cutMs[5].ToString("0.0") + ").");
+                        Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms (finding blocks " + _cutMs[0].ToString("0.0") + ", parting " + _cutMs[1].ToString("0.0") + ", faces " + _cutMs[2].ToString("0.0") + ", splats " + _cutMs[3].ToString("0.0") + ", riding particles " + _cutMs[4].ToString("0.0") + ", upload " + _cutMs[5].ToString("0.0") + "; near the blade " + _cutNearN + " particles, " + _cutCandN + " blocks, " + _cutSplatN + " splats looked at, " + _cutFaceSkipN + " of them cut faces).");
                     _sweeps.RemoveRange(0, done);
                     _cutTaken -= done;
                     if (_cutTaken <= 0) _cutHave = false;
@@ -2142,6 +2143,8 @@ namespace Surgeo.Runtime
         // where a sweep's main thread time goes (logged with the sweeps): finding the blocks, parting them, the cut faces,
         // the splats, the riding particles, the upload
         readonly double[] _cutMs = new double[6];
+        /// <summary>Per logged batch of sweeps: particles near the blade, blocks looked at, splats looked at, of them cut faces skipped.</summary>
+        long _cutNearN, _cutCandN, _cutSplatN, _cutFaceSkipN;
         // -surgeo-dissect-world-cut-fast: the same cut with less looking (w2base: 55 ms a sweep, 30 of them walking every
         // splat of the cut tissue for the few near the blade, 17 testing every particle of every block near it against the
         // blade's quad). The splats are found through their first particle (an index made once), and a particle is tested
@@ -2202,6 +2205,7 @@ namespace Surgeo.Runtime
                 if ((xa - c).sqrMagnitude > reach2) continue;
                 if (Mathf.Abs(Vector3.Dot(xa - c, nAvg)) > slab) continue;
                 _nearStamp[a] = _stamp;
+                _cutNearN++;
                 if (CutFast) _nearList.Add(a);
                 for (int sl = 0; sl < NR; sl++)
                 {
@@ -2216,6 +2220,7 @@ namespace Surgeo.Runtime
                 }
             }
             _cutMs[0] += Ms(tc); tc = Stopwatch.GetTimestamp();
+            _cutCandN += _candRegions.Count;
             foreach (int r in _candRegions)
             {
                 Vector3 xm = Vector3.zero; int count = 0;
@@ -2322,7 +2327,8 @@ namespace Surgeo.Runtime
                 }
                 int n0 = _splatNode0[i];
                 if (n0 < 0 || _nearStamp[n0] != _stamp) continue;
-                if (i >= fo.SpareFirst && fo.SpareCount > 0) continue;      // a cut face: carried by one particle
+                _cutSplatN++;
+                if (i >= fo.SpareFirst && fo.SpareCount > 0) { _cutFaceSkipN++; continue; }      // a cut face: carried by one particle
                 WSplat sp = _splatsA[i];
                 Vector3 pos = Vector3.zero;
                 for (int q = 0; q < 8; q++) { int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4]; if (a >= 0 && wq > 0f) pos += wq * x[a]; }
