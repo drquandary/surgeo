@@ -199,6 +199,7 @@ namespace Surgeo.Demo
             const float bagScale = 0.6f;
             if (BagPouch != null) yield return ShowGrowing(BagPouch, 0.8f, 0.12f, bagScale);
             Vector3 mouth0 = PlanNow(s, 0.5f, out _) + Anterior * 0.02f, mouth = mouth0;
+            Scope(mouth0, 0.10f);      // the bag's mouth and the specimen in view (the scope had stayed on the pouch, run w7spl)
             int lifted = 0;
             for (; lifted <= 6; lifted++)
             {

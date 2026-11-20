@@ -260,7 +260,20 @@ namespace Surgeo.Demo
             float at = Mathf.Lerp(lo, hi, f), band = Mathf.Max(0.0015f, 0.12f * (hi - lo));
             var near = new List<Vector3>();
             for (int i = 0; i < pts.Count; i++) if (Mathf.Abs(across[i] - at) <= band) near.Add(pts[i]);
-            return CentreLine(near.Count >= 4 ? near : pts, 8, out _, out _, out _);
+            List<Vector3> on = near.Count >= 4 ? near : pts;
+            Vector3[] line = CentreLine(on, 8, out _, out _, out _);
+            if (line.Length < 2) return line;
+            // out past both edges of the sheet (the bins stop at the 2nd and 98th percentile): a division along it
+            // that stopped short left the sheet whole at its ends (gastrosplenic ligament: 11 incisions, 1 piece, w7spl)
+            Vector3 dir = (line[line.Length - 1] - line[0]).normalized;
+            float t0 = 0f, t1 = Vector3.Dot(line[line.Length - 1] - line[0], dir);
+            foreach (Vector3 q in on) { float t = Vector3.Dot(q - line[0], dir); t0 = Mathf.Min(t0, t); t1 = Mathf.Max(t1, t); }
+            var ext = new List<Vector3>(line.Length + 2);
+            if (t0 < -1e-4f) ext.Add(line[0] + dir * (t0 - 0.002f));
+            ext.AddRange(line);
+            float tl = Vector3.Dot(line[line.Length - 1] - line[0], dir);
+            if (t1 > tl + 1e-4f) ext.Add(line[0] + dir * (t1 + 0.002f));
+            return ext.ToArray();
         }
     }
 }

@@ -109,8 +109,9 @@ namespace Surgeo.Editor.BodyParts3D
 
             public override string Key => _f.Key;
             public override string Title => _f.Title;
-            public override string ScenePath => "Assets/Surgeo/Scenes/FullBodyLapData_" + _f.Key + ".unity";
-            public override string AssetFolder => "Assets/Surgeo/Generated/FullBodyLapData_" + _f.Key;
+            // a CT patient's build goes to its own _CT_case paths (it overwrote the atlas case's scene, run w7splct)
+            public override string ScenePath => PatientSource.ScenePath("Assets/Surgeo/Scenes/FullBodyLapData_" + _f.Key + ".unity");
+            public override string AssetFolder => PatientSource.AssetFolder("Assets/Surgeo/Generated/FullBodyLapData_" + _f.Key);
             public override string LoggerName => "fullbody_lap_data_" + _f.Key;
             public override string Instructions => string.IsNullOrEmpty(_f.Instructions) ? _f.Title + " (made from data). P plays the operation, Backspace resets." : _f.Instructions;
 
