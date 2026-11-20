@@ -5,10 +5,11 @@
  "Target": "spleen",
  "Tilt": {"Direction": [-0.3, -0.9, 0.25], "DistanceMm": 45, "RightFull": -0.02, "RightNone": -0.10, "LowFull": 1.02, "LowNone": 0.94,
           "Slides": ["small_bowel", "transverse colon", "colic flexure", "descending colon", "mesocolon"]},
+ "PortsNote": "Chosen offline (2026-11-20) over the domed lining's front against the stomach, colon, small bowel, liver, pancreas and left kidney (bowel and colon slid by the tilt), for the w9spl tool goals: every line clear but the sealer's (18 mm of stomach), entry 50 to 71 degrees. The first sites (the cholecystectomy's mirrored) put 112 to 214 mm of stomach on the epigastric port's lines and the lateral ports' shafts along the wall (98 to 127 degrees), so their handles lay in the abdomen (cavity outside a port 5,301, w9spl).",
  "Ports": [
-  {"Name": "Epigastric port 5 mm", "Skin": [0.012, 1.07], "DiameterMm": 5},
-  {"Name": "Left midclavicular port 12 mm", "Skin": [0.071, 1.015], "DiameterMm": 12},
-  {"Name": "Left anterior axillary port 5 mm", "Skin": [0.116, 0.99], "DiameterMm": 5}
+  {"Name": "Right paraumbilical port 5 mm", "Skin": [-0.030, 0.920], "DiameterMm": 5},
+  {"Name": "Left lower port 12 mm", "Skin": [0.045, 0.905], "DiameterMm": 12},
+  {"Name": "Left lateral port 5 mm", "Skin": [0.100, 0.910], "DiameterMm": 5}
  ],
  "Structures": [
   {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
