@@ -153,6 +153,13 @@ up to 16.7 ms steps).
   against the organs on each tool's line (every line clear but the sealer's, 18 mm of stomach; entry 50 to 71
   degrees); run w14. A general port choice for data cases (AccessPlanner.ChooseSites at the scene's build) is the
   next step for "any surgery".
+- **The splenectomy's new ports (w14spl, against w9spl):** no handle in the abdomen any more (cavity outside a port 0,
+  was 5,301), behind the lining 448 (1,368), organ in a shaft 8 mm (29), the worst step's median 33.9 ms (46.1), frames
+  over 100 ms 7 (27). Worse: the grasper through the left lateral port (x 0.100) to the lower pole runs up along the
+  inside of the flank: wall past its cannula 5,539 (919; up to 10 mm, steps 7-11), lining in a shaft 32 mm, its shaft
+  in tissue for 66 mm (the offline scorer weighed the organs on each line, not the wall). Soft in static 401 (305),
+  and the ligament still not through (plan_not_through 1). w17 (the builder's own choice, which also weighs the
+  entry's angle) is next.
 - **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
   (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
   scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
