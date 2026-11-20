@@ -759,7 +759,11 @@ namespace Surgeo.Editor.BodyParts3D
                     if (div != shared) fineLine = "-surgeo-dissect-world-fine " + div;
                 }
 
-                string text = "# coarse spacing (mm) the divisor was derived for: " + (coarse * 1000f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "\n-surgeo-dissect-world-organs " + organs + "\n-surgeo-dissect-world-more " + more + "\n" + (fineLine != null ? fineLine + "\n" : "");
+                string text = "# coarse spacing (mm) the divisor was derived for: " + (coarse * 1000f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "\n-surgeo-dissect-world-organs " + organs + "\n-surgeo-dissect-world-more " + more + "\n" + (fineLine != null ? fineLine + "\n" : "")
+                    // the cut's near-the-blade margins by each particle's own lattice: the clean tubes and sheets are all on the
+                    // fine one, which the coarse margins searched 14 mm round the blade (app w11: the same cut, step 10's p99
+                    // 87 to 57 ms; the clean ligament's sweeps 32-82 ms each in w25)
+                    + "-surgeo-dissect-world-cut-fine-reach\n";
                 string path = WorldArgsPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(path, text);
