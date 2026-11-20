@@ -264,6 +264,24 @@ namespace Surgeo.Demo
         /// description never set out to cut (collateral damage: incisions in it); the specimen bagged only once free.
         /// One line each, then a total line regress.py reads.
         /// </summary>
+        /// <summary>A rest point (world) where the tissue round it has taken it: the point plus the mean move of the body's
+        /// particles whose rest lies within radius. Unlike CurrentNear (the mean of their places), a point past a sheet's edge
+        /// stays past it.</summary>
+        static Vector3 MovedWith(SoftBodyObject body, Vector3 restWorld, float radius)
+        {
+            if (body == null || body.State == null) return restWorld;
+            SoftBodyState st = body.State;
+            Matrix4x4 m = body.SimToWorld;
+            Vector3 sum = Vector3.zero; int n = 0; float r2 = radius * radius;
+            for (int i = 0; i < st.ParticleCount; i++)
+            {
+                Vector3 rest = m.MultiplyPoint3x4(CoreConvert.ToVector3(st.RestPositions[i]));
+                if ((rest - restWorld).sqrMagnitude > r2) continue;
+                sum += body.GetParticleWorldPosition(i) - rest; n++;
+            }
+            return n > 0 ? restWorld + sum / n : restWorld;
+        }
+
         /// <summary>True for a sheet whose division must part it (ProcedureStructure.Through).</summary>
         bool PlanThroughSheet(string name)
         {
@@ -448,12 +466,16 @@ namespace Surgeo.Demo
                     bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
                     int cuts = 0;
                     _planTool = tool;
-                    // One pass of strokes along the line, beside it by side (m, across the line on the sheet).
-                    IEnumerator Pass(float side)
+                    // One pass of strokes along the line, beside it by side (m, across the line on the sheet). endsOut: the
+                    // line's two ends (past the sheet's edges) placed by how the tissue near them moved, not at the mean of its
+                    // places, which put them back on the sheet: every pass stopped 1-2 mm short of both edges and left the
+                    // ligament whole (65 cuts in 23 incisions, one piece, w14spl).
+                    IEnumerator Pass(float side, bool endsOut = false)
                     {
                     for (int k = 0; k + 1 < pts.Length; k++)
                     {
-                        Vector3 p0 = CurrentNear(body, W(pts[k]), 0.003f), p1 = CurrentNear(body, W(pts[k + 1]), 0.003f);
+                        Vector3 p0 = endsOut && k == 0 ? MovedWith(body, W(pts[k]), 0.004f) : CurrentNear(body, W(pts[k]), 0.003f);
+                        Vector3 p1 = endsOut && k + 2 == pts.Length ? MovedWith(body, W(pts[k + 1]), 0.004f) : CurrentNear(body, W(pts[k + 1]), 0.003f);
                         Vector3 normal = SheetNormal(body, (p0 + p1) * 0.5f);
                         if (side != 0f)
                         {
@@ -498,7 +520,7 @@ namespace Surgeo.Demo
                         for (int pass = 1; pass <= 2 && sheetModel.CountPieces(_planPieces) < 2; pass++)
                         {
                             Debug.Log("[Surgeo] Plan: " + s.Name + " still in one piece after " + cuts + " cuts (" + sheetModel.Incisions.Count + " incisions); along '" + x.Line + "' again, " + (pass == 1 ? "1.5 mm to one side" : "1.5 mm to the other") + ".");
-                            yield return Pass(pass == 1 ? 0.0015f : -0.0015f);
+                            yield return Pass(pass == 1 ? 0.0015f : -0.0015f, true);
                         }
                     if (cuts > 0) _planDivided.Add(s.Name);
                     Debug.Log("[Surgeo] Plan: " + s.Name + " cut " + cuts + " times along '" + x.Line + "'" + (s.Tissue.Model != null ? ", " + s.Tissue.Model.Incisions.Incisions.Count + " incisions" : "") + ".");
