@@ -1754,7 +1754,10 @@ namespace Surgeo.Runtime
             foreach (BodyRef br in _bodies) if (br.Data != null) br.Data.Built = true;
             CuttableObject.AnySweep -= OnSweep; CuttableObject.AnySweep += OnSweep;
             _sweeps.Clear(); _cutReading = false;
-            if (SoftBodyManager.Overlap) { _afterStep = ApplyReadback; SoftBodyManager.AddAfterStep(-1000, _afterStep); }
+            // the old soft bodies' after-step hook runs only when they step: a clean (data) world has none, so it reads back in its own
+            // FixedUpdate (w24-w26: the hook never ran on the clean path, no readback was ever applied: tissue points stayed at rest,
+            // Ready never true, the probes skipped the world tissues, the overlap stats were over 0 steps)
+            if (SoftBodyManager.Overlap && !_dataMode) { _afterStep = ApplyReadback; SoftBodyManager.AddAfterStep(-1000, _afterStep); }
             _built = true; _step = 0; _applied = 0;
             // -surgeo-shader-warmup: every shader made ready now (tried for the 0.7 to 2.7 s wait at the first picture inside the abdomen, step 4: it took 239 s and the wait stayed, run p38)
             if (SurgeoCommandLine.Has("-surgeo-shader-warmup")) { var sw = Stopwatch.StartNew(); Shader.WarmupAllShaders(); Debug.Log("[Surgeo] Dissect world: all shaders warmed in " + sw.ElapsedMilliseconds + " ms."); }
