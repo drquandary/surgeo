@@ -66,6 +66,13 @@ namespace Surgeo.Editor.BodyParts3D
         public float From = 0f, To = 1f;
         /// <summary>A tube: the structure (or part id) its end lies at; its line starts at the far end. Its last 3 mm follow that structure when it is soft.</summary>
         public string EndAt = "";
+        /// <summary>
+        /// A tube with no part of its own (the atlas has no cystic artery): its line through landmarks, from its root to its
+        /// end, each "PART" (the part's centre), "PART@top" or "PART@bottom" (its highest or lowest vertex), "PART@nearest:REF"
+        /// (its vertex nearest REF's centre, REF a part or a structure) or a structure's name (its centre). Straight between
+        /// them, 1 mm apart; its radius RadiusMm (1 mm when 0). When set, Parts is not used for its line.
+        /// </summary>
+        public string[] Path = Array.Empty<string>();
         /// <summary>A tube: its radius (mm; 0: the part's own) and its wall (mm).</summary>
         public float RadiusMm = 0f, WallMm = 0.7f;
         /// <summary>A sheet: the structure on its near side (its edge there follows it).</summary>
@@ -302,9 +309,62 @@ namespace Surgeo.Editor.BodyParts3D
             /// A tube's line (both paths): the part's centre line from the end away from EndAt, the share From..To of it by
             /// arc length, with its radius at each point (RadiusMm, or the part's own); lineLength is the whole line's.
             /// </summary>
+            /// <summary>A landmark of a tube's Path (catalog frame); its part's entry when it names one.</summary>
+            Vector3? Landmark(LapContext x, string spec, out BodyPartEntry part)
+            {
+                part = null;
+                if (string.IsNullOrEmpty(spec)) return null;
+                int at = spec.IndexOf('@');
+                string id = at > 0 ? spec.Substring(0, at) : spec, how = at > 0 ? spec.Substring(at + 1) : "";
+                part = x.Catalog.Find(id);
+                if (part?.Mesh == null) { part = null; return _centre.TryGetValue(id, out Vector3 c) ? c : (Vector3?)null; }
+                Vector3[] v = part.Mesh.vertices;
+                if (how == "" || v.Length == 0) return part.Mesh.bounds.center;
+                Vector3 best = v[0];
+                if (how == "top" || how == "bottom")
+                {
+                    foreach (Vector3 q in v) if (how == "top" ? q.y > best.y : q.y < best.y) best = q;
+                    return best;
+                }
+                if (how.StartsWith("nearest:"))
+                {
+                    Vector3 to = CentreOf(x, how.Substring(8));
+                    float bd = float.MaxValue;
+                    foreach (Vector3 q in v) { float d = (q - to).sqrMagnitude; if (d < bd) { bd = d; best = q; } }
+                    return best;
+                }
+                Debug.LogWarning("Surgeo: data case: landmark '" + spec + "': '" + how + "' is not top, bottom or nearest:REF; its part's centre.");
+                return part.Mesh.bounds.center;
+            }
+
             bool TubeLine(LapContext x, DataStructureSpec s, out BodyPartEntry e, out List<Vec3> pts, out List<float> rad, out float lineLength)
             {
                 pts = null; rad = null; lineLength = 0f;
+                if (s.Path != null && s.Path.Length >= 2)
+                {
+                    // through its landmarks, 1 mm apart
+                    e = null;
+                    var marks = new List<Vector3>();
+                    foreach (string mark in s.Path)
+                    {
+                        Vector3? p = Landmark(x, mark, out BodyPartEntry pe);
+                        if (!p.HasValue) { Debug.LogError("Surgeo: data case: tube '" + s.Name + "': landmark '" + mark + "' not found."); return false; }
+                        if (e == null) e = pe;
+                        marks.Add(p.Value);
+                    }
+                    pts = new List<Vec3>(); rad = new List<float>();
+                    float r = (s.RadiusMm > 0f ? s.RadiusMm : 1f) * 1e-3f;
+                    for (int k = 0; k + 1 < marks.Count; k++)
+                    {
+                        float len = Vector3.Distance(marks[k], marks[k + 1]);
+                        int n = Math.Max(1, Mathf.CeilToInt(len / 0.001f));
+                        for (int i = 0; i < n; i++) { pts.Add(CoreConvert.ToVec3(Vector3.Lerp(marks[k], marks[k + 1], (float)i / n))); rad.Add(r); }
+                        lineLength += len;
+                    }
+                    pts.Add(CoreConvert.ToVec3(marks[marks.Count - 1])); rad.Add(r);
+                    if (e == null) e = new BodyPartEntry { Id = s.Name, Name = s.Name, Look = string.IsNullOrEmpty(s.Look) ? "Artery" : s.Look };
+                    return pts.Count >= 3;
+                }
                 e = s.Parts.Length > 0 ? x.Catalog.Find(s.Parts[0]) : null;
                 if (e?.Mesh == null) { Debug.LogError("Surgeo: data case: tube '" + s.Name + "' has no part " + string.Join(",", s.Parts) + "."); return false; }
                 MeshData m = CoreConvert.ToMeshData(e.Mesh, e.Id);
