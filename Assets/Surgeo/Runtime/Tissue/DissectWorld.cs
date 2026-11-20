@@ -2952,7 +2952,7 @@ namespace Surgeo.Runtime
             BagUpkeep();
             double m5 = _watch.Elapsed.TotalMilliseconds;
             Diagnose();      // every step: a readback's data lasts a frame
-            if (_bagged != null && !_specimenGone && _step % 30 == 0) DiagnoseAsk();
+            if (_bagged != null && !_specimenGone && _step <= _bagDiagUntil && _step % 30 == 0) DiagnoseAsk();
             PositionsUpkeep();
             double m6 = _watch.Elapsed.TotalMilliseconds;
             _partMs[0] += m0; _partMs[1] += m1 - m0; _partMs[2] += m2 - m1; _partMs[3] += m3 - m2; _partMs[4] += m4 - m3; _partMs[5] += m5 - m4; _partMs[6] += m6 - m5;
@@ -3357,7 +3357,7 @@ namespace Surgeo.Runtime
 
         /// <summary>True once the specimen is out (SpecimenOut): until then, from the bag on, the far particles are looked at
         /// every 30 steps (the duct's stump went out with the bag between two of the 150-step reports, w12chole).</summary>
-        bool _specimenGone;
+        bool _specimenGone; int _bagDiagUntil;   // at most 300 steps from the bag (a case without SpecimenOut)
 
         void Report()
         {
@@ -3616,6 +3616,7 @@ namespace Surgeo.Runtime
         {
             if (!_bagNew || _sweeps.Count > 0 || _cutReading) return;
             _bagNew = false;
+            _bagDiagUntil = _step + 300;
             long t0 = Stopwatch.GetTimestamp();
             // The particles no old particle rides on (the old bodies have fewer particles than the world has of them) go with
             // their side: with most of the settled particles of their own tissue in their blocks, which a cut has parted from
