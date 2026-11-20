@@ -525,6 +525,8 @@ namespace Surgeo.Runtime
         static Recorder s_Recorder;
         readonly Stopwatch _watch = new Stopwatch();
         double _mainMs, _gpuMs, _applyMs; int _frames, _gpuFrames, _lagSum, _statSteps;
+        /// <summary>The main thread's step by part, summed over a report's steps: holds, shapes, fields, bed, cuts, bag, checks, the solver's commands (drives, uploads, dispatches).</summary>
+        readonly double[] _partMs = new double[8];
         readonly long[] _pairSum = new long[4]; uint _deepest, _deepestEver, _overfull, _farStatic, _farBody, _nan, _pushA, _pushB; long _pairsEver;
         int _shapeCount, _attCount;
 
@@ -2853,6 +2855,8 @@ namespace Surgeo.Runtime
             Diagnose();      // every step: a readback's data lasts a frame
             PositionsUpkeep();
             double m6 = _watch.Elapsed.TotalMilliseconds;
+            _partMs[0] += m0; _partMs[1] += m1 - m0; _partMs[2] += m2 - m1; _partMs[3] += m3 - m2; _partMs[4] += m4 - m3; _partMs[5] += m5 - m4; _partMs[6] += m6 - m5;
+            _partMs[7] -= m6;      // the rest of the step (the solver's commands) is added at its end
             if (m6 > 20.0) Debug.Log("[Surgeo] Dissect world: long step " + _step + " before the GPU, " + m6.ToString("0") + " ms: holds " + m0.ToString("0") + ", shapes " + (m1 - m0).ToString("0") + ", fields " + (m2 - m1).ToString("0") + ", bed " + (m3 - m2).ToString("0") + ", cuts " + (m4 - m3).ToString("0") + ", bag " + (m5 - m4).ToString("0") + ", checks " + (m6 - m5).ToString("0") + ".");
 
             ComputeShader cs = _cs; CommandBuffer cmd = _cmd;
@@ -3095,6 +3099,7 @@ namespace Surgeo.Runtime
             _shapeCount = shapeCount;
 
             _mainMs += _watch.Elapsed.TotalMilliseconds; _frames++;
+            _partMs[7] += _watch.Elapsed.TotalMilliseconds;
             if (s_Recorder != null && s_Recorder.isValid && s_Recorder.gpuElapsedNanoseconds > 0) { _gpuMs += s_Recorder.gpuElapsedNanoseconds * 1e-6; _gpuFrames++; }
             if (_frames >= 150) Report();
         }
@@ -3226,6 +3231,9 @@ namespace Surgeo.Runtime
                       ", past " + (0.5f * r).ToString("0.00") + " mm " + (_pairSum[1] / (float)st).ToString("0.0") + ", past " + r.ToString("0.00") + " mm " + (_pairSum[2] / (float)st).ToString("0.0") + ", past " + (1.5f * r).ToString("0.00") +
                       " mm " + (_pairSum[3] / (float)st).ToString("0.0") + "; deepest " + (_deepest * 1e-3f).ToString("0.00") + " mm (ever " + (_deepestEver * 1e-3f).ToString("0.00") + " mm; a particle is " + (2f * r).ToString("0.0") +
                       " mm across); farthest from rest: static organs " + (_farStatic * 1e-3f).ToString("0.0") + " mm, the body " + (_farBody * 1e-3f).ToString("0.0") + " mm; particles in cells over full " + _overfull + "; not a number or flown off (most in a step) " + _nan + "; pushed by a field in the last substep of each step: other organs " + _pushA + ", lining " + _pushB + "; field rebuilds " + _fieldBuilds + (_leaving != 0 ? "; the body is on its way out" : "") + ".");
+            if (_frames > 0)
+                Debug.Log("[Surgeo] Dissect world: main thread by part, mean over " + _frames + " steps (ms): holds " + (_partMs[0] / _frames).ToString("0.00") + ", shapes " + (_partMs[1] / _frames).ToString("0.00") + ", fields " + (_partMs[2] / _frames).ToString("0.00") + ", bed " + (_partMs[3] / _frames).ToString("0.00") + ", cuts " + (_partMs[4] / _frames).ToString("0.00") + ", bag " + (_partMs[5] / _frames).ToString("0.00") + ", checks " + (_partMs[6] / _frames).ToString("0.00") + ", solver commands " + (_partMs[7] / _frames).ToString("0.00") + ".");
+            Array.Clear(_partMs, 0, _partMs.Length);
             _mainMs = _gpuMs = _applyMs = 0; _frames = _gpuFrames = 0; _lagSum = 0; _statSteps = 0; _deepest = 0; _overfull = 0; _farStatic = 0; _farBody = 0; _nan = 0; _pushA = 0; _pushB = 0;
             for (int i = 0; i < 4; i++) _pairSum[i] = 0;
         }
