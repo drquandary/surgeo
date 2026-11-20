@@ -71,6 +71,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// <summary>The laparoscopic cases by key (the command line's -surgeo-lap-case).</summary>
         public static LapCase LapCaseFor(string key)
         {
+            // "data:PATH/case.json": a case made from data (LapDataCase, Phase 4b)
+            if (!string.IsNullOrEmpty(key) && key.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return new LapDataCase(key.Substring(5));
             switch ((key ?? "").ToLowerInvariant())
             {
                 case "chole":

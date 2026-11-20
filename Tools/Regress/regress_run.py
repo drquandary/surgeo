@@ -106,6 +106,26 @@ def patient_case(name):
                                        "-surgeo-dissect-world-more", "Stomach_(CT*+Duodenum_(CT*;Transverse_colon+Ascending_colon"])
 
 
+def data_case(name):
+    """data:CASE[@PATIENT] -- a surgery made from data only: Tools/Harness/cases/CASE/case.json (with anatomy.json and
+    procedure.json), built by LapDataCase and played by LapDataSurgeon; @PATIENT: on a CT patient
+    (SampleModels/CtPatients/PATIENT, from Tools/Patient/build_patient.py), its organs in place of the atlas's. The case
+    file's "World" ("WorldCt" on a patient) adds its dissect world flags (main body, organs, bodies, more) to the shared
+    ones (without the cholecystectomy's hilum vessels and bodies)."""
+    if not name.startswith("data:"):
+        return None
+    key, _, pat = name[5:].partition("@")
+    rel = "Tools/Harness/cases/%s/case.json" % key
+    import json
+    with open(os.path.join(HERE, "..", "..", rel), encoding="utf-8") as f:
+        cf = json.load(f)
+    world = without(without(world_flags(), "-surgeo-dissect-world-vessels", False), "-surgeo-dissect-world-bodies", True)
+    flags = (cf.get("WorldCt") if pat else None) or cf.get("World") or ""
+    return dict(scene="Assets/Surgeo/Scenes/FullBodyLapData_%s%s.unity" % (cf.get("Key") or key, "_CT_" + pat if pat else ""),
+                build=["-surgeo-lap-case", "data:" + rel] + (["-surgeo-patient", "SampleModels/CtPatients/" + pat] if pat else []),
+                census=False, extra=world + [t for t in flags.split(" ") if t])
+
+
 class Run:
     def __init__(self, a):
         self.a = a
@@ -174,7 +194,7 @@ class Run:
         try:
             for c in names:
                 cn = c.replace(":", "_")      # file names (a ':' on NTFS is a stream, not a name)
-                k = cfg.get(c) or patient_case(c)
+                k = cfg.get(c) or patient_case(c) or data_case(c)
                 if not k:
                     self.log("unknown case " + c); worst = 1; continue
                 out = os.path.join(a.builds or r"D:\SurgeoBuilds", "%s_%s" % (self.tree, c.replace(":", "_")))

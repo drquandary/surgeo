@@ -90,6 +90,9 @@ namespace Surgeo.Demo
             return null;
         }
 
+        /// <summary>A case's own anatomy as data (a surgery made from data carries it in the scene); the file on the command line comes first.</summary>
+        protected virtual string AnatomyText => null;
+
         protected ProcedureInventory PlanInventoryOf() => AnatomyLoad() ? _anatInv : PlanInventory();
         protected PlanStructure PlanFindOf(string name) => AnatomyLoad() ? (_anatS.TryGetValue(name, out PlanStructure s) ? s : null) : PlanFind(name);
         protected LapInstrument PlanToolOf(string name) => AnatomyLoad() ? (_anatT.TryGetValue(name, out LapInstrument t) ? t : null) : PlanTool(name);
@@ -99,9 +102,11 @@ namespace Surgeo.Demo
         {
             if (_anatTried) return _anat != null;
             _anatTried = true;
-            if (string.IsNullOrEmpty(AnatomyFile)) return false;
-            try { _anat = JsonUtility.FromJson<AnatomySpec>(System.IO.File.ReadAllText(AnatomyFile)); }
-            catch (Exception e) { Debug.LogWarning("[Surgeo] Anatomy: could not read " + AnatomyFile + ": " + e.Message + "; the case's own binding is used."); _anat = null; return false; }
+            string from = AnatomyFile, text = null;
+            if (string.IsNullOrEmpty(from)) { text = AnatomyText; from = "the case's own anatomy"; }
+            if (string.IsNullOrEmpty(from) || (text == null && string.IsNullOrEmpty(AnatomyFile))) return false;
+            try { _anat = JsonUtility.FromJson<AnatomySpec>(text ?? System.IO.File.ReadAllText(AnatomyFile)); }
+            catch (Exception e) { Debug.LogWarning("[Surgeo] Anatomy: could not read " + from + ": " + e.Message + "; the case's own binding is used."); _anat = null; return false; }
             if (_anat == null) return false;
             var structures = new List<ProcedureStructure>();
             var bodies = FindObjectsByType<SoftBodyObject>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
@@ -167,7 +172,7 @@ namespace Surgeo.Demo
                 }
             }
             _anatInv = new ProcedureInventory { Structures = structures.ToArray(), Tools = tools.ToArray(), Effects = _anat.Effects ?? Array.Empty<string>() };
-            Debug.Log("[Surgeo] Anatomy: " + structures.Count + " structures and " + tools.Count + " tools bound from " + AnatomyFile + " (tools: " + string.Join(", ", _anatT.Keys) + ").");
+            Debug.Log("[Surgeo] Anatomy: " + structures.Count + " structures and " + tools.Count + " tools bound from " + from + " (tools: " + string.Join(", ", _anatT.Keys) + ").");
             return true;
         }
 

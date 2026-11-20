@@ -1,14 +1,13 @@
 {
  "chole": {
-  "tag": "fs1+fs2",
-  "note": "worst of the listed runs for probes (run-to-run noise); frame costs from the last (warm) run",
+  "tag": "w4chole",
   "metrics": {
    "finished": 1,
    "steps_done": 19,
-   "inside_splats": 382290,
-   "world_particles": 409558,
+   "inside_splats": 435843,
+   "world_particles": 479445,
    "shaft_in_soft": 0,
-   "cannula_in_soft": 14,
+   "cannula_in_soft": 13,
    "soft_in_static": 236,
    "behind_lining": 271,
    "jaws_most_mm": 1.8,
@@ -18,15 +17,25 @@
    "wall_past_cannula": 0,
    "drawn_jumps": 358,
    "shown_hidden": 2,
-   "gb_stretch_mm": 38.08,
+   "world_overlap_half": 1365.6,
+   "world_overlap_one": 9.8,
+   "world_deepest_mm": 1.31,
    "gb_inverted": 7060,
-   "hole_px_max": 502,
-   "hole_shots": 0,
-   "frame_median_worst_ms": 41.8,
-   "frame_over_100": 112,
-   "frame_over_250": 3,
-   "frame_longest_ms": 517
-  }
+   "gb_stretch_mm": 31.65,
+   "gb_stretch_attached_mm": 8.37,
+   "frame_over_100": 5,
+   "frame_over_250": 1,
+   "frame_longest_ms": 274,
+   "frame_median_worst_ms": 43.4,
+   "hole_px_max": 298,
+   "hole_shots": 0
+  },
+  "rebased": [
+   "frame_longest_ms",
+   "frame_median_worst_ms",
+   "frame_over_100",
+   "frame_over_250"
+  ]
  },
  "app": {
   "tag": "fs1+fs2",

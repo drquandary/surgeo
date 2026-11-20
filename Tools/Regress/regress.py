@@ -33,7 +33,9 @@ RULES = {
     "wall_past_cannula":     ("low", 0, 0),
     "drawn_jumps":           ("low", 30, 0.25),
     "shown_hidden":          ("low", 1, 0),
-    "gb_stretch_mm":         ("low", 1.5, 0),
+    # over the whole run: bimodal from the bag step (29-32 or 39-48 mm in ten runs of one build, waves 1-4, 2026-11-19),
+    # so only a jump past that spread counts; gb_stretch_attached_mm is the guarded one
+    "gb_stretch_mm":         ("low", 10.0, 0),
     "gb_inverted":           ("low", 50, 0.20),
     # the stretch while the gall bladder is still attached (steps before the bag, 15): from step 16 the census measures
     # the specimen packed in its bag, which dominated gb_stretch_mm (w0: 13.4 mm attached, 30.5 mm in the bag)
@@ -191,6 +193,12 @@ def compare(case, cur, base):
 def main():
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     accept = "--accept" in sys.argv
+    # --rebase=KEY,KEY: with --accept, take this run's value for these metrics even where it is worse (only when the way
+    # they are measured changed, e.g. the timing run without vsync from 2026-11-19: the fs1+fs2 frame costs were rounded
+    # up to 16.7 ms steps)
+    rebase = set()
+    for x in sys.argv[1:]:
+        if x.startswith("--rebase="): rebase |= {k for k in x.split("=", 1)[1].split(",") if k}
     case, tag, lperf, lprobe, shots = (a + [None] * 5)[:5]
     cur = probe_metrics(read(lprobe))
     perf, per_step = perf_metrics(read(lperf))
@@ -228,9 +236,11 @@ def main():
         if base is not None:
             # ratchet: keep the better of old and new per metric, never loosen
             for k, (way, _, _) in RULES.items():
-                if k in base and k in cur:
+                if k in base and k in cur and k not in rebase:
                     cur[k] = min(cur[k], base[k]) if way == "low" else max(cur[k], base[k])
         base_all[case] = {"tag": tag, "metrics": cur}
+        if rebase:
+            base_all[case]["rebased"] = sorted(rebase)
         json.dump(base_all, open(BASE, "w"), indent=1)
         print(f"baseline for {case} set from {tag}")
         code = 0

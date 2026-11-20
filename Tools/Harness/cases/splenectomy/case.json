@@ -1,0 +1,25 @@
+{
+ "Key": "splenectomy",
+ "Title": "Laparoscopic splenectomy (made from data)",
+ "Instructions": "Laparoscopic splenectomy, made from data only (Tools/Harness/cases/splenectomy). P plays the operation, Backspace resets. Simulated: the spleen, the hilar part of the splenic artery and the gastrosplenic ligament.",
+ "Target": "spleen",
+ "Tilt": {"Direction": [-0.3, -0.9, 0.25], "DistanceMm": 45, "RightFull": -0.02, "RightNone": -0.10, "LowFull": 1.02, "LowNone": 0.94,
+          "Slides": ["small_bowel", "transverse colon", "colic flexure", "descending colon", "mesocolon"]},
+ "Ports": [
+  {"Name": "Epigastric port 5 mm", "Skin": [0.012, 1.07], "DiameterMm": 5},
+  {"Name": "Left midclavicular port 12 mm", "Skin": [0.071, 1.015], "DiameterMm": 12},
+  {"Name": "Left anterior axillary port 5 mm", "Skin": [0.116, 0.99], "DiameterMm": 5}
+ ],
+ "Structures": [
+  {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
+  {"Name": "splenic_artery", "Builder": "tube", "Parts": ["FJ2562"], "EndAt": "spleen", "From": 0.55, "To": 1.0, "RadiusMm": 2.2, "WallMm": 0.7, "Look": "Artery"},
+  {"Name": "gastrosplenic_ligament", "Builder": "sheet", "Of": "spleen", "Parts": ["FJ2564"], "WidthMm": 14, "BandMm": 12}
+ ],
+ "Tools": ["grasper", "grasper", "sealer", "clip_applier", "scissors", "hook", "bag", "suction"],
+ "Shots": [
+  {"Name": "Splenic hilum", "At": "splenic_artery", "OffsetMm": [0, 0, -8], "DistanceMm": 60},
+  {"Name": "Gastrosplenic ligament", "At": "gastrosplenic_ligament", "OffsetMm": [0, 0, -10], "DistanceMm": 70}
+ ],
+ "World": "-surgeo-dissect-world-main Spleen -surgeo-dissect-world-organs none -surgeo-dissect-world-bodies Splenic_artery;Gastrosplenic_ligament -surgeo-dissect-world-more Stomach;Transverse_colon+Descending_colon;jejunum*+ileum*",
+ "WorldCt": "-surgeo-dissect-world-main Spleen -surgeo-dissect-world-organs none -surgeo-dissect-world-bodies Splenic_artery;Gastrosplenic_ligament -surgeo-dissect-world-more Stomach_(CT*;Transverse_colon+Descending_colon;jejunum*+ileum*"
+}

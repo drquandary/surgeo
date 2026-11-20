@@ -1,0 +1,21 @@
+{
+ "Name": "Laparoscopic splenectomy (data only)",
+ "Steps": [
+  {"Title": "Table tilted, right side down: the colon and the bowel fall away", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Lower pole of the spleen grasped and lifted", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "spleen", "Share": 0.15},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [12, 18, 10]}]},
+  {"Title": "Gastrosplenic ligament divided with the vessel sealer", "Actions": [
+    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "gastrosplenic_ligament", "Line": "line_1"}]},
+  {"Title": "Splenic artery clipped and divided at the hilum", "Actions": [
+    {"Verb": "clip", "Tool": "clip_applier_1", "Structure": "splenic_artery", "Shares": [0.25, 0.4, 0.75]},
+    {"Verb": "divide", "Tool": "scissors_1", "Structure": "splenic_artery", "Share": 0.58}]},
+  {"Title": "Spleen freed from its bed", "Actions": [
+    {"Verb": "dissect_off", "Tool": "hook_1", "Structure": "spleen", "Share": 0.0, "ShareTo": 1.0, "Strokes": 8}]},
+  {"Title": "Spleen in the bag, out through the left port", "Actions": [
+    {"Verb": "bag", "Tool": "bag_1", "Structure": "spleen"},
+    {"Verb": "release", "Tool": "grasper_1"}]},
+  {"Title": "Irrigation and suction", "Actions": [
+    {"Verb": "suction", "Tool": "suction_1", "Structure": "spleen", "Share": 0.5}]}
+ ]
+}
