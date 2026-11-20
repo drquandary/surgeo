@@ -3,6 +3,31 @@
 Plan, 2026-11-19 (revised the same day: fix, don't rebuild). Branch `one-world` (worktree `D:\SurgeoWork\Surgeo-world`),
 from `surgeo-full` ceba03d3. Defects referred to by number are in `Docs/OPEN-DEFECTS.md`.
 
+## Decision, 2026-11-20: option C (a clean particle path in this repo)
+
+After waves 10-19 a review (Fable 5.2 advisor) found the old soft bodies load-bearing under the world (TryBuild needed
+one, every call took one as its handle, cuts came through CuttableObject) and most seam defects in that hybrid (the
+drawn duct piece after the specimen is out, grasps blind to what they hold, cut ends snapped back onto a sheet). The
+owner chose **C, built fast**: a clean path where tissue is the world's particles alone, behind a boundary the code
+checks, with the surgeon's layers moved onto it one by one. Nothing is deleted; the old path is frozen (no new flags or
+fixes) and keeps running the existing scenes as the reference.
+
+| Piece | State |
+|---|---|
+| `ITissue` (points at rest/now, grasp, release, clip, cut sweep, pieces, bag, take out, release bed) | done (be87ce1a, 1ffcea6d) |
+| `WorldTissue`: a tissue from data (closed rest mesh, main/fine, pins) | done (be87ce1a, e4c6ca62, 3f46a5ae) |
+| DissectWorld built from data, no old body (data mode); Grasp/Clip by organ; Cut, TissuePieces, BagTissue (hold on the bag bit), ReleaseGlueAlong | done, compiled, not yet run |
+| Plan verbs on the handle (`LapSurgeonBase.PlanWorld.cs`): grasp, clip, divide, divide_sheet, dissect_off, bag, look, suction; release, PlanNow, checks | done (5d0192ce, 1ffcea6d), not yet run |
+| Boundary: `Tools/Regress/boundary_check.py` over `clean_path.txt` | done |
+| Jump probe on world tissues | done (614f1e52) |
+| Data builders emit WorldTissues (`-surgeo-world-clean` at the scene build) | in progress |
+| First run: the splenectomy from case.json with no old body (w23) | queued |
+| Surface probe on world tissues; the Calot bench (the chole from data); CT patients on the clean path | next |
+
+Kill or switch: thin tissue as pure particles not acceptable on the bench by the end of week 3 (keep one adapter for
+sheets and tubes); the splenectomy not playing on the clean path by the end of week 4 (back to A with benches and three
+runs a test).
+
 ## Goal
 
 Load any CT scan and play any surgery on it without writing new C# for the patient or the operation. A patient is a
