@@ -132,10 +132,12 @@ namespace Surgeo.Editor.BodyParts3D
                 Vec3 neck = line.Points[nk], fundus = line.Points[n - 1], eye = CoreConvert.ToVec3(x.UmbilicusDomed);
                 Vec3 along = fundus - neck;
                 float len = along.Length;
-                Vec3 axis = Vec3.Cross(along, eye - neck);
-                if (len < 1e-4f || axis.Length < 1e-6f) return;
+                Vec3 toScope = Vec3.Cross(along, eye - neck);
+                if (len < 1e-4f || toScope.Length < 1e-6f) return;
                 along = along * (1f / len);
-                axis = axis.Normalized;
+                toScope = toScope.Normalized;
+                Vec3 side = Vec3.Cross(along, toScope).Normalized;
+                Vec3 sight = (neck - eye).Normalized;
                 // The wall parts round the gall bladder, in their final shape (domed, tilted) as InFrontOfCover takes them.
                 float maxR = 0f;
                 for (int i = nk; i < n; i++) maxR = Math.Max(maxR, line.Radii[i]);
@@ -169,6 +171,7 @@ namespace Surgeo.Editor.BodyParts3D
                 }
                 if (tests.Count == 0) { Debug.Log("Surgeo: gall bladder's fundus off the wall: no wall parts near it."); return; }
                 var basePts = (Vec3[])line.Points.Clone();
+                Vec3 axis = toScope;
                 Vec3 Turn(Vec3 p, float ang)
                 {
                     Vec3 r = p - neck;
@@ -192,17 +195,49 @@ namespace Surgeo.Editor.BodyParts3D
                 }
                 int first = InWall(0f, true);
                 if (first == 0) { Debug.Log("Surgeo: gall bladder's fundus off the wall: none of its fundal half in the " + tests.Count + " wall parts near it (left as built)."); return; }
-                int bestDeg = 0, best = first;
-                for (int deg = 2; deg <= 30 && best > 0; deg += 2)
+                // How far the gall bladder's fundal part keeps off the scope's line to the neck (Calot's triangle), up to 30 mm
+                // (further does not hide it). Turned towards the scope only, s1336n's fundus came 25 mm towards that line, the
+                // retraction lifts it 35 mm from where it starts, and the gall bladder hung between the scope and the triangle
+                // from step 9: the critical view dark and hidden behind it (w10neck, 3 stills with holes).
+                float Clear(float ang)
                 {
-                    int c = InWall(deg * MathF.PI / 180f, false);
-                    if (c < best) { best = c; bestDeg = deg; }
+                    float c = 0.03f;
+                    for (int i = nk + 1; i < n; i++)
+                    {
+                        Vec3 p = Turn(basePts[i], ang);
+                        if (Vec3.Dot(p - neck, along) < 0.3f * len) continue;
+                        float t = Vec3.Dot(p - eye, sight);
+                        if (t <= 0f || t >= Vec3.Distance(eye, neck)) continue;   // behind the scope or past the triangle
+                        c = Math.Min(c, Math.Max(0f, Vec3.Cross(p - eye, sight).Length - line.Radii[i]));
+                    }
+                    return c;
                 }
-                float a = bestDeg * MathF.PI / 180f;
+                float clear0 = Clear(0f);
+                // Twelve ways round the gall bladder's own axis (0: towards the scope, as the first version turned it only),
+                // each turned 2 degrees more at a time until out of the wall, up to 30: the fewest left in the wall, then the
+                // least turn plus a degree for each mm it comes nearer the scope's line.
+                int best = first, bestDeg = 0, bestWay = 0; float bestCost = float.MaxValue;
+                for (int way = 0; way < 12; way++)
+                {
+                    float phi = way * 30f * MathF.PI / 180f;
+                    axis = (toScope * MathF.Cos(phi) + side * MathF.Sin(phi)).Normalized;
+                    for (int deg = 2; deg <= 30; deg += 2)
+                    {
+                        float ang = deg * MathF.PI / 180f;
+                        int c = InWall(ang, false);
+                        float cost = deg + Math.Max(0f, clear0 - Clear(ang)) * 1000f;
+                        if (c < best || (c == best && c < first && cost < bestCost)) { best = c; bestDeg = deg; bestWay = way; bestCost = cost; }
+                        if (c == 0) break;
+                    }
+                }
+                axis = (toScope * MathF.Cos(bestWay * 30f * MathF.PI / 180f) + side * MathF.Sin(bestWay * 30f * MathF.PI / 180f)).Normalized;
+                float a = bestDeg * MathF.PI / 180f, clear1 = Clear(a);
                 for (int i = nk + 1; i < n; i++) line.Points[i] = Turn(basePts[i], a);
                 Debug.Log("Surgeo: gall bladder's fundus off the wall: " + first + " vertices of its fundal half in the wall parts as built (" +
                           string.Join(", ", hitParts.OrderByDescending(kv => kv.Value).Take(4).Select(kv => kv.Key + " " + kv.Value)) + "); turned " + bestDeg +
-                          " degrees about the neck towards the scope, " + best + " left in them; the fundus moved " + ((Vec3.Distance(line.Points[n - 1], basePts[n - 1])) * 1000f).ToString("0.0") + " mm.");
+                          " degrees about the neck, " + (bestWay * 30) + " degrees round from towards the scope, " + best + " left in them; the fundus moved " +
+                          ((Vec3.Distance(line.Points[n - 1], basePts[n - 1])) * 1000f).ToString("0.0") + " mm; off the scope's line to the neck " +
+                          (clear0 * 1000f).ToString("0") + " mm as built, " + (clear1 * 1000f).ToString("0") + " mm turned (counted up to 30).");
             }
 
             static void OutOfOrgans(MeshData wall, List<Vec3> centre, LapContext x, float clearance)
