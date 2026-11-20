@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--out", default=tempfile.gettempdir())
     ap.add_argument("--asm", default="Core,Runtime,HDRP,SurgeryDemo,Editor")
     a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)   # each worker passes its own --out (the default temp files collide)
     surgeo = os.path.join(a.project, "Assets", "Surgeo")
     lib = a.library or os.path.join(a.project, "Library")
     sa = os.path.join(lib, "ScriptAssemblies")
