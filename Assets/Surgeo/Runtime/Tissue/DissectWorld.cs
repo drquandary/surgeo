@@ -120,6 +120,7 @@ namespace Surgeo.Runtime
             }
             cmd.SetComputeBufferParam(cs, _kClipMatch, "_ClipQ", _gClipQ);
             cmd.SetComputeFloatParam(cs, "_ClipK", 1f);
+            cmd.SetComputeFloatParam(cs, "_ClipTurnCos", ClipTurnMax > 0f ? Mathf.Cos(0.5f * ClipTurnMax * Mathf.Deg2Rad) : -2f);
             if (_clipReqs.Count == 0) return;
             int groups = (nodes + 63) / 64;
             foreach (ClipReq r in _clipReqs)
@@ -452,6 +453,8 @@ namespace Surgeo.Runtime
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
         public static readonly bool ClipsOnParticles = SurgeoCommandLine.Has("-surgeo-dissect-world-clip-squeeze");
         static readonly float ClipLeft = Mathf.Clamp(Arg("-surgeo-dissect-world-clip-squeeze", 0.1f), 0.02f, 1f);
+        /// <summary>-surgeo-dissect-world-clip-turn-max DEG: the most a clip's turn changes in one match (0: any; see ClipMatch).</summary>
+        static readonly float ClipTurnMax = Mathf.Clamp(Arg("-surgeo-dissect-world-clip-turn-max", 0f), 0f, 180f);
         // grasps on the particles (-surgeo-dissect-world-grasp): a hold a pair of jaws, the particles in it on the GPU
         ComputeBuffer _gHeld, _gHeldOff, _gHoldPose;
         const int HoldCount = 8;
