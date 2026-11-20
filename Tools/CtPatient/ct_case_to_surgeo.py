@@ -82,7 +82,9 @@ def read_unity_mesh(path: str) -> np.ndarray:
     for blk in vd.split("m_Channels:")[1].split("m_DataSize:")[0].split("- stream:")[1:]:
         f = dict(l.strip().split(": ", 1) for l in blk.strip().splitlines()[1:] if ": " in l)
         if int(f.get("dimension", 0)) > 0 and int(blk.split()[0]) == 0:
-            size = {0: 4, 1: 2}.get(int(f["format"]), 4) * int(f["dimension"])
+            # Unity's VertexAttributeFormat sizes (Float32, Float16, UNorm8, SNorm8, UNorm16, SNorm16, UInt8, SInt8,
+            # UInt16, SInt16, UInt32, SInt32): a lining's colours are UNorm8 (read as 4 bytes each its stride came to 40, not 28).
+            size = [4, 2, 1, 1, 2, 2, 1, 1, 2, 2, 4, 4][int(f["format"])] * int(f["dimension"])
             stride = max(stride, int(f["offset"]) + size)
     raw = bytes.fromhex(vd.split("_typelessdata:")[1].split()[0])
     pos = np.frombuffer(raw[:count * stride], dtype=np.uint8).reshape(count, stride)[:, :12].copy().view(np.float32).reshape(count, 3)

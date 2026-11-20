@@ -112,6 +112,99 @@ namespace Surgeo.Editor.BodyParts3D
             /// <summary>Rounds the gall bladder wall's press off the organs spreads to the vertices round it (OutOfOrgans).</summary>
             const int SquashSpread = 6;
 
+            /// <summary>
+            /// Turns the gall bladder past its neck about the neck, towards the scope, by the least angle (steps of 2
+            /// degrees, at most 30) at which no vertex of its fundal half, as swept, lies inside a wall part (the parts
+            /// that are not organs: the wall's muscles, the ribs, the diaphragm; a part the neck itself lies in, a shell
+            /// round the body, does not count). A CT patient's gall bladder put on the atlas by its neck (ct_case_to_surgeo
+            /// --anchor-at neck) kept a real neck and cystic duct at the critical view, but in two of four patients its
+            /// fundus lay in the wall under the right costal margin: 8.6 and 6.9 mm behind the lining from the first look
+            /// to the end, 1,416 and 1,436 counts behind the lining against 311 and 246 with the centres put together
+            /// (s1233n, s1336n, w5neck). The swept wall's squash in towards its centre line (OutOfOrgans) cannot take out
+            /// a fundus whose centre line itself is that near the wall. The neck, the duct and the triangle stay where they
+            /// are; with nothing in the wall it does nothing (-surgeo-lap-no-fundus-swing to leave it).
+            /// </summary>
+            static void FundusOffWall(LapContext x, BiliaryTree.Line line)
+            {
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lap-no-fundus-swing") >= 0 || x.StaticParts == null || x.Root == null) return;
+                int nk = line.Neck, n = line.Points.Length;
+                if (nk < 1 || nk >= n - 2) return;
+                Vec3 neck = line.Points[nk], fundus = line.Points[n - 1], eye = CoreConvert.ToVec3(x.UmbilicusDomed);
+                Vec3 along = fundus - neck;
+                float len = along.Length;
+                Vec3 axis = Vec3.Cross(along, eye - neck);
+                if (len < 1e-4f || axis.Length < 1e-6f) return;
+                along = along * (1f / len);
+                axis = axis.Normalized;
+                // The wall parts round the gall bladder, in their final shape (domed, tilted) as InFrontOfCover takes them.
+                float maxR = 0f;
+                for (int i = nk; i < n; i++) maxR = Math.Max(maxR, line.Radii[i]);
+                Vec3 lo = neck, hi = neck;
+                for (int i = nk; i < n; i++) { lo = Vec3.Min(lo, line.Points[i]); hi = Vec3.Max(hi, line.Points[i]); }
+                float pad = maxR + len * 0.55f + 0.01f;
+                lo = lo - new Vec3(pad); hi = hi + new Vec3(pad);
+                Mesh Final(MeshFilter f)
+                {
+                    foreach (MeshBlend b in new[] { x.Insufflation, x.Tilt }.Concat(x.Moves.Values))
+                        if (b != null) foreach (MeshBlend.Entry e in b.Entries) if (e.Filter == f) return e.To;
+                    return f.sharedMesh;
+                }
+                var tests = new List<(MeshInsideTest t, string name)>();
+                foreach (var (part, go) in x.StaticParts)
+                {
+                    if (part == null || go == null || part.Look == "Hair" || LapIsOrgan(part)) continue;
+                    MeshFilter f = go.GetComponent<MeshFilter>();
+                    Mesh m = f != null ? Final(f) : null;
+                    if (m == null) continue;
+                    Vector3[] mv = m.vertices;
+                    var v = new Vec3[mv.Length];
+                    Vec3 bl = new Vec3(float.MaxValue), bh = new Vec3(float.MinValue);
+                    for (int i = 0; i < mv.Length; i++) { v[i] = CoreConvert.ToVec3(x.Root.InverseTransformPoint(f.transform.TransformPoint(mv[i]))); bl = Vec3.Min(bl, v[i]); bh = Vec3.Max(bh, v[i]); }
+                    if (bh.x < lo.x || bh.y < lo.y || bh.z < lo.z || bl.x > hi.x || bl.y > hi.y || bl.z > hi.z) continue;
+                    int[] t = m.triangles;
+                    var test = new MeshInsideTest { Cell = 0.01f };
+                    test.Build(v, v.Length, t, t.Length);
+                    if (test.Inside(neck)) continue;          // a shell round the neck (the skin, a fascia round the trunk): not wall here
+                    tests.Add((test, part.Name));
+                }
+                if (tests.Count == 0) { Debug.Log("Surgeo: gall bladder's fundus off the wall: no wall parts near it."); return; }
+                var basePts = (Vec3[])line.Points.Clone();
+                Vec3 Turn(Vec3 p, float ang)
+                {
+                    Vec3 r = p - neck;
+                    float c = MathF.Cos(ang), s = MathF.Sin(ang);
+                    return neck + r * c + Vec3.Cross(axis, r) * s + axis * (Vec3.Dot(axis, r) * (1f - c));
+                }
+                var hitParts = new Dictionary<string, int>();
+                int InWall(float ang, bool name)
+                {
+                    var pts = new List<Vec3>(); var radii = new List<float>();
+                    for (int i = nk - 1; i < n; i++) { pts.Add(i > nk ? Turn(basePts[i], ang) : basePts[i]); radii.Add(line.Radii[i]); }
+                    MeshData wall = HollowOrganMesh.Sweep(pts, radii, 0.002f, true, "FundusTest");
+                    int count = 0;
+                    foreach (Vec3 p in wall.Positions)
+                    {
+                        if (Vec3.Dot(p - neck, along) < 0.5f * len) continue;   // the fundal half: the neck's end barely moves
+                        foreach (var (t, nm) in tests)
+                            if (p.x >= t.Min.x && p.y >= t.Min.y && p.z >= t.Min.z && p.x <= t.Max.x && p.y <= t.Max.y && p.z <= t.Max.z && t.Inside(p)) { count++; if (name) hitParts[nm] = hitParts.TryGetValue(nm, out int c) ? c + 1 : 1; break; }
+                    }
+                    return count;
+                }
+                int first = InWall(0f, true);
+                if (first == 0) { Debug.Log("Surgeo: gall bladder's fundus off the wall: none of its fundal half in the " + tests.Count + " wall parts near it (left as built)."); return; }
+                int bestDeg = 0, best = first;
+                for (int deg = 2; deg <= 30 && best > 0; deg += 2)
+                {
+                    int c = InWall(deg * MathF.PI / 180f, false);
+                    if (c < best) { best = c; bestDeg = deg; }
+                }
+                float a = bestDeg * MathF.PI / 180f;
+                for (int i = nk + 1; i < n; i++) line.Points[i] = Turn(basePts[i], a);
+                Debug.Log("Surgeo: gall bladder's fundus off the wall: " + first + " vertices of its fundal half in the wall parts as built (" +
+                          string.Join(", ", hitParts.OrderByDescending(kv => kv.Value).Take(4).Select(kv => kv.Key + " " + kv.Value)) + "); turned " + bestDeg +
+                          " degrees about the neck towards the scope, " + best + " left in them; the fundus moved " + ((Vec3.Distance(line.Points[n - 1], basePts[n - 1])) * 1000f).ToString("0.0") + " mm.");
+            }
+
             static void OutOfOrgans(MeshData wall, List<Vec3> centre, LapContext x, float clearance)
             {
                 if (x.StaticParts == null || x.Root == null) { Debug.LogWarning("Surgeo: no static parts; the gall bladder wall is not moved out of the liver."); return; }
@@ -311,6 +404,7 @@ namespace Surgeo.Editor.BodyParts3D
                 Vec3 onChd = Nearest(chd.Positions, far);
                 Vec3 junction = Centre(chd.Positions.Where(p => Vec3.Distance(p, onChd) < 0.004f));
                 BiliaryTree.Line line = BiliaryTree.Build(junction, gbLine, gbRadii, 0.0018f, 0.008f, new Vec3(0f, -0.3f, -1f), 0.004f, 0.002f);
+                FundusOffWall(x, line);
                 // The duct up to the neck in front of the covered ducts and vessels (it lay 5.5 mm behind the lining).
                 {
                     int nk = line.Neck;
