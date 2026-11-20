@@ -18,6 +18,7 @@
   {"Name": "Midclavicular port 5 mm", "Skin": [-0.07, 1.06], "DiameterMm": 5},
   {"Name": "Anterior axillary port 5 mm", "Skin": [-0.11, 1.00], "DiameterMm": 5}
  ],
+ "Bed": ["FJ2820", "FJ2821"],
  "Structures": [
   {"Name": "gall_bladder", "Builder": "organ", "Parts": ["FJ2817"], "Compliance": 0.05},
   {"Name": "cystic_duct", "Builder": "tube", "Parts": ["FJ3080"], "EndAt": "gall_bladder", "RadiusMm": 1.5, "WallMm": 0.6, "Look": "Bile"},

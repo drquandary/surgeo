@@ -110,12 +110,46 @@ def patient_case(name):
                                        "-surgeo-dissect-world-more", "Stomach_(CT*+Duodenum_(CT*;Transverse_colon+Ascending_colon"])
 
 
-def data_case(name):
+def derived_path(scene, project):
+    """Where the scene build writes its world flags: Assets/Surgeo/Scenes/WorldArgs~/NAME.world.args (a folder ending in ~
+    is not imported by Unity)."""
+    rel = os.path.splitext(scene)[0].replace("/", os.sep)
+    return os.path.join(project, os.path.dirname(rel), "WorldArgs~", os.path.basename(rel) + ".world.args")
+
+
+def derived_world(scene, project):
+    """The flags the scene build derived for the scene's world (clean mode: -surgeo-dissect-world-organs, -more and, when it
+    differs from args_world.txt's, -fine; lines starting with # are notes), or None when there is none."""
+    path = derived_path(scene, project)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return [t for ln in f.read().splitlines() if not ln.lstrip().startswith("#") for t in ln.split()]
+
+
+def derived_coarse(scene, project):
+    """The coarse spacing (mm) the derived divisor was worked out for (the file's first note), or None."""
+    path = derived_path(scene, project)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        for ln in f:
+            if ln.startswith("# coarse spacing"):
+                try:
+                    return float(ln.rsplit(":", 1)[1])
+                except ValueError:
+                    return None
+    return None
+
+
+def data_case(name, project=None, derived=True):
     """data:CASE[@PATIENT] -- a surgery made from data only: Tools/Harness/cases/CASE/case.json (with anatomy.json and
     procedure.json), built by LapDataCase and played by LapDataSurgeon; @PATIENT: on a CT patient
     (SampleModels/CtPatients/PATIENT, from Tools/Patient/build_patient.py), its organs in place of the atlas's. The case
     file's "World" ("WorldCt" on a patient) adds its dissect world flags (main body, organs, bodies, more) to the shared
-    ones (without the cholecystectomy's hilum vessels and bodies)."""
+    ones (without the cholecystectomy's hilum vessels and bodies). When the scene was built in clean mode its
+    .world.args (project/Assets/Surgeo/Scenes/WorldArgs~) is merged over them: the builder derived it from the tissues (the world's
+    organs, the other bodies, the fine divisor), and its flags win flag by flag, args_world's -fine included."""
     if not name.startswith("data:"):
         return None
     key, _, pat = name[5:].partition("@")
@@ -124,10 +158,65 @@ def data_case(name):
     with open(os.path.join(HERE, "..", "..", rel), encoding="utf-8") as f:
         cf = json.load(f)
     world = without(without(world_flags(), "-surgeo-dissect-world-vessels", False), "-surgeo-dissect-world-bodies", True)
-    flags = (cf.get("WorldCt") if pat else None) or cf.get("World") or ""
-    return dict(scene="Assets/Surgeo/Scenes/FullBodyLapData_%s%s.unity" % (cf.get("Key") or key, "_CT_" + pat if pat else ""),
+    scene = "Assets/Surgeo/Scenes/FullBodyLapData_%s%s.unity" % (cf.get("Key") or key, "_CT_" + pat if pat else "")
+    got = derived_world(scene, project or os.path.join(HERE, "..", "..")) if derived else None
+    flags = [t for t in ((cf.get("WorldCt") if pat else None) or cf.get("World") or "").split(" ") if t]
+    if got is not None:
+        # the derived flags win flag by flag; the case's own others (-main, -bodies, ...) and the shared ones stay
+        flags = merge_flags(flags, got)
+        world = merge_flags(world, flags)      # one entry per flag: the derived -fine replaces args_world's
+        flags = []
+    coarse = derived_coarse(scene, project or os.path.join(HERE, "..", "..")) if got is not None else None
+    return dict(scene=scene, coarse=coarse, source="derived " + derived_path(scene, project or os.path.join(HERE, "..", "..")) if got is not None else "case.json World" + ("Ct" if pat and cf.get("WorldCt") else ""),
                 build=["-surgeo-lap-case", "data:" + rel] + (["-surgeo-patient", "SampleModels/CtPatients/" + pat] if pat else []),
-                census=False, extra=world + [t for t in flags.split(" ") if t])
+                census=False, extra=world + flags)
+
+
+def selftest_data_case():
+    """python regress_run.py --selftest-data-case: a .world.args beside a (fake) scenes folder is merged over the case file's
+    World flags (derived wins per flag, case-only flags stay, its -fine replaces args_world's), its absence keeps them
+    alone, and a build without clean mode ignores it."""
+    import tempfile
+    ok = True
+
+    def check(what, cond):
+        nonlocal ok
+        print(("  ok   " if cond else "  FAIL ") + what)
+        ok = ok and cond
+
+    def has(extra, flag, value=None):
+        return flag in extra and (value is None or extra[extra.index(flag) + 1] == value)
+
+    with tempfile.TemporaryDirectory() as proj:
+        scenes = os.path.join(proj, "Assets", "Surgeo", "Scenes", "WorldArgs~")
+        os.makedirs(scenes)
+        k = data_case("data:splenectomy", proj)
+        check("no file: source is the case file", k["source"].startswith("case.json"))
+        check("no file: the case file's main body", has(k["extra"], "-surgeo-dissect-world-main", "Spleen"))
+        check("no file: the case file's bodies", has(k["extra"], "-surgeo-dissect-world-bodies"))
+        check("no file: args_world's fine divisor", has(k["extra"], "-surgeo-dissect-world-fine", "4") and k["extra"].count("-surgeo-dissect-world-fine") == 1)
+        with open(os.path.join(scenes, "FullBodyLapData_splenectomy.world.args"), "w", encoding="utf-8") as f:
+            f.write("# coarse spacing (mm) the divisor was derived for: 2\n-surgeo-dissect-world-organs none\n-surgeo-dissect-world-more Stomach;Colon\n-surgeo-dissect-world-fine 3\n")
+        k = data_case("data:splenectomy", proj)
+        check("file: its organs", has(k["extra"], "-surgeo-dissect-world-organs", "none"))
+        check("file: its more", has(k["extra"], "-surgeo-dissect-world-more", "Stomach;Colon"))
+        check("file: the case's own flags survive (merged, not replaced)", has(k["extra"], "-surgeo-dissect-world-main", "Spleen") and has(k["extra"], "-surgeo-dissect-world-bodies"))
+        check("file: derived wins per flag, once each", k["extra"].count("-surgeo-dissect-world-more") == 1 and k["extra"].count("-surgeo-dissect-world-organs") == 1)
+        check("source reported", k["source"].startswith("derived "))
+        check("the coarse spacing note is read, not taken as a flag", k["coarse"] == 2.0 and "#" not in " ".join(k["extra"]))
+        check("file: its fine divisor replaces args_world's, once", has(k["extra"], "-surgeo-dissect-world-fine", "3") and k["extra"].count("-surgeo-dissect-world-fine") == 1)
+        check("file: the shared flags stay", has(k["extra"], "-surgeo-dissect-world", "2"))
+        k = data_case("data:splenectomy", proj, derived=False)
+        check("file ignored (scene not built in clean mode): the case file's World", has(k["extra"], "-surgeo-dissect-world-main", "Spleen"))
+        k = data_case("data:splenectomy@p1", proj)
+        check("a patient's scene has its own file name: no file, WorldCt", has(k["extra"], "-surgeo-dissect-world-more") and "Stomach_(CT*" in " ".join(k["extra"]))
+        with open(os.path.join(scenes, "FullBodyLapData_splenectomy_CT_p1.world.args"), "w", encoding="utf-8") as f:
+            f.write("-surgeo-dissect-world-organs Liver_(CT -surgeo-dissect-world-more Stomach_(CT*")
+        k = data_case("data:splenectomy@p1", proj)
+        check("a patient's file: its CT bed (no star), its more over WorldCt's, no fine override", has(k["extra"], "-surgeo-dissect-world-organs", "Liver_(CT") and has(k["extra"], "-surgeo-dissect-world-more", "Stomach_(CT*") and has(k["extra"], "-surgeo-dissect-world-fine", "4"))
+        check("a patient's organs carry no star", all("*" not in k["extra"][k["extra"].index("-surgeo-dissect-world-organs") + 1] for _ in [0]))
+    print("selftest-data-case: " + ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
 
 
 class Run:
@@ -209,6 +298,10 @@ class Run:
                                         "Surgeo.Editor.BodyParts3D.FullBodySurgerySceneBuilder.BuildLapFromCommandLine"]
                                    + k["build"] + (a.scene_extra.split() if a.scene_extra else []))
                     self.log("  scene exit %s %s" % (e, datetime.datetime.now()))
+                    if c.startswith("data:") and "-surgeo-world-clean" in (a.scene_extra or "").split()                             and derived_world(k["scene"], self.project) is None:
+                        # the builder deletes the old .world.args at the start and writes it only once derived
+                        self.log("  FAIL: clean scene build wrote no fresh .world.args for " + k["scene"] + " (see " + lg + ")")
+                        worst = 1; continue
                     if self.has(lg, "error CS"):
                         self.log("  FAIL: compile errors"); worst = 1; break
                     e = self.unity(os.path.join(self.od, "unity_mats_%s.log" % cn),
@@ -231,7 +324,20 @@ class Run:
                 exe = os.path.join(out, "Surgeo.exe")
                 if not os.path.exists(exe):
                     self.log("  FAIL: no player " + exe); worst = 1; continue
+                if c.startswith("data:"):
+                    # the scene build has derived its world's flags by now (clean mode); a scene built here without clean
+                    # mode has none of its own, whatever an earlier build left beside it
+                    built = a.mode in ("build", "scene", "buildonly")
+                    k = data_case(c, self.project, derived=(not built) or "-surgeo-world-clean" in (a.scene_extra or "").split())
+                    self.log("  world flags from: " + k["source"])
                 extra = merge_flags(k["extra"], a.extra.split() if a.extra else [])
+                if k.get("coarse") and "-surgeo-dissect-world" in extra:
+                    run_h = extra[extra.index("-surgeo-dissect-world") + 1]
+                    try:
+                        if abs(float(run_h) - k["coarse"]) > 1e-6:
+                            self.log("  WARN: the run's -surgeo-dissect-world is %s mm but the derived fine divisor was worked out for %g mm" % (run_h, k["coarse"]))
+                    except ValueError:
+                        pass
                 # warm-up: the first run after a build is much slower in the early steps (2 minutes cover them)
                 if not a.quick:
                     self.player(exe, os.path.join(self.od, "lwarm_%s.log" % cn), extra, 120)
@@ -263,6 +369,8 @@ class Run:
 
 
 def main():
+    if "--selftest-data-case" in sys.argv:
+        sys.exit(selftest_data_case())
     ap = argparse.ArgumentParser()
     ap.add_argument("tag")
     ap.add_argument("cases", nargs="?", default="chole,ct,app")

@@ -11,6 +11,7 @@
   {"Name": "Left lower port 12 mm", "Skin": [0.045, 0.905], "DiameterMm": 12},
   {"Name": "Left lateral port 5 mm", "Skin": [0.100, 0.910], "DiameterMm": 5}
  ],
+ "Bed": [],
  "Structures": [
   {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
   {"Name": "splenic_artery", "Builder": "tube", "Parts": ["FJ2562"], "EndAt": "spleen", "From": 0.55, "To": 0.93, "RadiusMm": 2.2, "WallMm": 0.7, "Look": "Artery"},

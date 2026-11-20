@@ -1,0 +1,776 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+using Surgeo.Core;
+using Surgeo.Core.Deformable;
+using Surgeo.Core.Geometry;
+using Surgeo.Core.Processing;
+using Surgeo.Core.Tissue;
+using Surgeo.Demo;
+using Surgeo.Editor.Rendering;
+using Surgeo.Runtime;
+using SimulationMode = Surgeo.Core.Deformable.SimulationMode;
+
+namespace Surgeo.Editor.BodyParts3D
+{
+    public static partial class FullBodySurgerySceneBuilder
+    {
+        public sealed partial class LapDataCase
+        {
+            // Clean mode's builders (option C) and the world's settings derived from what they made. The rest of the case,
+            // its old builders and the code both share, is in FullBodySurgerySceneBuilder.LapData.cs.
+
+            /// <summary>Clean mode's tissues by structure name (in place of _body).</summary>
+            readonly Dictionary<string, WorldTissue> _world = new Dictionary<string, WorldTissue>();
+
+            /// <summary>
+            /// Clean mode (-surgeo-world-clean on the scene build, option C): the structures are made as tissues of the
+            /// particle world (<see cref="WorldTissue"/>: a closed rest mesh in place, a renderer for its materials), with no
+            /// old soft body, layered body, anchors or rest support. The dissect world builds from them alone.
+            /// </summary>
+            static bool WorldClean => Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-world-clean") >= 0;
+            /// <summary>The spacing (m) of the clean tissues' made surfaces (the rod's rings, the slab's grid and rim): their
+            /// vertices ride in the world's lattice as the tissue's surface points, so no more than about 1 mm apart. The
+            /// old tube wall's sweep spacing.</summary>
+            const float WorldSpacing = 0.0009f;
+            /// <summary>The longest edge (m) a clean organ's catalog mesh keeps: longer ones are split, as long as the
+            /// diagonals of the rod's and the slab's 0.9 mm grids. The spleen's catalog mesh (FJ2561, 689 vertices, edges
+            /// 5.4 mm mean and up to 31 mm) becomes 28,298 vertices with edges of 0.86 mm mean; 1.0 mm made 55,797 (offline,
+            /// 2026-11-20).</summary>
+            const float WorldEdge = 0.0014f;
+            /// <summary>How far (m) a clean tube's end goes on into the tissue it ends at (EndAt), so their particles touch and
+            /// the two share blocks (the old path linked them with SheetAnchors instead).</summary>
+            const float WorldInto = 0.002f;
+
+            /// <summary>
+            /// Clean mode: the world's main tissue as the old path chose its main organ, the target when it is an organ,
+            /// else the first organ made.
+            /// </summary>
+            void FinishClean(LapContext x)
+            {
+                if (_world.Count > 0 && !_world.Values.Any(t => t != null && t.Main))
+                {
+                    WorldTissue first = _f.Structures.Where(st => st.Builder == "organ" && _world.ContainsKey(st.Name)).Select(st => _world[st.Name]).FirstOrDefault();
+                    if (first != null) { first.Main = true; Debug.Log("Surgeo: data case: clean mode: the target '" + _f.Target + "' is not an organ; '" + first.TissueName + "' is the world's main tissue."); }
+                }
+                Debug.Log("Surgeo: data case '" + _f.Key + "': clean mode (option C): " + _world.Count + " world tissues (" + string.Join(", ", _world.Values.Where(t => t != null).Select(t => t.TissueName + (t.Main ? " main" : "") + (t.Fine ? " fine" : "") + (t.Pinned.Length > 0 ? ", " + t.Pinned.Length + " pins of " + (t.PinRadius * 1000f).ToString("0.0") + " mm" : ""))) + "); no old soft body.");
+                try { WriteWorldArgs(x); }
+                catch (Exception e) { Debug.LogError("Surgeo: data case '" + _f.Key + "': the world's settings not derived: " + e); }
+            }
+
+            /// <summary>
+            /// Clean mode's organ: the part's catalog mesh as a tissue of the world, where the old body lay (under its look's
+            /// group, in the catalog frame), with the old body's material. Its edges are split to 1.4 mm or less (the same
+            /// surface, every catalog vertex kept in place): its vertices are the tissue's surface points in the lattice.
+            /// The world fills it by voxelizing it; the catalog's spleen is closed once its 22 seam vertices are welded.
+            /// No rest support: the world holds it (as its main tissue, or through the blocks it shares).
+            /// </summary>
+            void BuildOrganClean(LapContext x, DataStructureSpec s)
+            {
+                BodyPartEntry e = s.Parts.Length > 0 ? x.Catalog.Find(s.Parts[0]) : null;
+                if (e?.Mesh == null) { Debug.LogError("Surgeo: data case: organ '" + s.Name + "' has no part " + string.Join(",", s.Parts) + "."); return; }
+                string look = string.IsNullOrEmpty(s.Look) ? e.Look : s.Look;
+                MeshData rest = CoreConvert.ToMeshData(e.Mesh, e.Id);
+                MeshData surface = SplitLongEdges(rest, WorldEdge, out int passes);
+                Material mat = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
+                var mats = new Material[Math.Max(1, surface.SubMeshCount)];
+                for (int i = 0; i < mats.Length; i++) mats[i] = mat;
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " " + e.Id, s.Name, surface, Pretty(s.Name) + "_" + e.Id, x.Group(look), mats, false);
+                t.Main = s.Name == _f.Target;
+                x.SoftRest.Add(rest);
+                _world[s.Name] = t;
+                _rest[s.Name] = rest;
+                _centre[s.Name] = e.Mesh.bounds.center;
+                Debug.Log("Surgeo: data case: clean organ '" + s.Name + "' from " + e.Name + (t.Main ? " (the world's main tissue)" : "") + ": catalog mesh " + MeshNote(rest) + "; split " + passes + " times: " + MeshNote(surface) + ".");
+            }
+
+            /// <summary>
+            /// Clean mode's tube: a solid rod (the world has no bore to keep: a vessel is clipped and cut, not opened) swept
+            /// along the old wall's line, extent and radius, closed at both ends: Sweep's half sphere at the end, a flat
+            /// disc at the start (CapStart), so the world can fill it. Where its end lies at a tissue of the world (EndAt)
+            /// the line goes on about 2 mm into it, so their particles share blocks (the old path's SheetAnchors linked its
+            /// last 3 mm to that body). Its start (the root, where the vessel goes on into the patient) is pinned: the
+            /// line's first 3 mm, points 1 mm apart, within its radius and 1 mm (the old wall's pinned open rim and its rest
+            /// support).
+            /// </summary>
+            void BuildTubeClean(LapContext x, DataStructureSpec s)
+            {
+                if (!TubeLine(x, s, out BodyPartEntry e, out List<Vec3> pts, out List<float> rad, out float lineLength)) return;
+                string look = string.IsNullOrEmpty(s.Look) ? e.Look : s.Look;
+                Vector3 centre = CoreConvert.ToVector3(pts[pts.Count / 2]);       // as the old path's, before the end goes on
+                // the root's pins: the line's first 3 mm (catalog frame)
+                var root = new List<Vector3>();
+                for (int k = 0; k <= 3; k++) root.Add(CoreConvert.ToVector3(AlongLine(pts, k * 0.001f)));
+                string into = "";
+                // EndAt is a structure made here, or a part id of the catalog (the appendix's base at the ileocaecal junction)
+                MeshData organ = null;
+                if (!string.IsNullOrEmpty(s.EndAt))
+                {
+                    if (_world.ContainsKey(s.EndAt)) _rest.TryGetValue(s.EndAt, out organ);
+                    else
+                    {
+                        BodyPartEntry endPart = x.Catalog.Find(s.EndAt);
+                        if (endPart?.Mesh != null) organ = CoreConvert.ToMeshData(endPart.Mesh, endPart.Id);
+                    }
+                }
+                if (organ != null)
+                {
+                    var inside = new MeshInsideTest { Cell = 0.01f };
+                    inside.Build(organ.Positions, organ.VertexCount, organ.Triangles, organ.Triangles.Length);
+                    Vec3 end = pts[pts.Count - 1], dir = (end - pts[pts.Count - 2]).Normalized;
+                    float reach = -1f, turn = 0f;
+                    // on along the line's own way, up to 15 mm, to where it is in the organ
+                    for (int k = 0; k <= 30 && reach < 0f; k++) if (inside.Inside(end + dir * (k * 0.0005f))) reach = k * 0.0005f;
+                    if (reach < 0f)
+                    {
+                        // the line does not run into it: toward the organ's nearest vertex instead
+                        Vec3 q = organ.Positions[0];
+                        foreach (Vec3 p in organ.Positions) if (Vec3.DistanceSq(p, end) < Vec3.DistanceSq(q, end)) q = p;
+                        float d = Vec3.Distance(q, end);
+                        if (d > 1e-6f)
+                        {
+                            Vec3 toward = (q - end) * (1f / d);
+                            for (int k = 0; k * 0.0005f <= d + 0.006f && reach < 0f; k++) if (inside.Inside(end + toward * (k * 0.0005f))) reach = k * 0.0005f;
+                            turn = (float)(Math.Acos(Math.Max(-1f, Math.Min(1f, Vec3.Dot(dir, toward)))) * 180.0 / Math.PI);
+                            dir = toward;
+                        }
+                    }
+                    if (reach >= 0f)
+                    {
+                        pts.Add(end + dir * (reach + WorldInto));
+                        rad.Add(rad[rad.Count - 1]);
+                        into = ", its end on " + ((reach + WorldInto) * 1000f).ToString("0.0") + " mm into " + s.EndAt + " (" + (reach * 1000f).ToString("0.0") + " mm to its surface" + (turn > 0f ? ", turned " + turn.ToString("0") + " degrees toward it" : "") + ")";
+                    }
+                    else Debug.LogWarning("Surgeo: data case: clean tube '" + s.Name + "': its end found no way into " + s.EndAt + " (none within 15 mm on, nor past its nearest vertex); left where it was, its particles may not touch the organ's.");
+                }
+                MeshData rod = CapStart(HollowOrganMesh.Sweep(pts, rad, WorldSpacing, true, Pretty(s.Name) + "Rod"), WorldSpacing);
+                Material outer = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
+                var mats = new[] { outer };
+                ResetBloodLook(mats);
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " (vessel)", s.Name, rod, Pretty(s.Name) + "_Rod", x.Group(look), mats, true);
+                Matrix4x4 l2w = t.transform.localToWorldMatrix;
+                bool free = string.Equals(s.Root, "free", StringComparison.OrdinalIgnoreCase);
+                // a free-ended tube (the appendix) has no root: its start is the tip, its base is at EndAt
+                t.Pinned = free ? Array.Empty<Vector3>() : root.Select(p => l2w.MultiplyPoint3x4(p)).ToArray();
+                t.PinRadius = rad[0] + 0.001f;
+                _thin[s.Name] = 2f * rad.Min();
+                x.SoftRest.Add(rod);
+                x.SoftDeepRest.Add(rod);
+                _world[s.Name] = t;
+                _rest[s.Name] = rod;
+                _centre[s.Name] = centre;
+                Debug.Log("Surgeo: data case: clean tube '" + s.Name + "' from " + e.Name + ": " + pts.Count + " points, " + (lineLength * (s.To - s.From) * 1000f).ToString("0") + " mm, radius " + (rad.Average() * 1000f).ToString("0.0") + " mm" + into + "; rod " + MeshNote(rod) + "; " + (free ? "its root is free (Root \"free\"): no start pins." : "its root pinned at " + t.Pinned.Length + " points within " + (t.PinRadius * 1000f).ToString("0.0") + " mm."));
+            }
+
+            /// <summary>The point at arc length at (m) along a polyline (its last point past its end).</summary>
+            static Vec3 AlongLine(List<Vec3> line, float at)
+            {
+                float walked = 0f;
+                for (int i = 0; i + 1 < line.Count; i++)
+                {
+                    float len = Vec3.Distance(line[i], line[i + 1]);
+                    if (walked + len >= at) return len > 1e-9f ? line[i] + (line[i + 1] - line[i]) * ((at - walked) / len) : line[i];
+                    walked += len;
+                }
+                return line[line.Count - 1];
+            }
+
+            /// <summary>
+            /// Clean mode's sheet: the old path's surface (its stations, its run from Of's surface to the part's and its
+            /// bulge into the cavity) sampled about 0.9 mm apart instead of its 7 rows of about 3 mm, thickened into a closed
+            /// slab: two faces half its thickness either side along the vertex normals, stitched at the rim (Slab). The
+            /// thickness is the old layers' (serosa 0.5 mm and fat 2 mm), at least 1.5 mm. Its near edge runs through Of's
+            /// own surface vertices (the stations), so the slab's rim there straddles Of's surface and the world takes those
+            /// fine particles into Of's blocks (a fine particle in the cube of a body's coarse block joins it), as the old
+            /// path's SheetAnchors linked that edge to Of's body. (Going on 2 mm into Of along the line from the part bent
+            /// the gastrosplenic slab up to 98 degrees at that edge, its faces crossing there; offline, 2026-11-20.) Its far
+            /// edge (on the part, where the ligament goes on into the stomach or the wall) is pinned: its points, within
+            /// 2 mm (the old SheetAnchors' pins). Where the two sides lie close the old bulge is a tall narrow arch (the
+            /// gastrosplenic one 2.4 mm across under 7.8 mm), sharper at its top than the slab is thick: the slab's faces
+            /// cross a little there (edges to 2.8 mm), within the cells MarkNear gives it anyway.
+            /// </summary>
+            void BuildSheetClean(LapContext x, DataStructureSpec s)
+            {
+                if (!SheetStations(x, s, out BodyPartEntry far, out Vector3[] nearPts, out Vector3[] farPts, out float least, out float run)) return;
+                int along = nearPts.Length - 1;
+                Vector3 cavity = Vector3.back;      // anterior (catalog frame: z posterior)
+                float width = s.WidthMm * 1e-3f;
+                Vector3 Near(float kf) { int k = Mathf.Min(along - 1, (int)kf); return Vector3.Lerp(nearPts[k], nearPts[k + 1], kf - k); }
+                Vector3 Far(float kf) { int k = Mathf.Min(along - 1, (int)kf); return Vector3.Lerp(farPts[k], farPts[k + 1], kf - k); }
+                // the old path's surface at kf stations along (0 .. along) and u across (0 on Of, 1 on the part): at whole
+                // stations the old grid's points themselves
+                Vector3 At(float kf, float u)
+                {
+                    Vector3 n0 = Near(kf), f0 = Far(kf);
+                    float bulge = Mathf.Max(0f, (width - Vector3.Distance(n0, f0)) * 0.5f) + 0.002f;
+                    return Vector3.Lerp(n0, f0, u) + cavity * (bulge * Mathf.Sin(u * Mathf.PI));
+                }
+                // along: each station's step cut so no row's step is over the spacing
+                var ks = new List<float>();
+                for (int k = 0; k < along; k++)
+                {
+                    float most = 0f;
+                    for (int j = 0; j <= 12; j++) most = Mathf.Max(most, Vector3.Distance(At(k, j / 12f), At(k + 1, j / 12f)));
+                    int n = Mathf.Max(1, Mathf.CeilToInt(most / WorldSpacing));
+                    for (int q = 0; q < n; q++) ks.Add(k + (float)q / n);
+                }
+                ks.Add(along);
+                // across: rows even in u, as many as its steepest stretch needs
+                float steep = 0f;
+                foreach (float kf in ks)
+                    for (int j = 0; j < 48; j++) steep = Mathf.Max(steep, Vector3.Distance(At(kf, j / 48f), At(kf, (j + 1) / 48f)) * 48f);
+                int across = Mathf.Max(6, Mathf.CeilToInt(steep / WorldSpacing));
+                int rows = across + 1, cols = ks.Count;
+                var grid = new Vec3[rows * cols];
+                for (int r = 0; r < rows; r++)
+                    for (int c = 0; c < cols; c++) grid[r * cols + c] = CoreConvert.ToVec3(At(ks[c], (float)r / across));
+                float thick = Mathf.Max(0.0015f, 0.0005f + 0.002f);
+                MeshData slab = Slab(grid, rows, cols, thick, WorldSpacing, Pretty(s.Name) + "Slab");
+                string look = string.IsNullOrEmpty(s.Look) ? "Fat" : s.Look;
+                Material fat = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
+                var mats = new[] { fat };
+                ResetBloodLook(mats);
+                WorldTissue t = MakeTissue(Pretty(s.Name) + " (fold)", s.Name, slab, Pretty(s.Name) + "_Slab", x.Group(look), mats, true);
+                Matrix4x4 l2w = t.transform.localToWorldMatrix;
+                t.Pinned = ks.Select(kf => l2w.MultiplyPoint3x4(Far(kf))).ToArray();
+                t.PinRadius = 0.002f;
+                _thin[s.Name] = thick;
+                x.SoftRest.Add(slab);
+                _world[s.Name] = t;
+                _rest[s.Name] = slab;
+                _centre[s.Name] = Vector3.Lerp(nearPts[along / 2], farPts[along / 2], 0.5f);
+                Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "' between " + s.Of + " and " + far.Name + ": " + (run * 1000f).ToString("0") + " mm along, gaps " + (least * 1000f).ToString("0.0") + " mm and up; a grid of " + cols + " along by " + rows + " across" + (_world.ContainsKey(s.Of) ? "" : " (" + s.Of + " is not a world tissue)") + ", " + (thick * 1000f).ToString("0.0") + " mm thick: slab " + MeshNote(slab) + "; its far edge pinned at " + t.Pinned.Length + " points within " + (t.PinRadius * 1000f).ToString("0.0") + " mm.");
+            }
+
+            // ---- clean mode's meshes (option C)
+
+            /// <summary>
+            /// A tissue of the world: a new object under the parent with an identity local transform (its mesh in the
+            /// catalog frame, as the old bodies' were, so its vertices land where theirs did), its mesh saved as a readable
+            /// asset in the case's World folder, a renderer with the materials (the world draws the tissue with its splats in
+            /// them and turns the renderer off).
+            /// </summary>
+            static WorldTissue MakeTissue(string objectName, string tissueName, MeshData mesh, string assetName, Transform parent, Material[] mats, bool fine)
+            {
+                var go = new GameObject(objectName);
+                go.transform.SetParent(parent, false);
+                go.AddComponent<MeshFilter>().sharedMesh = SceneRigBuilder.SaveMesh(mesh, Folder + "/World", assetName);
+                go.AddComponent<MeshRenderer>().sharedMaterials = mats;
+                var t = go.AddComponent<WorldTissue>();
+                t.TissueName = tissueName;
+                t.Fine = fine;
+                return t;
+            }
+
+            /// <summary>
+            /// The mesh with every edge longer than most split at its middle, again until none is (16 passes at most): the
+            /// same surface, every vertex kept in place and the new ones on its edges, so no two of its vertices along an
+            /// edge lie more than most apart. A triangle with one, two or three long edges is cut into two, three or four.
+            /// Normals and UVs are averaged onto the new vertices, submeshes kept; the source is not changed.
+            /// </summary>
+            static MeshData SplitLongEdges(MeshData src, float most, out int passes)
+            {
+                var pos = new List<Vec3>(src.Positions);
+                List<Vec3> nrm = src.HasNormals ? new List<Vec3>(src.Normals) : null;
+                List<Vec2> uv = src.HasUVs ? new List<Vec2>(src.UVs) : null;
+                var tris = new List<int>(src.Triangles);
+                var sub = new List<int>(new int[tris.Count / 3]);
+                for (int r = 0; r < src.SubMeshCount; r++)
+                {
+                    SubMeshRange range = src.SubMeshes[r];
+                    for (int t = range.TriangleStart; t < range.TriangleStart + range.TriangleCount && t < sub.Count; t++) sub[t] = r;
+                }
+                float most2 = most * most;
+                var mid = new Dictionary<long, int>();
+                for (passes = 0; passes < 16; passes++)
+                {
+                    mid.Clear();
+                    int Mid(int a, int b)
+                    {
+                        if (Vec3.DistanceSq(pos[a], pos[b]) <= most2) return -1;
+                        long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                        if (mid.TryGetValue(key, out int m)) return m;
+                        m = pos.Count;
+                        pos.Add((pos[a] + pos[b]) * 0.5f);
+                        nrm?.Add((nrm[a] + nrm[b]).Normalized);
+                        uv?.Add((uv[a] + uv[b]) * 0.5f);
+                        mid[key] = m;
+                        return m;
+                    }
+                    var nt = new List<int>(tris.Count * 2);
+                    var ns = new List<int>(sub.Count * 2);
+                    void Add(int a, int b, int c, int sm) { nt.Add(a); nt.Add(b); nt.Add(c); ns.Add(sm); }
+                    for (int t = 0; t < sub.Count; t++)
+                    {
+                        int a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2], sm = sub[t];
+                        int ab = Mid(a, b), bc = Mid(b, c), ca = Mid(c, a);
+                        int split = (ab >= 0 ? 1 : 0) + (bc >= 0 ? 1 : 0) + (ca >= 0 ? 1 : 0);
+                        if (split == 0) { Add(a, b, c, sm); continue; }
+                        if (split == 3) { Add(a, ab, ca, sm); Add(ab, b, bc, sm); Add(ca, bc, c, sm); Add(ab, bc, ca, sm); continue; }
+                        // turned (winding kept) so that one long edge is ab, or two are ab and bc
+                        if (split == 1 ? bc >= 0 : ab < 0) (a, b, c, ab, bc, ca) = (b, c, a, bc, ca, ab);
+                        else if (split == 1 ? ca >= 0 : bc < 0) (a, b, c, ab, bc, ca) = (c, a, b, ca, ab, bc);
+                        if (split == 1) { Add(a, ab, c, sm); Add(ab, b, c, sm); continue; }
+                        Add(ab, b, bc, sm);
+                        if (Vec3.DistanceSq(pos[a], pos[bc]) <= Vec3.DistanceSq(pos[ab], pos[c])) { Add(a, ab, bc, sm); Add(a, bc, c, sm); }
+                        else { Add(a, ab, c, sm); Add(ab, bc, c, sm); }
+                    }
+                    if (mid.Count == 0) break;
+                    tris = nt;
+                    sub = ns;
+                }
+                var outMesh = new MeshData(pos.ToArray(), tris.ToArray(), src.Name) { Normals = nrm?.ToArray(), UVs = uv?.ToArray(), TriangleSubMeshIds = sub.ToArray() };
+                outMesh.RebuildSubMeshesFromIds(Math.Max(1, src.SubMeshCount), src.SubMeshCount > 0 ? src.SubMeshes.Select(r => r.MaterialIndex).ToArray() : null);
+                return outMesh;
+            }
+
+            /// <summary>
+            /// A swept tube (HollowOrganMesh.Sweep with its closed end) closed at its open start too, by a flat disc of
+            /// rings no more than spacing apart down to its centre: Sweep leaves the start open (the old wall's rim was
+            /// pinned there), the world fills only closed surfaces. The open rim must be Sweep's first ring (its first
+            /// vertices); the disc's triangles face back along the line.
+            /// </summary>
+            static MeshData CapStart(MeshData tube, float spacing)
+            {
+                int[] tri = tube.Triangles;
+                var uses = new Dictionary<long, int>();
+                for (int t = 0; t + 2 < tri.Length; t += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int a = tri[t + e], b = tri[t + (e + 1) % 3];
+                        long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                        uses[key] = uses.TryGetValue(key, out int n) ? n + 1 : 1;
+                    }
+                var rim = new HashSet<int>();
+                foreach (KeyValuePair<long, int> kv in uses) if (kv.Value == 1) { rim.Add((int)(kv.Key >> 32)); rim.Add((int)(kv.Key & 0xffffffffL)); }
+                int seg = rim.Count;
+                if (seg < 3 || 2 * seg > tube.VertexCount || Enumerable.Range(0, seg).Any(i => !rim.Contains(i)))
+                    throw new InvalidOperationException("the swept tube's open rim is not its first ring (" + seg + " open vertices)");
+                var pos = new List<Vec3>(tube.Positions);
+                var all = new List<int>(tri);
+                Vec3 c0 = Vec3.Zero, c1 = Vec3.Zero;
+                for (int q = 0; q < seg; q++) { c0 += pos[q]; c1 += pos[seg + q]; }
+                c0 = c0 * (1f / seg);
+                c1 = c1 * (1f / seg);
+                Vec3 back = (c0 - c1).Normalized;
+                float r0 = 0f;
+                for (int q = 0; q < seg; q++) r0 += Vec3.Distance(pos[q], c0);
+                r0 /= seg;
+                void Tri(int a, int b, int c)
+                {
+                    if (Vec3.Dot(Vec3.Cross(pos[b] - pos[a], pos[c] - pos[a]), back) < 0f) { int sw = b; b = c; c = sw; }
+                    all.Add(a); all.Add(b); all.Add(c);
+                }
+                int rings = Math.Max(1, (int)MathF.Ceiling(r0 / spacing));
+                int prev = 0;
+                for (int k = 1; k < rings; k++)
+                {
+                    float f = 1f - (float)k / rings;
+                    int start = pos.Count;
+                    for (int q = 0; q < seg; q++) pos.Add(c0 + (pos[q] - c0) * f);
+                    for (int q = 0; q < seg; q++)
+                    {
+                        int a = prev + q, b = prev + (q + 1) % seg, c = start + q, d = start + (q + 1) % seg;
+                        Tri(a, b, d);
+                        Tri(a, d, c);
+                    }
+                    prev = start;
+                }
+                int centre = pos.Count;
+                pos.Add(c0);
+                for (int q = 0; q < seg; q++) Tri(prev + q, prev + (q + 1) % seg, centre);
+                return new MeshData(pos.ToArray(), all.ToArray(), tube.Name);
+            }
+
+            /// <summary>
+            /// A sheet (a grid of rows by cols points, wound as the old sheet: (i0, i2, i1), (i1, i2, i3)) thickened into a
+            /// closed slab: its two faces thick / 2 either side along the grid's vertex normals, and its rim stitched between
+            /// them round the grid's border in levels no more than spacing apart. Wound outward throughout (the face on the
+            /// normals' side as the grid, the other turned, the rim to match both).
+            /// </summary>
+            static MeshData Slab(Vec3[] grid, int rows, int cols, float thick, float spacing, string name)
+            {
+                var tris = new List<int>();
+                for (int r = 0; r + 1 < rows; r++)
+                    for (int c = 0; c + 1 < cols; c++)
+                    {
+                        int i0 = r * cols + c, i1 = i0 + 1, i2 = i0 + cols, i3 = i2 + 1;
+                        tris.Add(i0); tris.Add(i2); tris.Add(i1);
+                        tris.Add(i1); tris.Add(i2); tris.Add(i3);
+                    }
+                var sheet = new MeshData(grid, tris.ToArray(), name);
+                sheet.RecalculateNormals();
+                Vec3[] nrm = sheet.Normals;
+                int n = grid.Length;
+                float half = 0.5f * thick;
+                var pos = new List<Vec3>(2 * n + 4 * (rows + cols));
+                for (int i = 0; i < n; i++) pos.Add(grid[i] + nrm[i] * half);
+                for (int i = 0; i < n; i++) pos.Add(grid[i] - nrm[i] * half);
+                var all = new List<int>(tris);
+                for (int t = 0; t < tris.Count; t += 3) { all.Add(tris[t] + n); all.Add(tris[t + 2] + n); all.Add(tris[t + 1] + n); }
+                // the border, each edge a -> b the way the grid's own triangles run it: the last row on, the last column
+                // back, the first row back, the first column on
+                int lastRow = rows - 1, lastCol = cols - 1;
+                var loop = new List<int>();
+                for (int c = 0; c < lastCol; c++) loop.Add(lastRow * cols + c);
+                for (int r = lastRow; r > 0; r--) loop.Add(r * cols + lastCol);
+                for (int c = lastCol; c > 0; c--) loop.Add(c);
+                for (int r = 0; r < lastRow; r++) loop.Add(r * cols);
+                int levels = Math.Max(1, (int)MathF.Ceiling(thick / spacing));
+                var at = new int[levels + 1][];
+                at[0] = loop.ToArray();
+                at[levels] = loop.Select(v => v + n).ToArray();
+                for (int l = 1; l < levels; l++)
+                {
+                    at[l] = new int[loop.Count];
+                    float off = half - thick * l / levels;
+                    for (int i = 0; i < loop.Count; i++) { at[l][i] = pos.Count; pos.Add(grid[loop[i]] + nrm[loop[i]] * off); }
+                }
+                for (int i = 0; i < loop.Count; i++)
+                {
+                    int j = (i + 1) % loop.Count;
+                    for (int l = 0; l < levels; l++)
+                    {
+                        int a0 = at[l][i], b0 = at[l][j], a1 = at[l + 1][i], b1 = at[l + 1][j];
+                        all.Add(b0); all.Add(a0); all.Add(a1);
+                        all.Add(b0); all.Add(a1); all.Add(b1);
+                    }
+                }
+                return new MeshData(pos.ToArray(), all.ToArray(), name);
+            }
+
+            /// <summary>
+            /// For the log: a mesh's vertices and triangles, its mean and longest edge, and whether it is closed: every edge
+            /// of two triangles, by its vertices' indices and once they are welded by place (what the world's voxelizing
+            /// sees). A seam of split vertices is open by index only; vertices that lie on each other (the sheet's stations
+            /// on one vertex of Of or of the part, as in the old sheet) make zero-area triangles, edges overused by place only.
+            /// </summary>
+            static string MeshNote(MeshData m)
+            {
+                var weld = new Dictionary<(int, int, int), int>();
+                var id = new int[m.VertexCount];
+                for (int i = 0; i < id.Length; i++)
+                {
+                    Vec3 p = m.Positions[i];
+                    var key = ((int)MathF.Round(p.x * 1e6f), (int)MathF.Round(p.y * 1e6f), (int)MathF.Round(p.z * 1e6f));
+                    if (!weld.TryGetValue(key, out int w)) { w = weld.Count; weld[key] = w; }
+                    id[i] = w;
+                }
+                var byPlace = new Dictionary<long, int>();
+                var byIndex = new Dictionary<long, int>();
+                double sum = 0;
+                float longest = 0f;
+                int count = 0;
+                int[] tri = m.Triangles;
+                long Key(int u, int v) => u < v ? ((long)u << 32) | (uint)v : ((long)v << 32) | (uint)u;
+                for (int t = 0; t + 2 < tri.Length; t += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int a = tri[t + e], b = tri[t + (e + 1) % 3];
+                        float len = Vec3.Distance(m.Positions[a], m.Positions[b]);
+                        sum += len; count++; longest = Math.Max(longest, len);
+                        long kp = Key(id[a], id[b]), ki = Key(a, b);
+                        byPlace[kp] = byPlace.TryGetValue(kp, out int np) ? np + 1 : 1;
+                        byIndex[ki] = byIndex.TryGetValue(ki, out int ni) ? ni + 1 : 1;
+                    }
+                string Closed(Dictionary<long, int> uses)
+                {
+                    int open = 0, over = 0;
+                    foreach (int c in uses.Values) { if (c == 1) open++; else if (c > 2) over++; }
+                    return open == 0 && over == 0 ? "closed" : open + " open and " + over + " overused edges";
+                }
+                return m.VertexCount + " vertices, " + m.TriangleCount + " triangles, edges " + (count > 0 ? sum / count * 1000.0 : 0.0).ToString("0.00") + " mm mean and " + (longest * 1000f).ToString("0.00") + " mm longest, " +
+                       "by index " + Closed(byIndex) + ", by place " + Closed(byPlace);
+            }
+
+            // ---- the world's settings, derived from the tissues (C1): the scene's .world.args
+
+            /// <summary>The full extent (m) across of each fine clean tissue: a tube's smallest diameter, a sheet's slab thickness (for the fine divisor).</summary>
+            readonly Dictionary<string, float> _thin = new Dictionary<string, float>();
+            /// <summary>How near (m) a static part's surface must come to the main tissue's to count as its bed.</summary>
+            const float BedReach = 0.003f;
+            /// <summary>How near (m) a static organ's bounds must come to the data tissues' bounds to join the world.</summary>
+            const float WorldReach = 0.04f;
+            /// <summary>The fine lattice's most cells (the solver stops at 40 million; half of that is already heavy).</summary>
+            const long FineCellsMost = 20_000_000;
+            /// <summary>The fewest fine spacings the thinnest fine tissue is to be across.</summary>
+            const float FineAcross = 3f;
+
+            /// <summary>The part's name as DissectWorld.ClassOf matches it: without the FJ number, _ for a space.</summary>
+            static string WorldName(BodyPartEntry p)
+            {
+                string n = (p.Name ?? p.Id ?? "").Trim();
+                if (n.Length > 3 && n[0] == 'F' && n[1] == 'J' && char.IsDigit(n[2])) { int sp = n.IndexOf(' '); if (sp > 0) n = n.Substring(sp + 1).Trim(); }
+                return n.Replace(' ', '_');
+            }
+
+            /// <summary>
+            /// A CT patient's part ("Liver (CT s1233)") by its name up to the patient's tag and a star, so it matches whatever
+            /// the patient's tag is (the entries the runner had by hand); an atlas part by its whole name.
+            /// </summary>
+            static string WorldPattern(string name)
+            {
+                int ct = name.IndexOf("_(CT", StringComparison.OrdinalIgnoreCase);
+                return ct > 0 ? name.Substring(0, ct + 4) + "*" : name;
+            }
+
+            /// <summary>
+            /// The vessels, the ducts and the fat that LapIsOrgan counts as organs: too thin for the world's lattice, and the
+            /// hand-written lists never took them (the bile ducts have a look of their own; the gall bladder has it too).
+            /// </summary>
+            static bool IsThin(BodyPartEntry p)
+            {
+                string n = (p.Name ?? "").ToLowerInvariant();
+                return p.Look == "Artery" || p.Look == "Vein" || p.Look == "Fat" || (p.Look == "Bile" && (n.Contains("duct") || n.Contains("tributary") || n.Contains("biliary")));
+            }
+
+            static float BoundsGap(Bounds a, Bounds b)
+            {
+                Vector3 d = Vector3.Max(Vector3.zero, Vector3.Max(a.min - b.max, b.min - a.max));
+                return d.magnitude;
+            }
+
+            /// <summary>
+            /// Derives the world's organs and the fine divisor from the tissues just made and writes them beside the scene
+            /// (Assets/Surgeo/Scenes/WorldArgs~/NAME.world.args, a first comment line with the coarse spacing, then flags one to a line; Tools/Regress/regress_run.py reads it in place of
+            /// the case file's World). organs: the static parts the main tissue's rest surface touches or comes within 3 mm
+            /// of (its bed; none when there are none). more: any other static organ whose bounds come within 40 mm of the
+            /// union of the data tissues' bounds, one body per part except the groups the hand-written lists used (the
+            /// stomach with the duodenum, the colon's parts, the small bowel). Left out: the parts the structures are made
+            /// from (not static), the wall and the lining (LapIsOrgan is false for them), the vessels and the fat. fine: the smallest
+            /// divisor that keeps the thinnest fine tissue FineAcross spacings across, written only when it is not
+            /// args_world.txt's.
+            /// </summary>
+            void WriteWorldArgs(LapContext x)
+            {
+                var log = new System.Text.StringBuilder();
+                string mainName = _world.FirstOrDefault(kv => kv.Value != null && kv.Value.Main).Key;
+                var all = new Bounds();
+                bool anyBounds = false;
+                foreach (DataStructureSpec s in _f.Structures)
+                {
+                    if (!_rest.TryGetValue(s.Name, out MeshData md) || md.VertexCount == 0) continue;
+                    Bounds b = BoundsOf(md);
+                    if (anyBounds) all.Encapsulate(b); else { all = b; anyBounds = true; }
+                }
+                if (!anyBounds) { Debug.LogWarning("Surgeo: data case: world settings: no tissue made, nothing derived."); return; }
+
+                // ---- the main tissue's bed
+                var bed = new List<(BodyPartEntry part, float gap)>();
+                var touching = new List<(BodyPartEntry part, float gap)>();
+                var skipped = new List<string>();
+                MeshData mainRest = mainName != null && _rest.TryGetValue(mainName, out MeshData mr) ? mr : null;
+                Vector3[] mainV = mainRest?.Positions.Select(CoreConvert.ToVector3).ToArray();
+                TriGrid mainGrid = mainRest != null ? new TriGrid(mainV, mainRest.Triangles, BedReach, BoundsOf(mainRest)) : null;
+                var candidates = new List<(BodyPartEntry part, float boundsGap)>();
+                foreach (var (part, go) in x.StaticParts)
+                {
+                    // static parts are already without the parts the structures are made from (LapCase.NotStatic); a sheet's far
+                    // part (the stomach for the gastrosplenic ligament) stays: it is static, and the world holds the sheet on it
+                    if (part.Mesh == null || !LapIsOrgan(part)) continue;
+                    if (IsThin(part)) { skipped.Add(part.Name); continue; }
+                    candidates.Add((part, BoundsGap(all, part.Mesh.bounds)));
+                }
+                if (mainRest != null)
+                {
+                    Bounds mb = BoundsOf(mainRest);
+                    foreach (var (part, _) in candidates)
+                    {
+                        if (BoundsGap(mb, part.Mesh.bounds) > BedReach) continue;
+                        Vector3[] pv = part.Mesh.vertices;
+                        var partGrid = new TriGrid(pv, part.Mesh.triangles, BedReach, mb);
+                        float gap = float.MaxValue;
+                        foreach (Vector3 p in pv) gap = Mathf.Min(gap, mainGrid.Nearest(p));
+                        foreach (Vector3 p in mainV) gap = Mathf.Min(gap, partGrid.Nearest(p));
+                        if (gap <= BedReach) touching.Add((part, gap));
+                    }
+                }
+                touching = touching.OrderBy(b => b.gap).ThenBy(b => b.part.Id, StringComparer.Ordinal).ToList();
+                // The bed is declared (case.json Bed: part ids or names), not guessed from the surfaces: in data mode every data
+                // tissue glues to the organs of the bed, so a colon that only touches the spleen must not become one. A
+                // declared part is looked up among the static organs (a CT patient's by its name).
+                foreach (string d in _f.Bed ?? Array.Empty<string>())
+                {
+                    var found = candidates.Select(c => c.part).Where(q => string.Equals(q.Id, d, StringComparison.OrdinalIgnoreCase) || string.Equals(q.Name, d, StringComparison.OrdinalIgnoreCase)).ToList();
+                    bool isId = d.Length > 2 && d.StartsWith("FJ", StringComparison.OrdinalIgnoreCase) && char.IsDigit(d[2]);
+                    if (found.Count == 0 && !isId) found = candidates.Select(c => c.part).Where(q => (q.Name ?? "").IndexOf(d, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                    if (found.Count == 0) { Debug.LogWarning("Surgeo: data case '" + _f.Key + "': Bed '" + d + "' is not a static organ of this catalog; left out."); continue; }
+                    foreach (BodyPartEntry q in found) if (bed.All(b => b.part.Id != q.Id)) bed.Add((q, touching.Where(t => t.part.Id == q.Id).Select(t => t.gap).DefaultIfEmpty(-1f).First()));
+                }
+                // the liver is one organ: when any of its segments is the bed, the segments within reach are all glued
+                var near0 = candidates.Where(c => c.boundsGap <= WorldReach).Select(c => c.part).ToList();
+                if (bed.Any(b => b.part.Look == "Liver"))
+                    foreach (BodyPartEntry lp in near0.Where(q => q.Look == "Liver" && bed.All(b => b.part.Id != q.Id)).ToList())
+                        bed.Add((lp, BoundsGap(all, lp.Mesh.bounds)));
+                var bedIds = new HashSet<string>(bed.Select(b => b.part.Id));
+                // -organs matches by substring and does not read a star (OrganParts), so a CT part is its name up to the tag
+                string organs = bed.Count == 0 ? "none" : string.Join(";", bed.Select(b => WorldPattern(WorldName(b.part)).TrimEnd('*')).Distinct());
+                log.Append("bed of '" + (mainName ?? "no main tissue") + "', declared in case.json: " + (bed.Count == 0 ? "none" : string.Join(", ", bed.Select(b => b.part.Name + (b.gap >= 0f ? " " + (b.gap * 1000f).ToString("0.0") + " mm" : "")))) + "\n");
+                var undeclared = touching.Where(t => !bedIds.Contains(t.part.Id)).ToList();
+                if (undeclared.Count > 0) log.Append("touching but not declared (surface within " + (BedReach * 1000f).ToString("0") + " mm): " + string.Join(", ", undeclared.Select(t => t.part.Name + " " + (t.gap * 1000f).ToString("0.0") + " mm")) + "\n");
+
+                // ---- the other organs within reach
+                var near = candidates.Where(c => !bedIds.Contains(c.part.Id) && c.boundsGap <= WorldReach).OrderBy(c => c.boundsGap).ThenBy(c => c.part.Id, StringComparer.Ordinal).ToList();
+                var groups = new List<List<string>>();          // each a body: its patterns, joined with +
+                var byKey = new Dictionary<string, List<string>>();
+                foreach (var (part, gap) in near)
+                {
+                    string n = WorldName(part), low = n.ToLowerInvariant(), pat = WorldPattern(n), key = null;
+                    bool bowel = LapIsSmallBowel(part) && part.Look == "Bowel";
+                    if (bowel && (low.Contains("jejun") || low.Contains("ileum"))) { key = "small bowel"; pat = low.Contains("jejun") ? "jejunum*" : "ileum*"; }
+                    else if (bowel && low.StartsWith("small_bowel")) key = "small bowel";
+                    else if (part.Look == "Liver") key = "liver";
+                    else if (low.Contains("stomach") || low.Contains("duodenum")) key = "stomach";
+                    else if (low.Contains("colon") && !low.Contains("mesocolon")) key = "colon";
+                    if (key == null) { groups.Add(new List<string> { pat }); continue; }
+                    if (!byKey.TryGetValue(key, out List<string> g)) { g = new List<string>(); byKey[key] = g; groups.Add(g); }
+                    if (!g.Contains(pat)) g.Add(pat);
+                }
+                if (groups.Count > 58) { Debug.LogWarning("Surgeo: data case: world settings: " + groups.Count + " bodies; DissectWorld.ClassOf takes 58, the rest left out."); groups = groups.Take(58).ToList(); }
+                string more = groups.Count == 0 ? "none" : string.Join(";", groups.Select(g => string.Join("+", g)));
+                log.Append("within " + (WorldReach * 1000f).ToString("0") + " mm of the tissues' bounds: " + (near.Count == 0 ? "none" : string.Join(", ", near.Select(c => c.part.Name + " " + (c.boundsGap * 1000f).ToString("0.0") + " mm")))).Append('\n');
+                if (skipped.Count > 0) log.Append("not taken (vessels, ducts and fat): " + skipped.Count + " parts\n");
+
+                // ---- the fine lattice's divisor
+                float coarse = 0.003f;
+                int shared = 0;
+                string[] tok = (ReadArgsWorld() ?? "").Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 0; i + 1 < tok.Length; i++)
+                {
+                    if (tok[i] == "-surgeo-dissect-world" && float.TryParse(tok[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mm) && mm > 0f) coarse = mm * 1e-3f;
+                    if (tok[i] == "-surgeo-dissect-world-fine" && int.TryParse(tok[i + 1], out int d0)) shared = d0;
+                }
+                var fine = _world.Where(kv => kv.Value != null && kv.Value.Fine && _thin.ContainsKey(kv.Key)).Select(kv => kv.Key).ToList();
+                string fineLine = null;
+                if (fine.Count > 0)
+                {
+                    // _thin is each fine tissue's full extent across (a tube's diameter, a sheet's thickness)
+                    string thinnest = fine.OrderBy(k => _thin[k]).First();
+                    float thin = _thin[thinnest];
+                    int want = Math.Max(Math.Max(2, shared), (int)Math.Ceiling(FineAcross * coarse / thin - 1e-4f));
+                    Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
+                    foreach (string k in fine) { Bounds b = BoundsOf(_rest[k]); lo = Vector3.Min(lo, b.min); hi = Vector3.Max(hi, b.max); }
+                    Vector3 ext = hi - lo;
+                    long Cells(int d) { float h = coarse / d; return (long)(Mathf.CeilToInt(ext.x / h + 3f) + 4) * (Mathf.CeilToInt(ext.y / h + 3f) + 4) * (Mathf.CeilToInt(ext.z / h + 3f) + 4); }
+                    // past the budget the solver throws and the world is off (DissectWorld, 40 million): the divisor comes down
+                    int div = want;
+                    while (div > 2 && Cells(div) > FineCellsMost) div--;
+                    float hf = coarse / div;
+                    log.Append("fine lattice: the thinnest fine tissue is '" + thinnest + "' (" + (thin * 1000f).ToString("0.00") + " mm across), coarse spacing " + (coarse * 1000f).ToString("0.0") + " mm, args_world.txt " + (shared > 0 ? shared.ToString() : "none") + ": wanted divisor " + want + ", taken " + div + " (" + (hf * 1000f).ToString("0.00") + " mm, " + (thin / hf).ToString("0.0") + " across), about " + (Cells(div) / 1e6).ToString("0.0") + " million cells in " + (ext.x * 1000f).ToString("0") + " x " + (ext.y * 1000f).ToString("0") + " x " + (ext.z * 1000f).ToString("0") + " mm; the divisor is for the coarse spacing h = " + (coarse * 1000f).ToString("0.0") + " mm.\n");
+                    if (div < want) Debug.LogWarning("Surgeo: data case: world settings: divisor " + want + " would need " + Cells(want) + " fine cells (budget " + FineCellsMost + "); took " + div + ", the thinnest tissue is " + (thin / hf).ToString("0.0") + " spacings across.");
+                    if (div != shared) fineLine = "-surgeo-dissect-world-fine " + div;
+                }
+
+                string text = "# coarse spacing (mm) the divisor was derived for: " + (coarse * 1000f).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "\n-surgeo-dissect-world-organs " + organs + "\n-surgeo-dissect-world-more " + more + "\n" + (fineLine != null ? fineLine + "\n" : "");
+                string path = WorldArgsPath();
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, text);
+                Debug.Log("Surgeo: data case '" + _f.Key + "': the world's settings, derived and written to " + path + ":\n" + log + text);
+            }
+
+            /// <summary>The scene's derived world flags: Scenes/WorldArgs~/NAME.world.args (a folder ending in ~ is not imported by Unity).</summary>
+            string WorldArgsPath()
+            {
+                string scene = Path.GetFullPath(Path.Combine(Application.dataPath, "..", ScenePath));
+                return Path.Combine(Path.GetDirectoryName(scene), "WorldArgs~", Path.GetFileNameWithoutExtension(scene) + ".world.args");
+            }
+
+            /// <summary>
+            /// Every data-case build starts by deleting the scene's .world.args (clean or not), so a file left by an earlier
+            /// build never outlives it: it is written again only when the settings were derived (WriteWorldArgs).
+            /// </summary>
+            void DeleteWorldArgs()
+            {
+                try { string path = WorldArgsPath(); if (File.Exists(path)) File.Delete(path); }
+                catch (Exception e) { Debug.LogWarning("Surgeo: data case: the old .world.args could not be deleted: " + e.Message); }
+            }
+
+            /// <summary>Tools/Regress/args_world.txt's text (the shared world flags), or null when it is not there.</summary>
+            static string ReadArgsWorld()
+            {
+                string path = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Tools", "Regress", "args_world.txt"));
+                return File.Exists(path) ? File.ReadAllText(path) : null;
+            }
+
+            static Bounds BoundsOf(MeshData m)
+            {
+                Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
+                foreach (Vec3 q in m.Positions) { Vector3 p = CoreConvert.ToVector3(q); lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+                var b = new Bounds();
+                b.SetMinMax(lo, hi);
+                return b;
+            }
+
+            /// <summary>
+            /// A mesh's triangles in a hash grid, for the nearest surface point of a point within reach: each triangle is in
+            /// every cell its bounds, grown by reach, overlap; only the triangles that come near where (a bounds) are kept.
+            /// </summary>
+            sealed class TriGrid
+            {
+                readonly Vector3[] _v;
+                readonly int[] _t;
+                readonly float _cell;
+                readonly float _reach;
+                readonly Dictionary<long, List<int>> _at = new Dictionary<long, List<int>>();
+
+                public TriGrid(Vector3[] v, int[] t, float reach, Bounds where)
+                {
+                    _v = v; _t = t; _reach = reach;
+                    _cell = Math.Max(0.004f, 2f * reach);
+                    Bounds area = where;
+                    area.Expand(2f * reach);
+                    for (int i = 0; i + 2 < t.Length; i += 3)
+                    {
+                        Vector3 a = v[t[i]], b = v[t[i + 1]], c = v[t[i + 2]];
+                        Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)) - Vector3.one * reach, hi = Vector3.Max(a, Vector3.Max(b, c)) + Vector3.one * reach;
+                        if (lo.x > area.max.x || hi.x < area.min.x || lo.y > area.max.y || hi.y < area.min.y || lo.z > area.max.z || hi.z < area.min.z) continue;
+                        for (int ix = Mathf.FloorToInt(lo.x / _cell); ix <= Mathf.FloorToInt(hi.x / _cell); ix++)
+                            for (int iy = Mathf.FloorToInt(lo.y / _cell); iy <= Mathf.FloorToInt(hi.y / _cell); iy++)
+                                for (int iz = Mathf.FloorToInt(lo.z / _cell); iz <= Mathf.FloorToInt(hi.z / _cell); iz++)
+                                {
+                                    long key = Key(ix, iy, iz);
+                                    if (!_at.TryGetValue(key, out List<int> list)) { list = new List<int>(); _at[key] = list; }
+                                    list.Add(i);
+                                }
+                    }
+                }
+
+                static long Key(int x, int y, int z) => ((long)(x + 1048576) << 42) | ((long)(y + 1048576) << 21) | (long)(z + 1048576);
+
+                /// <summary>The distance (m) from p to the nearest triangle within reach, or float.MaxValue when none is.</summary>
+                public float Nearest(Vector3 p)
+                {
+                    if (!_at.TryGetValue(Key(Mathf.FloorToInt(p.x / _cell), Mathf.FloorToInt(p.y / _cell), Mathf.FloorToInt(p.z / _cell)), out List<int> list)) return float.MaxValue;
+                    float best = float.MaxValue;
+                    foreach (int i in list) best = Mathf.Min(best, DistanceTo(p, _v[_t[i]], _v[_t[i + 1]], _v[_t[i + 2]]));
+                    return best <= _reach ? best : float.MaxValue;
+                }
+
+                /// <summary>The distance from p to the triangle abc (the closest point by Voronoi regions, Ericson, Real-Time Collision Detection 5.1.5).</summary>
+                static float DistanceTo(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+                {
+                    Vector3 ab = b - a, ac = c - a, ap = p - a;
+                    float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+                    if (d1 <= 0f && d2 <= 0f) return (p - a).magnitude;
+                    Vector3 bp = p - b;
+                    float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+                    if (d3 >= 0f && d4 <= d3) return (p - b).magnitude;
+                    float vc = d1 * d4 - d3 * d2;
+                    if (vc <= 0f && d1 >= 0f && d3 <= 0f) return (p - (a + ab * (d1 / (d1 - d3)))).magnitude;
+                    Vector3 cp = p - c;
+                    float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+                    if (d6 >= 0f && d5 <= d6) return (p - c).magnitude;
+                    float vb = d5 * d2 - d1 * d6;
+                    if (vb <= 0f && d2 >= 0f && d6 <= 0f) return (p - (a + ac * (d2 / (d2 - d6)))).magnitude;
+                    float va = d3 * d6 - d5 * d4;
+                    if (va <= 0f && d4 - d3 >= 0f && d5 - d6 >= 0f) return (p - (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))))).magnitude;
+                    float denom = 1f / (va + vb + vc);
+                    return (p - (a + ab * (vb * denom) + ac * (vc * denom))).magnitude;
+                }
+            }
+        }
+    }
+}
