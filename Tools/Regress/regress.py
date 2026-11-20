@@ -86,6 +86,13 @@ def torn_gate(cur):
         return "specimen torn out: %d blocks torn, allowed %d" % (cur["specimen_torn"], TEAR_ALLOWANCE)
     return None
 
+def readback_gate(cur):
+    """Gate: a built dissect world must have applied at least one GPU readback. None when fine or when no world was built."""
+    if "world_particles" not in cur and "world_readbacks" not in cur: return None
+    if cur.get("world_readbacks", 0) < 1:
+        return "dissect world built but applied %d GPU readbacks (floor 1): the tissue never read back" % cur.get("world_readbacks", 0)
+    return None
+
 def read(path):
     if not path or not os.path.exists(path):
         return ""
@@ -119,6 +126,9 @@ def probe_metrics(t):
     if m: out["inside_splats"] = int(m.group(1))
     m = last(r"Dissect world: built in \d+ ms: (\d+) particles", t)
     if m: out["world_particles"] = int(m.group(1))
+    m = last(r"Dissect world: readbacks applied (\d+)", t)
+    if m: out["world_readbacks"] = int(m.group(1))
+    elif "world_particles" in out: out["world_readbacks"] = 0   # a world was built and never logged a readback
     m = last(r"Surface probe total: (.*)", t)
     if m:
         s = m.group(1)
@@ -255,6 +265,13 @@ def selftest():
     old = probe_metrics("Dissect world: built in 5 ms: 100 particles")
     if any(k.startswith(("specimen_", "splat_")) for k in old): bad.append("metrics appeared without the lines: %s" % old)
     if old.get("world_particles") != 100: bad.append("existing metric changed")
+    rb = lambda *ls: readback_gate(probe_metrics(NL.join(ls)))
+    B = "Dissect world: built in 5 ms: 100 particles"
+    if rb(B, "[Surgeo] Dissect world: readbacks applied 0 (whole run, step 150).", "[Surgeo] Dissect world: readbacks applied 140 (whole run, step 300).") is not None: bad.append("readback gate: last value 140 must pass")
+    if rb(B, "[Surgeo] Dissect world: readbacks applied 5 (whole run, step 150).", "[Surgeo] Dissect world: readbacks applied 0 (whole run, step 300).") is None: bad.append("readback gate: last value 0 must fail")
+    if rb(B) is None: bad.append("readback gate: world built with no line must fail")
+    if rb("noise") is not None: bad.append("readback gate: no world must not be gated")
+    if probe_metrics(B + NL + "[Surgeo] Dissect world: readbacks applied 7 (whole run, step 9, final).").get("world_readbacks") != 7: bad.append("world_readbacks not read")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
     sys.exit(1 if bad else 0)
 
@@ -282,6 +299,8 @@ def main():
     if not perf.get("perf_finished"): hard.append("the timing run did not finish")
     g = torn_gate(cur)
     if g: hard.append(g)
+    g = readback_gate(cur)
+    if g and cur.get("finished") and perf.get("perf_finished"): hard.append(g)   # a run that did not finish already has its own failure
     if perf.get("steps_over_33ms"):
         lines.append(f"Real time (info): steps with a median frame over 33.3 ms: {perf['steps_over_33ms']}")
     if base is None:

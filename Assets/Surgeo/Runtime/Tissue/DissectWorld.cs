@@ -581,11 +581,29 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ life cycle
 
+        // G2: readbacks applied over the whole run, and the fail-fast for a clean scene where none ever reaches a WorldTissue
+        int _readbacksEver; float _builtAtReal, _readbackCheckAt; int _builtFrame; bool _readbackFailed;   // _readbacksEver: whole run, never reset
+        const float ReadbackDeadlineS = 10f;
+
+        /// <summary>Once a second at most: a clean (data mode) scene whose tissues have not read back ReadbackDeadlineS after the build is a failed run.</summary>
+        void CheckReadbackAlive()
+        {
+            if (!_dataMode || _readbackFailed || WorldTissue.All.Count == 0) return;
+            float now = Time.realtimeSinceStartup;
+            if (now < _readbackCheckAt) return;
+            _readbackCheckAt = now + 1f;
+            var all = WorldTissue.All;
+            for (int i = 0; i < all.Count; i++) if (all[i] != null && all[i].Ready) { _readbackFailed = true; return; }   // alive: stop checking
+            if (now - _builtAtReal < ReadbackDeadlineS || Time.frameCount - _builtFrame < 60 || _step < 30) return;
+            _readbackFailed = true;
+            SurgeoPlayerAutomation.FailFast("[Surgeo] Dissect world: clean scene, no tissue read back " + (now - _builtAtReal).ToString("0") + " s after the build, " + (Time.frameCount - _builtFrame) + " frames, " + _step + " steps (readbacks applied " + _readbacksEver + "): the GPU readback is not reaching the WorldTissue points.");
+        }
+
         void Rearm() { Release(); _failed = false; _tries = 0; _armFrame = Time.frameCount; }
 
         void Awake() { _armFrame = Time.frameCount; }
 
-        void OnDestroy() { Release(); if (Instance == this) Instance = null; }
+        void OnDestroy() { if (_built) Debug.Log("[Surgeo] Dissect world: readbacks applied " + _readbacksEver + " (whole run, step " + _step + ", final)."); Release(); if (Instance == this) Instance = null; }
 
         void FixedUpdate()
         {
@@ -603,6 +621,7 @@ namespace Surgeo.Runtime
             if (ProbeSkipStep) { ProbeApplyDraw(); if (_afterStep == null) ApplyReadback(); return; }
             Step(Time.fixedDeltaTime);
             if (_afterStep == null) ApplyReadback();
+            CheckReadbackAlive();
         }
 
         // Frame-cost probe (LapPerfProbe, -surgeo-perf-probe): both false means the code path is as before.
@@ -1778,6 +1797,9 @@ namespace Surgeo.Runtime
             foreach (Organ o in _organs) Debug.Log("[Surgeo] Dissect world: organ '" + o.Name + "' (body " + o.Class + "): " + o.Nodes + " particles, " + o.SplatCount + " splats.");
             if (rimNodes.Count > 0 || _pinOwners.Count > 0) Debug.Log("[Surgeo] Dissect world: rims pinned on the wall:" + rimHow + " " + _pinOwners.Count + " old pin owners left out of the solver.");
             Debug.Log("[Surgeo] Dissect world: bodies " + maxClass + " (1 the liver with the gall bladder glued on); " + unionFilled + " particles filled in from a body taken whole; " + splitBlocks + " blocks made where two bodies meet (each its own, not welded); " + driven + " particles of " + _driveBlends.Length + " blends slide with the table (pull ceiling " + (_pullMax * 1e3f).ToString("0.00") + " mm a substep); anchors: " + pinHow + ".");
+            // G2: stamped last (after the warmup), in real time: Time.unscaledTime is frozen for the frame and a clean build takes 17-50 s.
+            // A second world (Rearm) is checked afresh; _readbacksEver is deliberately NOT reset: it counts the whole run.
+            _builtAtReal = Time.realtimeSinceStartup; _builtFrame = Time.frameCount; _readbackFailed = false; _readbackCheckAt = _builtAtReal + 1f;
         }
 
         readonly Dictionary<Organ, int[]> _subStarts = new Dictionary<Organ, int[]>();
@@ -3560,6 +3582,7 @@ namespace Surgeo.Runtime
                       " mm across); farthest from rest: static organs " + (_farStatic * 1e-3f).ToString("0.0") + " mm, the body " + (_farBody * 1e-3f).ToString("0.0") + " mm; particles in cells over full " + _overfull + "; not a number or flown off (most in a step) " + _nan + "; pushed by a field in the last substep of each step: other organs " + _pushA + ", lining " + _pushB + "; field rebuilds " + _fieldBuilds + (_leaving != 0 ? "; the body is on its way out" : "") + ".");
             if (_frames > 0)
                 Debug.Log("[Surgeo] Dissect world: main thread by part, mean over " + _frames + " steps (ms): holds " + (_partMs[0] / _frames).ToString("0.00") + ", shapes " + (_partMs[1] / _frames).ToString("0.00") + ", fields " + (_partMs[2] / _frames).ToString("0.00") + ", bed " + (_partMs[3] / _frames).ToString("0.00") + ", cuts " + (_partMs[4] / _frames).ToString("0.00") + ", bag " + (_partMs[5] / _frames).ToString("0.00") + ", checks " + (_partMs[6] / _frames).ToString("0.00") + ", solver commands " + (_partMs[7] / _frames).ToString("0.00") + ".");
+            Debug.Log("[Surgeo] Dissect world: readbacks applied " + _readbacksEver + " (whole run, step " + _step + ").");
             SplatCensus();
             Array.Clear(_partMs, 0, _partMs.Length);
             _mainMs = _gpuMs = _applyMs = 0; _frames = _gpuFrames = 0; _lagSum = 0; _statSteps = 0; _deepest = 0; _overfull = 0; _farStatic = 0; _farBody = 0; _nan = 0; _pushA = 0; _pushB = 0;
@@ -4136,6 +4159,7 @@ namespace Surgeo.Runtime
             NativeArray<float3> data = last.Out.GetData<float3>();
             int P = _points;
             if (data.Length < 2 * P) return;
+            _readbacksEver++;   // a readback actually written (done, no error, full length)
             float dt = _dt;
             foreach (BodyRef br in _bodies)
             {
