@@ -310,67 +310,6 @@ namespace Surgeo.Demo
             return u;
         }
 
-        /// <summary>
-        /// Aims a cut at the tissue: the centroid of the cluster of the tissue's points now in a slab of +-1.5 mm about the cut
-        /// plane that the nearest slab point (within 15 mm of the planned point) belongs to, the cluster grown by flood through
-        /// slab points about 1.5 mm apart (3 and 5 mm when that leaves fewer than 4); then the axis refit from the points
-        /// round the centroid; twice, the second time in the refit's slab. A centroid further than maxMove from the planned
-        /// point is not taken (wanted says how far it lay). nearest is the planned point's distance to the nearest point of
-        /// the tissue before any snap. False (c, ax unchanged) when no cluster is found or it lies too far.
-        /// </summary>
-        static bool WorldRecentre(ITissue t, Vector3 planned, Vector3 axis, float maxMove, out Vector3 c, out Vector3 ax, out float nearest, out int used, out float wanted)
-        {
-            const float slab = 0.0015f, reach = 0.015f, ball = 0.008f, gather = 0.045f;
-            c = planned; ax = axis; used = 0; wanted = 0f; nearest = float.MaxValue;
-            int count = t.PointCount;
-            if (count == 0) return false;
-            bool any = false;
-            var cand = new List<Vector3>(); var near = new List<Vector3>(); var seen = new List<bool>(); var queue = new List<int>();
-            for (int iter = 0; iter < 2; iter++)
-            {
-                cand.Clear();
-                int seed = -1; float bd = float.MaxValue;
-                for (int i = 0; i < count; i++)
-                {
-                    Vector3 p = t.PointNow(i), d = p - c;
-                    if (iter == 0) nearest = Mathf.Min(nearest, (p - planned).magnitude);
-                    if (Mathf.Abs(Vector3.Dot(d, ax)) > slab || d.sqrMagnitude > gather * gather) continue;
-                    float m = d.sqrMagnitude;
-                    if (m <= reach * reach && m < bd) { bd = m; seed = cand.Count; }
-                    cand.Add(p);
-                }
-                if (seed < 0) break;
-                int size = 0;
-                foreach (float link in new[] { 0.0015f, 0.003f, 0.005f })
-                {
-                    seen.Clear(); for (int i = 0; i < cand.Count; i++) seen.Add(false);
-                    queue.Clear(); queue.Add(seed); seen[seed] = true;
-                    for (int qi = 0; qi < queue.Count; qi++)
-                        for (int j = 0; j < cand.Count; j++)
-                            if (!seen[j] && (cand[j] - cand[queue[qi]]).sqrMagnitude <= link * link) { seen[j] = true; queue.Add(j); }
-                    size = queue.Count;
-                    if (size >= 4) break;
-                }
-                Vector3 sum = Vector3.zero; foreach (int q in queue) sum += cand[q];
-                Vector3 cc = sum / queue.Count;
-                if ((cc - planned).magnitude > maxMove) { wanted = (cc - planned).magnitude; break; }
-                c = cc; used = queue.Count; any = true;
-                near.Clear();
-                for (int i = 0; i < count; i++) { Vector3 p = t.PointNow(i); if ((p - c).sqrMagnitude <= ball * ball) near.Add(p); }
-                Vector3 fit = WorldMainAxis(near, ax, out float ratio);
-                // a tube's points round a station are long along the tube; a blob or a fold gives no axis, so the planned one stays
-                if (ratio >= 4f) ax = Vector3.Dot(fit, ax) >= 0f ? fit : -fit;
-            }
-            return any;
-        }
-
-        /// <summary>The share of the whole line (0..1) nearest where tissue now at a place lay at rest; -1 when it has no line or points.</summary>
-        float WorldLineShare(PlanStructure s, Vector3 nowWorld)
-        {
-            if (s.World == null || s.World.PointCount == 0) return -1f;
-            return LineShareOfRest(s, RestNear(s.World, nowWorld));
-        }
-
         /// <summary>The share of the whole line (0..1) nearest a rest place (world); -1 when the structure has no line.</summary>
         float LineShareOfRest(PlanStructure s, Vector3 restWorld)
         {
@@ -391,12 +330,10 @@ namespace Surgeo.Demo
         // the whole-line share of each clip the world took, per structure (the cut must lie between two of them)
         readonly Dictionary<string, List<float>> _worldClipShares = new Dictionary<string, List<float>>();
 
-        /// <summary>True when the place lies between two clips the world took on the structure (or nothing can be checked: fewer than two clips stored, or no line).</summary>
-        bool WorldBracketed(PlanStructure s, Vector3 nowWorld)
+        /// <summary>True when a whole-line share lies between two clips the world took on the structure (or nothing can be checked: fewer than two clips stored). Planned shares only.</summary>
+        bool WorldBracketed(PlanStructure s, float share)
         {
             if (!_worldClipShares.TryGetValue(s.Name, out List<float> clips) || clips.Count < 2) return true;
-            float share = WorldLineShare(s, nowWorld);
-            if (share < 0f) return true;
             bool lo = false, hi = false;
             foreach (float c in clips) { if (c < share) lo = true; if (c > share) hi = true; }
             return lo && hi;
@@ -405,26 +342,49 @@ namespace Surgeo.Demo
         static string Pct(float share) => share < 0f ? "?" : (share * 100f).ToString("0.0");
 
         /// <summary>
-        /// Aims a cross cut or a clip at the tissue (WorldRecentre; the centre may move at most 2 half-widths + 3 mm) and logs
-        /// how far the plan's point was from it, and the line share of the planned and the aimed point, so a divide can be
-        /// seen to sit between its clips.
+        /// Aims a cut or a clip across the line only. at and axis come from WorldPlanNow (the planned point of the line now,
+        /// its tangent carried to now). The cluster is the structure's own points in the +-1.5 mm slab along the tangent and
+        /// within 2 radii of that point (no flood); the move to its centroid is kept across the tangent only (the along part
+        /// is dropped, so the share stays the planned one); a move over 2 radii is not trusted (the planned point stays and the
+        /// cut's through-test decides). The axis is the tangent, or the cluster's fitted axis when within 20 degrees of it.
         /// </summary>
-        void WorldAim(PlanStructure s, string what, ref Vector3 at, ref Vector3 axis)
+        void WorldAim(PlanStructure s, string what, float structShare, ref Vector3 at, ref Vector3 axis)
         {
             ITissue t = s.World;
-            float maxMove = 2f * s.HalfWidth + 0.003f;
-            float planShare = WorldLineShare(s, at);
-            if (WorldRecentre(t, at, axis, maxMove, out Vector3 c, out Vector3 ax, out float nearest, out int used, out float wanted))
+            const float slab = 0.0015f, ball = 0.008f;
+            Vector3 tan = axis.sqrMagnitude > 1e-10f ? axis.normalized : axis;
+            float planShare = s.Share(structShare);
+            string head = "[Surgeo] Plan (world): " + s.Name + " " + what + " at " + Pct(planShare) + " % (planned share kept): ";
+            float radius = Mathf.Max(s.HalfWidth, WorldRadius(t, at, tan, s.HalfWidth));
+            var cluster = new List<Vector3>(); Vector3 sum = Vector3.zero;
+            for (int i = 0; i < t.PointCount; i++)
             {
-                float aimShare = WorldLineShare(s, c);
-                Debug.Log("[Surgeo] Plan (world): " + s.Name + " " + what + ": planned point " + (nearest * 1000f).ToString("0.0") + " mm from the nearest tissue point, centre moved " + ((c - at).magnitude * 1000f).ToString("0.0") + " mm to the tissue (" + used + " points in its cluster), axis turned " + Vector3.Angle(axis, ax).ToString("0") + " degrees; line share " + Pct(planShare) + " % planned, " + Pct(aimShare) + " % aimed.");
-                at = c; axis = ax;
+                Vector3 d = t.PointNow(i) - at;
+                float along = Vector3.Dot(d, tan);
+                if (Mathf.Abs(along) > slab || (d - along * tan).magnitude > 2f * radius) continue;
+                Vector3 q = t.PointNow(i);
+                cluster.Add(q); sum += q;
             }
-            else
-            {
-                string near = nearest >= float.MaxValue * 0.5f ? "no points" : (nearest * 1000f).ToString("0.0") + " mm from the nearest tissue point";
-                Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " " + what + ": planned point " + near + "; " + (wanted > 0f ? "the tissue's centre lies " + (wanted * 1000f).ToString("0.0") + " mm off, beyond the " + (maxMove * 1000f).ToString("0.0") + " mm allowed" : "no tissue cluster in the slab within 15 mm") + "; the planned centre is used (line share " + Pct(planShare) + " %).");
-            }
+            if (cluster.Count == 0) { Debug.LogWarning(head + "aim not trusted: no tissue in the slab within " + (2f * radius * 1000f).ToString("0.0") + " mm of the line; the planned point is used."); return; }
+            Vector3 centroid = sum / cluster.Count;
+            // the real tube radius there: the cluster's mean distance across from its own centroid
+            float rc = 0f;
+            foreach (Vector3 q in cluster) { Vector3 d = q - centroid; rc += (d - Vector3.Dot(d, tan) * tan).magnitude; }
+            rc /= cluster.Count;
+            Vector3 move = centroid - at;
+            float alongMove = Vector3.Dot(move, tan);
+            Vector3 across = move - alongMove * tan;
+            // trusted only when the planned point lies in or at the tube's wall
+            if (across.magnitude > Mathf.Max(s.HalfWidth, rc) + 0.001f) { Debug.LogWarning(head + "aim not trusted (moved " + (across.magnitude * 1000f).ToString("0.0") + " mm across, tube radius " + (rc * 1000f).ToString("0.0") + " mm); the planned point is used, the cut's through-test decides."); return; }
+            Vector3 aimed = at + across;
+            var near = new List<Vector3>();
+            for (int i = 0; i < t.PointCount; i++) { Vector3 q = t.PointNow(i); if ((q - aimed).sqrMagnitude <= ball * ball) near.Add(q); }
+            Vector3 fit = WorldMainAxis(near, tan, out float ratio);
+            if (Vector3.Dot(fit, tan) < 0f) fit = -fit;
+            bool fitted = ratio >= 4f && Vector3.Angle(fit, tan) <= 20f;
+            Vector3 ax = fitted ? fit : tan;
+            Debug.Log(head + "moved " + (across.magnitude * 1000f).ToString("0.0") + " mm across (" + (Mathf.Abs(alongMove) * 1000f).ToString("0.0") + " mm along dropped); axis turned " + Vector3.Angle(tan, ax).ToString("0") + " degrees (" + (fitted ? "fitted" : "tangent" + (ratio >= 4f ? ", the fit lay " + Vector3.Angle(fit, tan).ToString("0") + " degrees off" : ", no fit")) + "); " + cluster.Count + " points, tube radius " + (rc * 1000f).ToString("0.0") + " mm.");
+            at = aimed; axis = ax;
         }
 
         /// <summary>
@@ -798,33 +758,33 @@ namespace Surgeo.Demo
         IEnumerator WorldDivide(ProcedureAction x, PlanStructure s, LapInstrument tool)
         {
             ITissue t = s.World;
+            // the cut lies between two clips, by the planned share: plan numbers and which clips were taken, so it is asked before any instrument moves
+            if (!WorldBracketed(s, s.Share(x.Share)))
+            {
+                Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " the cut at line share " + Pct(s.Share(x.Share)) + " % lies outside its clips; not cut.");
+                PlanFail(x, "the cut would land outside the clips");
+                yield break;
+            }
             Vector3 at = WorldPlanNow(s, x.Share, out Vector3 axis);
             Trocar port = PlanPort(tool, at, 0.004f);
             if (port == null) { PlanFail(x, "no port"); yield break; }
             yield return PlanPortIn(port);
             if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
             at = WorldPlanNow(s, x.Share, out axis);
-            WorldAim(s, "approach at " + (x.Share * 100f).ToString("0") + " %", ref at, ref axis);
+            WorldAim(s, "approach", x.Share, ref at, ref axis);
             Scope(at + Anterior * 0.003f, 0.05f);
             _planTool = tool;
             yield return Jaws(tool, 1f, 0.3f);
             yield return MoveTip(tool, port, at, 1.2f);
             // the pieces it is in before the first sweep: "through" is a rise above this, not pieces >= 2
             WorldBaseline before = WorldBefore(t);
-            bool through = false, outside = false; string numbers = "";
+            bool through = false; string numbers = "";
             // across the tube: the blade's edge along the shaft's way through it, swept across the tube's width as the
             // jaws close; again wider while it is still in one piece
             for (int round = 0; round < 3; round++)
             {
                 at = WorldPlanNow(s, x.Share, out axis);
-                Vector3 plannedAt = at, plannedAxis = axis;
-                WorldAim(s, "cut round " + (round + 1), ref at, ref axis);
-                // the cut lies between two clips: the aimed centre first, the planned one once if that is outside, else no cut
-                if (!WorldBracketed(s, at))
-                {
-                    if (WorldBracketed(s, plannedAt)) { Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " the aimed cut (line share " + Pct(WorldLineShare(s, at)) + " %) lies outside its clips; the planned centre (" + Pct(WorldLineShare(s, plannedAt)) + " %) is used."); at = plannedAt; axis = plannedAxis; }
-                    else { Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " the cut (aimed " + Pct(WorldLineShare(s, at)) + " %, planned " + Pct(WorldLineShare(s, plannedAt)) + " % of the line) lies outside its clips; not cut."); outside = true; break; }
-                }
+                WorldAim(s, "cut round " + (round + 1), x.Share, ref at, ref axis);
                 float r = WorldRadius(t, at, axis, 0.003f);
                 Vector3 v = Vector3.ProjectOnPlane(tool.Tip.position - port.transform.position, axis).normalized;
                 if (v.sqrMagnitude < 0.5f) v = Vector3.ProjectOnPlane(Anterior, axis).normalized;
@@ -852,7 +812,6 @@ namespace Surgeo.Demo
             yield return Jaws(tool, 0f, 0.3f);
             yield return Withdraw(tool, 1.6f);
             _planTool = null;
-            if (outside) { PlanFail(x, "the cut would land outside the clips"); yield break; }
             // not through means not divided: the bag and the checks trust this set
             _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
             if (through) _planDivided.Add(s.Name);
@@ -918,7 +877,7 @@ namespace Surgeo.Demo
         {
             ITissue t = s.World;
             Vector3 centre = WorldPlanNow(s, share, out Vector3 axis);
-            WorldAim(s, "clip at " + (share * 100f).ToString("0") + " % (first aim)", ref centre, ref axis);
+            WorldAim(s, "clip (first aim)", share, ref centre, ref axis);
             float radius = WorldRadius(t, centre, axis, 0.002f);
             Vector3 shaft = (centre - port.transform.position).normalized;
             Vector3 squeeze = Vector3.Cross(shaft, axis);
@@ -931,7 +890,7 @@ namespace Surgeo.Demo
             yield return Jaws(applier, 1f, 0.3f);
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
             centre = WorldPlanNow(s, share, out axis);
-            WorldAim(s, "clip at " + (share * 100f).ToString("0") + " % (placing)", ref centre, ref axis);
+            WorldAim(s, "clip (placing)", share, ref centre, ref axis);
             squeeze = Vector3.Cross(shaft, axis);
             if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
             squeeze.Normalize();
@@ -942,7 +901,7 @@ namespace Surgeo.Demo
             if (on)
             {
                 // where along the whole line the world took it: the cut must lie between two such places
-                float cs = WorldLineShare(s, centre);
+                float cs = s.Share(share);   // the planned share, not a re-projected one
                 if (cs >= 0f)
                 {
                     if (!_worldClipShares.TryGetValue(s.Name, out List<float> cl)) _worldClipShares[s.Name] = cl = new List<float>();
