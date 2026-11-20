@@ -1,0 +1,110 @@
+{
+ "Key": "appendectomy",
+ "Title": "Laparoscopic appendectomy (made from data)",
+ "Instructions": "Laparoscopic appendectomy, made from data only (Tools/Harness/cases/appendectomy). P plays the operation, Backspace resets. Simulated: the appendix, its mesoappendix and the terminal ileum.",
+ "Target": "appendix",
+ "Tilt": {
+  "Direction": [
+   0.75,
+   0.6,
+   0.1
+  ],
+  "DistanceMm": 50,
+  "RightFull": -0.02,
+  "RightNone": 0.06,
+  "LowFull": 0.9,
+  "LowNone": 1.0,
+  "Slides": [
+   "small_bowel"
+  ],
+  "Keep": "FJ2599",
+  "KeepNoneMm": 30,
+  "KeepFullMm": 90
+ },
+ "PortsNote": "The old appendectomy's two working ports (the umbilical camera port is the builder's): left lower quadrant 12 mm lateral to the rectus and suprapubic 5 mm in the midline, from LapAppendectomy.cs WorkingPorts. Run with -surgeo-data-auto-ports the builder re-sites them for this body. Target is the appendix (the tube). The appendix tube is Root free (its line starts at the tip, its base ends at the junction FJ2599); Bed is the junction and the ascending colon FJ2566 (the caecum is part of it in the atlas). The atlas has the appendix (FJ2565), the mesoappendix (FJ3397) and the distal part of the ileum (FJ2598) as parts, so no Path is needed. The appendicular artery (FJ3410) is not a structure here: anatomy.json has none and the sealer divides the mesoappendix with it. The ileocaecal junction (FJ2599) is the appendix tube's end (EndAt), as in the old builder where it anchors the base; the old builder's anchored slide (none within 30 mm of the junction) is a C# TiltFor and is not data, so the small bowel's slide here is the plain LapSlide.",
+ "Ports": [
+  {
+   "Name": "Left lower port 12 mm",
+   "Skin": [
+    0.075,
+    0.875
+   ],
+   "DiameterMm": 12
+  },
+  {
+   "Name": "Suprapubic port 5 mm",
+   "Skin": [
+    0.0,
+    0.835
+   ],
+   "DiameterMm": 5
+  }
+ ],
+ "Structures": [
+  {
+   "Name": "appendix",
+   "Builder": "tube",
+   "Parts": [
+    "FJ2565"
+   ],
+   "EndAt": "FJ2599",
+   "RadiusMm": 3,
+   "WallMm": 1.0,
+   "Root": "free"
+  },
+  {
+   "Name": "mesoappendix",
+   "Builder": "sheet",
+   "Of": "appendix",
+   "Parts": [
+    "FJ3397"
+   ],
+   "WidthMm": 12,
+   "BandMm": 12
+  },
+  {
+   "Name": "terminal_ileum",
+   "Builder": "organ",
+   "Parts": [
+    "FJ2598"
+   ],
+   "Compliance": 0.06
+  }
+ ],
+ "Tools": [
+  "grasper",
+  "grasper",
+  "sealer",
+  "loop_applier",
+  "scissors",
+  "bag",
+  "suction"
+ ],
+ "Shots": [
+  {
+   "Name": "Appendix base",
+   "At": "appendix",
+   "OffsetMm": [
+    0,
+    0,
+    -10
+   ],
+   "DistanceMm": 60
+  },
+  {
+   "Name": "Mesoappendix",
+   "At": "mesoappendix",
+   "OffsetMm": [
+    0,
+    0,
+    -10
+   ],
+   "DistanceMm": 70
+  }
+ ],
+ "World": "-surgeo-dissect-world-main Appendix -surgeo-dissect-world-organs Ascending_colon -surgeo-dissect-world-more Distal_part_of_ileum;Middle_part_of_ileum;Proximal_part_of_ileum;jejunum*;Transverse_colon;Rectum",
+ "Bed": [
+  "FJ2599",
+  "FJ2566"
+ ]
+}
