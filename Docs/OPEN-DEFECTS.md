@@ -196,7 +196,7 @@ up to 16.7 ms steps).
 | A12 | Patch on the liver in step 16 | Chole | organs list | Open | Organs |
 | A13 | CT body: dark picture; gall bladder stretches 13 mm in the bag | CT | cw7 | Open | CT |
 | A14 | Hook brushes the liver for 18 frames in step 10; wide tools look large in the picture | Chole | ag15 | Open | Agent |
-| A15 | Orange cone rises round the cystic duct and artery to the gall bladder's neck from step 8 | Chole | w0 stills 08a-13 | Open; probably the lining over the portal triad (hepatoduodenal ligament) drawn as a cone in wall colour | Organs |
+| A15 | Orange cone rises round the cystic duct and artery to the gall bladder's neck from step 8 | Chole | w0 stills 08a-13 | Cause found: the lining as built. Rendered from w9chole's critical-view camera with the soft bodies at rest (`Tools/Regress/render_obj.py` on the builder's `Logs/*_lining.obj` and `*_soft.obj`; `D:/SurgeoArchive/a15`), the static lining rises as a broad fold from the hepatoduodenal ligament to the porta hepatis behind the cystic artery and duct; the retraction lifts the neck from step 8 and the fold shows round them, and through the opened triangle (where the liver should show). The fold is the lining over the covered vessels (`LapCovered`: hepatic artery, hepatic ducts, portal vein) and `KeepCover` round the soft bodies. Partly real anatomy (the ligament is there), so the fix is a choice: a tighter sleeve over those vessels, or no cover behind the triangle (the vessels then bare, as in mv1) | Organs |
 
 Fixed in a thread's own runs (watch for these coming back; the regression check guards the numbers):
 yellow Calot sheet hollow/blotchy (dw54), holes where the duct meets the gall bladder (dw54), artery not joined to the
