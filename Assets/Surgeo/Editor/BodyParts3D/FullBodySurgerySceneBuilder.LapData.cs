@@ -373,8 +373,148 @@ namespace Surgeo.Editor.BodyParts3D
 
             public override IEnumerable<Vector3> CavitySeeds(LapContext x) => new[] { TargetCentre(x) + new Vector3(0f, -0.01f, -0.04f), new Vector3(0f, 0.85f, -0.12f) };
 
-            public override LapPortSpec[] WorkingPorts(LapContext x) => _f.Ports.Select(p =>
-                new LapPortSpec(p.Name, p.Skin != null && p.Skin.Length > 0 ? p.Skin[0] : 0f, p.Skin != null && p.Skin.Length > 1 ? p.Skin[1] : 0.9f, p.DiameterMm * 1e-3f) { Incision = p.DiameterMm * 1e-3f + 0.002f }).ToArray();
+            public override LapPortSpec[] WorkingPorts(LapContext x)
+            {
+                // -surgeo-data-auto-ports (scene build): the sites chosen against the anatomy once the lining is made (the
+                // ports are read for the trocars after it); before it (the corridors' early look) the case's own sites.
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-data-auto-ports") >= 0 && x.Lining != null)
+                {
+                    _auto ??= AutoPorts(x);
+                    if (_auto != null) return _auto;
+                }
+                return _f.Ports.Select(p =>
+                    new LapPortSpec(p.Name, p.Skin != null && p.Skin.Length > 0 ? p.Skin[0] : 0f, p.Skin != null && p.Skin.Length > 1 ? p.Skin[1] : 0.9f, p.DiameterMm * 1e-3f) { Incision = p.DiameterMm * 1e-3f + 0.002f }).ToArray();
+            }
+
+            LapPortSpec[] _auto;
+
+            /// <summary>
+            /// The working ports' sites chosen against the anatomy as it lies for the work (the organs that are not soft in
+            /// their tilted shape): over the domed lining's front (its most anterior point in each 1 cm column, within 17 cm
+            /// of the target across and 6 cm or more from the umbilicus), each site costs the millimetres of the lines to the
+            /// case's structures that run in those organs (from 2 cm in, past the wall, to 12 mm short of the structure's
+            /// centre), twice the degrees by which a line comes in more than 50 degrees off the wall's inward normal, and
+            /// the millimetres a line is longer than 220 or shorter than 80. The case's ports, largest first, take the
+            /// cheapest sites 6 cm or more apart; the second on the other side of the scope's line to the target from the
+            /// first (the instruments come in from both sides of the picture) unless that side costs 200 more. The
+            /// splenectomy's first ports, the cholecystectomy's mirrored, had 112 to 214 mm of stomach on the epigastric
+            /// port's lines and the lateral ports' shafts along the wall (w9spl); scored offline the same way, sites below the
+            /// costal margin and nearer the midline were clear.
+            /// </summary>
+            LapPortSpec[] AutoPorts(LapContext x)
+            {
+                if (x.StaticParts == null || x.Root == null || _f.Ports.Length == 0) return null;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                Vector3 target = TargetCentre(x), umb = x.Umbilicus;
+                var goals = new List<(string name, Vector3 at, float weight)>();
+                foreach (DataStructureSpec st in _f.Structures) goals.Add((st.Name, CentreOf(x, st.Name), st.Name == _f.Target ? 2f : 1f));
+                if (goals.Count == 0) goals.Add((_f.Target, target, 1f));
+                Mesh Final(MeshFilter f)
+                {
+                    foreach (MeshBlend b in new[] { x.Insufflation, x.Tilt }.Concat(x.Moves.Values))
+                        if (b != null) foreach (MeshBlend.Entry e in b.Entries) if (e.Filter == f) return e.To;
+                    return f.sharedMesh;
+                }
+                Vector3 W(Transform tr, Vector3 v) => x.Root.InverseTransformPoint(tr.TransformPoint(v));
+                // the organs that may lie on the lines (bounds over the work's region), as built or slid by the tilt
+                Vector3 lo = Vector3.Min(target, umb) - new Vector3(0.2f, 0.12f, 0.15f), hi = Vector3.Max(target, umb) + new Vector3(0.2f, 0.12f, 0.1f);
+                var tests = new List<(MeshInsideTest t, string name)>();
+                foreach (var (part, go) in x.StaticParts)
+                {
+                    if (part == null || go == null || !LapIsOrgan(part)) continue;
+                    Renderer r = go.GetComponent<Renderer>();
+                    MeshFilter f = go.GetComponent<MeshFilter>();
+                    if (r == null || !r.enabled || f == null) continue;
+                    Mesh m = Final(f);
+                    if (m == null) continue;
+                    Vector3[] mv = m.vertices;
+                    var v = new Vec3[mv.Length];
+                    Vector3 bl = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), bh = -bl;
+                    for (int i = 0; i < mv.Length; i++) { Vector3 w = W(f.transform, mv[i]); v[i] = CoreConvert.ToVec3(w); bl = Vector3.Min(bl, w); bh = Vector3.Max(bh, w); }
+                    if (bh.x < lo.x || bh.y < lo.y || bh.z < lo.z || bl.x > hi.x || bl.y > hi.y || bl.z > hi.z) continue;
+                    var test = new MeshInsideTest { Cell = 0.01f };
+                    int[] tri = m.triangles;
+                    test.Build(v, v.Length, tri, tri.Length);
+                    tests.Add((test, part.Name));
+                }
+                // the sites: the domed lining's front
+                MeshFilter lf = x.Lining.GetComponent<MeshFilter>();
+                Mesh lm = lf != null ? Final(lf) : null;
+                if (lm == null) return null;
+                var cols = new Dictionary<(int, int), Vector3>();
+                foreach (Vector3 v0 in lm.vertices)
+                {
+                    Vector3 v = W(lf.transform, v0);
+                    if (v.y < 0.84f || v.y > 1.12f || Mathf.Abs(v.x - target.x) > 0.17f) continue;
+                    var k = (Mathf.FloorToInt(v.x / 0.01f), Mathf.FloorToInt(v.y / 0.01f));
+                    if (!cols.TryGetValue(k, out Vector3 o) || v.z < o.z) cols[k] = v;
+                }
+                Vector3 Inward((int, int) k)
+                {
+                    float F((int, int) kk, float fallback) => cols.TryGetValue(kk, out Vector3 q) ? q.z : fallback;
+                    float z0 = cols[k].z;
+                    float dzdx = (F((k.Item1 + 1, k.Item2), z0) - F((k.Item1 - 1, k.Item2), z0)) / 0.02f;
+                    float dzdy = (F((k.Item1, k.Item2 + 1), z0) - F((k.Item1, k.Item2 - 1), z0)) / 0.02f;
+                    return new Vector3(-dzdx, -dzdy, 1f).normalized;
+                }
+                float InOrgans(Vector3 a, Vector3 b)
+                {
+                    Vector3 d = b - a; float len = d.magnitude; if (len < 1e-4f) return 0f;
+                    Vector3 u = d / len; float inside = 0f;
+                    for (float t = 0.02f; t <= len - 0.012f; t += 0.003f)
+                    {
+                        Vec3 p = CoreConvert.ToVec3(a + u * t);
+                        foreach (var (test, _) in tests)
+                            if (p.x >= test.Min.x && p.y >= test.Min.y && p.z >= test.Min.z && p.x <= test.Max.x && p.y <= test.Max.y && p.z <= test.Max.z && test.Inside(p)) { inside += 0.003f; break; }
+                    }
+                    return inside;
+                }
+                var scored = new List<(float cost, Vector3 at, string why)>();
+                foreach (var kv in cols)
+                {
+                    Vector3 c = kv.Value;
+                    if (Vector2.Distance(new Vector2(c.x, c.y), new Vector2(umb.x, umb.y)) < 0.06f) continue;
+                    Vector3 n = Inward(kv.Key);
+                    float cost = 0f; var why = new System.Text.StringBuilder();
+                    foreach (var (name, at, wgt) in goals)
+                    {
+                        Vector3 d = at - c; float len = d.magnitude;
+                        float entry = Vector3.Angle(d, n), blocked = InOrgans(c, at) * 1000f, lmm = len * 1000f;
+                        cost += wgt * (blocked + 2f * Mathf.Max(0f, entry - 50f) + Mathf.Max(0f, lmm - 220f) + Mathf.Max(0f, 80f - lmm));
+                        why.Append(name + " " + blocked.ToString("0") + " mm in organs, " + entry.ToString("0") + " deg, " + lmm.ToString("0") + " mm; ");
+                    }
+                    scored.Add((cost, c, why.ToString()));
+                }
+                if (scored.Count == 0) return null;
+                scored.Sort((a, b) => a.cost.CompareTo(b.cost));
+                // which side of the scope's line to the target a site lies on (seen from the front)
+                Vector3 view = target - umb;
+                float Side(Vector3 c) => Mathf.Sign(Vector3.Dot(Vector3.Cross(view, Vector3.back), c - umb));
+                var order = _f.Ports.Select((p, i) => (p, i)).OrderByDescending(pi => pi.p.DiameterMm).ToList();
+                var chosen = new List<(DataPortSpec p, Vector3 at, float cost, string why)>();
+                foreach (var (p, _) in order)
+                {
+                    var free = scored.Where(sc => !chosen.Any(ch => Vector2.Distance(new Vector2(ch.at.x, ch.at.y), new Vector2(sc.at.x, sc.at.y)) < 0.06f)).ToList();
+                    if (free.Count == 0) return null;
+                    var pick = free[0];
+                    if (chosen.Count == 1)
+                    {
+                        int k = free.FindIndex(sc => Side(sc.at) != Side(chosen[0].at));
+                        if (k >= 0 && free[k].cost <= free[0].cost + 200f) pick = free[k];
+                    }
+                    chosen.Add((p, pick.at, pick.cost, pick.why));
+                }
+                var specs = new LapPortSpec[_f.Ports.Length];
+                for (int i = 0; i < _f.Ports.Length; i++)
+                {
+                    var ch = chosen.First(c => ReferenceEquals(c.p, _f.Ports[i]));
+                    specs[i] = new LapPortSpec(ch.p.Name, ch.at.x, ch.at.y, ch.p.DiameterMm * 1e-3f) { Incision = ch.p.DiameterMm * 1e-3f + 0.002f };
+                    Debug.Log("Surgeo: data case: port '" + ch.p.Name + "' put at (" + ch.at.x.ToString("0.000") + ", " + ch.at.y.ToString("0.000") + ") on the skin (was (" +
+                              (ch.p.Skin != null && ch.p.Skin.Length > 1 ? ch.p.Skin[0].ToString("0.000") + ", " + ch.p.Skin[1].ToString("0.000") : "none") + ")), cost " + ch.cost.ToString("0") + ": " + ch.why);
+                }
+                Debug.Log("Surgeo: data case: " + specs.Length + " ports chosen over " + scored.Count + " sites against " + tests.Count + " organs in " + ((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0") + " ms.");
+                return specs;
+            }
 
             public override Vector3 PortAim(LapContext x) => TargetCentre(x);
 
