@@ -38,7 +38,7 @@
   ]
  },
  "app": {
-  "tag": "w4app",
+  "tag": "w4graspapp",
   "metrics": {
    "finished": 1,
    "steps_done": 17,
@@ -46,31 +46,26 @@
    "world_particles": 222801,
    "shaft_in_soft": 0,
    "cannula_in_soft": 0,
-   "soft_in_static": 197,
-   "behind_lining": 126,
+   "soft_in_static": 94,
+   "behind_lining": 117,
    "jaws_most_mm": 1.3,
-   "organ_in_shaft_mm": 12.0,
-   "lining_in_shaft_mm": 5.0,
+   "organ_in_shaft_mm": 11.0,
+   "lining_in_shaft_mm": 0.0,
    "cavity_outside_port": 0,
    "wall_past_cannula": 0,
-   "drawn_jumps": 4463,
+   "drawn_jumps": 3209,
    "shown_hidden": 0,
-   "world_overlap_half": 887.0,
-   "world_overlap_one": 16.5,
+   "world_overlap_half": 859.6,
+   "world_overlap_one": 14.9,
    "world_deepest_mm": 1.37,
-   "frame_over_100": 7,
+   "app_free_piece": 3820,
+   "frame_over_100": 5,
    "frame_over_250": 0,
-   "frame_longest_ms": 146,
-   "frame_median_worst_ms": 30.6,
+   "frame_longest_ms": 116,
+   "frame_median_worst_ms": 28.0,
    "hole_px_max": 40,
    "hole_shots": 0
-  },
-  "rebased": [
-   "frame_longest_ms",
-   "frame_median_worst_ms",
-   "frame_over_100",
-   "frame_over_250"
-  ]
+  }
  },
  "ct": {
   "tag": "fs1",

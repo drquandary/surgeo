@@ -65,7 +65,11 @@ def cases():
                                  "-surgeo-dissect-world-more",
                                  "Distal_part_of_ileum;Middle_part_of_ileum;Proximal_part_of_ileum;jejunum*;Transverse_colon;Rectum",
                                  "-surgeo-dissect-world-bodies", "Mesoappendix;Distal_part_of_ileum;Ileocecal_junction",
-                                 "-surgeo-dissect-world-coarse-bodies", "Distal_part_of_ileum;Ileocecal_junction"]),
+                                 "-surgeo-dissect-world-coarse-bodies", "Distal_part_of_ileum;Ileocecal_junction",
+                                 # grasps on the world's particles (v3): better on every gate number (w4graspapp), and
+                                 # with the paper's grid the old hold points left the appendix uncut (w4app: a 20
+                                 # particle sliver)
+                                 "-surgeo-dissect-world-grasp"]),
     }
 
 

@@ -115,6 +115,15 @@ up to 16.7 ms steps).
   stills: the stomach crowds the field; the epigastric port's line runs 78-87 mm through the stomach; the bed strokes
   found no clear turn; the ligament stayed one piece (its division line stopped short of its ends: fixed). On CT
   patient s1233 the scene built but went to the atlas case's path and the player had an empty scene (fixed); rerun w9.
+- **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
+  (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
+  scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
+  It happens with the paper's grid and the old hold-point grasps (w2grid 52, w4app 20, w6 none); with grasps on the
+  world's particles it is cut off whole (w3allapp 3,760, w4graspapp 3,820). New gate number `app_free_piece`.
+  **Grasp v3 is now the appendectomy's default** and its baseline is w4graspapp (PASS against w4app; soft in static
+  94, lining in shaft 0, jumps 3,209, the appendix 3,820 particles, worst step 28.0 ms).
+- **The cholecystectomy and the appendectomy from data (w6choledata, w6appdata):** 19 of 19 and 13 of 13 actions,
+  structures bound from anatomy.json by name; the chole's checks all 0 (duct in 2 pieces, bed released 100 %).
 - `organ_in_shaft_mm` slack 4 mm (was 1): the endoloop's path runs through 85 mm of organs to its goal at step 11,
   6 to 16 mm left in the shaft in identical builds. `gb_stretch_mm` slack 10 mm: bimodal from the bag step (29-32 or
   39-48 mm); the attached stretch is the guarded one.

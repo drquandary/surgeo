@@ -50,6 +50,10 @@ RULES = {
     "world_overlap_half":    ("low", 20, 0.25),    # pairs past half a particle's radius
     "world_overlap_one":     ("low", 3, 0.25),     # pairs past a whole radius
     "world_deepest_mm":      ("low", 0.25, 0),     # deepest overlap ever (mm)
+    # the appendectomy's specimen: the free piece the scissors cut off (particles of the old appendix body). The old
+    # default cut off the appendix (3,760); with the paper's grid and the old hold points it cut a 20-52 particle
+    # sliver or nothing (w2grid, w4app, w6appplan), which no other number showed
+    "app_free_piece":        ("high", 0, 0.30),
     # a procedure played from a description (-surgeo-agent-plan): the generic checks (Phase 4c), any surgery
     "plan_not_done":         ("low", 0, 0),        # actions the runner could not do (no port, not in the scene, ...)
     "plan_not_through":      ("low", 0, 0),        # structures divided but still in one piece
@@ -127,6 +131,8 @@ def probe_metrics(t):
     att = [float(b) for st, b in cen2 if int(st) < 15]
     if att:
         out["gb_stretch_attached_mm"] = max(att)
+    m = last(r"Lap surgeon: appendix in (\d+) pieces, free piece (\d+) particles", t)
+    if m: out["app_free_piece"] = int(m.group(2))
     m = last(r"Plan check total: \d+ structures, actions not done (\d+), divided but not through (\d+), divided unclosed (\d+), cut by mistake (\d+)", t)
     if m:
         out["plan_not_done"], out["plan_not_through"], out["plan_unclosed"], out["plan_collateral"] = (int(g) for g in m.groups())
