@@ -561,10 +561,13 @@ namespace Surgeo.Demo
                         // the line's points once per pass, moved along the sheet's normal onto its surface now (not along the line or
                         // across it: the overshoot past the rim stays, shared ends stay shared); strokes join the points
                         var sp = new Vector3[pts.Length]; var spOff = new float[pts.Length];
+                        var passStart = new Vector3[pts.Length]; var passDir = new Vector3[pts.Length];   // for how far the sheet moves across the line during the pass
                         for (int k = 0; k < pts.Length; k++)
                         {
                             Vector3 pw = WorldNow(s, pts[k], 0.004f);
+                            passStart[k] = pw;
                             Vector3 dk = WorldNow(s, pts[Mathf.Min(k + 1, pts.Length - 1)], 0.004f) - WorldNow(s, pts[Mathf.Max(k - 1, 0)], 0.004f);
+                            passDir[k] = dk;
                             sp[k] = pw;
                             if (dk.sqrMagnitude < 1e-10f) continue;
                             Vector3 nk = WorldNormal(t, pw, 0.008f, dk, port.transform.position);
@@ -603,14 +606,64 @@ namespace Surgeo.Demo
                                 Vector3 a = Vector3.Lerp(p0, p1, (float)q / steps), b = Vector3.Lerp(p0, p1, (float)(q + 1) / steps);
                                 if (q > 0) a -= sd * 0.0005f;           // the two quads overlap by about 1 mm
                                 if (q + 1 < steps) b += sd * 0.0005f;
-                                t.Cut(a - n * hd, a + n * hd, b - n * hd, b + n * hd);
-                                Count(s.Name);
+                                // animation only: the world is cut once per pass by the batch below, all quads on one readback
                                 Through(tool, port, b + toPort * 0.001f, 0f);
                                 if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position;
                                 yield return Wait(0.12f);
                             }
                             if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
                             else yield return Jaws(tool, 0f, 0.2f);
+                        }
+                        // the strokes above were each cut where the sheet was a moment before; the sheet moves as it is cut (held, drawn
+                        // taut), so the whole line goes again as ONE batch of quads in a single frame, from the points' places now: the
+                        // world takes them all on one position readback and every quad lies where the sheet is, not where it was
+                        {
+                            float accAcross = 0f, maxAcross = 0f;
+                            for (int k = 0; k < pts.Length; k++)
+                            {
+                                Vector3 mv = WorldNow(s, pts[k], 0.004f) - passStart[k];
+                                Vector3 ld = passDir[k].sqrMagnitude > 1e-10f ? passDir[k].normalized : Vector3.zero;
+                                float across = (mv - ld * Vector3.Dot(mv, ld)).magnitude;
+                                accAcross += across; maxAcross = Mathf.Max(maxAcross, across);
+                            }
+                            var bsp = new Vector3[pts.Length];
+                            for (int k = 0; k < pts.Length; k++)
+                            {
+                                Vector3 pw = WorldNow(s, pts[k], 0.004f);
+                                Vector3 dk = WorldNow(s, pts[Mathf.Min(k + 1, pts.Length - 1)], 0.004f) - WorldNow(s, pts[Mathf.Max(k - 1, 0)], 0.004f);
+                                bsp[k] = pw;
+                                if (dk.sqrMagnitude < 1e-10f) continue;
+                                Vector3 nk = WorldNormal(t, pw, 0.008f, dk, port.transform.position);
+                                if (_worldNormalFell) continue;
+                                bsp[k] = WorldSnapAlong(t, pw, nk, pass > 0, out _);
+                            }
+                            int nq = 0;
+                            for (int k = 0; k + 1 < pts.Length; k++)
+                            {
+                                Vector3 p0 = bsp[k], p1 = bsp[k + 1];
+                                if ((p1 - p0).sqrMagnitude < 1e-10f) continue;
+                                Vector3 n = WorldNormal(t, (p0 + p1) * 0.5f, 0.008f, p1 - p0, port.transform.position);
+                                float thick = 0.0025f, midOff = 0f;
+                                if (!_worldNormalFell) { thick = WorldThickness(t, (p0 + p1) * 0.5f, n, out midOff); if (pass > 0) midOff = 0f; }
+                                p0 += n * midOff; p1 += n * midOff;
+                                float hd = thick + 0.001f;
+                                if (side != 0f) { Vector3 acr = Vector3.Cross(n, p1 - p0).normalized; p0 += acr * side; p1 += acr * side; }
+                                Vector3 sd = (p1 - p0).normalized;
+                                if (k == 0) p0 -= sd * ext;
+                                if (k + 2 == pts.Length) p1 += sd * ext;
+                                if (k > 0) p0 -= sd * 0.0005f;
+                                if (k + 2 < pts.Length) p1 += sd * 0.0005f;
+                                for (int q = 0; q < 2; q++)
+                                {
+                                    Vector3 qa = Vector3.Lerp(p0, p1, q * 0.5f), qb = Vector3.Lerp(p0, p1, (q + 1) * 0.5f);
+                                    if (q > 0) qa -= sd * 0.0005f;
+                                    if (q < 1) qb += sd * 0.0005f;
+                                    t.Cut(qa - n * hd, qa + n * hd, qb - n * hd, qb + n * hd);
+                                    nq++;
+                                }
+                            }
+                            if (nq > 0) Count(s.Name);
+                            Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' pass " + (pass + 1) + ": the sheet moved " + (maxAcross * 1000f).ToString("0.00") + " mm at most (" + (accAcross / pts.Length * 1000f).ToString("0.00") + " mm mean) across the line during the pass; batch of " + nq + " quads queued in one frame at step " + (DissectWorld.Instance != null ? DissectWorld.Instance.ProbeSteps : -1) + " (one readback).");
                         }
                         yield return WorldCutsApplied(t);
                         through = WorldThrough(t, before, out numbers);
@@ -802,18 +855,24 @@ namespace Surgeo.Demo
                 // what is in the jaws goes too: each sheet that touches this tube (its Touches) and has points inside the cut square
                 // is cut by the same sweeps (they count as intended: the strip it left on the tube parts at the tube's own cut)
                 List<ITissue> alsoCut = WorldSheetsInSquare(s, at, axis, u, v, half);
+                // the whole square goes to the world as ONE quad when the jaws start to close: strips cut one frame apart land on
+                // different planes when the tube shifts as it is partly cut (cut_rule_check.py: 0.2 mm a strip breaks a cut), so
+                // the sweeps below only close the jaws
+                var axialIdx = WorldAxialPoints(t, at, axis, r + 0.002f);
+                float axial0 = WorldAxialMean(t, axialIdx, at, axis);
+                t.Cut(at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half);
+                foreach (ITissue sh in alsoCut) sh.Cut(at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half);
+                Count(s.Name);
                 for (int k = 0; k < steps; k++)
                 {
-                    float a0 = Mathf.Lerp(-half, half, (float)k / steps), a1 = Mathf.Lerp(-half, half, (float)(k + 1) / steps);
-                    t.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
-                    foreach (ITissue sh in alsoCut) sh.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
-                    Count(s.Name);
                     tool.Jaw = 1f - (k + 1f) / steps;
                     yield return null;
                 }
+                float axial1 = WorldAxialMean(t, axialIdx, at, axis);
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut round " + (round + 1) + ": tube moved " + ((axial1 - axial0) * 1000f).ToString("0.00") + " mm along its axis during the round (" + axialIdx.Count + " points at the cut plane); the whole " + (2000f * half).ToString("0") + " mm square sent as one quad.");
                 yield return WorldCutsApplied(t);
                 through = WorldThrough(t, before, out numbers);
-                Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, " + steps + " sweeps " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, one quad " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
                 if (through) break;
                 yield return Jaws(tool, 1f, 0.2f);
             }
@@ -824,6 +883,28 @@ namespace Surgeo.Demo
             _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
             if (through) _planDivided.Add(s.Name);
             else PlanFail(x, "not through: " + numbers);
+        }
+
+        /// <summary>Indices of the tissue's points near the cut plane through at (normal axis): within 3 mm along it and radius across.</summary>
+        static List<int> WorldAxialPoints(ITissue t, Vector3 at, Vector3 axis, float radius)
+        {
+            var idx = new List<int>();
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 d = t.PointNow(i) - at;
+                float al = Vector3.Dot(d, axis);
+                if (Mathf.Abs(al) <= 0.003f && (d - axis * al).magnitude <= radius) idx.Add(i);
+            }
+            return idx;
+        }
+
+        /// <summary>Mean position of those points along axis from at (0 for none).</summary>
+        static float WorldAxialMean(ITissue t, List<int> idx, Vector3 at, Vector3 axis)
+        {
+            if (idx.Count == 0) return 0f;
+            float sum = 0f;
+            foreach (int i in idx) sum += Vector3.Dot(t.PointNow(i) - at, axis);
+            return sum / idx.Count;
         }
 
         /// <summary>The sheets that touch tube s (their Touches names it) and have a point inside the cut square: within the blade's 3 mm of the
