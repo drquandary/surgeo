@@ -105,6 +105,7 @@ namespace Surgeo.Runtime
         public void Cut(Vector3 base0, Vector3 tip0, Vector3 base1, Vector3 tip1) { if (W != null) W.Cut(this, base0, tip0, base1, tip1); }
         public bool Cutting => W != null && W.CutPending;
         public int Pieces(List<int> sizes = null) => W != null ? W.TissuePieces(this, sizes) : 0;
+        public int PiecePoints(int minSize, List<int> sizes, List<List<Vector3>> points) => W != null ? W.TissuePiecePoints(this, minSize, sizes, points) : 0;
         public int Bag(int owner, Transform pouch) => W != null ? W.BagTissue(this, owner, pouch) : 0;
         public void TakeOut() { if (W != null) W.SpecimenOut(); }
         public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius) : 0;

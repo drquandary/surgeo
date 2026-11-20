@@ -158,6 +158,9 @@ namespace Surgeo.Editor.BodyParts3D
                 // a free-ended tube (the appendix) has no root: its start is the tip, its base is at EndAt
                 t.Pinned = free ? Array.Empty<Vector3>() : root.Select(p => l2w.MultiplyPoint3x4(p)).ToArray();
                 t.PinRadius = rad[0] + 0.001f;
+                // the sweep's own centre points (the path the rod was swept along, world at rest): the plan aims at these, not at bin means of the wall's points
+                t.Line = LineWorld(pts.Select(CoreConvert.ToVector3).ToList(), l2w, 0.002f, 0f);
+                Debug.Log("Surgeo: data case: clean tube '" + s.Name + "': plan centre line from the sweep, " + t.Line.Length + " points.");
                 _thin[s.Name] = 2f * rad.Min();
                 x.SoftRest.Add(rod);
                 x.SoftDeepRest.Add(rod);
@@ -254,6 +257,31 @@ namespace Surgeo.Editor.BodyParts3D
                 if (main) Debug.LogError(msg); else Debug.LogWarning(msg);
             }
 
+            /// <summary>
+            /// A polyline of catalog-frame points taken to world (at rest, as the tissue's mesh stands): points kept at least
+            /// step apart along it (its last always), the ends run on by extend (m) along their own direction there.
+            /// </summary>
+            static Vector3[] LineWorld(IList<Vector3> local, Matrix4x4 l2w, float step, float extend)
+            {
+                var keep = new List<Vector3>();
+                for (int i = 0; i < local.Count; i++)
+                {
+                    Vector3 w = l2w.MultiplyPoint3x4(local[i]);
+                    if (keep.Count == 0 || (w - keep[keep.Count - 1]).magnitude >= step || i == local.Count - 1)
+                    {
+                        // the last point replaces a kept one closer than half a step (no stub), else it is added
+                        if (i == local.Count - 1 && keep.Count > 1 && (w - keep[keep.Count - 1]).magnitude < 0.5f * step) keep[keep.Count - 1] = w;
+                        else keep.Add(w);
+                    }
+                }
+                if (extend > 0f && keep.Count >= 2)
+                {
+                    Vector3 d0 = (keep[0] - keep[1]).normalized, d1 = (keep[keep.Count - 1] - keep[keep.Count - 2]).normalized;
+                    keep[0] += d0 * extend; keep[keep.Count - 1] += d1 * extend;
+                }
+                return keep.ToArray();
+            }
+
             /// <summary>The point at arc length at (m) along a polyline (its last point past its end).</summary>
             static Vec3 AlongLine(List<Vec3> line, float at)
             {
@@ -326,6 +354,19 @@ namespace Surgeo.Editor.BodyParts3D
                 Matrix4x4 l2w = t.transform.localToWorldMatrix;
                 t.Pinned = ks.Select(kf => l2w.MultiplyPoint3x4(Far(kf))).ToArray();
                 t.PinRadius = 0.002f;
+                // the slab's mid-surface rows (one per row of the grid, from Of's side to the part's): the plan's lines across it, each along the sheet
+                // at one place across, 6 mm apart and 2 mm past both ends; the plan picks the rows nearest its k/(n+1) shares across (n = SheetLines)
+                var rowLines = new List<Vector3[]>();
+                for (int r = 0; r < rows; r++)
+                {
+                    var row = new List<Vector3>(cols);
+                    for (int c = 0; c < cols; c++) row.Add(CoreConvert.ToVector3(grid[r * cols + c]));
+                    rowLines.Add(LineWorld(row, l2w, 0.006f, 0.002f));
+                }
+                t.LinesFlat = rowLines.SelectMany(l => l).ToArray();
+                t.LineCounts = rowLines.Select(l => l.Length).ToArray();
+                t.Line = rowLines[rows / 2];     // its centre line: the middle row
+                Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': " + rowLines.Count + " mid-surface lines across for the plan, " + t.LinesFlat.Length + " points in all.");
                 _thin[s.Name] = thick;
                 x.SoftRest.Add(slab);
                 _world[s.Name] = t;

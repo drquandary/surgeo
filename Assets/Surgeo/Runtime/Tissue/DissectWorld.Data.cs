@@ -160,6 +160,37 @@ namespace Surgeo.Runtime
             return found.Count;
         }
 
+        /// <summary>
+        /// Each big piece's particles at rest (world): the pieces TissuePieces counts (the same flood), those of at least
+        /// minSize particles, largest first as TissuePieces lists them. sizes gets each one's size (negative when it holds a
+        /// pinned particle), points its particles' rest places. Returns the pieces in all; 0 when not built.
+        /// </summary>
+        public int TissuePiecePoints(WorldTissue tissue, int minSize, List<int> sizes, List<List<Vector3>> points)
+        {
+            sizes?.Clear(); points?.Clear();
+            int organ = LiveOrgan(tissue);
+            if (!_built || organ < 0 || _organNodes == null || organ >= _organNodes.Length || _organNodes[organ] == null) return 0;
+            BeginSeen();
+            _stamp++;
+            Func<int, bool> mine = b => ((_info[b] >> 16) & 0xFFF) == organ && (_bagged == null || !_bagged[b]);
+            int pieces = 0, pm = 0;
+            var found = new List<KeyValuePair<int, List<Vector3>>>();
+            foreach (int a in _organNodes[organ])
+            {
+                if (_seenA[a] == _seenMark || (_info[a] & Loose) != 0 || !mine(a)) continue;
+                _floodQ.Clear();
+                FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, mine, false, _floodQ, ref pm, out bool held);
+                pieces++;
+                if (_floodQ.Count < minSize) continue;
+                var pts = new List<Vector3>(_floodQ.Count);
+                foreach (int q in _floodQ) pts.Add(_rest[q]);
+                found.Add(new KeyValuePair<int, List<Vector3>>(held ? -_floodQ.Count : _floodQ.Count, pts));
+            }
+            found.Sort((x, y) => Math.Abs(y.Key).CompareTo(Math.Abs(x.Key)));
+            foreach (var kv in found) { sizes?.Add(kv.Key); points?.Add(kv.Value); }
+            return pieces;
+        }
+
         /// <summary>The pieces test, on a few particles and blocks: one piece held by a pinned particle, one free, a sliver cut
         /// loose, and a block off whose parts do not join. "ok" or what failed.</summary>
         public static string PiecesSelfTest()

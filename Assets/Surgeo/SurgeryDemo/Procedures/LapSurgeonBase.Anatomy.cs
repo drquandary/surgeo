@@ -179,7 +179,15 @@ namespace Surgeo.Demo
                         // used only when their number is the fitted number (SheetLines), ordered by AcrossFrom so line_k keeps its meaning
                         var good = new List<Vector3[]>();
                         foreach (Vector3[] l in wl) if (l != null && l.Length >= 2) good.Add(ToPatient(l));
-                        if (good.Count != lineNames.Count) Debug.LogWarning("[Surgeo] Anatomy: '" + e.Name + "': the builder gave " + good.Count + " usable lines but " + lineNames.Count + " are fitted (SheetLines); the fitted lines are kept.");
+                        // more than SheetLines is a family of rows across the sheet (from one side to the other, as the clean builder gives
+                        // its mid-surface rows): line_k is the row nearest k/(n+1) of the way across
+                        int want = lineNames.Count;
+                        if (good.Count > want)
+                        {
+                            var rows = good; good = new List<Vector3[]>();
+                            for (int k = 1; k <= want; k++) good.Add(rows[Mathf.Clamp(Mathf.RoundToInt(k / (want + 1f) * (rows.Count - 1)), 0, rows.Count - 1)]);
+                        }
+                        if (good.Count != want) Debug.LogWarning("[Surgeo] Anatomy: '" + e.Name + "': the builder gave " + good.Count + " usable lines but " + lineNames.Count + " are fitted (SheetLines); the fitted lines are kept.");
                         else
                         {
                             if (acrossFrom.HasValue)

@@ -49,6 +49,10 @@ namespace Surgeo.Runtime
         /// negative size there; the count returned is the number of pieces either way. 0 when not built.</summary>
         int Pieces(List<int> sizes = null);
 
+        /// <summary>The pieces of Pieces with at least minSize particles: each one's size (negative when it holds a pinned
+        /// particle) into sizes and its particles' rest places (world) into points, largest first. Returns the pieces in all.</summary>
+        int PiecePoints(int minSize, List<int> sizes, List<List<Vector3>> points);
+
         /// <summary>It and what is still joined to it through the world's blocks (the specimen: an organ with the pieces of
         /// the tubes and sheets not yet cut from it) go into the bag: held by the pouch (owner, follow) and left out of
         /// the other tissue's way. Returns the particles bagged.</summary>

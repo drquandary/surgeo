@@ -236,6 +236,7 @@ namespace Surgeo.Demo
         protected IEnumerator RunPlan(ProcedureScript script)
         {
             _planFlat.Clear(); _planClosed.Clear(); _planDivided.Clear(); _planFailed.Clear(); _worldThroughSeen.Clear();
+            _worldClipShares.Clear(); _worldCutTimedOut = false;   // a replay in the same instance starts with no clips and no stalled world
             foreach (ProcedureScriptStep step in script.Steps) _planFlat.AddRange(step.Actions);
             yield return OpenAbdomen();
             yield return PlanAccess();
