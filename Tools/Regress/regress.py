@@ -27,7 +27,9 @@ RULES = {
     "soft_in_static":        ("low", 20, 0.20),
     "behind_lining":         ("low", 20, 0.20),
     "jaws_most_mm":          ("low", 1.0, 0),
-    "organ_in_shaft_mm":     ("low", 1.0, 0),
+    # the appendectomy's endoloop path runs through 85 mm of organs to its goal (step 11): 6 to 16 mm left in the shaft
+    # in identical builds (waves 2-4, 2026-11-19); the cholecystectomy's is 0
+    "organ_in_shaft_mm":     ("low", 4.0, 0),
     "lining_in_shaft_mm":    ("low", 1.0, 0),
     "cavity_outside_port":   ("low", 0, 0),
     "wall_past_cannula":     ("low", 0, 0),

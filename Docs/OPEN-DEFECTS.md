@@ -74,13 +74,45 @@ the CPU); appendectomy 22 to 27 ms, step 2 42.6 ms.
 | `-surgeo-dissect-world-grasp` (first version, 7 to 10 mm held rigidly) | app w2grasp, chole w1grasp | jumps and overlap a little better, but held tissue swung through the lining (app behind lining 451, chole 1,087; chole attached stretch 22 mm) | no; revised (4 mm, held tissue still kept out of the lining), rerun w3 |
 | `ct:PATIENT` (Phase 3 test) | four unseen CT patients, w1pat | every one plays the whole operation; at rest 0 pairs overlapping, 0.1 mm drift; the atlas cystic duct sits by the CT gall bladder's centre, not its neck, so the critical view shows little duct (3b) | — |
 | cut timing (w2base) | app | 55 ms a sweep: splats 30 (all of the tissue's splats walked), parting 17 (every particle tested against the blade) | `-surgeo-dissect-world-cut-fast` written, run w3 |
+| `-surgeo-dissect-world-cut-fast` | chole w3cutchole, app w3cutapp | the same cut (blocks and splats parted within run-to-run noise); chole 29 to 15 ms a sweep (p90 35 to 17), app 97 to 40 (splats 57 to 25); frames over 100 ms 131 to 5 | yes |
+| `-surgeo-blend-step 0.02` (insufflation blend in steps) | chole w3blendchole | worst step median 50 to 33.4 ms (step 2); every step at or under 33.4 ms | yes (B1) |
+| grasp v2 (4 mm, fields still push) | chole w3graspchole, app w3graspapp | the fundus held 11 mm behind the lining from step 8 to 14 (behind lining 987): the scripted jaw went into the wall, past the lining field's 7.5 mm band, where its push no longer reads | no; v3 (held particles move at most 0.8 mm a substep to their place, `-surgeo-dissect-world-grasp-slip`), run w4 |
+| `-surgeo-dissect-world-tilt-gravity 0.5` | chole w3tilt05 | level with 0.2; overlaps 320 (0.2: 244); stills 07-08: the bowel no further off the field | keep 0.2; A6 is not a matter of force |
+| procedure from data only | chole w3data | 4 structures and 8 tools bound from anatomy.json; 10 steps, 19 actions played, all 19 steps; lining in a shaft 13 mm at step 12 (3 samples: the clip applier's line ran along the artery) | yes (4a) |
+| all switches (with grasp v2) | chole w3allchole, app w3allapp | app: worst step median 27.9 ms (33.3), longest frame 124 ms (645), jumps 2,992 (4,757), soft in static 11 (197); chole: grasp's behind lining 997 | the set without grasp becomes the default, w4 |
+
+## New defaults (2026-11-20, wave 4; Tools/Regress/args_world.txt and regress_run.py)
+
+The paper's grid (`grid count`), the tilt as a force (0.2), clips as squeezed groups, the faster cut, the stepped
+insufflation blend, and the small bowel in the world in both scenes. Baselines re-made from w4chole and w4app; their
+frame numbers are re-based (`regress.py --rebase`: timing runs have no vsync now, the fs1+fs2 frame costs were rounded
+up to 16.7 ms steps).
+
+| | chole w4chole (vs fs1+fs2) | app w4app (vs fs1+fs2) |
+|---|---|---|
+| gate | PASS | FAIL on soft in static (below) |
+| gall bladder stretch while attached | **8.4 mm** (13.4): under the Phase 1 exit's 10 mm | n/a |
+| frame median, worst step | 43.4 ms, step 7 (the tilt); every other step 30-37 ms | **30.6 ms**: every step real time (33.3) |
+| frames over 100 ms / longest | 5 / 274 ms (112 / 517) | 7 / 146 ms (514 / 645) |
+| drawn jumps | 360 (358) | 4,463 (4,757) |
+| world particles | 479,445 (409,558) | 222,801 (178,658) |
+
+- **App soft in static 323 (floor 197): the mesoappendix 3 to 5 mm inside the ascending colon's mesh as built**, steps
+  9 to 17. Shallow, and the colon's surface lies up to a lattice spacing (2 mm) outside its outermost particles, so
+  part of it is the lattice; it also showed in single-switch runs (w2bowel 13, w3cutapp 47). The baseline keeps 197 so
+  the gate flags it until it is fixed (A8).
+- The stills (`compare_app_13`): the old default draws the small bowel as a lattice with stripes (A1); the bowel in the
+  world alone buries the field; with the new defaults the field shows between the loops.
+- `organ_in_shaft_mm` slack 4 mm (was 1): the endoloop's path runs through 85 mm of organs to its goal at step 11,
+  6 to 16 mm left in the shaft in identical builds. `gb_stretch_mm` slack 10 mm: bimodal from the bag step (29-32 or
+  39-48 mm); the attached stretch is the guarded one.
 
 ## A. What you see: hollow organs, holes, glitches (fix first)
 
 | # | Defect | Scene | Latest evidence | Status | Owner thread |
 |---|--------|-------|-----------------|--------|--------------|
-| A1 | **Small bowel and omentum are hollow meshes, not solid particles.** They are not in the particle world, so they are drawn as shells, fill the view and let tools pass through them | Chole, appendectomy | Agent runs ag13, ap2; organs-thread list 2026-11-13 | Open | Organs |
-| A2 | **Gall bladder neck looks shredded; wall overstretches** (6 mm steps 11-14, 31 mm from step 16; 7,074 inverted elements after bagging) | Chole | dw54 gate | Open (next on organs thread's list) | Organs |
+| A1 | **Small bowel and omentum are hollow meshes, not solid particles.** They are not in the particle world, so they are drawn as shells, fill the view and let tools pass through them | Chole, appendectomy | Agent runs ag13, ap2; organs-thread list 2026-11-13 | **Small bowel fixed** (in the world by default since wave 4: no lattice or stripes, w2bowel, w4app); omentum still a mesh | Organs |
+| A2 | **Gall bladder neck looks shredded; wall overstretches** (6 mm steps 11-14, 31 mm from step 16; 7,074 inverted elements after bagging) | Chole | dw54 gate | Stretch while attached **8.4 mm** with the bowel in the world (w4chole; 13.4 before): under the 10 mm target. The whole-run figure is the bagged specimen (bimodal 29-48 mm) | Organs |
 | A3 | **Dark wedge / black hole at the view edge.** Step 7 wedge reproducible with the world off; full world runs clean at steps 7 and 13; a 7-frame black flash at step 17 (ports out). Splat facing ruled out. Two diagnostic runs (organs as meshes, lining as mesh) never ran: PC went offline | Chole | Dark wedge thread 2026-11-13 22:06 | Open, cause unknown | Dark wedge |
 | A4 | **Mesoappendix grainy and coarse**: separate discs with gaps up close on the 2 mm lattice; on the fine lattice the recorded run stalls (5-12 s frames) at the step 10 cut and quits | Appendectomy | aw2, aw3 | Open | Appendectomy |
 | A5 | **Tools pass through the small bowel** (endoloop up to 69 mm) in the agent-played appendectomy | Appendectomy | ap2 | Open, waits on A6 | Agent / Organs |
@@ -104,7 +136,7 @@ hepatic artery (dw53), floating pink flecks and holes (dw24), dark picture from 
 
 | # | Defect | Latest evidence | Status |
 |---|--------|-----------------|--------|
-| B1 | Chole steps 2 (50 ms), 7 (44 ms), 8 (37 ms) over the 33.3 ms budget; 31 frames over 100 ms, 2 over 250 ms (OrganGive seam weights 300 ms in step 4) | p47 | Open |
+| B1 | Chole steps 2 (50 ms), 7 (44 ms), 8 (37 ms) over the 33.3 ms budget; 31 frames over 100 ms, 2 over 250 ms (OrganGive seam weights 300 ms in step 4) | p47 | Step 2 fixed (stepped insufflation blend, 16 ms a frame saved). With the new defaults (vsync off) step 7, the tilt, is 43 ms; the rest 30-37 ms; 5 frames over 100 ms. The appendectomy is real time in every step (30.6 ms worst) |
 | B2 | **CT body runs at ~50 ms (20 fps)**: CPU 19 ms, then ~31 ms waiting on the GPU (3 million splats with ray tracing) | cw7t | Open; next step was timing the GPU parts |
 | B3 | Appendectomy fine-lattice mesoappendix: 5-12 s frames at the step 10 cut | aw3 | Recorded runs only (lperf_aw3: median 31.6 ms through the cut); the recording path, not the cut |
 

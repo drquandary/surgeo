@@ -52,19 +52,20 @@ Each item below is marked **fix** (repairs a working piece), **add** (something 
 
 ## Progress (updated as work lands)
 
-| Item | State (2026-11-19) |
+| Item | State (2026-11-20) |
 |---|---|
 | 0 Base on D: | Worktree `Surgeo-world` (build) and `Surgeo-dev` (edit). Chole reproduces the fs1+fs2 floor (w0); ct, app running. `regress_run.py` (Python; PowerShell hangs on the PC), `csc_check.py`, `hlsl_check.py`, `compare_runs.py`. Timing runs without vsync. New metrics: the world's own overlap of two organs |
-| 1a Collision grid | Written: `-surgeo-dissect-world-grid count` (count, prefix sum, fill; no cell cap). A/B w1grid queued |
-| 1b Tilt | Written: `-surgeo-dissect-world-tilt-gravity A` (the tilt as a force along the blend's way, not a pull to scripted places). A/B w1tilt queued (A = 0.2) |
-| 1c Grasps and clips | Written: `-surgeo-dissect-world-grasp` (jaws hold the world's particles on the GPU, eased across substeps) and `-surgeo-dissect-world-clip-squeeze` (a clip is a shape-matched squeezed group of the tube's particles). A/B w1grasp, w1clip queued |
-| 1d Cut, tear, peel | Not started. B3 (5-12 s frames) turned out to be the recording path, not the cut: non-recorded runs cut at a 31.6 ms median |
+| 1a Collision grid | **Default** (`grid count`): no cell cap, over-full cells 0, deep overlaps fewer, no extra cost (w1grid). Solid bodies on the fine lattice are still worse (w2grid), so the ileum stays coarse |
+| 1b Tilt | **Default** `tilt-gravity 0.2` (slightly fewer jumps and overlaps). 0.5 adds nothing: the bowel still lies on the field after the tilt (A6 open; not a matter of force) |
+| 1c Grasps and clips | Clips: **default** `clip-squeeze` (clips tighter on the tubes, A11). Grasps on particles: v1 swung held tissue through the lining, v2 took the fundus 11 mm behind it (the scripted jaw goes into the wall past the lining field's band); v3 slips at 0.8 mm a substep (run w4) |
+| 1d Cut, tear, peel | **Default** `cut-fast`: the same cut in half the time (chole 29 to 15 ms a sweep, app 97 to 40), from a splat index and a plane test before the quad test. The app's sweeps still cost 24 to 73 ms during the mesoappendix bites (the search grows; to look at). No tearing or peeling yet |
 | 1e Thin tissue | Not started |
-| 2 Missing tissue | Small bowel into the chole world is a flag (`-more ...;jejunum*+ileum*`); A/B w1bowel queued |
-| 3a One command | Done: `Tools/Patient/build_patient.py` (ct2mesh with the dataset's masks or TotalSegmentator, then the Surgeo frame, QA report and preview). Four unseen TotalSegmentator patients built (s1233, s0461, s1336, s0912; 10 organs each, all usable). **Run w1pat: all four played the whole cholecystectomy (19/19 steps, Calot divided, 3+3 clips, bed released 100 %, duct divided) with no hand edits, and at rest 0 overlapping pairs and 0.1 mm drift.** Still to do for the exit: a timing run per patient (probe runs averaged 41 to 58 ms a frame with the probes on) |
-| 3b-3d | Not started |
-| 4a Procedures as data | Written: `-surgeo-agent-anatomy FILE.json` binds structures to the scene's soft bodies by name, centre lines from the bodies; tools by kind. The chole as data only validates (10 steps, 19 actions); run w1data queued |
-| 4b Setup from data | Not started: a lap case (ports, tilt, soft bodies) is still C# per case (`FullBodySurgerySceneBuilder.Lap*`) |
+| 2 Missing tissue | **Default**: the small bowel in the world in both scenes (A1 fixed: no lattice or stripes). Gall bladder stretch while attached 8.4 mm (A2's target). Omentum and mesentery still meshes |
+| 3a One command | Done: `Tools/Patient/build_patient.py` (ct2mesh with the dataset's masks or TotalSegmentator, then the Surgeo frame, QA report and preview). Four unseen TotalSegmentator patients built (s1233, s0461, s1336, s0912; 10 organs each, all usable); all four played the whole cholecystectomy (19/19) with no hand edits, at rest 0 overlapping pairs and 0.1 mm drift (w1pat). Timing runs with vsync off: w4pat |
+| 3b-3d | 3b: `--anchor-at neck` (the CT gall bladder's neck onto the atlas's, so the cystic duct has the atlas's 21 mm; with the centres together it came out 11 to 15 mm). A/B on the four patients: w5neck. `build_patient --reuse` re-anchors without ct2mesh |
+| 4a Procedures as data | Done for two surgeries: the chole (w3data: 10 steps, 19 actions, all played) and the appendectomy (`Tools/Harness/cases/appendectomy`, run w6). The binder takes places on structures (`appendix@1`), picks the nearest of several bodies, orders a sheet's lines |
+| 4b Setup from data | Written: `LapDataCase` (`-surgeo-lap-case data:PATH/case.json`, editor) with three builders (organ, tube, sheet) and `LapDataSurgeon` (plays only the description; generic clips, ties, bag). First case: a laparoscopic splenectomy no C# knows (`Tools/Harness/cases/splenectomy`), on the atlas and on CT patient s1233: run w7 |
+| 4c Generic checks | Written: after a played description, per structure pieces, incisions, divided, closed; totals gated by regress.py (`plan_not_done`, `plan_not_through`, `plan_unclosed`, `plan_collateral`). A tube no case knows is cut until it is in two |
 | 4d Harness | Done: Surgeo MCP server (14 tools) in `.mcp.json`, skills `surgeo-procedure` and `surgeo-run`, offline validator ProcCheck |
 
 ## Phases
