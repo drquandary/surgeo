@@ -49,6 +49,20 @@ namespace Surgeo.Runtime
             go.AddComponent<SurgeoPlayerAutomation>();
         }
 
+        /// <summary>Exit code of a player that quit because its run could not go on (w23: nothing else ended it, and the runner waited 90 minutes).</summary>
+        public const int FailFastExitCode = 3;
+
+        /// <summary>True when the player runs without anyone at the keyboard (-surgeo-demo-surgery or -surgeo-quit); never in the editor.</summary>
+        public static bool Automated => !Application.isEditor && (SurgeoCommandLine.Has("-surgeo-demo-surgery") || SurgeoCommandLine.Has("-surgeo-quit"));
+
+        /// <summary>Logs the line as an error and, in an automated player only, quits with <see cref="FailFastExitCode"/>.
+        /// The regress runner also watches the log for these lines, so a hung quit is killed too. In the editor it only logs.</summary>
+        public static void FailFast(string line)
+        {
+            Debug.LogError(line);
+            if (Automated) Application.Quit(FailFastExitCode);
+        }
+
         IEnumerator Start()
         {
             float delay = 4f;

@@ -322,7 +322,19 @@ namespace Surgeo.Demo
                 while (stack.Count > 0)
                 {
                     IEnumerator top = stack.Peek();
-                    if (!top.MoveNext()) { stack.Pop(); continue; }
+                    bool more;
+                    try { more = top.MoveNext(); }
+                    catch (Exception e)
+                    {
+                        // w23: a NullReferenceException killed this coroutine silently; the operation never ran, the player never
+                        // quit and the runner waited out its 90 minutes. Say so on one line (the runner stops on it) and quit.
+                        string at = (e.StackTrace ?? "").Split('\n')[0].Trim();
+                        FrameCost.End("Surgeon script", cost);
+                        Debug.LogException(e); // the whole stack stays in the log, in the editor too
+                        SurgeoPlayerAutomation.FailFast("[Surgeo] Plan: run died: " + e.GetType().Name + ": " + e.Message + " at " + at);
+                        yield break;
+                    }
+                    if (!more) { stack.Pop(); continue; }
                     if (top.Current is IEnumerator nested) { stack.Push(nested); continue; }
                     current = top.Current;
                     yielded = true;

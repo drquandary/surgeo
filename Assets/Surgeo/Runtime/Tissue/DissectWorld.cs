@@ -470,6 +470,7 @@ namespace Surgeo.Runtime
         Bounds _box;
         bool _built, _failed;
         int _armFrame, _tries;
+        string _failWhy;
 
         // ------------------------------------------------------------------ GPU
 
@@ -593,7 +594,10 @@ namespace Surgeo.Runtime
             {
                 if (Time.frameCount - _armFrame < 5) return;
                 try { TryBuild(); }
-                catch (Exception e) { Debug.LogError("[Surgeo] Dissect world: build failed, the scene stays as it was: " + e); _failed = true; Release(); }
+                catch (Exception e) { Debug.LogError("[Surgeo] Dissect world: build failed, the scene stays as it was: " + e); _failed = true; _failWhy = "build failed: " + e.GetType().Name + ": " + e.Message; Release(); }
+                // w23: a clean scene (WorldTissue objects) has nothing to simulate without the world, and the run waited 90 minutes on it.
+                // Every way the build gives up lands here, once.
+                if (_failed && WorldTissue.All.Count > 0) SurgeoPlayerAutomation.FailFast("[Surgeo] Dissect world: clean scene without a world: " + (_failWhy ?? "see the lines above"));
                 return;
             }
             Step(Time.fixedDeltaTime);
@@ -659,7 +663,7 @@ namespace Surgeo.Runtime
             {
                 if (give == null)
                 {
-                    if (_tries == 600) { Debug.LogWarning("[Surgeo] Dissect world: data tissues but no organ give in the scene after 600 frames; off."); _failed = true; }
+                    if (_tries == 600) { Debug.LogWarning("[Surgeo] Dissect world: data tissues but no organ give in the scene after 600 frames; off."); _failed = true; _failWhy = "no organ give in the scene after 600 frames"; }
                     return;
                 }
                 DataBuildChecks(data);
@@ -681,9 +685,9 @@ namespace Surgeo.Runtime
                 }
                 moreBodies.Sort((ba, bb) => string.CompareOrdinal(ba.name, bb.name));
             }
-            if (!SystemInfo.supportsComputeShaders) { Debug.LogError("[Surgeo] Dissect world: no compute shaders on this device; off."); _failed = true; return; }
+            if (!SystemInfo.supportsComputeShaders) { Debug.LogError("[Surgeo] Dissect world: no compute shaders on this device; off."); _failed = true; _failWhy = "no compute shaders"; return; }
             _cs = Resources.Load<ComputeShader>("Surgeo/DissectWorld");
-            if (_cs == null) { Debug.LogError("[Surgeo] Dissect world: Resources/Surgeo/DissectWorld.compute not found; off."); _failed = true; return; }
+            if (_cs == null) { Debug.LogError("[Surgeo] Dissect world: Resources/Surgeo/DissectWorld.compute not found; off."); _failed = true; _failWhy = "DissectWorld.compute not found"; return; }
             _cs = Instantiate(_cs);
             var watch = Stopwatch.StartNew();
 
@@ -840,7 +844,7 @@ namespace Surgeo.Runtime
                     _organs.Add(lo2); liningOrgan = lo2;
                 }
             }
-            if (_organs.Count < B + 1) { Debug.LogWarning("[Surgeo] Dissect world: no static organ matched (" + string.Join(";", OrganParts()) + "); off."); _failed = true; Release(); return; }
+            if (_organs.Count < B + 1) { Debug.LogWarning("[Surgeo] Dissect world: no static organ matched (" + string.Join(";", OrganParts()) + "); off."); _failed = true; _failWhy = "no static organ matched (" + string.Join(";", OrganParts()) + ")"; Release(); return; }
 
             // ---- one lattice for all of them
             Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;

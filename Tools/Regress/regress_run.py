@@ -219,6 +219,84 @@ def selftest_data_case():
     return 0 if ok else 1
 
 
+FAIL_FAST_MARKERS = ("[Surgeo] Plan: run died:", "[Surgeo] Dissect world: clean scene without a world:")
+
+
+class LogTail:
+    """Follows a growing player log and reports the first fail-fast line (w23: the surgeon's coroutine died on a
+    NullReferenceException and the runner waited the full 90 minutes for a player that never quit)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.pos = 0                              # player() removes an older log of the same name before it starts
+        self.carry = ""
+
+    def poll(self):
+        """Returns the whole fail-fast line seen in what was appended since the last call, or None."""
+        try:
+            size = os.path.getsize(self.path)
+            if size < self.pos:
+                self.pos = 0; self.carry = ""     # the player truncated its log when it started
+            if size == self.pos:
+                return None
+            with open(self.path, "rb") as f:
+                f.seek(self.pos)
+                data = f.read(size - self.pos)
+            self.pos += len(data)
+        except OSError:
+            return None
+        text = self.carry + data.decode("utf-8", "replace")
+        for line in text.splitlines():
+            for m in FAIL_FAST_MARKERS:
+                if m in line:
+                    # the MCP harness prints in cp1252: a split multibyte char or an odd exception text must not end go()
+                    return line[line.index(m):].strip().encode("ascii", "backslashreplace").decode()
+        # a line may be cut in two reads: keep the last unfinished one
+        self.carry = text.rsplit(chr(10), 1)[1] if chr(10) in text else text
+        self.carry = self.carry[-600:]
+        return None
+
+
+def selftest_failfast():
+    """python regress_run.py --selftest-failfast: LogTail finds the fail-fast lines in a fake, growing log."""
+    import tempfile
+    ok = True
+
+    def check(what, cond):
+        nonlocal ok
+        print(("  ok   " if cond else "  FAIL ") + what)
+        ok = ok and bool(cond)
+    with tempfile.TemporaryDirectory() as d:
+        lg = os.path.join(d, "player.log")
+        t = LogTail(lg)
+        check("no file yet: nothing", t.poll() is None)
+        with open(lg, "w", encoding="utf-8") as f:
+            f.write("Surgeo: step 1\n[Surgeo] Dissect world: build failed, the scene stays as it was: x\n")
+        check("the old 'build failed' line alone is not a stop", t.poll() is None)
+        with open(lg, "a", encoding="utf-8") as f:
+            f.write("[Surgeo] Plan: run di")
+        check("half a line: nothing yet", t.poll() is None)
+        with open(lg, "a", encoding="utf-8") as f:
+            f.write("ed: NullReferenceException: Object reference not set at X.Y() in a.cs:1\nmore\n")
+        r = t.poll()
+        check("a line cut over two reads is found", r is not None and r.startswith("[Surgeo] Plan: run died: NullReferenceException"))
+        with open(lg, "w", encoding="utf-8") as f:
+            f.write("fresh log\n")
+        check("a truncated log starts over", t.poll() is None)
+        with open(lg, "a", encoding="utf-8") as f:
+            f.write("UnityEngine.Debug:LogError\n[Surgeo] Dissect world: clean scene without a world: build failed: E: m\n")
+        r = t.poll()
+        check("the world line is found", r is not None and r.startswith("[Surgeo] Dissect world: clean scene without a world:"))
+        t2 = LogTail(lg)
+        check("a new tail reads from the start", t2.poll() is not None)
+        with open(lg, "w", encoding="utf-8") as f:
+            f.write("[Surgeo] Plan: run died: E: caf" + chr(233) + " " + chr(10003) + " at X" + chr(10))
+        r = LogTail(lg).poll()
+        check("a non-cp1252 line comes back ascii-safe", r is not None and r.isascii() and "run died" in r)
+    print("selftest-failfast: " + ("passed" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
 class Run:
     def __init__(self, a):
         self.a = a
@@ -258,12 +336,37 @@ class Run:
              "-surgeo-demo-surgery", "-surgeo-fixed-fps", "30", "-surgeo-demo-limit", str(limit), "-surgeo-quit",
              "-logFile", log] + more
         self.log("  args: " + subprocess.list2cmdline(a))
-        p = subprocess.Popen([exe] + a)
         try:
-            rc = p.wait(timeout=5400)
-        except subprocess.TimeoutExpired:
-            pcutil.kill(p.pid); rc = "timeout (90 min)"
+            os.remove(log)                        # this run's own log (a rerun's older one would hold old marker lines)
+        except OSError:
+            pass
+        p = subprocess.Popen([exe] + a)
+        tail = LogTail(log)
+        died = None
+        deadline = time.time() + 5400
+        rc = None
+        while rc is None:
+            try:
+                rc = p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                if died is None:
+                    died = tail.poll()
+                    if died:
+                        # the player quits itself on these lines; give it 20 s, then stop this exact process (never by name)
+                        self.log("  player reported: " + died)
+                        try:
+                            rc = p.wait(timeout=20)
+                        except subprocess.TimeoutExpired:
+                            pcutil.kill(p.pid); rc = "killed after fail-fast"
+                        break
+                if time.time() > deadline:
+                    pcutil.kill(p.pid); rc = "timeout (90 min)"
+        if died is None and isinstance(rc, int):
+            died = tail.poll()                    # a line written just before it quit
+            if died is None and rc == 3:          # SurgeoPlayerAutomation.FailFastExitCode: it quit on purpose
+                died = "player exit 3 (fail-fast), no marker line in " + log
         self.log("  player exit %s %s" % (rc, datetime.datetime.now()))
+        return died
 
     @staticmethod
     def has(path, *pats):
@@ -340,18 +443,24 @@ class Run:
                         pass
                 # warm-up: the first run after a build is much slower in the early steps (2 minutes cover them)
                 if not a.quick:
-                    self.player(exe, os.path.join(self.od, "lwarm_%s.log" % cn), extra, 120)
+                    died = self.player(exe, os.path.join(self.od, "lwarm_%s.log" % cn), extra, 120)
+                    if died:
+                        self.log("  FAIL: warm-up run died: " + died); worst = 1; continue
                 lperf = os.path.join(self.od, "lperf_%s.log" % cn)
                 lprobe = os.path.join(self.od, "lprobe_%s.log" % cn)
                 shots = os.path.join(self.od, "shots_%s" % cn)
                 if not a.no_perf and not a.quick:
                     # no vsync in the timing run: real frame costs, not 16.7 ms steps (--vsync keeps it, as before)
-                    self.player(exe, lperf, extra + ([] if a.vsync else ["-surgeo-vsync", "0"]), a.limit)
+                    died = self.player(exe, lperf, extra + ([] if a.vsync else ["-surgeo-vsync", "0"]), a.limit)
+                    if died:
+                        self.log("  FAIL: timing run died: " + died); worst = 1; continue
                 if not a.no_probe:
                     os.makedirs(shots, exist_ok=True)
                     more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % cn), "-surgeo-step-shots", shots] \
                         + (["-surgeo-gb-census"] if k["census"] else [])
-                    self.player(exe, lprobe, more + extra, a.limit)
+                    died = self.player(exe, lprobe, more + extra, a.limit)
+                    if died:
+                        self.log("  FAIL: probe run died: " + died); worst = 1; continue
                 env = dict(os.environ, REGRESS_OUT=self.od)
                 pa = [sys.executable, os.path.join(HERE, "regress.py"), cn, a.tag, lperf, lprobe, shots] \
                     + (["--accept"] if a.accept else [])
@@ -371,6 +480,8 @@ class Run:
 def main():
     if "--selftest-data-case" in sys.argv:
         sys.exit(selftest_data_case())
+    if "--selftest-failfast" in sys.argv:
+        sys.exit(selftest_failfast())
     ap = argparse.ArgumentParser()
     ap.add_argument("tag")
     ap.add_argument("cases", nargs="?", default="chole,ct,app")
