@@ -2476,6 +2476,7 @@ namespace Surgeo.Runtime
         public void SpecimenOut()
         {
             if (!_built || _bagged == null || SurgeoCommandLine.Has("-surgeo-dissect-world-specimen-stays")) return;
+            _specimenGone = true;
             int n = 0;
             var gone = new List<int>();
             for (int a = 0; a < _bagged.Length; a++)
@@ -2951,6 +2952,7 @@ namespace Surgeo.Runtime
             BagUpkeep();
             double m5 = _watch.Elapsed.TotalMilliseconds;
             Diagnose();      // every step: a readback's data lasts a frame
+            if (_bagged != null && !_specimenGone && _step % 30 == 0) DiagnoseAsk();
             PositionsUpkeep();
             double m6 = _watch.Elapsed.TotalMilliseconds;
             _partMs[0] += m0; _partMs[1] += m1 - m0; _partMs[2] += m2 - m1; _partMs[3] += m3 - m2; _partMs[4] += m4 - m3; _partMs[5] += m5 - m4; _partMs[6] += m6 - m5;
@@ -3274,20 +3276,35 @@ namespace Surgeo.Runtime
         {
             var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: stay but far at step " + _step + ":");
             var owners = new Dictionary<int, int>();
+            // the particles in a clip's group with a bagged one (a clip holds its group in its shape)
+            HashSet<int> clipWithBag = null;
+            if (_clips > 0 && _gClipCount != null && _gClipItems != null)
+            {
+                var cnt = new uint[ClipMax]; _gClipCount.GetData(cnt);
+                var items0 = new int[ClipMax * ClipCap]; _gClipItems.GetData(items0);
+                clipWithBag = new HashSet<int>();
+                for (int c = 0; c < _clips && c < ClipMax; c++)
+                {
+                    int cn = (int)Math.Min(cnt[c], (uint)ClipCap); bool bag = false;
+                    for (int k = 0; k < cn && !bag; k++) { int a = items0[c * ClipCap + k]; bag = a >= 0 && a < _nodes && _bagged[a]; }
+                    if (bag) for (int k = 0; k < cn; k++) { int a = items0[c * ClipCap + k]; if (a >= 0 && a < _nodes && !_bagged[a]) clipWithBag.Add(a); }
+                }
+            }
             for (int o = 0; o < _bodies.Count && o < _organNodes.Length; o++)
             {
                 if (_organNodes[o] == null) continue;
                 BodyRef br = _bodies[o];
                 if (br.Body == null || br.Body.State == null) continue;
-                int n = 0, marked = 0, noBlock = 0, withBag = 0, withOther = 0, loose = 0; double speed = 0;
+                int n = 0, marked = 0, noBlock = 0, withBag = 0, withOther = 0, loose = 0, inClip = 0, clipFar = 0; double speed = 0; float farSum = 0f;
                 var farNode = new HashSet<int>();
                 foreach (int a in _organNodes[o])
                 {
                     if (_bagged[a]) continue;
                     float d = (_diagX[a] - _rest[a]).magnitude;
                     if (!(d > 0.03f)) continue;
-                    n++; farNode.Add(a);
+                    n++; farNode.Add(a); farSum += d;
                     if (_bagStays[a]) marked++;
+                    if (clipWithBag != null && clipWithBag.Contains(a)) clipFar++;
                     if ((_info[a] & Loose) != 0) loose++;
                     bool any = false, bag = false, other = false;
                     for (int sl = 0; sl < NR; sl++)
@@ -3327,7 +3344,9 @@ namespace Surgeo.Runtime
                     held++;
                     owners.TryGetValue(items[i].Owner, out int c); owners[items[i].Owner] = c + 1;
                 }
-                sb.Append(" '" + _organs[o].Name + "' " + n + " particles (" + marked + " marked to stay, " + loose + " loose, " + noBlock + " in no block, " + withBag + " in a block with a bagged one, " + withOther + " in a block with another organ); " + pts + " old particles ride on them (" + kin + " fixed, " + held + " holds:");
+                if (clipWithBag != null) foreach (int a in _organNodes[o]) if (!_bagged[a] && clipWithBag.Contains(a)) inClip++;
+                sb.Append(" '" + _organs[o].Name + "' " + n + " particles (mean " + (farSum / n * 1e3f).ToString("0") + " mm from rest; " + marked + " marked to stay, " + loose + " loose, " + noBlock + " in no block, " + withBag + " in a block with a bagged one, " + withOther + " in a block with another organ, " +
+                          clipFar + " in a clip's group with a bagged one (of the organ's " + inClip + " there)); " + pts + " old particles ride on them (" + kin + " fixed, " + held + " holds:");
                 foreach (var kv in owners) sb.Append(" owner " + kv.Key + " x" + kv.Value);
                 sb.Append(");");
             }
@@ -3335,6 +3354,10 @@ namespace Surgeo.Runtime
         }
 
         void DiagnoseAsk() { if (!_diagReading && _gX != null) { _diagRead = AsyncGPUReadback.Request(_gX); _diagReading = true; } }
+
+        /// <summary>True once the specimen is out (SpecimenOut): until then, from the bag on, the far particles are looked at
+        /// every 30 steps (the duct's stump went out with the bag between two of the 150-step reports, w12chole).</summary>
+        bool _specimenGone;
 
         void Report()
         {
@@ -3540,6 +3563,55 @@ namespace Surgeo.Runtime
             Debug.Log(sb.ToString());
         }
 
+        /// <summary>
+        /// -surgeo-dissect-world-bag-clips: a clip's group that holds both the specimen and tissue that stays keeps only the
+        /// side most of it is on. A clip holds the particles of its slab in their shape (ClipMatch), and the bag splits the
+        /// blocks (above) but not the clips: in every chole run the duct's stump went out with the bag (868 of its particles
+        /// that stay 0.5 m from rest as the specimen was out, none in a block with a bagged one, w12chole), then its rest
+        /// support drew it back through the abdomen: the duct in the stomach and the colon in steps 15 to 19 (about 258 of
+        /// the run's 260 soft-in-static samples), the suction's shaft in it in step 16, its jumps in steps 16 and 17. The
+        /// groups' sides are logged either way.
+        /// </summary>
+        static readonly bool BagClipsSplit = SurgeoCommandLine.Has("-surgeo-dissect-world-bag-clips");
+
+        void BagClips()
+        {
+            if (_clips <= 0 || _gClipCount == null || _gClipItems == null || _gClipRef == null || _bagged == null) return;
+            var cnt = new uint[ClipMax]; _gClipCount.GetData(cnt);
+            var items = new int[ClipMax * ClipCap]; _gClipItems.GetData(items);
+            var refs = new Vector3[ClipMax * ClipCap]; _gClipRef.GetData(refs);
+            var sb = new System.Text.StringBuilder("[Surgeo] Dissect world: the clips at the bag:");
+            int mixed = 0; bool changed = false;
+            for (int c = 0; c < _clips && c < ClipMax; c++)
+            {
+                int n = (int)Math.Min(cnt[c], (uint)ClipCap), nb = 0, ns = 0, nl = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    int a = items[c * ClipCap + k];
+                    if (a < 0 || a >= _nodes) continue;
+                    if ((_info[a] & Loose) != 0) nl++; else if (_bagged[a]) nb++; else ns++;
+                }
+                sb.Append(" clip " + c + " (organ " + (n > 0 && items[c * ClipCap] >= 0 && items[c * ClipCap] < _nodes ? ((_info[items[c * ClipCap]] >> 16) & 0xFFF).ToString() : "-") + ") " + n + ": " + nb + " bagged, " + ns + " stay" + (nl > 0 ? ", " + nl + " loose" : "") + ";");
+                if (nb == 0 || ns == 0) continue;
+                mixed++;
+                if (!BagClipsSplit) continue;
+                bool keepBag = nb > ns;
+                int w = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    int a = items[c * ClipCap + k];
+                    bool ok = a >= 0 && a < _nodes && (_info[a] & Loose) == 0 && _bagged[a] == keepBag;
+                    if (!ok) continue;
+                    items[c * ClipCap + w] = a; refs[c * ClipCap + w] = refs[c * ClipCap + k]; w++;
+                }
+                cnt[c] = (uint)w; changed = true;
+                sb.Append(" (kept its " + w + (keepBag ? " bagged" : " that stay") + ")");
+            }
+            sb.Append(mixed == 0 ? " none holds both the specimen and tissue that stays." : " " + mixed + " held both" + (BagClipsSplit ? "; each keeps its side." : " (-surgeo-dissect-world-bag-clips parts them)."));
+            Debug.Log(sb.ToString());
+            if (changed) { _gClipCount.SetData(cnt); _gClipItems.SetData(items); _gClipRef.SetData(refs); }
+        }
+
         void BagUpkeep()
         {
             if (!_bagNew || _sweeps.Count > 0 || _cutReading) return;
@@ -3683,6 +3755,7 @@ namespace Surgeo.Runtime
                 }
                 if (resided > 0) _embDirty = true;
             }
+            BagClips();
             foreach (var kv in _bagPacked) _bagSide[kv.Key] = kv.Value;
             _bagPacked.Clear();
             if (resided > 0) Debug.Log("[Surgeo] Dissect world: " + resided + " old particles rode on both the specimen and tissue that stays and now ride on their own side only (" + orphaned + " of them as their nearest neighbour does).");
