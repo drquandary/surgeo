@@ -159,7 +159,10 @@ up to 16.7 ms steps).
   inside of the flank: wall past its cannula 5,539 (919; up to 10 mm, steps 7-11), lining in a shaft 32 mm, its shaft
   in tissue for 66 mm (the offline scorer weighed the organs on each line, not the wall). Soft in static 401 (305),
   and the ligament still not through (plan_not_through 1). w17 (the builder's own choice, which also weighs the
-  entry's angle) is next.
+  entry's angle) is next. Why the ligament stays whole: the `Through` re-passes ran (27, 46, 65 cuts; 9, 18, 23
+  incisions) and every stroke still stopped 1-2 mm short of both edges. The line runs 2 mm past them, but each stroke's
+  end went through CurrentNear (the mean of the places of the particles near it), which puts a point past an edge
+  back on the sheet. The re-passes now place the ends by the tissue's move (MovedWith, feb59ba3); in w16 and w17.
 - **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
   (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
   scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
