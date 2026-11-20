@@ -124,6 +124,15 @@ up to 16.7 ms steps).
   stills: the stomach crowds the field; the epigastric port's line runs 78-87 mm through the stomach; the bed strokes
   found no clear turn; the ligament stayed one piece (its division line stopped short of its ends: fixed). On CT
   patient s1233 the scene built but went to the atlas case's path and the player had an empty scene (fixed); rerun w9.
+- **The splenectomy again (w9spl):** the same as w7spl (10 of 10, checks 0; cavity outside a port 5,301, wall past
+  the cannula 919, drawn jumps 2,422; the spleen 21 mm in the stomach and 34 mm behind the lining only while it is
+  freed and carried to the bag, steps 10 and 11; the ligament still one piece after 9 incisions). The tool probe's
+  rows show why the ports fail: the case's ports were the cholecystectomy's mirrored, the epigastric port's lines
+  cross 112 to 214 mm of stomach and the lateral ports lie so near the spleen's height that their shafts run along
+  the wall (98 to 127 degrees off its inward normal): the handles lay in the abdomen. New sites chosen offline
+  against the organs on each tool's line (every line clear but the sealer's, 18 mm of stomach; entry 50 to 71
+  degrees); run w14. A general port choice for data cases (AccessPlanner.ChooseSites at the scene's build) is the
+  next step for "any surgery".
 - **Found by the generic checks (4c): the appendix was not cut off.** Played from its description or from data
   (w6appplan, w6appdata: 13 of 13 actions, `plan_not_through 1`) the appendix stayed one piece after 32 cuts; the
   scripted run w4app reported 2 pieces, but its free piece was a 20-particle sliver (the old default cut off 3,760).
