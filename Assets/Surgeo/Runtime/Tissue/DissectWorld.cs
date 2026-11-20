@@ -2166,6 +2166,8 @@ namespace Surgeo.Runtime
         // against the quad only when it and its block's centre lie on two sides of the blade's plane (with the quad's
         // own twist as slack, so nothing that crosses is missed).
         static readonly bool CutFast = SurgeoCommandLine.Has("-surgeo-dissect-world-cut-fast");
+        /// <summary>The near-the-blade margins by each particle's own lattice (see ApplySweep).</summary>
+        static readonly bool CutFineReach = SurgeoCommandLine.Has("-surgeo-dissect-world-cut-fine-reach");
         readonly List<int> _nearList = new List<int>();
         int[] _spByNodeStart, _spByNode;
 
@@ -2214,11 +2216,31 @@ namespace Surgeo.Runtime
             }
             List<int> cutNodes = _organNodes != null && w.Organ < _organNodes.Length ? _organNodes[w.Organ] : null;      // all 406,000 were scanned here, twice a sweep
             if (cutNodes == null) return;
+            // -surgeo-dissect-world-cut-fine-reach: the margins by the particle's own lattice. A fine particle held only by
+            // fine blocks (slots 0 to 7) is parted by a block reaching 5.2 fine spacings, not the world's; one taken into
+            // an organ's block (slots 8 on) keeps the world's margins. With the world's margins for all, a sweep through the
+            // mesoappendix (fine, 0.5 mm) looked at 7,000 to 34,000 particles and 47,000 to 181,000 splats, 25 to 67 ms a
+            // sweep (w8app).
+            bool fineReach = CutFineReach && _fine != null && nl > 1e-12f;
+            float reachF2 = 0f, slabF = slab;
+            if (fineReach)
+            {
+                float rf = rad + 7f * _fine.H;
+                reachF2 = rf * rf;
+                slabF = slab - 5.5f * _h + 5.5f * _fine.H;
+            }
             foreach (int a in cutNodes)
             {
                 Vector3 xa = x[a];
-                if ((xa - c).sqrMagnitude > reach2) continue;
-                if (Mathf.Abs(Vector3.Dot(xa - c, nAvg)) > slab) continue;
+                float r2 = reach2, sb = slab;
+                if (fineReach && (_info[a] & FineBit) != 0)
+                {
+                    bool inOrganBlock = false;
+                    for (int sl = 8; sl < NR && !inOrganBlock; sl++) inOrganBlock = _nodeRegA[NR * a + sl] >= 0;
+                    if (!inOrganBlock) { r2 = reachF2; sb = slabF; }
+                }
+                if ((xa - c).sqrMagnitude > r2) continue;
+                if (Mathf.Abs(Vector3.Dot(xa - c, nAvg)) > sb) continue;
                 _nearStamp[a] = _stamp;
                 _cutNearN++;
                 if (CutFast) _nearList.Add(a);
