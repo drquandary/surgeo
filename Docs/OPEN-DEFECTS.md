@@ -115,6 +115,13 @@ up to 16.7 ms steps).
   that near the wall, so the wall's squash in towards it (OutOfOrgans) cannot clear it. Fix written: the gall
   bladder past its neck turns about the neck towards the scope until its fundal half is out of the wall parts
   (FundusOffWall; nothing moves when none of it is in them). Run w10. The neck anchor stays opt-in until then.
+- **Where the tilt's time goes (w9chole, the world's main thread by part, 150-step means):** holds 1.1-1.5 ms,
+  checks 0.1-0.4, cuts up to 4.6 during the Calot cut, everything else under 0.4; the solver's commands 1.4-1.8 ms
+  except two windows of 5-11 ms (the gas in and the table's tilt). They are the drives: each step a blend moves, the
+  CPU summed every moved particle's offset and uploaded _Drive and _Fall over their whole index range. Fix written:
+  `-surgeo-dissect-world-drive-gpu` (the offsets uploaded once, summed by a kernel at the blends' weights); run w18.
+  w9chole failed the gate on drawn jumps 651 (358): the cystic duct's stump in step 17 (gas out) 296 jumps (w8chole
+  71, w4chole 20), so A7, not the timing code (it only counts).
 - **CT body scene (w4ct, s1086, 3 million splats):** worst step 47.2 ms (59.3), longest frame 204 ms (1,842), but about
   41 ms in every step (B2: GPU bound). Fails on drawn jumps 207 (148): steps 15-16, the cystic duct's stump jumping as
   the bag leaves, up to 89 mm (A7); not accepted.
