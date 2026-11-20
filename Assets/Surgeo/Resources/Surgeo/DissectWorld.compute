@@ -33,6 +33,7 @@
 #pragma kernel HoldDrop
 #pragma kernel ClipPick
 #pragma kernel ClipMatch
+#pragma kernel DriveSum
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -81,6 +82,15 @@ StructuredBuffer<float3> _Drive;           // where the table's tilt has taken e
 // particle the tilt slides is pushed, A m/s^2 at full slide, the way the case's tilt blend slides it (_Fall: the blend's
 // way at its weight, 1 where the blend slides it furthest), and goes as far as the anatomy lets it.
 StructuredBuffer<float3> _Fall;
+// -surgeo-dissect-world-drive-gpu: each blend's offsets uploaded once (blend b's for particle i at [b * _Nodes + i]) and
+// summed here at the blends' weights, written to the same buffers as _Drive and _Fall (bound read-write only here).
+StructuredBuffer<float3> _DriveD;
+StructuredBuffer<float3> _DriveBase;
+RWStructuredBuffer<float3> _DriveOut;
+RWStructuredBuffer<float3> _FallOut;
+float4 _DriveW, _DriveK;
+float _BaseE;
+int _DriveCount, _FallOn;
 float _TiltA;
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
@@ -1002,4 +1012,22 @@ void ClipMatch(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         float3 goal = xm + MulM(rot, _ClipRef[c * CLIP_CAP + k3] - rm);
         _X[i] = _X[i] + _ClipK * (goal - _X[i]);
     }
+}
+
+// The drives at the blends' weights (as the CPU summed them: the rims' base eased in plus each blend's offset times its
+// weight; the tilt as gravity: each blend's offset over its largest, at its weight, for particles not pinned).
+[numthreads(64, 1, 1)]
+void DriveSum(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float3 d = _DriveBase[i] * _BaseE, f = 0;
+    for (int b = 0; b < _DriveCount; b++)
+    {
+        float3 v = _DriveD[b * _Nodes + i];
+        d += _DriveW[b] * v;
+        f += _DriveK[b] * v;
+    }
+    _DriveOut[i] = d;
+    if (_FallOn != 0) _FallOut[i] = (_Info[i] & 256) != 0 ? float3(0, 0, 0) : f;
 }

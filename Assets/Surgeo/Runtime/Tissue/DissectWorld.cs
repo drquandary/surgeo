@@ -504,6 +504,13 @@ namespace Surgeo.Runtime
         // -surgeo-dissect-world-tilt-gravity A (m/s^2): the tilt as gravity on the particles it slides, not a pull to its places
         float _tiltA; float[] _driveMax; Vector3[] _fall; ComputeBuffer _gFall;
         /// <summary>
+        /// -surgeo-dissect-world-drive-gpu: the blends' offsets on the GPU once and summed there each step (DriveSum). On
+        /// the CPU every step a blend moves was summed over the particles it moves and both buffers uploaded over their range
+        /// (most of the world's 400,000): the chole's solver commands 9 to 11 ms a step through the tilt against 1.5 (w9chole).
+        /// </summary>
+        static readonly bool DriveGpu = SurgeoCommandLine.Has("-surgeo-dissect-world-drive-gpu");
+        ComputeBuffer _gDriveD, _gDriveBase; int _kDriveSum = -1; bool _driveOnGpu;
+        /// <summary>
         /// The particles a drive ever moves (a rim's base drive, found once) and the range of particle numbers all the
         /// drives touch: only that range is cleared and uploaded when a blend moves. All of the drive and the fall (5.7 MB
         /// each at 480,000 particles) were cleared, looped and uploaded every frame of the tilt: the solver's main thread
@@ -562,7 +569,7 @@ namespace Surgeo.Runtime
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
-            R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall);
+            R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall); R(ref _gDriveD); R(ref _gDriveBase); _driveOnGpu = false;
             R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
@@ -1504,6 +1511,17 @@ namespace Surgeo.Runtime
             _gNodePtStart = Make(perNode, 4); _gNodePtItems = Make(nodePtItems, 4); _gPtOff = Make(ptOff, 12);
             _gAtt = new ComputeBuffer(_att.Length, 48); _gAttStart = new ComputeBuffer(P + 1, 4); _gAttItems = new ComputeBuffer(_attItems.Length, 4); _gShapes = new ComputeBuffer(_shapes.Length, 96);
             _gBaseA = Make(baseA, 4); _gBaseB = Make(baseB, 4); _gDrive = Make(_drive, 12); _gFall = Make(_fall, 12);
+            _driveOnGpu = false;
+            if (DriveGpu && _driveD.Length > 0 && _driveD.Length <= 4)
+            {
+                var all = new Vector3[n * _driveD.Length];
+                for (int b = 0; b < _driveD.Length; b++) Array.Copy(_driveD[b], 0, all, b * n, n);
+                _gDriveD = Make(all, 12);
+                _gDriveBase = Make(_driveBase ?? new Vector3[n], 12);
+                _kDriveSum = _cs.FindKernel("DriveSum");
+                _driveOnGpu = true;
+                Debug.Log("[Surgeo] Dissect world: the drives of " + _driveD.Length + " blends summed on the GPU (" + (all.Length * 12 / 1048576f).ToString("0.0") + " MB of offsets uploaded once).");
+            }
             _gDistA = new ComputeBuffer(1, 4); _gDistB = new ComputeBuffer(1, 4);
             float margin = 0.04f;
             _gridOrigin = _origin - Vector3.one * (Mathf.Ceil(margin / h) * h + 0.5f * h);   // particles at rest in the middle of their cells (on a cell face they fell either side: 2,000 in cells over full at 2 mm, run dw7)
@@ -2952,7 +2970,25 @@ namespace Surgeo.Runtime
                     float w = _driveBlends[b] != null ? _driveBlends[b].Weight : 0f;
                     if (Mathf.Abs(w - _driveW[b]) > 1e-5f) { _driveW[b] = w; moved = true; }
                 }
-                if (moved)
+                if (moved && _driveOnGpu)
+                {
+                    var w4 = Vector4.zero; var k4 = Vector4.zero;
+                    for (int b = 0; b < _driveBlends.Length && b < 4; b++)
+                    {
+                        w4[b] = _driveW[b];
+                        k4[b] = _tiltA > 0f && _driveMax[b] > 1e-6f ? _driveW[b] / _driveMax[b] : 0f;
+                    }
+                    float e = _driveBase != null ? _baseEase * _baseEase * (3f - 2f * _baseEase) : 0f;
+                    cmd.SetComputeVectorParam(_cs, "_DriveW", w4); cmd.SetComputeVectorParam(_cs, "_DriveK", k4);
+                    cmd.SetComputeFloatParam(_cs, "_BaseE", e);
+                    cmd.SetComputeIntParam(_cs, "_DriveCount", Mathf.Min(4, _driveBlends.Length)); cmd.SetComputeIntParam(_cs, "_FallOn", _tiltA > 0f ? 1 : 0);
+                    cmd.SetComputeIntParam(_cs, "_Nodes", _nodes);
+                    cmd.SetComputeBufferParam(_cs, _kDriveSum, "_DriveD", _gDriveD); cmd.SetComputeBufferParam(_cs, _kDriveSum, "_DriveBase", _gDriveBase);
+                    cmd.SetComputeBufferParam(_cs, _kDriveSum, "_DriveOut", _gDrive); cmd.SetComputeBufferParam(_cs, _kDriveSum, "_FallOut", _gFall);
+                    cmd.SetComputeBufferParam(_cs, _kDriveSum, "_Info", _gInfo);
+                    cmd.DispatchCompute(_cs, _kDriveSum, (_nodes + 63) / 64, 1, 1);
+                }
+                else if (moved)
                 {
                     if (_driveIdx == null || _driveIdx.Length != _driveBlends.Length)
                     {
