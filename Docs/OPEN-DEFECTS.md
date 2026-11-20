@@ -58,6 +58,22 @@ Findings while doing it:
   cone in the wall's orange. Check what it is before changing anything (a fatty yellow-white colour and a flatter fold
   would read right).
 
+## One-world A/B runs (2026-11-19 evening; each switch alone against the same build's baseline)
+
+Frame costs now without vsync (real costs): chole steps 29 to 40 ms, step 2 58 ms (the insufflation blend, 16 ms on
+the CPU); appendectomy 22 to 27 ms, step 2 42.6 ms.
+
+| Switch | Scene, run | Result | Keep? |
+|---|---|---|---|
+| `-surgeo-dissect-world-grid count` (paper's grid) | chole w1grid | over-full cells 0; overlaps past a radius 0.4 (w0 1.4); rest level; no extra cost | yes |
+| same, with the ileum back on the fine lattice | app w2grid | jumps 8,570 (base 2,591), behind lining 1,267 (112): the fine solid ileum is worse even with no overflow | keep the ileum coarse |
+| small bowel (proximal ileum, jejunum) into the world | app w2bowel | the hollow-mesh bowel's see-through lattice and stripes gone (stills 07, 09); clipping level; frame level; pairs overlapping 1,165 (base 235: loops touching at rest) | yes (A1) |
+| same | chole w1bowel | clipping level or better, attached gall bladder stretch 8.4 mm (w0 13.4) | yes |
+| `-surgeo-dissect-world-tilt-gravity 0.2` | chole w1tilt | jumps 310 (355), overlaps 244 (276), level elsewhere; the bowel moves a little more, not off the field yet | yes; try more force (A6 open) |
+| `-surgeo-dissect-world-clip-squeeze` | chole w1clip | 6 clips on the tubes' particles; numbers level; clips sit tighter on the duct (still 13) | yes (A11) |
+| `-surgeo-dissect-world-grasp` (first version, 7 to 10 mm held rigidly) | app w2grasp, chole w1grasp | jumps and overlap a little better, but held tissue swung through the lining (app behind lining 451, chole 1,087; chole attached stretch 22 mm) | no; revised (4 mm, held tissue still kept out of the lining), rerun w3 |
+| cut timing (w2base) | app | 55 ms a sweep: splats 30 (all of the tissue's splats walked), parting 17 (every particle tested against the blade) | `-surgeo-dissect-world-cut-fast` written, run w3 |
+
 ## A. What you see: hollow organs, holes, glitches (fix first)
 
 | # | Defect | Scene | Latest evidence | Status | Owner thread |
