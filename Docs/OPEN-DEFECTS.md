@@ -122,6 +122,16 @@ up to 16.7 ms steps).
   world's particles it is cut off whole (w3allapp 3,760, w4graspapp 3,820). New gate number `app_free_piece`.
   **Grasp v3 is now the appendectomy's default** and its baseline is w4graspapp (PASS against w4app; soft in static
   94, lining in shaft 0, jumps 3,209, the appendix 3,820 particles, worst step 28.0 ms).
+- **Grasp v4, soft holds (K 0.25; w8softchole, w8softapp):** the appendectomy level with v3 (soft in static 0, jumps
+  3,137, overlaps past a radius 12.1; lining in shaft 4 mm against v3's 0, a number that reads 0-8 mm in identical
+  builds); v3 stays its default. The chole's fundus still lies behind the lining (983) and its attached stretch is 17 mm:
+  so it is not the hold's stiffness. With holds on the world's particles the scripted retraction (35 mm cranially, the
+  fundus pushed up over the liver) really moves the tissue that far; the old hold points' spring took most of it up.
+  The chole keeps the old grasps; the fix is a retraction that stops where the held tissue meets the wall.
+- **Bag phase (A7) is now what fails the chole's gate** (w8chole: jumps 465, cannula in soft 38, all in steps 15-17):
+  at 231.4 s the bagged cystic duct piece is drawn 67 mm in one step in every run (w4chole, w8chole), then a varying
+  number of smaller jumps. The chole packs the duct's free piece through the old body's attachments but, unlike the
+  appendectomy, does not mark its world particles as bagged (`DissectWorld.Bagged`); to try next.
 - **The cholecystectomy and the appendectomy from data (w6choledata, w6appdata):** 19 of 19 and 13 of 13 actions,
   structures bound from anatomy.json by name; the chole's checks all 0 (duct in 2 pieces, bed released 100 %).
 - `organ_in_shaft_mm` slack 4 mm (was 1): the endoloop's path runs through 85 mm of organs to its goal at step 11,
