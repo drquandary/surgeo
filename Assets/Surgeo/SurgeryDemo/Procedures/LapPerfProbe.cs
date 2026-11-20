@@ -62,6 +62,7 @@ namespace Surgeo.Demo
             bool ok = false;
             var results = new List<Result>();
             var disabled = new List<Behaviour>();
+            var undo = new List<System.Action>();
             try
             {
                 results.Add(Phase("as is"));
@@ -90,15 +91,27 @@ namespace Surgeo.Demo
                 world.ProbeSubsteps = Mathf.Max(1, subs / 2);
                 results.Add(Phase("substeps " + subs + "->" + world.ProbeSubsteps));
                 { var e = RunPhase(results[results.Count - 1], world); while (e.MoveNext()) yield return e.Current; }
+                // R2-2: the floor. Each phase has the world step and draw off, as in "both off", with one part more switched off.
+                string[] floorNames = { "static splats off", "probes off", "shadows off", "half render scale", "all floor parts off" };
+                int[] floorMasks = { 1, 2, 4, 16, 23 };
+                for (int k = 0; k < floorNames.Length; k++)
+                {
+                    DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
+                    results.Add(Phase("world off + " + floorNames[k]));
+                    { var ap = Apply(floorMasks[k], undo); while (ap.MoveNext()) yield return ap.Current; }
+                    { var e = RunPhase(results[results.Count - 1], world); while (e.MoveNext()) yield return e.Current; }
+                    RunUndo(undo);
+                }
                 ok = true;
             }
             finally
             {
                 Holding = false;
+                RunUndo(undo);
                 // -surgeo-vsync 0 asks for no vertical sync for the whole run (SurgeoPlayerAutomation applies it a little
                 // after start): never restore a vsync read before that
                 QualitySettings.vSyncCount = SurgeoCommandLine.Value("-surgeo-vsync") == "0" ? 0 : vsync;
-                if (!ok) Debug.Log("[Surgeo] Perf probe: failed: stopped after " + results.Count + " of 6 phases (see the exception); everything restored, surgeon released.");
+                if (!ok) Debug.Log("[Surgeo] Perf probe: failed: stopped after " + results.Count + " of 11 phases (see the exception); everything restored, surgeon released.");
                 DissectWorld.ProbeSkipStep = false; DissectWorld.ProbeHideDraw = false;
                 foreach (Behaviour b in disabled) if (b != null) b.enabled = true;
                 if (world != null) world.ProbeSubsteps = subs;
@@ -108,6 +121,75 @@ namespace Surgeo.Demo
         }
 
         void OnDestroy() { Holding = false; DissectWorld.ProbeSkipStep = false; DissectWorld.ProbeHideDraw = false; }
+
+        string _applied = "";
+
+        static void RunUndo(List<System.Action> undo)
+        {
+            for (int i = undo.Count - 1; i >= 0; i--) { try { undo[i](); } catch (System.Exception e) { Debug.LogException(e); } }
+            undo.Clear();
+        }
+
+        // Switches off the floor parts in the mask (1 static organ splats, 2 jump/surface/tool probes, 4 light shadows,
+        // 16 half render scale; fog is not measured, HDRP's default profile is out of reach), each with an undo.
+        IEnumerator Apply(int mask, List<System.Action> undo)
+        {
+            var sb = new StringBuilder();
+            if ((mask & 1) != 0)
+            {
+                // the organ's own MeshRenderer off makes the static splat renderer switch its draw object off. The component goes
+                // off two frames later, but its skinning still runs (FrameAll checks _active, not enabled): draw cost only.
+                var rend = new List<MeshRenderer>(); var comps = new List<StaticSplatRenderer>();
+                undo.Add(() => { foreach (StaticSplatRenderer ss in comps) if (ss != null) ss.enabled = true; });
+                undo.Add(() => { foreach (MeshRenderer mr in rend) if (mr != null) mr.enabled = true; });
+                foreach (StaticSplatRenderer ss in FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None))
+                {
+                    var mr = ss.GetComponent<MeshRenderer>();
+                    if (mr != null && mr.enabled) { rend.Add(mr); mr.enabled = false; }
+                }
+                yield return null; yield return null;
+                foreach (StaticSplatRenderer ss in FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None)) if (ss.enabled) { comps.Add(ss); ss.enabled = false; }
+                sb.Append("static splat organs ").Append(comps.Count).Append(", ");
+            }
+            if ((mask & 2) != 0)
+            {
+                var off = new List<Behaviour>();
+                foreach (MonoBehaviour mb in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+                {
+                    if (mb == null || mb == this || !mb.enabled) continue;
+                    string n = mb.GetType().Name;
+                    if (n.StartsWith("LapJumpProbe") || n.StartsWith("LapSurfaceProbe") || n.StartsWith("LapToolProbe")) { off.Add(mb); mb.enabled = false; }
+                }
+                undo.Add(() => { foreach (Behaviour b in off) if (b != null) b.enabled = true; });
+                sb.Append("probe components ").Append(off.Count).Append(", ");
+            }
+            if ((mask & 4) != 0)
+            {
+                var lights = new List<Light>(); var was = new List<LightShadows>();
+                foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None)) if (l.shadows != LightShadows.None) { lights.Add(l); was.Add(l.shadows); l.shadows = LightShadows.None; }
+                undo.Add(() => { for (int i = 0; i < lights.Count; i++) if (lights[i] != null) lights[i].shadows = was[i]; });
+                sb.Append("shadowed lights ").Append(lights.Count).Append(", ");
+            }
+            if ((mask & 16) != 0)
+            {
+                // half width and height: each enabled camera that draws to the screen draws into a half-size texture instead
+                var cams = new List<Camera>(); var rts = new List<RenderTexture>();
+                undo.Add(() =>
+                {
+                    for (int i = 0; i < cams.Count; i++) { if (cams[i] != null) cams[i].targetTexture = null; rts[i].Release(); Destroy(rts[i]); }
+                });
+                foreach (Camera c in Camera.allCameras)
+                {
+                    if (!c.isActiveAndEnabled || c.targetTexture != null || c.cameraType != CameraType.Game) continue;
+                    int w = Mathf.Max(16, (c.pixelWidth > 0 ? c.pixelWidth : Screen.width) / 2), h = Mathf.Max(16, (c.pixelHeight > 0 ? c.pixelHeight : Screen.height) / 2);
+                    var rt = new RenderTexture(w, h, 24, RenderTextureFormat.DefaultHDR); rt.Create();
+                    cams.Add(c); rts.Add(rt); c.targetTexture = rt;
+                }
+                sb.Append("cameras at half size ").Append(cams.Count).Append(", ");
+            }
+            _applied = sb.ToString();
+            Debug.Log("[Surgeo] Perf probe: world off, switched off: " + _applied.TrimEnd(',', ' ') + ".");
+        }
 
         static Result Phase(string name) { return new Result { Name = name }; }
 
@@ -155,6 +237,13 @@ namespace Surgeo.Demo
             for (int i = 0; i < r.Count; i++) b.Append(i > 0 ? ", " : "").Append(r[i].StepsPerFrame.ToString("0.00"));
             b.Append("; vSync was ").Append(vsync).Append(" (forced 0 for the probe), targetFrameRate ").Append(Application.targetFrameRate).Append(", captureFramerate ").Append(Time.captureFramerate).Append(", fixedDeltaTime ").Append(Time.fixedDeltaTime.ToString("0.0000"));
             b.Append("; world step ~").Append((asIs - stepOff).ToString("0.0")).Append(" ms, draw ~").Append((asIs - drawOff).ToString("0.0")).Append(" ms, floor ").Append(both.ToString("0.0")).Append(" ms (probe frames are in this run's totals: not a timing baseline).");
+            if (r.Count >= 11)
+            {
+                b.Append(" Floor parts (world-off floor ").Append(both.ToString("0.0")).Append(" ms): static splats (draw) ~").Append((both - r[6].Median).ToString("0.0"))
+                 .Append(", probes ~").Append((both - r[7].Median).ToString("0.0")).Append(", shadows ~").Append((both - r[8].Median).ToString("0.0"))
+                 .Append(", half scale ~").Append((both - r[9].Median).ToString("0.0"))
+                 .Append(", all off ").Append(r[10].Median.ToString("0.0")).Append(" ms; fog not measured (HDRP default profile).");
+            }
             Debug.Log(b.ToString());
         }
     }
