@@ -12,7 +12,7 @@
  ],
  "Structures": [
   {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
-  {"Name": "splenic_artery", "Builder": "tube", "Parts": ["FJ2562"], "EndAt": "spleen", "From": 0.55, "To": 1.0, "RadiusMm": 2.2, "WallMm": 0.7, "Look": "Artery"},
+  {"Name": "splenic_artery", "Builder": "tube", "Parts": ["FJ2562"], "EndAt": "spleen", "From": 0.55, "To": 0.93, "RadiusMm": 2.2, "WallMm": 0.7, "Look": "Artery"},
   {"Name": "gastrosplenic_ligament", "Builder": "sheet", "Of": "spleen", "Parts": ["FJ2564"], "WidthMm": 14, "BandMm": 12}
  ],
  "Tools": ["grasper", "grasper", "sealer", "clip_applier", "scissors", "hook", "bag", "suction"],
