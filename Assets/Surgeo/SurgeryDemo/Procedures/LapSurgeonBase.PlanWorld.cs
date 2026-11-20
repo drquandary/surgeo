@@ -240,6 +240,14 @@ namespace Surgeo.Demo
             yield return Wait(0.2f);
         }
 
+        /// <summary>True when the tissue has points and every one went with the bagged specimen.</summary>
+        static bool WorldAllGone(ITissue t)
+        {
+            if (t == null || t.PointCount == 0) return false;
+            for (int i = 0; i < t.PointCount; i++) if (!t.IsGone(i)) return false;
+            return true;
+        }
+
         readonly HashSet<string> _worldPiecesLogged = new HashSet<string>();
 
         /// <summary>
@@ -250,8 +258,9 @@ namespace Surgeo.Demo
         void WorldPiecesOnce(PlanStructure s)
         {
             if (s == null || s.World == null || _worldPiecesLogged.Contains(s.Name)) return;
-            var sizes = new List<int>();
-            int count = s.World.Pieces(sizes);
+            // one flood: every piece's size and rest points (largest first); the big ones are picked from it below
+            var sizes = new List<int>(); var allPts = new List<List<Vector3>>();
+            int count = s.World.PiecePoints(0, sizes, allPts);
             if (count == 0) return;   // not built yet: asked again at the next PlanNow
             _worldPiecesLogged.Add(s.Name);
             int total = 0; foreach (int v in sizes) total += Mathf.Abs(v);
@@ -262,7 +271,7 @@ namespace Surgeo.Demo
             foreach (int v in sizes) if (Mathf.Abs(v) >= need) big++;
             // each big piece's place along the line: the share range of its particles' rest places (whole line), and the middle 90 %
             var bigSizes = new List<int>(); var bigPts = new List<List<Vector3>>();
-            s.World.PiecePoints(need, bigSizes, bigPts);
+            for (int i = 0; i < sizes.Count && i < allPts.Count; i++) if (Mathf.Abs(sizes[i]) >= need) { bigSizes.Add(sizes[i]); bigPts.Add(allPts[i]); }
             var where = new System.Text.StringBuilder();
             for (int i = 0; i < bigPts.Count; i++)
             {
@@ -546,7 +555,19 @@ namespace Surgeo.Demo
 
                 case "divide_sheet":
                 {
-                    if (!s.Lines.TryGetValue(x.Line, out Vector3[] pts) || pts.Length < 2) { PlanFail(x, "no line '" + x.Line + "'"); break; }
+                    if (!s.Lines.TryGetValue(x.Line, out Vector3[] pts) || pts.Length < 2)
+                    {
+                        // a seam line exists only where the sheet lies on that tissue (and has a free side beside it)
+                        if (x.Line != null && x.Line.StartsWith("seam_"))
+                        {
+                            string other = x.Line.Substring(5);
+                            if (!(s.World is WorldTissue swt) || swt.Touches == null || System.Array.IndexOf(swt.Touches, other) < 0)
+                            { Debug.Log("[Surgeo] Plan (world): " + s.Name + " does not touch " + other + ", nothing to divide along '" + x.Line + "'; passed."); break; }
+                            PlanFail(x, "touches " + other + " but has no seam line '" + x.Line + "' (no free side beside it)");
+                            break;
+                        }
+                        PlanFail(x, "no line '" + x.Line + "'"); break;
+                    }
                     Trocar port = PlanPort(tool, WorldNow(s, pts[0], 0.004f), 0.003f);
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);
@@ -555,14 +576,17 @@ namespace Surgeo.Demo
                     _planTool = tool;
                     WorldBaseline before = WorldBefore(t);
                     bool through = false; string numbers = "";
-                    bool must = PlanMustBeThrough(s.Name);
+                    // a seam line (where the sheet lies on another tissue) is divided through or the step fails: the specimen cannot leave by tearing it
+                    bool seamLine = x.Line != null && x.Line.StartsWith("seam_");
+                    bool must = seamLine || PlanMustBeThrough(s.Name);
                     _worldLastNormal = Vector3.zero;
                     // the point spacing of the line, for running the first and last strokes past its ends
                     float spacing = 0f;
                     for (int k = 0; k + 1 < pts.Length; k++) spacing += (WorldNow(s, pts[k + 1], 0.004f) - WorldNow(s, pts[k], 0.004f)).magnitude;
                     spacing /= pts.Length - 1;
                     // two point spacings past the ends, but no more than 4 mm: on a long ligament that would drive the tip into the organs beside it
-                    float ext = Mathf.Min(2f * spacing, 0.004f);
+                    // (a seam line already runs 1.5 mm past the rim, so 2.5 mm more: 4 mm in all)
+                    float ext = Mathf.Min(2f * spacing, seamLine ? 0.0025f : 0.004f);
                     for (int pass = 0; pass < 3; pass++)
                     {
                         float side = pass == 0 ? 0f : (pass == 1 ? 0.0015f : -0.0015f);
@@ -626,6 +650,7 @@ namespace Surgeo.Demo
                         if (through || !must) break;
                     }
                     if (!keep) yield return Withdraw(tool, 1.6f);
+                    if (seamLine) Debug.Log("[Surgeo] Plan (world): seam step " + s.Name + " along '" + x.Line + "': pieces before " + before.Big + " (of at least " + before.Need + " particles), after: " + numbers + (through ? ": through." : ": not through."));
                     // a sheet that must come through (flagged Through, or named in a Frees) is divided only when measured so; any
                     // other is opened once its strokes are given, and logged as opened, not as divided through
                     if (must)
@@ -647,7 +672,7 @@ namespace Surgeo.Demo
                         // 0 is also what GlueLeft says of a world not built, not in data mode or without this organ: passed only when it is built
                         if (!t.Ready) { PlanFail(x, "cannot tell whether it has a bed: the world is not built (" + s.Name + " not ready)"); break; }
                         if (t.Pieces() > 0) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: no bed, nothing to release (no glue at all); passed."); break; }
-                        if (DissectWorld.Instance != null && DissectWorld.Instance.BaggedNow > 0) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: it has no pieces left in the world (bagged); nothing to release; passed."); break; }
+                        if (WorldAllGone(t)) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: it has no pieces left in the world (bagged); nothing to release; passed."); break; }
                         PlanFail(x, "cannot tell whether it has a bed: " + s.Name + " has no pieces in this world build (not live)");
                         break;
                     }
@@ -719,6 +744,21 @@ namespace Surgeo.Demo
                     int glueLeft = t.SpecimenGlue(hasStump, stumpRest, out int specimenPieces);
                     if (specimenPieces == 0) { PlanFail(x, "no specimen: all of it is held (pinned" + (hasStump ? " or its stump" : "") + ")"); break; }
                     if (glueLeft > 0) { PlanFail(x, "still glued to its bed: " + glueLeft + " joins"); break; }
+                    // a specimen that leaves by tearing its joins to tissue that stays is a false success: dry run of the bag's own marking
+                    {
+                        var perTissue = new List<KeyValuePair<string, int>>();
+                        yield return WorldCutsApplied(t);
+                        int tears = t.BagTears(perTissue, out int bagJoins);
+                        const int allowed = 10;
+                        if (tears > allowed)
+                        {
+                            var tb = new System.Text.StringBuilder();
+                            for (int i = 0; i < perTissue.Count; i++) { if (i > 0) tb.Append(", "); tb.Append(perTissue[i].Key + " by " + perTissue[i].Value); }
+                            PlanFail(x, "still joined to " + tb + " blocks (" + tears + " would tear; allowed " + allowed + "; joins " + bagJoins + ")");
+                            break;
+                        }
+                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dry run, " + tears + " blocks would tear (allowed " + allowed + "; joins " + bagJoins + ").");
+                    }
                     Trocar port = PlanPort(tool, WorldPlanNow(s, 0.5f, out _), 0.03f);
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);
@@ -791,10 +831,14 @@ namespace Surgeo.Demo
                 Vector3 u = Vector3.Cross(axis, v).normalized;
                 float half = (r + s.CutHalf) * (1f + 0.5f * round);
                 int steps = Mathf.Clamp(s.CutSteps / 3, 3, 12);
+                // what is in the jaws goes too: each sheet that touches this tube (its Touches) and has points inside the cut square
+                // is cut by the same sweeps (they count as intended: the strip it left on the tube parts at the tube's own cut)
+                List<ITissue> alsoCut = WorldSheetsInSquare(s, at, axis, u, v, half);
                 for (int k = 0; k < steps; k++)
                 {
                     float a0 = Mathf.Lerp(-half, half, (float)k / steps), a1 = Mathf.Lerp(-half, half, (float)(k + 1) / steps);
                     t.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
+                    foreach (ITissue sh in alsoCut) sh.Cut(at + u * a0 - v * half, at + u * a0 + v * half, at + u * a1 - v * half, at + u * a1 + v * half);
                     Count(s.Name);
                     tool.Jaw = 1f - (k + 1f) / steps;
                     yield return null;
@@ -813,6 +857,25 @@ namespace Surgeo.Demo
             _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
             if (through) _planDivided.Add(s.Name);
             else PlanFail(x, "not through: " + numbers);
+        }
+
+        /// <summary>The sheets that touch tube s (their Touches names it) and have a point inside the cut square: within the blade's 3 mm of the
+        /// plane through at (normal axis) and within half along u and v. Logged.</summary>
+        List<ITissue> WorldSheetsInSquare(PlanStructure s, Vector3 at, Vector3 axis, Vector3 u, Vector3 v, float half)
+        {
+            var found = new List<ITissue>();
+            foreach (PlanStructure sh in _anatS.Values)
+            {
+                if (sh == null || sh == s || sh.World == null || !(sh.World is WorldTissue wt) || wt.Touches == null || System.Array.IndexOf(wt.Touches, s.Name) < 0) continue;
+                int n = 0;
+                for (int i = 0; i < sh.World.PointCount; i++)
+                {
+                    Vector3 d = sh.World.PointNow(i) - at;
+                    if (Mathf.Abs(Vector3.Dot(d, axis)) <= 0.003f && Mathf.Abs(Vector3.Dot(d, u)) <= half && Mathf.Abs(Vector3.Dot(d, v)) <= half) n++;
+                }
+                if (n > 0) { found.Add(sh.World); Debug.Log("[Surgeo] Plan (world): the cut of " + s.Name + " also parts the sheet " + sh.Name + " (it touches it; " + n + " of its points in the square)."); }
+            }
+            return found;
         }
 
         /// <summary>

@@ -9,9 +9,10 @@
   {"Title": "Hartmann's pouch drawn out: Calot's triangle opened", "Actions": [
     {"Verb": "grasp", "Tool": "grasper_2", "Structure": "gall_bladder", "Share": 0.12},
     {"Verb": "retract", "Tool": "grasper_2", "Move": [-18, -12, 2]}]},
-  {"Title": "Peritoneum over Calot's triangle divided", "Actions": [
-    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "calot_peritoneum", "Line": "line_1"},
-    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "calot_peritoneum", "Line": "line_2"}]},
+  {"Title": "Peritoneum over Calot's triangle divided along its seams: duct and artery skeletonised, gall bladder freed", "Actions": [
+    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "calot_peritoneum", "Line": "seam_cystic_duct"},
+    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "calot_peritoneum", "Line": "seam_cystic_artery"},
+    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "calot_peritoneum", "Line": "seam_gall_bladder"}]},
   {"Title": "Critical view of safety", "Actions": [{"Verb": "look", "Structure": "cystic_duct", "Share": 0.6, "Distance": 65, "Seconds": 3}]},
   {"Title": "Cystic artery clipped and divided", "Actions": [
     {"Verb": "clip", "Tool": "clip_applier_1", "Structure": "cystic_artery", "Shares": [0.32, 0.46, 0.72]},

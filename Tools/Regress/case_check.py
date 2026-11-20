@@ -556,7 +556,16 @@ def check(case_dir, clean, patient=None):
                 n = int(st_entry.get("SheetLines", 2))
                 line = x.get("Line", "")
                 valid = ["line_%d" % k for k in range(1, max(1, min(n, 6)) + 1)]
-                if line not in valid:
+                # clean mode's sheet builder adds seam_<structure>: a line where the sheet meets that tissue (WorldTissue seams);
+                # which tissues it touches is measured at the build, so any structure of the case other than the sheet is accepted
+                is_seam = line.startswith("seam_")
+                if is_seam:
+                    other = line[len("seam_"):]
+                    if not clean: rep.e("%s: '%s' has no line '%s' (seam lines exist in clean mode only)" % (where, sname, line))
+                    elif other not in c_by or other == sname: rep.e("%s: seam line '%s' names no structure of the case%s" % (where, line, " other than the sheet" if other == sname else ""))
+                    elif c_names.index(other) > c_names.index(sname): rep.e("%s: seam line '%s': '%s' comes after the sheet '%s' in case.json (the builder sees only the tissues built before the sheet)" % (where, line, other, sname))
+                    else: valid.append(line)
+                if line not in valid and not is_seam:
                     rep.e("%s: '%s' has no line '%s' (it has %s; SheetLines %d)" % (where, sname, line, ", ".join(valid), n))
                 divided.add(sname)
             elif verb in ("clip", "ligate"):

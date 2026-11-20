@@ -366,7 +366,92 @@ namespace Surgeo.Editor.BodyParts3D
                 t.LinesFlat = rowLines.SelectMany(l => l).ToArray();
                 t.LineCounts = rowLines.Select(l => l.Length).ToArray();
                 t.Line = rowLines[rows / 2];     // its centre line: the middle row
-                Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': " + rowLines.Count + " mid-surface lines across for the plan, " + t.LinesFlat.Length + " points in all.");
+                // seam_<structure>: where the sheet lies on another tissue of the case. Grid points within 1.5 mm of that tissue's mesh
+                // (same catalog frame) are marked; the seam runs along the boundary of the marked set, inw grid lines (about 1.5 mm)
+                // onto the free side, across the rows when the set lies at an end of the run, along them when at an edge, and
+                // 1.5 mm past the rim at both ends (the plan's divide runs on 2.5 mm more: 4 mm in all), points 1.2 mm apart. One line per tissue touched.
+                {
+                    var seamNames = new List<string>(); var seamLines = new List<Vector3[]>(); var touches = new List<string>();
+                    var dropPin = new bool[cols];       // a far-edge pin (one per column of the grid) on the specimen's side of a seam, or near enough to hold across it
+                    var pinSeamD = new float[cols]; for (int c = 0; c < cols; c++) pinSeamD[c] = float.MaxValue;   // each pin's distance to the nearest seam of the target
+                    // the world pins the particles within max(PinRadius + h, 3 h) of a pin (h = the fine lattice's 0.5 mm): 2.5 mm; a pin nearer a seam than that
+                    // (plus 0.5 mm) holds particles on both sides of it, so the strip it should free stays held
+                    float pinReach = Mathf.Max(t.PinRadius + 0.0005f, 3f * 0.0005f) + 0.0005f;
+                    int inw = Mathf.Clamp(Mathf.CeilToInt(0.0015f / WorldSpacing), 1, 3);
+                    // point-to-triangle distance on each tissue's catalog mesh (its edges are up to 14 mm: its vertices alone leave holes)
+                    Vector3 gLo = Vector3.one * float.MaxValue, gHi = -gLo;
+                    foreach (Vec3 gv in grid) { Vector3 gp = CoreConvert.ToVector3(gv); gLo = Vector3.Min(gLo, gp); gHi = Vector3.Max(gHi, gp); }
+                    var gridBox = new Bounds((gLo + gHi) * 0.5f, gHi - gLo);
+                    foreach (var kv in _rest)
+                    {
+                        string other = kv.Key;
+                        if (other == s.Name || !_world.ContainsKey(other) || kv.Value == null || kv.Value.VertexCount == 0) continue;
+                        var tp = new Vector3[kv.Value.VertexCount];
+                        for (int i = 0; i < tp.Length; i++) tp[i] = CoreConvert.ToVector3(kv.Value.Positions[i]);
+                        var near = new TriGrid(tp, kv.Value.Triangles, 0.0015f, gridBox);
+                        bool isOrgan = _f.Structures.Any(st => st.Name == other && st.Builder == "organ");   // a closed mesh: grid points inside it are marked too
+                        var mark = new bool[rows * cols]; int marked = 0;
+                        for (int g = 0; g < mark.Length; g++)
+                        {
+                            Vector3 gp = CoreConvert.ToVector3(grid[g]);
+                            if (near.Nearest(gp) <= 0.0015f || (isOrgan && InsideMesh(gp, tp, kv.Value.Triangles))) { mark[g] = true; marked++; }
+                        }
+                        if (marked == 0) { Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "' (nothing within 1.5 mm)."); continue; }
+                        touches.Add(other);
+                        int minR = rows, maxR = -1, minC = cols, maxC = -1; double sumR = 0, sumC = 0;
+                        for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) if (mark[r * cols + c]) { minR = Mathf.Min(minR, r); maxR = Mathf.Max(maxR, r); minC = Mathf.Min(minC, c); maxC = Mathf.Max(maxC, c); sumR += r; sumC += c; }
+                        bool byCol = (maxC - minC + 1) / (float)cols <= (maxR - minR + 1) / (float)rows;     // the narrower extent is the one the seam crosses
+                        // the side the marked set lies on, and per line of the other axis its boundary
+                        bool high = byCol ? sumC / marked > (cols - 1) * 0.5 : sumR / marked > (rows - 1) * 0.5;
+                        int n = byCol ? rows : cols, m = byCol ? cols : rows;
+                        int globalB = byCol ? (high ? minC - inw : maxC + inw) : (high ? minR - inw : maxR + inw);
+                        if (globalB < 0 || globalB >= m) { Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "': " + marked + " grid points marked but no free side (the set reaches the sheet's edge)."); continue; }
+                        var seam = new List<Vector3>(); var bs = new int[n];
+                        for (int k = 0; k < n; k++)
+                        {
+                            int lo = m, hi = -1;
+                            for (int q = 0; q < m; q++) if (mark[byCol ? k * cols + q : q * cols + k]) { lo = Mathf.Min(lo, q); hi = Mathf.Max(hi, q); }
+                            int b = hi < 0 ? globalB : (high ? lo - inw : hi + inw);
+                            b = Mathf.Clamp(b, 0, m - 1); bs[k] = b;
+                            seam.Add(CoreConvert.ToVector3(grid[byCol ? k * cols + b : b * cols + k]));
+                        }
+                        Vector3[] line = LineWorld(seam, l2w, 0.0012f, 0.0015f);
+                        float len = 0f; for (int i = 1; i < line.Length; i++) len += Vector3.Distance(line[i - 1], line[i]);
+                        seamNames.Add("seam_" + other); seamLines.Add(line);
+                        // a sheet is pinned only where it runs on into tissue that stays: for the seam to the target (the specimen) the far-edge pins
+                        // on the marked tissue's side of it (within the marked set's span), and those near enough to hold across it, are dropped
+                        if (other == _f.Target)
+                            for (int c = 0; c < cols; c++)
+                            {
+                                float pd = PointToLine(t.Pinned[c], line);
+                                pinSeamD[c] = Mathf.Min(pinSeamD[c], pd);
+                                bool onMarked = byCol ? (high ? c > bs[rows - 1] : c < bs[rows - 1]) : (c >= minC && c <= maxC && (high ? rows - 1 > bs[c] : rows - 1 < bs[c]));
+                                if (onMarked || pd < pinReach) dropPin[c] = true;
+                            }
+                        Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "': " + marked + " grid points marked, line " + (len * 1000f).ToString("0") + " mm, " + line.Length + " points (" + (byCol ? "across the rows, on the " + (high ? "lower" : "higher") + "-index side of the marked set along the run" : "along the run, on the " + (high ? "lower" : "higher") + "-index side of the marked set across it") + ").");
+                    }
+                    t.Touches = touches.ToArray();
+                    int dropped = 0; foreach (bool d in dropPin) if (d) dropped++;
+                    int pinsBefore = t.Pinned.Length; string pinNote = "";
+                    if (dropped > 0 && t.Pinned.Length == cols)
+                    {
+                        if (dropped == cols)
+                        {
+                            // never every pin: keep the three farthest from the seam
+                            var order = Enumerable.Range(0, cols).OrderByDescending(c => pinSeamD[c]).Take(Mathf.Min(3, cols)).ToArray();
+                            foreach (int c in order) dropPin[c] = false;
+                            dropped = cols - order.Length;
+                            Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': every far-edge pin lay on the seam's wrong side or within reach of it; the " + order.Length + " farthest are kept.");
+                        }
+                        float nearestKept = float.MaxValue; for (int c = 0; c < cols; c++) if (!dropPin[c]) nearestKept = Mathf.Min(nearestKept, pinSeamD[c]);
+                        pinNote = nearestKept < float.MaxValue ? "; the nearest kept pin is " + (nearestKept * 1000f).ToString("0.0") + " mm from the seam (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm)" : "";
+                        t.Pinned = t.Pinned.Where((pp, i) => !dropPin[i]).ToArray();
+                    }
+                    Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': touches " + (touches.Count == 0 ? "nothing" : string.Join(", ", touches)) + "; far-edge pins dropped " + dropped + ", kept " + t.Pinned.Length + " of " + pinsBefore + pinNote + (t.Pinned.Length == 0 ? " (WARNING: the sheet is pinned nowhere)" : "") + ".");
+                    t.SeamNames = seamNames.ToArray();
+                    t.SeamFlat = seamLines.SelectMany(l => l).ToArray();
+                    t.SeamCounts = seamLines.Select(l => l.Length).ToArray();
+                }
                 _thin[s.Name] = thick;
                 x.SoftRest.Add(slab);
                 _world[s.Name] = t;
@@ -842,6 +927,42 @@ namespace Surgeo.Editor.BodyParts3D
                 var b = new Bounds();
                 b.SetMinMax(lo, hi);
                 return b;
+            }
+
+            /// <summary>The distance from p to a polyline.</summary>
+            static float PointToLine(Vector3 p, Vector3[] line)
+            {
+                if (line == null || line.Length == 0) return float.MaxValue;
+                if (line.Length == 1) return (p - line[0]).magnitude;
+                float best = float.MaxValue;
+                for (int i = 0; i + 1 < line.Length; i++)
+                {
+                    Vector3 ab = line[i + 1] - line[i];
+                    float u = ab.sqrMagnitude > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - line[i], ab) / ab.sqrMagnitude) : 0f;
+                    best = Mathf.Min(best, (p - (line[i] + ab * u)).magnitude);
+                }
+                return best;
+            }
+
+            /// <summary>True when p lies inside a closed mesh: a ray from it in an off-axis direction crosses its triangles an odd number of times (Moller-Trumbore).</summary>
+            static bool InsideMesh(Vector3 p, Vector3[] v, int[] tris)
+            {
+                Vector3 d = new Vector3(0.8137f, 0.3317f, 0.4770f).normalized;
+                int hits = 0;
+                for (int i = 0; i + 2 < tris.Length; i += 3)
+                {
+                    Vector3 a = v[tris[i]], e1 = v[tris[i + 1]] - a, e2 = v[tris[i + 2]] - a;
+                    Vector3 pv = Vector3.Cross(d, e2);
+                    float det = Vector3.Dot(e1, pv);
+                    if (Mathf.Abs(det) < 1e-14f) continue;
+                    float inv = 1f / det;
+                    Vector3 tv = p - a;
+                    float u = Vector3.Dot(tv, pv) * inv; if (u < 0f || u > 1f) continue;
+                    Vector3 qv = Vector3.Cross(tv, e1);
+                    float w = Vector3.Dot(d, qv) * inv; if (w < 0f || u + w > 1f) continue;
+                    if (Vector3.Dot(e2, qv) * inv > 0f) hits++;
+                }
+                return (hits & 1) == 1;
             }
 
             /// <summary>

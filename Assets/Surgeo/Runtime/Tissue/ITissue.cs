@@ -77,5 +77,10 @@ namespace Surgeo.Runtime
         /// with hasStump, the particle nearest stumpRest: world, at rest). specimenPieces is how many pieces are left
         /// (0: no specimen). Without a stump it is GlueLeft over its unpinned pieces.</summary>
         int SpecimenGlue(bool hasStump, Vector3 stumpRest, out int specimenPieces);
+
+        /// <summary>Dry run of Bag (nothing changes): the blocks the bag would part between the specimen and tissue that stays,
+        /// by the bag's own marking and test. perTissue gets (name, blocks) for each staying tissue, largest first; joins the
+        /// blocks that hold the specimen and anything that stays. Returns the tears; 0 when not built.</summary>
+        int BagTears(List<KeyValuePair<string, int>> perTissue, out int joins);
     }
 }

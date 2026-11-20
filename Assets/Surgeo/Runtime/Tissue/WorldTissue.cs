@@ -29,6 +29,27 @@ namespace Surgeo.Runtime
         [Tooltip("Optional: a sheet's lines across it (world, at rest), serialized flat: LinesFlat holds the points of every line one after another, LineCounts the number of points of each.")]
         public Vector3[] LinesFlat = new Vector3[0];
         public int[] LineCounts = new int[0];
+        [Tooltip("Optional, from the builder: the structures this sheet lies on (its grid within 1.5 mm of their mesh), whether or not a seam line could be run. The scissors' cut of a tube also parts the sheets that touch it.")]
+        public string[] Touches = new string[0];
+        [Tooltip("Optional, from the builder: a sheet's seam lines (world, at rest), one per tissue it touches, named seam_<structure>, serialized flat as the lines are: SeamFlat holds every line's points, SeamCounts their numbers, SeamNames the names. Each runs along the boundary of where the sheet lies on that tissue, 1 to 2 mm on the free side.")]
+        public string[] SeamNames = new string[0];
+        public Vector3[] SeamFlat = new Vector3[0];
+        public int[] SeamCounts = new int[0];
+
+        /// <summary>A seam line by name (world, at rest); null when the sheet has none of that name.</summary>
+        public Vector3[] SeamLine(string name)
+        {
+            if (SeamNames == null || SeamCounts == null || SeamFlat == null) return null;
+            int at = 0;
+            for (int i = 0; i < SeamNames.Length && i < SeamCounts.Length; i++)
+            {
+                int c = SeamCounts[i];
+                if (c < 0 || at + c > SeamFlat.Length) return null;
+                if (SeamNames[i] == name) { var l = new Vector3[c]; System.Array.Copy(SeamFlat, at, l, 0, c); return l; }
+                at += c;
+            }
+            return null;
+        }
         /// <summary>A sheet's lines (world, at rest) set in code; when empty, AllLines reads LinesFlat and LineCounts.</summary>
         [System.NonSerialized] public List<Vector3[]> Lines = new List<Vector3[]>();
 
@@ -111,5 +132,6 @@ namespace Surgeo.Runtime
         public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius) : 0;
         public int GlueLeft() => W != null ? W.GlueLeft(this) : 0;
         public int SpecimenGlue(bool hasStump, Vector3 stumpRest, out int specimenPieces) { specimenPieces = 0; return W != null ? W.SpecimenGlue(this, hasStump, stumpRest, out specimenPieces) : 0; }
+        public int BagTears(List<KeyValuePair<string, int>> perTissue, out int joins) { joins = 0; perTissue?.Clear(); return W != null ? W.BagTears(this, perTissue, out joins) : 0; }
     }
 }

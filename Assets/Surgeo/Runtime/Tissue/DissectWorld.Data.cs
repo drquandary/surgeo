@@ -238,6 +238,9 @@ namespace Surgeo.Runtime
         int _bagSlot = -1; Transform _bagSlotFollow;
         int _bagTarget = -1;            // the organ BagTissue was asked to bag
         int _glueLeftAtBag, _bagTorn;   // glue blocks still on that held a bagged and a non-data particle, and blocks the bag parted between bagged and staying data tissue (both counted at the bag, before and in the parting)
+        readonly Dictionary<int, int> _bagTornBy = new Dictionary<int, int>();  // staying data tissue (organ) -> blocks the last bag parted from the specimen
+        bool _bagDry;                   // BagTears is running: UnbagOne changes the scratch copy only
+        int _bagJoins;                  // blocks that joined the specimen to something that stays (counted with the tears, before the parting)
         bool[] _gluedA;                 // a data tissue's particle in an ON glue block that also holds a non-data particle: held by the bed
 
         /// <summary>The particles the bag holds now (0 when nothing is bagged, or after a rebuild).</summary>
@@ -270,6 +273,112 @@ namespace Surgeo.Runtime
                 if (_bagged[a]) b = true; else s = true;
             }
             return b && s;
+        }
+
+        /// <summary>Adds each staying data tissue (organ) of a torn block once to by.</summary>
+        readonly List<int> _tearOwnersTmp = new List<int>();
+        void AddTearOwners(int r, Dictionary<int, int> by)
+        {
+            _tearOwnersTmp.Clear();
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q];
+                if (a < 0 || (_info[a] & Loose) != 0 || _bagged[a] || !IsDataParticle(a)) continue;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                if (_tearOwnersTmp.Contains(ob)) continue;
+                _tearOwnersTmp.Add(ob);
+                by.TryGetValue(ob, out int c); by[ob] = c + 1;
+            }
+        }
+
+        /// <summary>The structure's name for a staying organ (its data tissue's name; the organ's own for any other).</summary>
+        string TissueLabel(int ob) => _organs[ob].Data != null && !string.IsNullOrEmpty(_organs[ob].Data.TissueName) ? _organs[ob].Data.TissueName : _organs[ob].Name;
+
+        static List<KeyValuePair<string, int>> TearList(Dictionary<int, int> by, Func<int, string> label)
+        {
+            var parts = new List<KeyValuePair<string, int>>();
+            foreach (var kv in by) parts.Add(new KeyValuePair<string, int>(label(kv.Key), kv.Value));
+            parts.Sort((x, y) => y.Value != x.Value ? y.Value.CompareTo(x.Value) : string.CompareOrdinal(x.Key, y.Key));
+            return parts;
+        }
+
+        /// <summary>A block (on) that holds a bagged data particle and a particle that is not bagged: one of the specimen's joins to what stays.</summary>
+        bool BlockJoinsStay(int r)
+        {
+            bool b = false, s = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q];
+                if (a < 0 || (_info[a] & Loose) != 0) continue;
+                if (_bagged[a]) { if (IsDataParticle(a)) b = true; } else s = true;
+            }
+            return b && s;
+        }
+
+        /// <summary>
+        /// Dry run of the bag (nothing changes): the blocks the bag of this tissue would part between the specimen and data
+        /// tissue that stays, by the bag's own marking (the flood of BagTissue, then DataBagStays) and the bag's own test
+        /// (BlockTears, on blocks still on). perTissue gets (name, blocks) for each staying tissue, largest first; joins the
+        /// blocks that hold the specimen and anything that stays (data or not: the tears and the glue left). Returns the tears.
+        /// </summary>
+        public int BagTears(WorldTissue tissue, List<KeyValuePair<string, int>> perTissue, out int joins)
+        {
+            joins = 0; perTissue?.Clear();
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _organNodes == null || _organNodes[organ] == null) return 0;
+            // the bag's own state, swapped for a scratch copy while the real marking logic runs
+            bool[] sBagged = _bagged, sStays = _bagStays; int sCount = _bagCount, sTarget = _bagTarget;
+            var sList = new List<int>(_bagOrganList);
+            int tears = 0;
+            var by = new Dictionary<int, int>();
+            try
+            {
+                _bagDry = true;
+                _bagged = sBagged != null ? (bool[])sBagged.Clone() : new bool[_nodes];
+                _bagStays = new bool[_nodes];
+                _bagOrganList.Clear();
+                BeginSeen();
+                var spec = new List<int>();
+                Func<int, bool> tissueOnly = b => { int ob = (_info[b] >> 16) & 0xFFF; return ob < _bodyCount && _bodies[ob].Data != null; };
+                int pinnedMet = 0;
+                foreach (int a in _organNodes[organ])
+                    if (_seenA[a] != _seenMark && (_info[a] & Loose) == 0) Flood(a, tissueOnly, spec, true, ref pinnedMet);
+                var organs = new HashSet<int>();
+                foreach (int a in spec)
+                {
+                    if (_bagged[a]) continue;
+                    _bagged[a] = true; _bagCount++;
+                    organs.Add((_info[a] >> 16) & 0xFFF);
+                }
+                foreach (int ob in organs) if (!_bagOrganList.Contains(ob)) _bagOrganList.Add(ob);
+                DataBagStays(out _, out _);
+                var cand = new HashSet<int>();
+                for (int a = 0; a < _nodes; a++)
+                {
+                    if (!_bagged[a] || (_info[a] & Loose) != 0) continue;
+                    for (int sl = 0; sl < NR; sl++)
+                    {
+                        int r = _nodeRegA[NR * a + sl];
+                        if (r < 0) continue;
+                        cand.Add(r);
+                        for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * r + part]; if (alt >= 0) cand.Add(alt); }
+                    }
+                }
+                foreach (int r in cand)
+                {
+                    if (_regOn[r] == 0) continue;
+                    if (BlockJoinsStay(r)) joins++;
+                    if (BlockTears(r)) { tears++; AddTearOwners(r, by); }
+                }
+            }
+            finally
+            {
+                _bagDry = false;
+                _bagged = sBagged; _bagStays = sStays; _bagCount = sCount; _bagTarget = sTarget;
+                _bagOrganList.Clear(); _bagOrganList.AddRange(sList);
+            }
+            if (perTissue != null) perTissue.AddRange(TearList(by, TissueLabel));
+            return tears;
         }
 
         /// <summary>Glue blocks still on that hold a bagged particle and a non-data one (the specimen still glued to what stays).</summary>
@@ -341,7 +450,9 @@ namespace Surgeo.Runtime
 
         void UnbagOne(int a)
         {
-            _bagged[a] = false; _bagCount--; _bagStays[a] = true;
+            _bagged[a] = false; _bagCount--;
+            if (_bagDry) return;        // the dry run (BagTears) touches no particle of an earlier bag, nor the scene's marks
+            _bagStays[a] = true;
             if ((_info[a] & BagBit) != 0) { _info[a] &= ~BagBit; _dirtyInfo.Add(a); }
         }
 
@@ -496,7 +607,17 @@ namespace Surgeo.Runtime
                     if (b1 && b2) both++;
                 }
             }
-            Debug.Log("[Surgeo] Specimen check: bagged " + n + "; pinned bagged " + pinned + "; glue left " + glue + "; stump held " + held + "; riders both sides " + both + "; torn " + _bagTorn);
+            Debug.Log("[Surgeo] Specimen check: bagged " + n + "; pinned bagged " + pinned + "; glue left " + glue + "; stump held " + held + "; riders both sides " + both + "; torn " + _bagTorn + TornByTissue());
+        }
+
+        /// <summary>The tail of the Specimen check line: " (torn by tissue: name N, ...; joins J)".</summary>
+        string TornByTissue()
+        {
+            var parts = TearList(_bagTornBy, TissueLabel);
+            var sb = new System.Text.StringBuilder(" (torn by tissue: ");
+            if (parts.Count == 0) sb.Append("none");
+            for (int i = 0; i < parts.Count; i++) { if (i > 0) sb.Append(", "); sb.Append(parts[i].Key + " " + parts[i].Value); }
+            return sb.Append("; joins " + _bagJoins + ")").ToString();
         }
 
         // ------------------------------------------------------------------ the glue

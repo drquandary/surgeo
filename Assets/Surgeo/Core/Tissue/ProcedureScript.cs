@@ -91,7 +91,8 @@ namespace Surgeo.Core.Tissue
                             if (tool != null && !holding.Remove(tool.Name)) bad.Add(where + ": '" + tool.Name + "' holds nothing");
                             break;
                         case "divide_sheet":
-                            if (st != null && (string.IsNullOrEmpty(x.Line) || Array.IndexOf(st.Lines ?? Array.Empty<string>(), x.Line) < 0)) bad.Add(where + ": '" + st.Name + "' has no line '" + x.Line + "'");
+                            // seam_<s> (where a sheet lies on structure s) is built from the geometry, so it is accepted for any structure of the inventory: a sheet that does not touch s has nothing to divide there (the runner passes it)
+                            if (st != null && (string.IsNullOrEmpty(x.Line) || (Array.IndexOf(st.Lines ?? Array.Empty<string>(), x.Line) < 0 && !(x.Line.StartsWith("seam_") && inv.Structure(x.Line.Substring(5)) != null)))) bad.Add(where + ": '" + st.Name + "' has no line '" + x.Line + "'");
                             else if (st != null) divided.Add(st.Name);
                             break;
                         case "clip":

@@ -3815,7 +3815,7 @@ namespace Surgeo.Runtime
                 int freed = DataBagStays(out int pinnedOut, out int heldPieces);
                 int ridersResided = DataResideRiders(out int splatsResided);
                 // the glue still holding the specimen to what stays, counted now: the parting below lets go of it
-                _glueLeftAtBag = CountGlueLeft(); _bagTorn = 0;
+                _glueLeftAtBag = CountGlueLeft(); _bagTorn = 0; _bagJoins = 0; _bagTornBy.Clear();
                 if (_bagTarget >= 0 && _bagTarget < _organNodes.Length && _organNodes[_bagTarget] != null)
                 {
                     int inBag = 0;
@@ -3998,7 +3998,11 @@ namespace Surgeo.Runtime
                     if (_bagged[a]) { if (fine) fb++; else cb++; } else { if (fine) fn++; else cn++; }
                 }
                 if (cb + fb == 0 || cn + fn == 0) continue;
-                if (_dataMode && BlockTears(r)) _bagTorn++;
+                if (_dataMode && _regOn[r] != 0)
+                {
+                    if (BlockJoinsStay(r)) _bagJoins++;
+                    if (BlockTears(r)) { _bagTorn++; AddTearOwners(r, _bagTornBy); }
+                }
                 // the block stays with the organ whose block it is (the world lattice's particles in it), a block of thin tissue alone with most of it
                 bool keepBagged = cb + cn > 0 ? cb > cn : fb > fn;
                 for (int q = 0; q < 64; q++)

@@ -206,9 +206,18 @@ namespace Surgeo.Demo
                         }
                     }
                 }
+                // the clean sheet builder's seam_<structure> lines (where it lies on another tissue), named in the inventory so a script can divide along them
+                int seams = 0;
+                if (world is WorldTissue sw && e.Kind == "sheet" && sw.SeamNames != null)
+                    foreach (string sn in sw.SeamNames)
+                    {
+                        Vector3[] seam = sw.SeamLine(sn);
+                        if (seam == null || seam.Length < 2) continue;
+                        s.Lines[sn] = ToPatient(seam); lineNames.Add(sn); seams++;
+                    }
                 _anatS[e.Name] = s;
                 structures.Add(new ProcedureStructure { Name = e.Name, Kind = e.Kind, LineFrom = e.LineFrom, LineTo = e.LineTo, NeedsClosure = e.NeedsClosure, Through = e.Through, Frees = e.Frees ?? Array.Empty<string>(), Lines = lineNames.ToArray() });
-                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + (world != null ? world.name : body.name) + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count > 0 ? ", " + lineNames.Count + " lines across" : "") + fromData + ".");
+                Debug.Log("[Surgeo] Anatomy: '" + e.Name + "' (" + e.Kind + ") is " + (world != null ? world.name : body.name) + ": centre line " + s.Line.Length + " points, " + (Length(s.Line) * 1e3f).ToString("0") + " mm" + (near.HasValue ? ", from the end nearest " + e.FromNear : "") + (lineNames.Count - seams > 0 ? ", " + (lineNames.Count - seams) + " lines across" : "") + (seams > 0 ? ", " + seams + " seams" : "") + fromData + ".");
                 if (world != null) WorldPiecesOnce(s);
             }
             var tools = new List<ProcedureTool>();
