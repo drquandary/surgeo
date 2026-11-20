@@ -900,6 +900,16 @@ namespace Surgeo.Runtime
                 Voxelize(_bodyOrgan.V, _bodyOrgan.Tris, votes);
                 for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2) _owner[c] = 1;
             }
+            // data mode: every solid data tissue fills its closed mesh too (an old body other than the main one is a thin
+            // tube or sheet, which takes only the cells at its particles below); the main one keeps what it took
+            if (_dataMode)
+                for (int bi = 1; bi < B; bi++)
+                {
+                    if (_organs[bi].Fine) continue;
+                    Array.Clear(votes, 0, votes.Length);
+                    Voxelize(_organs[bi].V, _organs[bi].Tris, votes);
+                    for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2 && (_owner[c] == 0 || _owner[c] > B)) _owner[c] = bi + 1;
+                }
             // every particle of an old body has a lattice particle of its own organ next to it. The other bodies (thin: a
             // sheet, a tube's wall) get only these cells, and none of the main body's.
             for (int bi = 0; bi < B; bi++)
