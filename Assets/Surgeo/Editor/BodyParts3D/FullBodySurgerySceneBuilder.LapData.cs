@@ -154,7 +154,7 @@ namespace Surgeo.Editor.BodyParts3D
                 OrganSlide s = Tilt;
                 DataTiltSpec t = _f.Tilt ?? new DataTiltSpec();
                 if (string.IsNullOrEmpty(t.Keep)) return s;
-                BodyPartEntry keep = x.Catalog.Find(t.Keep);
+                BodyPartEntry keep = PositionFor(x, t.Keep, "Tilt Keep");
                 if (keep?.Mesh == null) { Debug.LogWarning("Surgeo: data case '" + _f.Key + "': Tilt.Keep '" + t.Keep + "' is not a part of this catalog; the slide has no anchor."); return s; }
                 s.Anchor = CoreConvert.ToVec3(keep.Mesh.bounds.center);
                 s.AnchorNone = t.KeepNoneMm * 1e-3f;
@@ -182,7 +182,7 @@ namespace Surgeo.Editor.BodyParts3D
             Vector3 CentreOf(LapContext x, string what)
             {
                 if (!string.IsNullOrEmpty(what) && _centre.TryGetValue(what, out Vector3 c)) return c;
-                BodyPartEntry e = string.IsNullOrEmpty(what) ? null : x.Catalog.Find(what);
+                BodyPartEntry e = string.IsNullOrEmpty(what) ? null : PositionFor(x, what, "position");
                 if (e?.Mesh != null) return e.Mesh.bounds.center;
                 return new Vector3(0f, 0.95f, -0.12f);
             }
@@ -216,7 +216,7 @@ namespace Surgeo.Editor.BodyParts3D
             void BuildOrgan(LapContext x, DataStructureSpec s)
             {
                 if (WorldClean) { BuildOrganClean(x, s); return; }
-                BodyPartEntry e = s.Parts.Length > 0 ? x.Catalog.Find(s.Parts[0]) : null;
+                BodyPartEntry e = s.Parts.Length > 0 ? PartFor(x, s.Parts[0], "organ '" + s.Name + "'") : null;
                 if (e?.Mesh == null) { Debug.LogError("Surgeo: data case: organ '" + s.Name + "' has no part " + string.Join(",", s.Parts) + "."); return; }
                 BuildSettings settings = BuildSettings.ForQuality(QualityPreset.QuestHigh);
                 settings.Resolution = ResolutionPreset.Custom;
@@ -285,7 +285,7 @@ namespace Surgeo.Editor.BodyParts3D
                 if (string.IsNullOrEmpty(spec)) return null;
                 int at = spec.IndexOf('@');
                 string id = at > 0 ? spec.Substring(0, at) : spec, how = at > 0 ? spec.Substring(at + 1) : "";
-                part = x.Catalog.Find(id);
+                part = PositionFor(x, id, "landmark");
                 if (part?.Mesh == null) { part = null; return _centre.TryGetValue(id, out Vector3 c) ? c : (Vector3?)null; }
                 Vector3[] v = part.Mesh.vertices;
                 if (how == "" || v.Length == 0) return part.Mesh.bounds.center;
@@ -334,7 +334,7 @@ namespace Surgeo.Editor.BodyParts3D
                     if (e == null) e = new BodyPartEntry { Id = s.Name, Name = s.Name, Look = string.IsNullOrEmpty(s.Look) ? "Artery" : s.Look };
                     return pts.Count >= 3;
                 }
-                e = s.Parts.Length > 0 ? x.Catalog.Find(s.Parts[0]) : null;
+                e = s.Parts.Length > 0 ? PartFor(x, s.Parts[0], "tube '" + s.Name + "'") : null;
                 if (e?.Mesh == null) { Debug.LogError("Surgeo: data case: tube '" + s.Name + "' has no part " + string.Join(",", s.Parts) + "."); return false; }
                 MeshData m = CoreConvert.ToMeshData(e.Mesh, e.Id);
                 Vector3 endAt = CentreOf(x, s.EndAt);
@@ -427,7 +427,7 @@ namespace Surgeo.Editor.BodyParts3D
             bool SheetStations(LapContext x, DataStructureSpec s, out BodyPartEntry far, out Vector3[] nearPts, out Vector3[] farPts, out float leastGap, out float run)
             {
                 nearPts = farPts = null; leastGap = run = 0f;
-                far = s.Parts.Length > 0 ? x.Catalog.Find(s.Parts[0]) : null;
+                far = s.Parts.Length > 0 ? StandInFor(x, s.Parts[0], "sheet '" + s.Name + "' part") : null;
                 if (far?.Mesh == null || !_rest.TryGetValue(s.Of ?? "", out MeshData near)) { Debug.LogError("Surgeo: data case: sheet '" + s.Name + "' needs a built structure Of ('" + s.Of + "') and a part (" + string.Join(",", s.Parts) + ")."); return false; }
                 Vector3[] a = near.Positions.Select(CoreConvert.ToVector3).ToArray();
                 Vector3[] b = CoreConvert.ToMeshData(far.Mesh, far.Id).Positions.Select(CoreConvert.ToVector3).ToArray();
