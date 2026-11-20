@@ -46,6 +46,11 @@ RULES = {
     "world_overlap_half":    ("low", 20, 0.25),    # pairs past half a particle's radius
     "world_overlap_one":     ("low", 3, 0.25),     # pairs past a whole radius
     "world_deepest_mm":      ("low", 0.25, 0),     # deepest overlap ever (mm)
+    # a procedure played from a description (-surgeo-agent-plan): the generic checks (Phase 4c), any surgery
+    "plan_not_done":         ("low", 0, 0),        # actions the runner could not do (no port, not in the scene, ...)
+    "plan_not_through":      ("low", 0, 0),        # structures divided but still in one piece
+    "plan_unclosed":         ("low", 0, 0),        # divided without their clips or ties
+    "plan_collateral":       ("low", 0, 0),        # structures cut that the description never set out to cut
     "frame_median_worst_ms": ("low", 4.0, 0),
     "frame_over_100":        ("low", 10, 0.30),
     "frame_over_250":        ("low", 2, 0),
@@ -118,6 +123,9 @@ def probe_metrics(t):
     att = [float(b) for st, b in cen2 if int(st) < 15]
     if att:
         out["gb_stretch_attached_mm"] = max(att)
+    m = last(r"Plan check total: \d+ structures, actions not done (\d+), divided but not through (\d+), divided unclosed (\d+), cut by mistake (\d+)", t)
+    if m:
+        out["plan_not_done"], out["plan_not_through"], out["plan_unclosed"], out["plan_collateral"] = (int(g) for g in m.groups())
     return {k: v for k, v in out.items() if v is not None}
 
 def perf_metrics(t):

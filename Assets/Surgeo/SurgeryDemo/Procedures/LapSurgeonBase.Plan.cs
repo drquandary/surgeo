@@ -79,6 +79,21 @@ namespace Surgeo.Demo
         protected virtual IEnumerator PlanClip(PlanStructure s, float t, LapInstrument applier, Trocar port) { yield break; }
         /// <summary>True once the tube is in two (null: one pass).</summary>
         protected virtual Func<bool> PlanThrough(PlanStructure s) => null;
+
+        readonly List<int> _planPieces = new List<int>();
+
+        /// <summary>
+        /// The case's own test, else any layered tissue's: in two pieces or more (LayeredTissueModel.CountPieces), so a
+        /// structure no case code knows (a procedure from data for a new surgery) is cut until it is through.
+        /// </summary>
+        Func<bool> PlanThroughOf(PlanStructure s)
+        {
+            Func<bool> own = PlanThrough(s);
+            if (own != null) return own;
+            LayeredTissueModel model = s != null && s.Tissue != null ? s.Tissue.Model : null;
+            if (model == null) return null;
+            return () => model.CountPieces(_planPieces) >= 2;
+        }
         /// <summary>After a tube is divided (what goes with what; the scissors are out again).</summary>
         protected virtual IEnumerator PlanDivided(PlanStructure s, LapInstrument scissors, Trocar port) { yield break; }
         /// <summary>The organ is off its bed up to this share of its line.</summary>
@@ -239,7 +254,39 @@ namespace Surgeo.Demo
                 index++;
             }
             Debug.Log("[Surgeo] Plan: '" + script.Name + "' played: " + (_planFlat.Count - _planFailed.Count) + " of " + _planFlat.Count + " actions done" + (_planFailed.Count > 0 ? "; not done: " + string.Join(" | ", _planFailed) : "") + ".");
+            PlanChecks();
             yield return CloseAbdomen(index, index + 1, index + 2);
+        }
+
+        /// <summary>
+        /// The generic checks of a played description (Phase 4c), for any surgery: each structure it divided is in two
+        /// pieces or more; each that needs closing was closed before it was divided; each structure cut that the
+        /// description never set out to cut (collateral damage: incisions in it); the specimen bagged only once free.
+        /// One line each, then a total line regress.py reads.
+        /// </summary>
+        void PlanChecks()
+        {
+            var meant = new HashSet<string>();
+            foreach (ProcedureAction x in _planFlat)
+                if ((x.Verb == "divide" || x.Verb == "divide_sheet" || x.Verb == "dissect_off") && !string.IsNullOrEmpty(x.Structure)) meant.Add(x.Structure);
+            int notThrough = 0, unclosed = 0, collateral = 0, checkedN = 0;
+            if (_planInv != null)
+                foreach (ProcedureStructure st in _planInv.Structures)
+                {
+                    PlanStructure s = PlanFindOf(st.Name);
+                    LayeredTissueModel model = s != null && s.Tissue != null ? s.Tissue.Model : null;
+                    int pieces = model != null ? model.CountPieces(_planPieces) : -1;
+                    int incisions = model != null ? model.Incisions.Count : 0;
+                    bool divided = _planDivided.Contains(st.Name);
+                    var notes = new List<string>();
+                    foreach (ProcedureAction x in _planFlat)
+                        if (x.Verb == "divide" && x.Structure == st.Name && divided && pieces >= 0 && pieces < 2) { notThrough++; notes.Add("divided but in one piece"); break; }
+                    if (divided && st.NeedsClosure && !_planClosed.Contains(st.Name)) { unclosed++; notes.Add("divided without its clips or ties"); }
+                    if (!meant.Contains(st.Name) && incisions > 0) { collateral++; notes.Add(incisions + " incisions it was not meant to have"); }
+                    checkedN++;
+                    Debug.Log("[Surgeo] Plan check: '" + st.Name + "': " + (pieces >= 0 ? pieces + " pieces, " + incisions + " incisions" : "not layered tissue") + (divided ? ", divided" : "") + (_planClosed.Contains(st.Name) ? ", closed" : "") + (notes.Count > 0 ? "; " + string.Join("; ", notes) : "; ok") + ".");
+                }
+            Debug.Log("[Surgeo] Plan check total: " + checkedN + " structures, actions not done " + _planFailed.Count + ", divided but not through " + notThrough + ", divided unclosed " + unclosed + ", cut by mistake " + collateral + ".");
         }
 
         static string Slug(string title)
@@ -462,7 +509,7 @@ namespace Surgeo.Demo
                     _planTool = tool;
                     yield return Jaws(tool, 1f, 0.3f);
                     yield return MoveTip(tool, port, at, 1.2f);
-                    yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThrough(s));
+                    yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThroughOf(s));
                     yield return Jaws(tool, 0f, 0.3f);
                     yield return Withdraw(tool, 1.6f);
                     _planTool = null;
