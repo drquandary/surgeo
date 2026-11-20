@@ -72,6 +72,7 @@ the CPU); appendectomy 22 to 27 ms, step 2 42.6 ms.
 | `-surgeo-dissect-world-tilt-gravity 0.2` | chole w1tilt | jumps 310 (355), overlaps 244 (276), level elsewhere; the bowel moves a little more, not off the field yet | yes; try more force (A6 open) |
 | `-surgeo-dissect-world-clip-squeeze` | chole w1clip | 6 clips on the tubes' particles; numbers level; clips sit tighter on the duct (still 13) | yes (A11) |
 | `-surgeo-dissect-world-grasp` (first version, 7 to 10 mm held rigidly) | app w2grasp, chole w1grasp | jumps and overlap a little better, but held tissue swung through the lining (app behind lining 451, chole 1,087; chole attached stretch 22 mm) | no; revised (4 mm, held tissue still kept out of the lining), rerun w3 |
+| `ct:PATIENT` (Phase 3 test) | four unseen CT patients, w1pat | every one plays the whole operation; at rest 0 pairs overlapping, 0.1 mm drift; the atlas cystic duct sits by the CT gall bladder's centre, not its neck, so the critical view shows little duct (3b) | — |
 | cut timing (w2base) | app | 55 ms a sweep: splats 30 (all of the tissue's splats walked), parting 17 (every particle tested against the blade) | `-surgeo-dissect-world-cut-fast` written, run w3 |
 
 ## A. What you see: hollow organs, holes, glitches (fix first)

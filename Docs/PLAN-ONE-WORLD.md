@@ -61,7 +61,7 @@ Each item below is marked **fix** (repairs a working piece), **add** (something 
 | 1d Cut, tear, peel | Not started. B3 (5-12 s frames) turned out to be the recording path, not the cut: non-recorded runs cut at a 31.6 ms median |
 | 1e Thin tissue | Not started |
 | 2 Missing tissue | Small bowel into the chole world is a flag (`-more ...;jejunum*+ileum*`); A/B w1bowel queued |
-| 3a One command | Done: `Tools/Patient/build_patient.py` (ct2mesh with the dataset's masks or TotalSegmentator, then the Surgeo frame, QA report and preview). Four unseen TotalSegmentator patients built (s1233, s0461, s1336, s0912; 10 organs each, all usable); quick runs queued (`ct:PATIENT` cases) |
+| 3a One command | Done: `Tools/Patient/build_patient.py` (ct2mesh with the dataset's masks or TotalSegmentator, then the Surgeo frame, QA report and preview). Four unseen TotalSegmentator patients built (s1233, s0461, s1336, s0912; 10 organs each, all usable). **Run w1pat: all four played the whole cholecystectomy (19/19 steps, Calot divided, 3+3 clips, bed released 100 %, duct divided) with no hand edits, and at rest 0 overlapping pairs and 0.1 mm drift.** Still to do for the exit: a timing run per patient (probe runs averaged 41 to 58 ms a frame with the probes on) |
 | 3b-3d | Not started |
 | 4a Procedures as data | Written: `-surgeo-agent-anatomy FILE.json` binds structures to the scene's soft bodies by name, centre lines from the bodies; tools by kind. The chole as data only validates (10 steps, 19 actions); run w1data queued |
 | 4b Setup from data | Not started: a lap case (ports, tilt, soft bodies) is still C# per case (`FullBodySurgerySceneBuilder.Lap*`) |
