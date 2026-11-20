@@ -1,0 +1,61 @@
+{
+ "Structures": [
+  {
+   "Name": "gall_bladder",
+   "Kind": "organ",
+   "Body": "Gall bladder",
+   "LineFrom": "neck (Hartmann's pouch)",
+   "LineTo": "fundus",
+   "FromNear": "Cystic duct",
+   "Frees": [
+    "cystic_duct",
+    "cystic_artery"
+   ],
+   "HalfWidthMm": 3,
+   "ReachMm": 16,
+   "GrabMm": 7,
+   "BedSide": [
+    0,
+    0.6,
+    0.8
+   ],
+   "StrokeDraw": [
+    0,
+    -0.002,
+    0
+   ]
+  },
+  {
+   "Name": "cystic_duct",
+   "Kind": "tube",
+   "Body": "Cystic duct",
+   "LineFrom": "junction with the common hepatic duct",
+   "LineTo": "gall bladder neck",
+   "FromNear": "Common hepatic duct",
+   "NeedsClosure": true,
+   "HalfWidthMm": 1.2,
+   "ReachMm": 5
+  },
+  {
+   "Name": "cystic_artery",
+   "Kind": "tube",
+   "Body": "Cystic artery",
+   "LineFrom": "hepatic artery",
+   "LineTo": "gall bladder",
+   "FromNear": "Hepatic artery proper",
+   "NeedsClosure": true,
+   "HalfWidthMm": 1.2,
+   "ReachMm": 4
+  },
+  {
+   "Name": "calot_peritoneum",
+   "Kind": "sheet",
+   "Body": "Peritoneum over Calot",
+   "SheetLines": 2
+  }
+ ],
+ "Effects": [
+  "table_tilt",
+  "liver_lift"
+ ]
+}

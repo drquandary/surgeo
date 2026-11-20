@@ -1,0 +1,4 @@
+clean
+field 'Shares' should be a list
+field 'Strokes' should be an integer
+field 'Distance' should be a number

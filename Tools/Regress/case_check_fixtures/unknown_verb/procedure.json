@@ -1,0 +1,177 @@
+{
+ "Name": "Laparoscopic cholecystectomy (data only: generic anatomy binding, tools named by kind)",
+ "Steps": [
+  {
+   "Title": "Table tilted head up, left side down",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "table_tilt"
+    }
+   ]
+  },
+  {
+   "Title": "Fundus retracted over the liver",
+   "Actions": [
+    {
+     "Verb": "yank",
+     "Tool": "grasper_1",
+     "Structure": "gall_bladder",
+     "Share": 0.92
+    },
+    {
+     "Verb": "effect",
+     "Effect": "liver_lift"
+    },
+    {
+     "Verb": "retract",
+     "Tool": "grasper_1",
+     "Move": [
+      -6,
+      35,
+      12
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Hartmann's pouch drawn out: Calot's triangle opened",
+   "Actions": [
+    {
+     "Verb": "grasp",
+     "Tool": "grasper_2",
+     "Structure": "gall_bladder",
+     "Share": 0.12
+    },
+    {
+     "Verb": "retract",
+     "Tool": "grasper_2",
+     "Move": [
+      -18,
+      -12,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Peritoneum over Calot's triangle divided",
+   "Actions": [
+    {
+     "Verb": "divide_sheet",
+     "Tool": "hook_1",
+     "Structure": "calot_peritoneum",
+     "Line": "line_1"
+    },
+    {
+     "Verb": "divide_sheet",
+     "Tool": "hook_1",
+     "Structure": "calot_peritoneum",
+     "Line": "line_2"
+    }
+   ]
+  },
+  {
+   "Title": "Critical view of safety",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "cystic_duct",
+     "Share": 0.6,
+     "Distance": 65,
+     "Seconds": 3
+    }
+   ]
+  },
+  {
+   "Title": "Cystic artery clipped and divided",
+   "Actions": [
+    {
+     "Verb": "clip",
+     "Tool": "clip_applier_1",
+     "Structure": "cystic_artery",
+     "Shares": [
+      0.32,
+      0.46,
+      0.72
+     ]
+    },
+    {
+     "Verb": "divide",
+     "Tool": "scissors_1",
+     "Structure": "cystic_artery",
+     "Share": 0.59
+    }
+   ]
+  },
+  {
+   "Title": "Cystic duct clipped and divided",
+   "Actions": [
+    {
+     "Verb": "clip",
+     "Tool": "clip_applier_1",
+     "Structure": "cystic_duct",
+     "Shares": [
+      0.3,
+      0.45,
+      0.72
+     ]
+    },
+    {
+     "Verb": "divide",
+     "Tool": "scissors_1",
+     "Structure": "cystic_duct",
+     "Share": 0.6
+    }
+   ]
+  },
+  {
+   "Title": "Gall bladder taken off the liver bed",
+   "Actions": [
+    {
+     "Verb": "dissect_off",
+     "Tool": "hook_1",
+     "Structure": "gall_bladder",
+     "Share": 0,
+     "ShareTo": 1,
+     "Strokes": 8
+    }
+   ]
+  },
+  {
+   "Title": "Gall bladder in the bag and out",
+   "Actions": [
+    {
+     "Verb": "bag",
+     "Tool": "bag_1",
+     "Structure": "gall_bladder"
+    },
+    {
+     "Verb": "release",
+     "Tool": "grasper_2"
+    },
+    {
+     "Verb": "release",
+     "Tool": "grasper_1"
+    }
+   ]
+  },
+  {
+   "Title": "Irrigation and suction",
+   "Actions": [
+    {
+     "Verb": "suction",
+     "Tool": "suction_1",
+     "Structure": "gall_bladder",
+     "Share": 0.5
+    },
+    {
+     "Verb": "suction",
+     "Tool": "suction_1",
+     "Structure": "cystic_duct",
+     "Share": 0.6
+    }
+   ]
+  }
+ ]
+}

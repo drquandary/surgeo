@@ -1,0 +1,127 @@
+{
+ "Key": "cholecystectomy",
+ "Title": "Laparoscopic cholecystectomy (made from data)",
+ "Instructions": "Laparoscopic cholecystectomy, made from data only (Tools/Harness/cases/cholecystectomy): option C's Calot bench. P plays the operation, Backspace resets. Simulated: the gall bladder on its bed, the cystic duct, the cystic artery and the peritoneum over Calot's triangle.",
+ "Target": "gall_bladder",
+ "Tilt": {
+  "Direction": [
+   0.3,
+   -0.9,
+   0.25
+  ],
+  "DistanceMm": 45,
+  "RightFull": 0.02,
+  "RightNone": 0.1,
+  "LowFull": 1.02,
+  "LowNone": 0.94,
+  "Slides": [
+   "small_bowel",
+   "transverse colon",
+   "colic flexure",
+   "ascending colon",
+   "mesocolon"
+  ]
+ },
+ "PortsNote": "The cholecystectomy's usual three working ports (epigastric 10 mm, right subcostal midclavicular and anterior axillary 5 mm); run with -surgeo-data-auto-ports the builder sites them for this body.",
+ "Ports": [
+  {
+   "Name": "Epigastric port 10 mm",
+   "Skin": [
+    -0.01,
+    1.1
+   ],
+   "DiameterMm": 10
+  },
+  {
+   "Name": "Midclavicular port 5 mm",
+   "Skin": [
+    -0.07,
+    1.06
+   ],
+   "DiameterMm": 5
+  },
+  {
+   "Name": "Anterior axillary port 5 mm",
+   "Skin": [
+    -0.11,
+    1.0
+   ],
+   "DiameterMm": 5
+  }
+ ],
+ "Structures": [
+  {
+   "Name": "gall_bladder",
+   "Builder": "organ",
+   "Parts": [
+    "FJ2817"
+   ],
+   "Compliance": 0.05
+  },
+  {
+   "Name": "cystic_duct",
+   "Builder": "tube",
+   "Parts": [
+    "FJ3080"
+   ],
+   "EndAt": "gall_bladder",
+   "RadiusMm": 1.5,
+   "WallMm": 0.6,
+   "Look": "Bile"
+  },
+  {
+   "Name": "cystic_artery",
+   "Builder": "tube",
+   "Path": [
+    "FJ3081@top",
+    "FJ2817@nearest:FJ3080"
+   ],
+   "EndAt": "gall_bladder",
+   "RadiusMm": 0.9,
+   "WallMm": 0.4,
+   "Look": "Artery"
+  },
+  {
+   "Name": "calot_peritoneum",
+   "Builder": "sheet",
+   "Of": "cystic_duct",
+   "Parts": [
+    "FJ2821"
+   ],
+   "WidthMm": 10,
+   "BandMm": 12
+  }
+ ],
+ "Tools": [
+  "grasper",
+  "grasper",
+  "hook",
+  "clip_applier",
+  "scissors",
+  "bag",
+  "suction"
+ ],
+ "Shots": [
+  {
+   "Name": "Critical view",
+   "At": "cystic_duct",
+   "OffsetMm": [
+    0,
+    0,
+    -8
+   ],
+   "DistanceMm": 65
+  },
+  {
+   "Name": "Gall bladder",
+   "At": "gall_bladder",
+   "OffsetMm": [
+    0,
+    0,
+    -10
+   ],
+   "DistanceMm": 90
+  }
+ ],
+ "World": "-surgeo-dissect-world-main Gall -surgeo-dissect-world-more Stomach+Duodenum;Transverse_colon+Ascending_colon;jejunum*+ileum*"
+}
