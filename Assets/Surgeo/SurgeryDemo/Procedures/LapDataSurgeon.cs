@@ -38,6 +38,8 @@ namespace Surgeo.Demo
         protected override string[] Titles => _titles ?? (_titles = MakeTitles());
         protected override LapProcedure Recogniser => null;
         protected override string AnatomyText => AnatomyJson;
+        protected override Transform PlanClipModel => Clip;
+        protected override Transform PlanBagPouch => BagPouch;
 
         protected override void Awake()
         {

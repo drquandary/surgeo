@@ -126,15 +126,20 @@ namespace Surgeo.Demo
                     foreach (Vector3 q in PatientPoints(b)) gap = Mathf.Min(gap, (q - near.Value).sqrMagnitude);
                     if (gap < bodyGap) { bodyGap = gap; body = b; }
                 }
-                if (body == null || body.State == null) { Debug.LogWarning("[Surgeo] Anatomy: no soft body in the scene named like '" + e.Body + "' for '" + e.Name + "'."); continue; }
+                // option C: a tissue the world holds alone (made from data), by the structure's name or the body's
+                WorldTissue world = null;
+                foreach (WorldTissue wt in WorldTissue.All)
+                    if (wt != null && (wt.TissueName == e.Name || (!string.IsNullOrEmpty(e.Body) && wt.name.IndexOf(e.Body, StringComparison.OrdinalIgnoreCase) >= 0))) { world = wt; break; }
+                if (world == null && (body == null || body.State == null)) { Debug.LogWarning("[Surgeo] Anatomy: no soft body in the scene named like '" + e.Body + "' for '" + e.Name + "'."); continue; }
                 var s = new PlanStructure
                 {
-                    Name = e.Name, Tissue = body.GetComponent<LayeredTissueBody>(), From = e.From, To = e.To,
+                    Name = e.Name, Tissue = world == null ? body.GetComponent<LayeredTissueBody>() : null, From = e.From, To = e.To,
                     HalfWidth = e.HalfWidthMm * 1e-3f, Reach = e.ReachMm * 1e-3f, GrabRadius = e.GrabMm * 1e-3f, CutHalf = e.CutHalfMm * 1e-3f, CutSteps = Mathf.Clamp(e.CutSteps, 1, 60),
                     BedSide = V(e.BedSide, new Vector3(0f, 0.6f, 0.8f)), StrokeDraw = V(e.StrokeDraw, Vector3.zero),
                 };
-                if (s.Tissue == null) s.Body = body;
-                List<Vector3> pts = PatientPoints(body);
+                if (world != null) s.World = world;
+                else if (s.Tissue == null) s.Body = body;
+                List<Vector3> pts = world != null ? PatientPoints(world) : PatientPoints(body);
                 s.Line = CentreLine(pts, 12, out Vector3 axis1, out Vector3 axis2, out Vector3 mean);
                 if (near.HasValue && s.Line.Length >= 2 && (s.Line[s.Line.Length - 1] - near.Value).sqrMagnitude < (s.Line[0] - near.Value).sqrMagnitude) Array.Reverse(s.Line);
                 var lineNames = new List<string>();
@@ -183,6 +188,18 @@ namespace Surgeo.Demo
         static float Length(Vector3[] line) { float l = 0f; for (int i = 1; i < line.Length; i++) l += Vector3.Distance(line[i - 1], line[i]); return l; }
 
         /// <summary>The body's particles as they lie now (at the start: as built), in the patient's frame.</summary>
+        /// <summary>A world tissue's surface points at rest, patient frame (option C).</summary>
+        List<Vector3> PatientPoints(ITissue t)
+        {
+            var pts = new List<Vector3>(t.PointCount);
+            for (int i = 0; i < t.PointCount; i++)
+            {
+                Vector3 w = t.RestPoint(i);
+                pts.Add(Patient != null ? Patient.InverseTransformPoint(w) : w);
+            }
+            return pts;
+        }
+
         List<Vector3> PatientPoints(SoftBodyObject body)
         {
             var pts = new List<Vector3>(body.State.ParticleCount);

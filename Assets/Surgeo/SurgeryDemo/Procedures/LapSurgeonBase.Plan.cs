@@ -23,6 +23,9 @@ namespace Surgeo.Demo
         /// <summary>A soft body that is not layered tissue (taken hold of only), when Tissue is null.</summary>
         public SoftBodyObject Body;
         public SoftBodyObject Soft => Tissue != null ? Tissue.Body : Body;
+        /// <summary>Option C: the structure as the particle world holds it alone (a WorldTissue made from data); its verbs
+        /// go to PlanActWorld and nothing old is bound.</summary>
+        public ITissue World;
         /// <summary>A tube divided across: the blade's half length (m) and its sweeps.</summary>
         public float CutHalf = 0.004f;
         public int CutSteps = 18;
@@ -300,8 +303,8 @@ namespace Surgeo.Demo
                 {
                     PlanStructure s = PlanFindOf(st.Name);
                     LayeredTissueModel model = s != null && s.Tissue != null ? s.Tissue.Model : null;
-                    int pieces = model != null ? model.CountPieces(_planPieces) : -1;
-                    int incisions = model != null ? model.Incisions.Count : 0;
+                    int pieces = model != null ? model.CountPieces(_planPieces) : (s != null && s.World != null ? s.World.Pieces() : -1);
+                    int incisions = model != null ? model.Incisions.Count : (s != null && s.World != null && _worldCuts.TryGetValue(st.Name, out int wc) ? wc : 0);
                     bool divided = _planDivided.Contains(st.Name);
                     var notes = new List<string>();
                     foreach (ProcedureAction x in _planFlat)
@@ -350,6 +353,7 @@ namespace Surgeo.Demo
         /// <summary>Where the structure's centre at share t (of its own part of the line) is now (world), and its direction there.</summary>
         protected Vector3 PlanNow(PlanStructure s, float t, out Vector3 axis)
         {
+            if (s.World != null) return WorldPlanNow(s, t, out axis);
             float share = s.Share(t);
             Vector3 rest = PlanRest(s.Line, share, out Vector3 dir);
             Vector3 restW = W(rest), dirW = D(dir);
@@ -406,6 +410,12 @@ namespace Surgeo.Demo
             PlanStructure s = string.IsNullOrEmpty(x.Structure) ? null : PlanFindOf(x.Structure);
             LapInstrument tool = string.IsNullOrEmpty(x.Tool) ? null : PlanToolOf(x.Tool);
             SoftBodyObject body = s != null ? s.Soft : null;
+            // option C: a structure the world holds alone
+            if (s != null && s.World != null && x.Verb != "effect" && x.Verb != "retract" && x.Verb != "release")
+            {
+                yield return PlanActWorld(x, keep, s, tool);
+                yield break;
+            }
             switch (x.Verb)
             {
                 case "effect":
@@ -451,6 +461,7 @@ namespace Surgeo.Demo
                 case "release":
                 {
                     if (Holding(tool)) { yield return Jaws(tool, 1f, 0.3f); LetGo(PlanOwner(tool)); }
+                    else if (WorldHolding(tool)) { yield return Jaws(tool, 1f, 0.3f); WorldLetGo(tool); LetGo(PlanOwner(tool)); }
                     if (tool.Port != null) yield return Withdraw(tool, 1.4f);
                     break;
                 }
