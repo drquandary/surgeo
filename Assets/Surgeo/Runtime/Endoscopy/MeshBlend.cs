@@ -49,9 +49,14 @@ namespace Surgeo.Runtime
 
         void OnEnable() => Apply(true);
 
+        float _lastSeen = -1f;
+
         void Update()
         {
-            if (!Mathf.Approximately(Weight, _applied)) Apply(false);
+            // a weight that has stopped short of a blend step is blended now (with -surgeo-blend-step)
+            bool settled = Mathf.Approximately(Weight, _lastSeen);
+            _lastSeen = Weight;
+            if (!Mathf.Approximately(Weight, _applied)) Apply(settled);
         }
 
         /// <summary>
@@ -84,13 +89,21 @@ namespace Surgeo.Runtime
                 yield return null;
             }
             Weight = target;
-            Apply(false);
+            Apply(true);
             _animation = null;
         }
+
+        /// <summary>
+        /// -surgeo-blend-step S: while a blend moves, its meshes are blended again only when the weight has moved S (0..1)
+        /// since the last blend, and at 0 and 1 (the insufflation blended the wall every frame: 16 ms of step 2's 58 ms,
+        /// w1grasp). 0 (default): every change, as before.
+        /// </summary>
+        static readonly float MinStep = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-blend-step"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bs) ? Mathf.Clamp(bs, 0f, 0.25f) : 0f;
 
         void Apply(bool force)
         {
             if (!force && Mathf.Approximately(Weight, _applied)) return;
+            if (!force && MinStep > 0f && Weight > 0f && Weight < 1f && _applied >= 0f && Mathf.Abs(Weight - _applied) < MinStep) return;
             long cost = FrameCost.Begin();
             _applied = Weight;
             foreach (Renderer r in ShowFrom) if (r != null) r.enabled = Weight >= ShowFromWeight;
