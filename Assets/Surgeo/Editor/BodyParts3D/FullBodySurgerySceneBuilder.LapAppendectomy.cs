@@ -58,6 +58,22 @@ namespace Surgeo.Editor.BodyParts3D
                     s.Anchor = CoreConvert.ToVec3(icj.Mesh.bounds.center);
                     s.AnchorNone = 0.03f;
                     s.AnchorFull = 0.09f;
+                    // -surgeo-lap-app-anchor-mm NONE,FULL: the ramp narrower. With the small bowel in the particle world the
+                    // proximal ileum's loop FJ2596, about 5 cm from the junction and 5 cm in front of the appendix on the
+                    // scope's line, slid a quarter of the 5 cm (13 mm) and hid the target in every aimed frame of steps 9 to
+                    // 11 (w8app's scope sight: 453 of 453, then 436 and 1,044). Opt in until it wins its A/B.
+                    string[] args = Environment.GetCommandLineArgs();
+                    int at = Array.IndexOf(args, "-surgeo-lap-app-anchor-mm");
+                    if (at >= 0 && at + 1 < args.Length)
+                    {
+                        string[] two = args[at + 1].Split(',');
+                        var ci = System.Globalization.CultureInfo.InvariantCulture;
+                        if (two.Length == 2 && float.TryParse(two[0], System.Globalization.NumberStyles.Float, ci, out float none) && float.TryParse(two[1], System.Globalization.NumberStyles.Float, ci, out float full) && full > none && none >= 0f)
+                        {
+                            s.AnchorNone = none * 0.001f; s.AnchorFull = full * 0.001f;
+                            Debug.Log("Surgeo: the tilt's slide leaves the ileocaecal junction: none within " + none + " mm, all from " + full + " mm (-surgeo-lap-app-anchor-mm).");
+                        }
+                    }
                 }
                 return s;
             }
