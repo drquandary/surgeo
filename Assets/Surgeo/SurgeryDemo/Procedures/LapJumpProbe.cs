@@ -471,9 +471,45 @@ namespace Surgeo.Demo
                 // The mesh drawn names who wrote it (the push's copy, a blend's, the organ as built).
                 Row("drawn", name, over, most, mostSpeed, at, mostAt + ",\"vertex of " + mesh.name.Replace("\"", "'") + (from != null ? ", drawn before as " + from.Replace("\"", "'") : "") + "\"");
             }
+            // option C: the tissues the world holds alone (WorldTissue), by their surface points as read back
+            foreach (WorldTissue t in WorldTissue.All)
+            {
+                if (t == null || !t.Ready || !t.isActiveAndEnabled) continue;
+                if (!_world.TryGetValue(t, out WorldDrawn wd)) _world[t] = wd = new WorldDrawn();
+                int n = t.PointCount;
+                float span = now - wd.At;
+                bool compare = wd.Count == n && span > 0f;
+                if (wd.Seen.Length < n) { wd.Seen = new Vector3[n]; wd.SeenVel = new Vector3[n]; }
+                int over = 0, mostAt = -1;
+                float most = 0f, mostSpeed = 0f;
+                Vector3 at = Vector3.zero;
+                for (int i = 0; i < n; i++)
+                {
+                    Vector3 w = t.PointNow(i);
+                    if (compare && Judge(w, ref wd.Seen[i], ref wd.SeenVel[i], span, out float jerk, out float speed))
+                    {
+                        over++;
+                        if (jerk > most) { most = jerk; mostSpeed = speed; mostAt = i; at = w; }
+                    }
+                    else if (!compare) wd.SeenVel[i] = Vector3.zero;
+                    wd.Seen[i] = w;
+                }
+                wd.Count = n; wd.At = now;
+                if (!compare) continue;
+                measured = true;
+                string name = t.name + " (world)";
+                if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = mostSpeed; _step.DrawnMostWhat = name; _step.DrawnMostAt = now; }
+                if (over == 0) continue;
+                jumped = true;
+                _step.DrawnVertices += over;
+                Row("drawn", name, over, most, mostSpeed, at, mostAt + ",world point");
+            }
             if (measured) _step.DrawnFrames++;
             if (jumped) _step.DrawnJumps++;
         }
+
+        sealed class WorldDrawn { public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0]; public int Count = -1; public float At; }
+        readonly Dictionary<WorldTissue, WorldDrawn> _world = new Dictionary<WorldTissue, WorldDrawn>();
 
         bool _lateSinceStep;
 
