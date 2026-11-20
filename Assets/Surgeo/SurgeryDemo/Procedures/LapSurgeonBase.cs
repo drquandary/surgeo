@@ -112,7 +112,8 @@ namespace Surgeo.Demo
         public string StatusLine => "step " + PhaseIndex + " " + Phase + (Recogniser != null ? "; " + Recogniser.Status() : "");
         public event Action<string> Milestone;
 
-        protected struct Hold { public SoftBodyObject Body; public int Owner; public Transform Point; public Vector3 Last; }
+        /// <summary>A grasp: Particles, the old body's particles it took when the jaws hold the world's particles (no attachments then).</summary>
+        protected struct Hold { public SoftBodyObject Body; public int Owner; public Transform Point; public Vector3 Last; public int[] Particles; }
 
         protected readonly List<Hold> _holds = new List<Hold>();
         protected readonly List<int> _scratch = new List<int>(256);
@@ -2337,8 +2338,16 @@ namespace Surgeo.Demo
                 Matrix4x4 m = h.Body.SimToWorld;
                 for (int i = 0; i < s.Attachments.Count; i++)
                     if (items[i].Owner == h.Owner) into.Add(m.MultiplyPoint3x4(CoreConvert.ToVector3(items[i].Target)));
+                // -surgeo-lap-held-particles: jaws on the world's particles make no attachments, so the tissue they held was
+                // not looked at on the way and only the jaws kept clear (the fundus 11 mm behind the lining with every grasp
+                // on particles, w3graspchole, w4graspchole, w8softchole). The old body's particles they took ride on the held
+                // ones: they are the held tissue.
+                if (HeldParticlesLooked && h.Particles != null)
+                    foreach (int p in h.Particles) into.Add(h.Body.GetParticleWorldPosition(p));
             }
         }
+
+        static readonly bool HeldParticlesLooked = SurgeoCommandLine.Has("-surgeo-lap-held-particles");
 
         SoftBodyObject[] _allSoft;
         readonly Dictionary<SoftBodyObject, Vector3[]> _worldScratch = new Dictionary<SoftBodyObject, Vector3[]>();
@@ -3198,7 +3207,7 @@ namespace Surgeo.Demo
             // touching, A11).
             bool onParticles = _scratch.Count > 0 && DissectWorld.Instance != null && DissectWorld.Instance.Grasp(body, point, reach, owner, follow);
             if (!onParticles) foreach (int p in _scratch) body.AddAttachment(p, body.GetParticleWorldPosition(p), HoldCompliance, 1f, owner, 0f);
-            if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position });
+            if (_scratch.Count > 0) _holds.Add(new Hold { Body = body, Owner = owner, Point = follow, Last = follow.position, Particles = onParticles ? _scratch.ToArray() : null });
             // The rest support lets go round the jaws: held where they lay as built (0.05 m/N), the particles next to the
             // grasp stayed while the held ones went with the jaws, and the wall between them stretched 23 to 31 mm
             // (census p1r, steps 10 and 12, 2026-10-14).
