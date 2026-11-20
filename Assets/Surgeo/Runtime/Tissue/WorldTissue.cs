@@ -1,0 +1,69 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// A tissue of the particle world made from data alone (option C): a closed rest mesh (an organ, a tube's wall, a
+    /// thickened sheet) on this object's MeshFilter, in its place in the patient. With any of these in the scene the
+    /// dissect world builds from them and needs no old soft body: each is a body of the world (group 1) whose particles
+    /// fill its mesh (the thin ones on the fine lattice), whose vertices ride in the lattice as its surface points, drawn
+    /// by the world's splats (this object's renderer only gives their materials). The main one is the world's organ 0,
+    /// the one the others hang on; touching tissues share blocks (they hold to each other until a cut parts them).
+    /// </summary>
+    [RequireComponent(typeof(MeshFilter))]
+    public sealed class WorldTissue : MonoBehaviour, ITissue
+    {
+        [Tooltip("The structure's name in its case (anatomy.json): how the plan finds it.")]
+        public string TissueName = "";
+        [Tooltip("The world's main tissue (organ 0): the specimen the others hang on.")]
+        public bool Main;
+        [Tooltip("Thin (a tube's wall, a sheet): on the world's fine lattice (-surgeo-dissect-world-fine).")]
+        public bool Fine;
+
+        /// <summary>Every enabled one, in the order they were enabled.</summary>
+        public static readonly List<WorldTissue> All = new List<WorldTissue>();
+        void OnEnable() { if (!All.Contains(this)) All.Add(this); }
+        void OnDisable() { All.Remove(this); }
+
+        // set by the dissect world
+        internal int Organ = -1;
+        internal Vector3[] Rest = new Vector3[0], Current = new Vector3[0];
+        internal bool Built, Read;
+
+        string ITissue.TissueName => TissueName;
+        public bool Ready => Built && Read && DissectWorld.Instance != null;
+        public int PointCount => Rest.Length;
+        public Vector3 RestPoint(int i) => Rest[i];
+        public Vector3 PointNow(int i) => Read ? Current[i] : Rest[i];
+
+        public Vector3 Now(Vector3 restWorld, float radius)
+        {
+            float r2 = radius * radius;
+            Vector3 sum = Vector3.zero; int n = 0;
+            for (int i = 0; i < Rest.Length; i++)
+            {
+                if ((Rest[i] - restWorld).sqrMagnitude > r2) continue;
+                sum += PointNow(i) - Rest[i]; n++;
+            }
+            if (n == 0)
+            {
+                // none within the radius: the nearest point's move
+                int best = -1; float bd = float.MaxValue;
+                for (int i = 0; i < Rest.Length; i++) { float d = (Rest[i] - restWorld).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+                return best >= 0 ? restWorld + (PointNow(best) - Rest[best]) : restWorld;
+            }
+            return restWorld + sum / n;
+        }
+
+        DissectWorld W => DissectWorld.Instance;
+        public bool Grasp(Vector3 at, float reach, int owner, Transform follow) => W != null && W.Grasp(this, at, reach, owner, follow);
+        public void Release(int owner) { if (W != null) W.LetGo(owner); }
+        public bool Clip(Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach) => W != null && W.Clip(this, centre, axis, squeeze, half, reach);
+        public void Cut(Vector3 base0, Vector3 tip0, Vector3 base1, Vector3 tip1) { if (W != null) W.Cut(this, base0, tip0, base1, tip1); }
+        public bool Cutting => W != null && W.CutPending;
+        public int Pieces(List<int> sizes = null) => W != null ? W.TissuePieces(this, sizes) : 0;
+        public int Bag(int owner, Transform pouch) => W != null ? W.BagTissue(this, owner, pouch) : 0;
+        public void TakeOut() { if (W != null) W.SpecimenOut(); }
+    }
+}

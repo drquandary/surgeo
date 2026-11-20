@@ -917,7 +917,9 @@ void HoldPick(uint3 id : SV_DispatchThreadID)
     if (i >= _Nodes) return;
     int f = _Info[i];
     if ((f & (256 | 0x40000000)) != 0 || _Held[i] >= 0) return;
-    if (((f >> 16) & 0xFFF) != _PickOrgan) return;
+    // organ -2: the bagged specimen (its bag bit), whatever its organ (a data case's bag, option C)
+    if (_PickOrgan == -2) { if ((f & 0x10000000) == 0) return; }
+    else if (((f >> 16) & 0xFFF) != _PickOrgan) return;
     float3 x = _X[i], d = x - _PickAt.xyz;
     if (dot(d, d) > _PickAt.w * _PickAt.w) return;
     float4 p0 = _HoldPose[_PickSlot * 4 + 2], q0 = _HoldPose[_PickSlot * 4 + 3];

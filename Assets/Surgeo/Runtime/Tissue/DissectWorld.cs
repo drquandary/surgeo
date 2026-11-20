@@ -69,14 +69,26 @@ namespace Surgeo.Runtime
             int organ = -1;
             foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, body)) { organ = _organs.IndexOf(r.Organ); break; }
             if (organ < 0) return false;
+            return GraspOrgan(organ, body.name, point, reach, owner, follow);
+        }
+
+        /// <summary>A data tissue's grasp (option C): always on its particles.</summary>
+        public bool Grasp(WorldTissue tissue, Vector3 point, float reach, int owner, Transform follow)
+        {
+            if (!_built || tissue == null || tissue.Organ < 0 || follow == null || _gHeld == null) return false;
+            return GraspOrgan(tissue.Organ, tissue.name, point, reach, owner, follow);
+        }
+
+        bool GraspOrgan(int organ, string name, Vector3 point, float reach, int owner, Transform follow)
+        {
             int slot = -1;
             for (int k = 0; k < HoldCount && slot < 0; k++) if (_holdSlots[k].On && _holdSlots[k].Owner == owner && _holdSlots[k].Follow == follow) slot = k;
             for (int k = 0; k < HoldCount && slot < 0; k++) if (!_holdSlots[k].On) slot = k;
-            if (slot < 0) { Debug.LogWarning("[Surgeo] Dissect world: all " + HoldCount + " holds taken; " + body.name + " is held through its old points."); return false; }
+            if (slot < 0) { Debug.LogWarning("[Surgeo] Dissect world: all " + HoldCount + " holds taken; " + name + " is not held."); return false; }
             if (!_holdSlots[slot].On) _holdSlots[slot] = new HoldSlot { Owner = owner, Follow = follow, On = true, Pos = follow.position, Rot = follow.rotation };
             reach = Mathf.Min(reach, GraspReachMax);
             _holdReqs.Add(new HoldReq { Slot = slot, Organ = organ, At = point, Reach = reach });
-            Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + owner + ", " + follow.name + ") takes the particles of " + body.name + " within " + (reach * 1e3f).ToString("0.0") + " mm of " + point.ToString("F4") + ".");
+            Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + owner + ", " + follow.name + ") takes the particles of " + name + " within " + (reach * 1e3f).ToString("0.0") + " mm of " + point.ToString("F4") + ".");
             return true;
         }
 
@@ -102,11 +114,23 @@ namespace Surgeo.Runtime
             if (!_built || !ClipsOnParticles || body == null || _gClipCount == null) return false;
             int organ = -1;
             foreach (BodyRef r in _bodies) if (ReferenceEquals(r.Body, body)) { organ = _organs.IndexOf(r.Organ); break; }
+            return ClipOrgan(organ, body.name, centre, axis, squeeze, half, reach);
+        }
+
+        /// <summary>A data tissue's clip (option C): always on its particles.</summary>
+        public bool Clip(WorldTissue tissue, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        {
+            if (!_built || tissue == null || _gClipCount == null) return false;
+            return ClipOrgan(tissue.Organ, tissue.name, centre, axis, squeeze, half, reach);
+        }
+
+        bool ClipOrgan(int organ, string name, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        {
             if (organ < 0 || _clips + _clipReqs.Count >= ClipMax) return false;
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             if (sq.sqrMagnitude < 0.5f) return false;
             _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
-            Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + body.name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
+            Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
         }
 
@@ -383,6 +407,10 @@ namespace Surgeo.Runtime
             public MeshRenderer Renderer;
             public MeshFilter Filter;
             public SoftBodyObject Body;
+            /// <summary>A tissue made from data (option C): no old body; its rest mesh's vertices ride as its points.</summary>
+            public WorldTissue Data;
+            /// <summary>A tissue the surgeon works on (an old body or a data tissue): finer splats, room for cut faces.</summary>
+            public bool IsTissue => Body != null || Data != null;
             public int Group;
             public int Class = 1;         // the body it belongs to (ClassOf); blocks, splats and anchors keep to one
             public Vector3[] V;          // world, as built
@@ -405,10 +433,17 @@ namespace Surgeo.Runtime
         readonly List<Organ> _organs = new List<Organ>();
         SoftBodyObject _body;
         Organ _bodyOrgan;
+        /// <summary>
+        /// Built from data (option C): WorldTissue objects in the scene, no old soft body. The world's main tissue is the
+        /// main WorldTissue, the others are bodies of it too; nothing rides on them but their own rest meshes' vertices.
+        /// </summary>
+        bool _dataMode;
+        /// <summary>The colliders the data tissues meet (instruments, cannulas): the old main body's CollisionLayers otherwise.</summary>
+        public LayerMask DataCollisionLayers = ~0;
         List<int>[] _organNodes;      // each organ's particles (the cuts scan only the cut tissue's)
         float3x3[] _fCutBuf;
         Camera _eyeCam;      // the splats of the insides turn to it
-        sealed class BodyRef { public SoftBodyObject Body; public Organ Organ; public int First, Count, Cap; }   // Cap: room for the particles a cut makes
+        sealed class BodyRef { public SoftBodyObject Body; public WorldTissue Data; public Organ Organ; public int First, Count, Cap; }   // Cap: room for the particles a cut makes
         readonly List<BodyRef> _bodies = new List<BodyRef>();   // the main one first; organs [0, _bodyCount) are theirs
         int _bodyCount = 1;
         TissueBed _bed;
@@ -601,23 +636,45 @@ namespace Surgeo.Runtime
         {
             _tries++;
             SoftBodyObject body = null;
-            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
-                if (b.name.StartsWith(BodyPrefix, StringComparison.Ordinal) && b.isActiveAndEnabled) { body = b; break; }
             OrganGive give = null;
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) { give = g; break; }
-            if (body == null || give == null || body.State == null || !body.IsReady)
+            var data = new List<WorldTissue>();
+            foreach (WorldTissue t in FindObjectsByType<WorldTissue>(FindObjectsSortMode.None))
             {
-                if (_tries == 600) { Debug.LogWarning("[Surgeo] Dissect world: no '" + BodyPrefix + "' soft body or no organ give in the scene after 600 frames; off."); _failed = true; }
-                return;
+                MeshFilter tf = t.GetComponent<MeshFilter>();
+                if (!t.isActiveAndEnabled || tf == null || tf.sharedMesh == null) continue;
+                if (!tf.sharedMesh.isReadable) { Debug.LogWarning("[Surgeo] Dissect world: data tissue '" + t.name + "' mesh is not readable; left out."); continue; }
+                data.Add(t);
             }
+            // the main one first, then by name
+            data.Sort((ta, tb) => ta.Main != tb.Main ? (ta.Main ? -1 : 1) : string.CompareOrdinal(ta.name, tb.name));
+            _dataMode = data.Count > 0;
             var moreBodies = new List<SoftBodyObject>();
-            foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+            if (_dataMode)
             {
-                if (b == body || !ClaimsBody(b.name) || !b.isActiveAndEnabled) continue;
-                if (b.State == null || !b.IsReady) { if (_tries < 600) return; continue; }
-                moreBodies.Add(b);
+                if (give == null)
+                {
+                    if (_tries == 600) { Debug.LogWarning("[Surgeo] Dissect world: data tissues but no organ give in the scene after 600 frames; off."); _failed = true; }
+                    return;
+                }
             }
-            moreBodies.Sort((ba, bb) => string.CompareOrdinal(ba.name, bb.name));
+            else
+            {
+                foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                    if (b.name.StartsWith(BodyPrefix, StringComparison.Ordinal) && b.isActiveAndEnabled) { body = b; break; }
+                if (body == null || give == null || body.State == null || !body.IsReady)
+                {
+                    if (_tries == 600) { Debug.LogWarning("[Surgeo] Dissect world: no '" + BodyPrefix + "' soft body or no organ give in the scene after 600 frames; off."); _failed = true; }
+                    return;
+                }
+                foreach (SoftBodyObject b in FindObjectsByType<SoftBodyObject>(FindObjectsSortMode.None))
+                {
+                    if (b == body || !ClaimsBody(b.name) || !b.isActiveAndEnabled) continue;
+                    if (b.State == null || !b.IsReady) { if (_tries < 600) return; continue; }
+                    moreBodies.Add(b);
+                }
+                moreBodies.Sort((ba, bb) => string.CompareOrdinal(ba.name, bb.name));
+            }
             if (!SystemInfo.supportsComputeShaders) { Debug.LogError("[Surgeo] Dissect world: no compute shaders on this device; off."); _failed = true; return; }
             _cs = Resources.Load<ComputeShader>("Surgeo/DissectWorld");
             if (_cs == null) { Debug.LogError("[Surgeo] Dissect world: Resources/Surgeo/DissectWorld.compute not found; off."); _failed = true; return; }
@@ -640,9 +697,43 @@ namespace Surgeo.Runtime
             _give = give; _body = body;
 
             // ---- the organs: the body first, then the static ones
-            SoftBodyState st = body.State;
             _bodies.Clear();
-            var allBodies = new List<SoftBodyObject> { body };
+            // data tissues (option C): each a body of the world from its rest mesh; its vertices ride as its points
+            foreach (WorldTissue t in data)
+            {
+                MeshFilter tf = t.GetComponent<MeshFilter>();
+                Mesh m = tf.sharedMesh;
+                var o = new Organ { Name = t.name, T = t.transform, Renderer = t.GetComponent<MeshRenderer>(), Filter = tf, Data = t, Group = 1 };
+                Vector3[] v = m.vertices;
+                Matrix4x4 l2w = t.transform.localToWorldMatrix;
+                o.V = new Vector3[v.Length];
+                for (int i = 0; i < v.Length; i++) o.V[i] = l2w.MultiplyPoint3x4(v[i]);
+                var tl = new List<int>(); var ts = new List<int>();
+                for (int sm = 0; sm < m.subMeshCount; sm++)
+                {
+                    if (m.GetTopology(sm) != MeshTopology.Triangles) continue;
+                    int[] ix = m.GetTriangles(sm);
+                    tl.AddRange(ix);
+                    for (int k = 0; k < ix.Length / 3; k++) ts.Add(sm);
+                }
+                o.Tris = tl.ToArray(); o.TriSub = ts.ToArray(); o.SubCount = Mathf.Max(1, m.subMeshCount); o.AllTris = o.Tris;
+                o.ToLocal = t.transform.worldToLocalMatrix;
+                o.Fine = _fineDiv > 0 && t.Fine;
+                t.Organ = _organs.Count;
+                t.Rest = (Vector3[])o.V.Clone(); t.Current = (Vector3[])o.V.Clone(); t.Built = false; t.Read = false;
+                _organs.Add(o);
+                _bodies.Add(new BodyRef { Data = t, Organ = o, Count = o.V.Length });
+                if (_bodyOrgan == null) _bodyOrgan = o;
+            }
+            if (_dataMode)
+            {
+                // as the scene builders set the old bodies': everything but the operative field's colliders (the probe's)
+                int fieldLayer = LayerMask.NameToLayer("OperativeField");
+                DataCollisionLayers = fieldLayer >= 0 ? ~(1 << fieldLayer) : ~0;
+            }
+            if (_dataMode) Debug.Log("[Surgeo] Dissect world: built from data (option C): " + data.Count + " tissues (" + string.Join(", ", data.ConvertAll(t => t.name + (t.Main ? " (main)" : "") + (t.Fine ? " (fine)" : "") + " " + t.Rest.Length + " points")) + "); no old soft body.");
+            var allBodies = new List<SoftBodyObject>();
+            if (body != null) allBodies.Add(body);
             allBodies.AddRange(moreBodies);
             foreach (SoftBodyObject sbody in allBodies)
             {
@@ -1066,7 +1157,7 @@ namespace Surgeo.Runtime
 
             // ---- the tissue bed: off (the shared blocks hold the body); its bands of release go to the blocks
             foreach (TissueBed bed in FindObjectsByType<TissueBed>(FindObjectsSortMode.None))
-                if (bed.Body == body || (bed.Layered != null && bed.Layered.Body == body)) { _bed = bed; break; }
+                if (body != null && (bed.Body == body || (bed.Layered != null && bed.Layered.Body == body))) { _bed = bed; break; }
             if (_bed != null)
             {
                 _bed.Suspended = true;
@@ -1435,7 +1526,7 @@ namespace Surgeo.Runtime
                 foreach (int s in order)
                 {
                     if (!shell && !o.Lining && nodesOf[oIndex] != null) break;
-                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class, o.Fine, oIndex, o.Fine && o.Body != null ? thinWide : 0f)) { unbound++; continue; }
+                    if (!Bind(o.SplatAt[s], o.Group, nb8, w8, 0, o.Class, o.Fine, oIndex, o.Fine && o.IsTissue ? thinWide : 0f)) { unbound++; continue; }
                     while (sub < o.SplatSub[s]) _subStarts[o][++sub] = splats.Count - o.SplatFirst;
                     splats.Add(new WSplat
                     {
@@ -1449,7 +1540,7 @@ namespace Surgeo.Runtime
                 // the organ's surface are left to the surface's own splats. (Run dw18: the organs were drawn as skins.)
                 if (fillPer > 0 && !o.Lining && nodesOf[oIndex] != null && !(o.Fine && Arg("-surgeo-dissect-world-fill-thin", 1f) < 0.5f))
                 {
-                    int per = o.Body != null ? fillPer : 1;      // the tissues that are cut: finer; the large organs: one a particle
+                    int per = o.IsTissue ? fillPer : 1;      // the tissues that are cut: finer; the large organs: one a particle
                     float sMm = (o.Fine && _fine != null ? _fine.H : _h) / per;
                     float cellS = Mathf.Max(o.Half * 2f, sMm) * 1.5f;
                     var surf = new Dictionary<long, List<int>>(o.SplatAt.Count / 2 + 1);
@@ -1480,7 +1571,7 @@ namespace Surgeo.Runtime
                     }
                 }
                 oIndex++;
-                if (o.Body != null)
+                if (o.IsTissue)
                 {
                     // room for the faces a cut bares (ApplySweep)
                     o.SpareFirst = splats.Count; o.SpareCount = 4096; o.SpareUsed = 0;
@@ -1582,7 +1673,8 @@ namespace Surgeo.Runtime
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
             foreach (Organ o in _organs) if (!(o.Body != null && OldSkin(o.Name))) BuildDraw(o);
 
-            foreach (BodyRef br in _bodies) br.Body.ExternallyStepped = true;
+            foreach (BodyRef br in _bodies) if (br.Body != null) br.Body.ExternallyStepped = true;
+            foreach (BodyRef br in _bodies) if (br.Data != null) br.Data.Built = true;
             CuttableObject.AnySweep -= OnSweep; CuttableObject.AnySweep += OnSweep;
             _sweeps.Clear(); _cutReading = false;
             if (SoftBodyManager.Overlap) { _afterStep = ApplyReadback; SoftBodyManager.AddAfterStep(-1000, _afterStep); }
@@ -1943,7 +2035,7 @@ namespace Surgeo.Runtime
             for (int i = 0; i < o.SubCount; i++) mats[i] = DissectSplatRenderer.SplatMaterial(src.Length > i ? src[i] : (src.Length > 0 ? src[src.Length - 1] : null));
             mr.sharedMaterials = mats;
             if (o.Renderer != null) { mr.receiveShadows = o.Renderer.receiveShadows; mr.renderingLayerMask = o.Renderer.renderingLayerMask; }
-            if (o.Body == null) { var block = new MaterialPropertyBlock(); block.SetFloat("_SurgeoSplat", 2f); mr.SetPropertyBlock(block); }
+            if (!o.IsTissue) { var block = new MaterialPropertyBlock(); block.SetFloat("_SurgeoSplat", 2f); mr.SetPropertyBlock(block); }
             CtDraw(o, mr);
 
             int count = o.SplatCount;
@@ -2093,6 +2185,104 @@ namespace Surgeo.Runtime
             for (int bi = 0; bi < _bodies.Count; bi++) if (_bodies[bi].Body == body) { mine = bi; break; }
             if (mine < 0) return;
             _sweeps.Add(new Sweep { Organ = mine, B0 = CoreConvert.ToVector3(sweep.Base0), T0 = CoreConvert.ToVector3(sweep.Tip0), B1 = CoreConvert.ToVector3(sweep.Base1), T1 = CoreConvert.ToVector3(sweep.Tip1) });
+        }
+
+        /// <summary>One blade sweep through a data tissue (option C): the quad from (base0, tip0) to (base1, tip1), world.</summary>
+        public void Cut(WorldTissue tissue, Vector3 base0, Vector3 tip0, Vector3 base1, Vector3 tip1)
+        {
+            if (!_built || tissue == null || tissue.Organ < 0 || tissue.Organ >= _bodies.Count) return;
+            _sweeps.Add(new Sweep { Organ = tissue.Organ, B0 = base0, T0 = tip0, B1 = base1, T1 = tip1 });
+        }
+
+        /// <summary>True while blade sweeps wait to be applied.</summary>
+        public bool CutPending => _built && (_sweeps.Count > 0 || _cutReading);
+
+        /// <summary>The particles joined to a seed through the blocks that hold them (a region off for a released bed counts
+        /// through its parts), of the organs keep allows; each found one marked in seen.</summary>
+        int Flood(int seed, bool[] seen, Func<int, bool> keep, List<int> into)
+        {
+            var queue = new List<int> { seed };
+            seen[seed] = true;
+            for (int h = 0; h < queue.Count; h++)
+            {
+                int a = queue[h];
+                for (int sl = 0; sl < NR; sl++)
+                {
+                    int r0 = _nodeRegA[NR * a + sl];
+                    if (r0 < 0) continue;
+                    for (int part = -1; part < 2; part++)
+                    {
+                        int r = part < 0 ? (_regOn[r0] != 0 ? r0 : -1) : (_regOn[r0] == 0 ? _regAltA[2 * r0 + part] : -1);
+                        if (r < 0) continue;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int b = _regNodesA[r * 64 + q];
+                            if (b < 0 || seen[b] || (_info[b] & Loose) != 0 || !keep(b)) continue;
+                            seen[b] = true; queue.Add(b);
+                        }
+                    }
+                }
+            }
+            into?.AddRange(queue);
+            return queue.Count;
+        }
+
+        /// <summary>The pieces a data tissue's particles are in, joined through its own blocks (largest first into sizes).</summary>
+        public int TissuePieces(WorldTissue tissue, List<int> sizes = null)
+        {
+            if (!_built || tissue == null || tissue.Organ < 0 || _organNodes == null || tissue.Organ >= _organNodes.Length || _organNodes[tissue.Organ] == null) return 0;
+            int organ = tissue.Organ;
+            var seen = new bool[_nodes];
+            var found = new List<int>();
+            foreach (int a in _organNodes[organ])
+            {
+                if (seen[a] || (_info[a] & Loose) != 0) continue;
+                found.Add(Flood(a, seen, b => ((_info[b] >> 16) & 0xFFF) == organ, null));
+            }
+            found.Sort((x, y) => y.CompareTo(x));
+            sizes?.Clear(); sizes?.AddRange(found);
+            return found.Count;
+        }
+
+        int _bagOwner = -1; Transform _bagPouch;
+
+        /// <summary>
+        /// A data tissue and what is still joined to it through the blocks (of the data tissues: the pieces of the tubes and
+        /// sheets not yet cut from it) go into the bag (option C): marked bagged, the blocks they share with tissue that
+        /// stays let go of one side at the next step (BagUpkeep), held by the pouch from then, and left out of the fields'
+        /// and the others' way on their way out. Returns the particles bagged.
+        /// </summary>
+        public int BagTissue(WorldTissue tissue, int owner, Transform pouch)
+        {
+            if (!_built || tissue == null || tissue.Organ < 0 || _organNodes == null || _organNodes[tissue.Organ] == null || pouch == null) return 0;
+            if (_bagged == null) { _bagged = new bool[_nodes]; _bagStays = new bool[_nodes]; }
+            var seen = new bool[_nodes];
+            var spec = new List<int>();
+            Func<int, bool> tissueOnly = b =>
+            {
+                int ob = (_info[b] >> 16) & 0xFFF;
+                return ob < _bodies.Count && _bodies[ob].Data != null;
+            };
+            foreach (int a in _organNodes[tissue.Organ])
+                if (!seen[a] && (_info[a] & Loose) == 0) Flood(a, seen, tissueOnly, spec);
+            int before = _bagCount;
+            var organs = new Dictionary<int, int>();
+            foreach (int a in spec)
+            {
+                if (_bagged[a]) continue;
+                _bagged[a] = true; _bagCount++;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                organs.TryGetValue(ob, out int c); organs[ob] = c + 1;
+            }
+            // the rest of the partly bagged tissues stays
+            foreach (int ob in organs.Keys) foreach (int a in _organNodes[ob]) if (!_bagged[a]) _bagStays[a] = true;
+            _bagOwner = owner; _bagPouch = pouch;
+            _leavingForced = true;
+            _bagNew = true;
+            var sb = new System.Text.StringBuilder();
+            foreach (var kv in organs) sb.Append(" '" + _organs[kv.Key].Name + "' " + kv.Value + " of " + _organNodes[kv.Key].Count + ";");
+            Debug.Log("[Surgeo] Dissect world: bagged from data '" + tissue.name + "' and what is joined to it: " + (_bagCount - before) + " particles;" + sb);
+            return _bagCount - before;
         }
 
         // -surgeo-dissect-world-cut-ms: the main thread time a step gives the blade sweeps (default 10 ms, at least one sweep
@@ -2776,7 +2966,7 @@ namespace Surgeo.Runtime
                 for (int a = 0; a < _nodes; a++)
                 {
                     int oi = (_info[a] >> 16) & 0xFFF;
-                    if (oi >= _organs.Count || _organs[oi].Body == null || !_organs[oi].Fine) continue;
+                    if (oi >= _organs.Count || !_organs[oi].IsTissue || !_organs[oi].Fine) continue;
                     sb.Append(a).Append(',').Append(oi).Append(',').Append(_info[a]).Append(',')
                       .Append(_rest[a].x.ToString("F5", ci)).Append(',').Append(_rest[a].y.ToString("F5", ci)).Append(',').Append(_rest[a].z.ToString("F5", ci)).Append(',')
                       .Append(x[a].x.ToString("F5", ci)).Append(',').Append(x[a].y.ToString("F5", ci)).Append(',').Append(x[a].z.ToString("F5", ci)).Append('\n');
@@ -2789,7 +2979,7 @@ namespace Surgeo.Runtime
                     for (int oi = 0; oi < _organs.Count; oi++)
                     {
                         Organ o = _organs[oi];
-                        if (o.Body == null || !o.Fine) continue;
+                        if (!o.IsTissue || !o.Fine) continue;
                         for (int q = 0; q < o.SplatAt.Count; q++)
                             sb.Append(oi).Append(',').Append(o.Name.Replace(',', ' ')).Append(',')
                               .Append(o.SplatAt[q].x.ToString("F5", ci)).Append(',').Append(o.SplatAt[q].y.ToString("F5", ci)).Append(',').Append(o.SplatAt[q].z.ToString("F5", ci)).Append(',')
@@ -2863,11 +3053,11 @@ namespace Surgeo.Runtime
 
         void Step(float dt)
         {
-            if (_body == null || _body.State == null) return;
+            if (!_dataMode && (_body == null || _body.State == null)) return;
             _watch.Restart();
             _dt = dt;
             int P = _points;
-            bool bodyOn = _body.isActiveAndEnabled;
+            bool bodyOn = _dataMode || _body.isActiveAndEnabled;
 
             // the old bodies' fixed particles and holds
             int na = 0;
@@ -2935,7 +3125,7 @@ namespace Surgeo.Runtime
             if (_gAtt.count < _att.Length) { _gAtt.Release(); _gAtt = new ComputeBuffer(_att.Length, 48); _gAttItems.Release(); _gAttItems = new ComputeBuffer(_attItems.Length, 4); }
 
             // on its way out (the specimen in its bag): the fields let it go and it may be packed
-            _leaving = _leavingForced || (_body.StaticField != null && !_body.StaticField.Enabled) ? 1 : 0;
+            _leaving = _leavingForced || (!_dataMode && _body.StaticField != null && !_body.StaticField.Enabled) ? 1 : 0;
 
             double m0 = _watch.Elapsed.TotalMilliseconds;
             int shapeCount = GatherShapes();
@@ -3194,7 +3384,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeIntParam(cs, "_SplatFirst", o.SplatFirst); cmd.SetComputeIntParam(cs, "_SplatCount", o.SplatCount);
                 CtSkinParams(cmd, cs, o);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
-                cmd.SetComputeFloatParam(cs, "_Lift", o.Body != null && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
+                cmd.SetComputeFloatParam(cs, "_Lift", o.IsTissue && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));
@@ -3380,17 +3570,18 @@ namespace Surgeo.Runtime
         int GatherShapes()
         {
             Bounds box = _box; box.Expand(2f * 0.04f);
-            int count = Physics.OverlapBoxNonAlloc(box.center, box.extents, _colliders, Quaternion.identity, _body.CollisionLayers, QueryTriggerInteraction.Ignore);
+            int count = Physics.OverlapBoxNonAlloc(box.center, box.extents, _colliders, Quaternion.identity, _dataMode ? (int)DataCollisionLayers : (int)_body.CollisionLayers, QueryTriggerInteraction.Ignore);
             int n = 0;
-            Transform bt = _body.transform;
+            Transform bt = _dataMode ? null : _body.transform;
             for (int i = 0; i < count; i++)
             {
                 Collider c = _colliders[i];
                 _colliders[i] = null;
                 if (c == null || !c.enabled) continue;
-                if (_body.IgnoredColliders.Count > 0 && _body.IgnoredColliders.Contains(c)) continue;
+                if (!_dataMode && _body.IgnoredColliders.Count > 0 && _body.IgnoredColliders.Contains(c)) continue;
                 Transform t = c.transform;
-                if (t == bt || t.IsChildOf(bt)) continue;
+                if (bt != null && (t == bt || t.IsChildOf(bt))) continue;
+                if (_dataMode && c.GetComponentInParent<WorldTissue>() != null) continue;
                 if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
                 Vector3 ls = t.lossyScale;
                 Vector3 sc = new Vector3(Mathf.Abs(ls.x), Mathf.Abs(ls.y), Mathf.Abs(ls.z));
@@ -3842,6 +4033,19 @@ namespace Surgeo.Runtime
             }
             FlushCut();
             JoinsReport("after bagging");
+            if (_dataMode && _bagPouch != null)
+            {
+                int slot = -1;
+                for (int k = 0; k < HoldCount && slot < 0; k++) if (!_holdSlots[k].On) slot = k;
+                if (slot >= 0)
+                {
+                    _holdSlots[slot] = new HoldSlot { Owner = _bagOwner, Follow = _bagPouch, On = true, Pos = _bagPouch.position, Rot = _bagPouch.rotation };
+                    _holdReqs.Add(new HoldReq { Slot = slot, Organ = -2, At = _bagPouch.position, Reach = 100f });
+                    Debug.Log("[Surgeo] Dissect world: hold " + slot + " (owner " + _bagOwner + ", " + _bagPouch.name + ") takes the bagged specimen.");
+                }
+                else Debug.LogWarning("[Surgeo] Dissect world: all holds taken; the bagged specimen is not held by the pouch.");
+                _bagPouch = null;
+            }
             Debug.Log("[Surgeo] Dissect world: the specimen bagged at step " + _step + ": " + _bagCount + " particles (" + spread + " taken with their side); " + parted + " blocks held both it and tissue that stays and let go of " + letGo + " particles (" + letGoStay + " that stay), " + gone + " left in no block and taken away (" + goneStay + " that stay);" + sb + " in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms.");
         }
 
@@ -3883,7 +4087,7 @@ namespace Surgeo.Runtime
             _pending.RemoveRange(0, use + 1);
             _applied = last.Step;
             _lagSum += _step - _applied;
-            if (_body == null || _body.State == null || !_body.isActiveAndEnabled) return;
+            if (!_dataMode && (_body == null || _body.State == null || !_body.isActiveAndEnabled)) return;
             bool has = last.HasOut && last.Out.done && !last.Out.hasError;
             if (!has) return;
             NativeArray<float3> data = last.Out.GetData<float3>();
@@ -3892,6 +4096,20 @@ namespace Surgeo.Runtime
             float dt = _dt;
             foreach (BodyRef br in _bodies)
             {
+                if (br.Data != null)
+                {
+                    // a data tissue's points: where its rest mesh's vertices are now (world)
+                    Vector3[] cur = br.Data.Current;
+                    int pc = Mathf.Min(br.Count, cur.Length);
+                    for (int lp = 0; lp < pc; lp++)
+                    {
+                        float3 xw = data[br.First + lp];
+                        if (!math.all(math.isfinite(xw)) || math.lengthsq(xw) < 1e-10f || math.lengthsq(xw - (float3)_box.center) > 9f) continue;
+                        cur[lp] = new Vector3(xw.x, xw.y, xw.z);
+                    }
+                    br.Data.Read = true;
+                    continue;
+                }
                 if (br.Body == null || br.Body.State == null || !br.Body.isActiveAndEnabled) continue;
                 SoftBodyState st = br.Body.State;
                 int pb = Mathf.Min(br.Count, st.ParticleCount);

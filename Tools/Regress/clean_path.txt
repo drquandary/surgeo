@@ -1,0 +1,3 @@
+# Option C's clean path: files that may talk to tissue only through ITissue (boundary_check.py).
+Assets/Surgeo/Runtime/Tissue/ITissue.cs
+Assets/Surgeo/Runtime/Tissue/WorldTissue.cs
