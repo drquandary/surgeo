@@ -425,10 +425,11 @@ namespace Surgeo.Runtime
             // the bag's own state, swapped for a scratch copy while the real marking logic runs
             bool[] sBagged = _bagged, sStays = _bagStays; int sCount = _bagCount, sTarget = _bagTarget;
             var sList = new List<int>(_bagOrganList);
+            int sCP = _crumbPieces, sCN = _crumbParticles;
             int tears = 0;
             var by = new Dictionary<int, int>();
             var tornRegs = new List<int>();
-            LastBagStays.Clear();
+            LastBagStays.Clear(); DryCrumbPieces = 0; DryCrumbParticles = 0;
             try
             {
                 _bagDry = true;
@@ -450,6 +451,7 @@ namespace Surgeo.Runtime
                 }
                 foreach (int ob in organs) if (!_bagOrganList.Contains(ob)) _bagOrganList.Add(ob);
                 DataBagStays(out _, out _);
+                DryCrumbPieces = _crumbPieces; DryCrumbParticles = _crumbParticles;
                 var cand = new HashSet<int>();
                 for (int a = 0; a < _nodes; a++)
                 {
@@ -473,6 +475,7 @@ namespace Surgeo.Runtime
             finally
             {
                 _bagDry = false;
+                _crumbPieces = sCP; _crumbParticles = sCN;
                 _bagged = sBagged; _bagStays = sStays; _bagCount = sCount; _bagTarget = sTarget;
                 _bagOrganList.Clear(); _bagOrganList.AddRange(sList);
             }
@@ -589,7 +592,60 @@ namespace Surgeo.Runtime
                     if (out0 > 0) { heldPieces++; freed += out0; }
                 }
             }
+            TakeCrumbs();
             return freed;
+        }
+
+        /// <summary>A pinned piece of staying tissue with fewer particles than this, joined to the specimen, is cut debris.</summary>
+        const int CrumbMax = 50;
+        int _crumbPieces, _crumbParticles;
+        /// <summary>What the last BagTears (dry run) would take away as crumbs.</summary>
+        public int DryCrumbPieces { get; private set; }
+        public int DryCrumbParticles { get; private set; }
+
+        /// <summary>
+        /// After DataBagStays has let out what the patient holds: a staying piece of a partly bagged tissue (joined through its own blocks,
+        /// not bagged) that holds a pinned particle, has under CrumbMax particles and shares a block with the specimen is cut debris (a
+        /// crumb of the mesoappendix, pinned where the cut left it). It is taken away with the specimen, and its joins are not tears.
+        /// A safety net: the builder should leave none.
+        /// </summary>
+        void TakeCrumbs()
+        {
+            _crumbPieces = 0; _crumbParticles = 0;
+            BeginSeen();
+            int pm = 0;
+            foreach (int ob in _bagOrganList)
+            {
+                int organ = ob;
+                Func<int, bool> staying = b => ((_info[b] >> 16) & 0xFFF) == organ && !_bagged[b];
+                _stamp++;
+                foreach (int a in _organNodes[ob])
+                {
+                    if (_seenA[a] == _seenMark || _bagged[a] || (_info[a] & Loose) != 0) continue;
+                    _floodQ.Clear();
+                    FloodCore(a, _regNodesA, _nodeRegA, _regOn, _regAltA, _info, NR, _seenA, _seenMark, _regStamp, _stamp, staying, false, _floodQ, ref pm, out bool pinnedPiece);
+                    if (!pinnedPiece || _floodQ.Count >= CrumbMax) continue;
+                    bool touches = false;
+                    foreach (int q in _floodQ)
+                    {
+                        for (int sl = 0; sl < NR && !touches; sl++)
+                        {
+                            int r = _nodeRegA[NR * q + sl]; if (r < 0 || _regOn[r] == 0) continue;
+                            for (int k = 0; k < 64; k++) { int b = _regNodesA[r * 64 + k]; if (b >= 0 && _bagged[b] && IsDataParticle(b)) { touches = true; break; } }
+                        }
+                        if (touches) break;
+                    }
+                    if (!touches) continue;
+                    _crumbPieces++; _crumbParticles += _floodQ.Count;
+                    foreach (int q in _floodQ)
+                    {
+                        _bagged[q] = true; _bagCount++; _bagStays[q] = false;
+                        // the real bag unpins what it takes (the pouch's pick skips pinned particles, which would stay in the patient and stretch the crumb)
+                        if (!_bagDry && (_info[q] & PinBit) != 0) { _info[q] &= ~PinBit; _dirtyInfo.Add(q); }
+                    }
+                }
+            }
+            if (!_bagDry && _crumbPieces > 0) Debug.Log("[Surgeo] Dissect world: bag crumbs: " + _crumbPieces + " pieces, " + _crumbParticles + " particles, taken away.");
         }
 
         /// <summary>

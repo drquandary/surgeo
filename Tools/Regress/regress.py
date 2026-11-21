@@ -79,6 +79,13 @@ RULES = {
 
 TEAR_ALLOWANCE = 10   # blocks a bag may part from staying tissue (the plan's bag check allows the same)
 
+BAG_CRUMBS_MAX = 5    # pinned cut debris pieces the bag may take away with the specimen (a safety net: the builder should leave none)
+
+def crumb_gate(cur):
+    if cur.get("bag_crumbs", 0) > BAG_CRUMBS_MAX:
+        return "bag crumbs: %d pieces of cut debris taken away with the specimen, allowed %d" % (cur["bag_crumbs"], BAG_CRUMBS_MAX)
+    return None
+
 def torn_gate(cur):
     """Gate, not a ratchet: a specimen that left by tearing more than the allowance is a false success. None when fine."""
     if "specimen_torn" not in cur: return None
@@ -206,6 +213,8 @@ def probe_metrics(t):
     m = last(r"\[Surgeo\] Specimen check: bagged (\d+); pinned bagged (\d+); glue left (\d+); stump held (\d+); riders both sides (\d+)", t)
     mt = last(r"\[Surgeo\] Specimen check: .*?; torn (\d+)", t)
     if mt: out["specimen_torn"] = int(mt.group(1))
+    mc = [int(v) for v in re.findall(r"\[Surgeo\] Dissect world: bag crumbs: (\d+) pieces", t)]
+    if mc: out["bag_crumbs"] = max(mc)
     mj = last(r"\[Surgeo\] Specimen check: .*?; torn \d+ \(torn by tissue: .*?; joins (\d+)\)", t)
     if mj: out["specimen_joins"] = int(mj.group(1))
     if m:
@@ -296,6 +305,9 @@ def selftest():
         if bool(torn_gate(tl(n, j))) != fail: bad.append("torn gate: torn %d of %d joins: expected %s" % (n, j, "fail" if fail else "pass"))
     if tl(7, 99).get("specimen_joins") != 99: bad.append("specimen_joins not read")
     if torn_gate(probe_metrics("[Surgeo] Specimen check: bagged 5; pinned bagged 0; glue left 0; stump held 0; riders both sides 0; torn 11")) is None: bad.append("torn gate: an old line without the tail is gated on 10")
+    cl = lambda n: probe_metrics("[Surgeo] Dissect world: bag crumbs: %d pieces, 33 particles, taken away." % n)
+    if cl(3).get("bag_crumbs") != 3 or crumb_gate(cl(5)) or not crumb_gate(cl(6)): bad.append("bag crumbs metric or gate")
+    if "bag_crumbs" in probe_metrics("nothing"): bad.append("bag_crumbs appeared without the line")
     old = probe_metrics("Dissect world: built in 5 ms: 100 particles")
     if any(k.startswith(("specimen_", "splat_")) for k in old): bad.append("metrics appeared without the lines: %s" % old)
     if old.get("world_particles") != 100: bad.append("existing metric changed")
@@ -355,8 +367,8 @@ def main():
     hard = []
     if not cur.get("finished"): hard.append("the probe run did not finish")
     if not perf.get("perf_finished"): hard.append("the timing run did not finish")
-    g = torn_gate(cur)
-    if g: hard.append(g)
+    for g in (torn_gate(cur), crumb_gate(cur)):
+        if g: hard.append(g)
     for gate in (pieces_gate, lag_gate):
         g = gate(cur)
         if g: hard.append(g)

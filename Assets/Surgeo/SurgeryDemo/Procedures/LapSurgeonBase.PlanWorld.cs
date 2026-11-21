@@ -820,6 +820,7 @@ namespace Surgeo.Demo
                         yield return WorldCutsApplied(t);
                         int tears = t.BagTears(perTissue, out int bagJoins);
                         const int allowed = 10;
+                        if (DissectWorld.Instance != null && DissectWorld.Instance.DryCrumbPieces > 0) Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dry run: " + DissectWorld.Instance.DryCrumbPieces + " crumbs (pinned pieces under 50 particles joined to the specimen, " + DissectWorld.Instance.DryCrumbParticles + " particles) would be taken away with it; their joins are not counted.");
                         if (tears > 0) WorldLogStays(s);
                         if (tears > allowed)
                         {
@@ -1124,6 +1125,68 @@ namespace Surgeo.Demo
             yield return Tween(0.8f, u => pouch.localScale = s0 * Mathf.Lerp(1f, 0.45f, u));
             if (now > 0) t.TakeOut();
             yield return Withdraw(bag, 2.4f);
+        }
+
+        // ------------------------------------------------------------------ why a port was not found (diagnosis only)
+
+        /// <summary>The port's line to a place, in words: the organ that blocks it (mm of particle tissue on the shaft), the entry angle against the siting's limit, the reach.</summary>
+        string PlanPortLine(Trocar p, Vector3 place, float spare, float shaftRadius)
+        {
+            Vector3 pivot = p.transform.position, to = place - pivot;
+            float reach = to.magnitude;
+            float entry = Vector3.Angle(p.transform.forward, to);
+            string blocked;
+            PointOccupancy occ = WorldTools && Director != null ? Director.World : null;
+            if (occ == null || DissectWorld.Instance == null) blocked = "blocker unknown (the world's tissue is not built)";
+            else
+            {
+                float mm = WorldShaftIn(pivot, place, spare, shaftRadius, out string organ) * 1000f;
+                blocked = mm > 0.5f ? "blocked by " + (string.IsNullOrEmpty(organ) ? "tissue" : organ) + " for " + mm.ToString("0") + " mm" : "clear of tissue";
+            }
+            return blocked + ", entry " + entry.ToString("0") + " deg from the port's axis (the siting's limit 50), reach " + (reach * 1000f).ToString("0") + " mm";
+        }
+
+        /// <summary>No port was found for a tool at a place: every working port's reason, in full (diagnosis only; PlanPort's choice is unchanged).</summary>
+        void PlanNoPortReport(LapInstrument tool, Vector3 place, float spare)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (Trocar p in WorkingPorts)
+            {
+                if (p == null) continue;
+                string occupant = "free";
+                foreach (LapInstrument i in Tools) if (i != null && i != tool && i.Port == p) { occupant = "occupied by " + i.name + (HoldsAnything(i) ? " (holding tissue)" : " (not holding)"); break; }
+                bool fits = PlanFits(tool, p);
+                float reach = Vector3.Distance(p.transform.position, place), limit = tool.TipDistance - 0.02f;
+                sb.Append("\n  ").Append(p.Label).Append(": ").Append(occupant).Append("; ")
+                  .Append(fits ? "fits" : "too narrow (cannula " + (p.Diameter * 1000f).ToString("0.0") + " mm, shaft " + (2f * tool.ShaftRadius * 1000f).ToString("0.0") + " mm)").Append("; ")
+                  .Append(reach > limit ? "TOO FAR (" + (reach * 1000f).ToString("0") + " mm, the tool reaches " + (limit * 1000f).ToString("0") + ")" : "in reach (limit " + (limit * 1000f).ToString("0") + " mm)").Append("; ")
+                  .Append(PlanPortLine(p, place, spare, tool.ShaftRadius)).Append(".");
+            }
+            Debug.LogWarning("[Surgeo] Plan: NO PORT for " + tool.name + " at (" + place.x.ToString("0.000") + ", " + place.y.ToString("0.000") + ", " + place.z.ToString("0.000") + "), spare " + (spare * 1000f).ToString("0") + " mm; each working port:" + sb);
+        }
+
+        /// <summary>
+        /// Once at the start of the plan (the ports are sited by the builder, -surgeo-data-auto-ports, against the case's structures):
+        /// each working port's line to each structure of the plan, as the plan sees it now. The builder's own line per port (its cost
+        /// and 'why') is in the scene build log, "port '...' put at".
+        /// </summary>
+        void PlanPortsAtStart()
+        {
+            if (_planInv == null) return;
+            var sb = new System.Text.StringBuilder();
+            var centres = new List<KeyValuePair<string, Vector3>>();
+            foreach (ProcedureStructure st in _planInv.Structures)
+            {
+                PlanStructure ps = PlanFindOf(st.Name);
+                if (ps != null) centres.Add(new KeyValuePair<string, Vector3>(st.Name, PlanNow(ps, 0.5f, out _)));
+            }
+            foreach (Trocar p in WorkingPorts)
+            {
+                if (p == null) continue;
+                sb.Append("\n  ").Append(p.Label).Append(" (").Append((p.Diameter * 1000f).ToString("0")).Append(" mm) at (").Append(p.transform.position.x.ToString("0.000")).Append(", ").Append(p.transform.position.y.ToString("0.000")).Append(", ").Append(p.transform.position.z.ToString("0.000")).Append("):");
+                foreach (var kv in centres) sb.Append(" ").Append(kv.Key).Append(" ").Append(PlanPortLine(p, kv.Value, 0.004f, 0.0025f)).Append(";");
+            }
+            Debug.Log("[Surgeo] Plan: working ports' lines to the plan's structures at the start (shaft radius 2.5 mm, last 4 mm not counted):" + sb);
         }
     }
 

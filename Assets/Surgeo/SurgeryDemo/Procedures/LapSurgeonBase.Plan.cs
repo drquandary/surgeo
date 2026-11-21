@@ -240,6 +240,7 @@ namespace Surgeo.Demo
             foreach (ProcedureScriptStep step in script.Steps) _planFlat.AddRange(step.Actions);
             yield return OpenAbdomen();
             yield return PlanAccess();
+            PlanPortsAtStart();
             int index = PlanFirstStep;
             foreach (ProcedureScriptStep step in script.Steps)
             {
@@ -250,7 +251,21 @@ namespace Surgeo.Demo
                     ProcedureAction x = step.Actions[a];
                     bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
                     float t0 = Time.time;
+                    int failedBefore = _planFailed.Count;
                     yield return PlanAct(x, keep);
+                    // a failed action leaves nothing in a port: its tool is withdrawn (and the port is free for the next action) unless it holds tissue
+                    if (_planFailed.Count > failedBefore && !string.IsNullOrEmpty(x.Tool))
+                    {
+                        LapInstrument stuck = PlanToolOf(x.Tool);
+                        if (stuck != null && stuck.Port != null && HoldsAnything(stuck))
+                            Debug.Log("[Surgeo] Plan: " + stuck.name + " left in " + stuck.Port.Label + ": it holds tissue (failed " + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
+                        else if (stuck != null && stuck.Port != null)
+                        {
+                            string portName = stuck.Port.Label;
+                            yield return Withdraw(stuck, 1.6f);
+                            Debug.Log("[Surgeo] Plan: withdrew " + stuck.name + " from " + portName + " after the failed action (" + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
+                        }
+                    }
                     _planTool = null;
                     Debug.Log("[Surgeo] Plan: " + x.Verb + (string.IsNullOrEmpty(x.Tool) ? "" : " with " + x.Tool) + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + (string.IsNullOrEmpty(x.Effect) ? "" : " " + x.Effect) + " done in " + (Time.time - t0).ToString("0.0") + " s.");
                 }
@@ -402,6 +417,7 @@ namespace Surgeo.Demo
                 if (score < bestScore) { bestScore = score; best = p; }
             }
             Debug.Log("[Surgeo] Plan: port for " + tool.name + ": " + (best != null ? best.Label : "none") + " (" + sb.ToString().Trim() + ")");
+            if (best == null) PlanNoPortReport(tool, place, spare);
             // A port that is not in yet is sited now, for the organs as they lie.
             if (best != null && best.Insertion <= 0f) PlanSitePort(Array.IndexOf(WorkingPorts, best));
             return best;
