@@ -93,6 +93,12 @@ namespace Surgeo.Editor.BodyParts3D
         public string Of = "";
         /// <summary>A sheet: its least width (mm; it bulges into the cavity where the two sides lie closer) and the band of the near side it runs along (mm past the nearest gap).</summary>
         public float WidthMm = 12f, BandMm = 15f;
+        /// <summary>
+        /// The static parts it is truly attached to (part ids or catalog names, found as the case's Bed is). Clean mode: a tube
+        /// or sheet is glued to these and to its own EndAt, Of and far part (a static part) only, and just lies against the other
+        /// organs it touches; an organ with none keeps the case's Bed.
+        /// </summary>
+        public string[] Bed = Array.Empty<string>();
         /// <summary>How softly it is held to its rest shape (the hold lets go where it is freed).</summary>
         public float Compliance = 0.05f;
     }

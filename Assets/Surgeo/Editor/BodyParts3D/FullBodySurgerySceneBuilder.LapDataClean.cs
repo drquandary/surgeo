@@ -390,6 +390,9 @@ namespace Surgeo.Editor.BodyParts3D
                     // a pin within this of the seam is dropped: its radius plus a fine spacing (at least 3), one more, and SeamShift,
                     // since passes 2 and 3 of the cut shift it sideways by that much and a seam must go through
                     float pinReach = Mathf.Max(t.PinRadius + FineH, 3f * FineH) + FineH + SeamShift;
+                    // a kept pin must lie more than the reach and two fine spacings off the seam (w29: the nearest kept pin sat 3.2 mm off
+                    // with a 3.0 mm reach, and the strip it should free stayed held)
+                    float pinDrop = pinReach + 2f * FineH;
                     int inw = Mathf.Clamp(Mathf.CeilToInt(0.0015f / WorldSpacing), 1, 3);
                     // point-to-triangle distance on each tissue's catalog mesh (its edges are up to 14 mm: its vertices alone leave holes)
                     Vector3 gLo = Vector3.one * float.MaxValue, gHi = -gLo;
@@ -439,7 +442,7 @@ namespace Surgeo.Editor.BodyParts3D
                                 float pd = PointToLine(t.Pinned[c], line);
                                 pinSeamD[c] = Mathf.Min(pinSeamD[c], pd);
                                 bool onMarked = byCol ? (high ? c > bs[rows - 1] : c < bs[rows - 1]) : (c >= minC && c <= maxC && (high ? rows - 1 > bs[c] : rows - 1 < bs[c]));
-                                if (onMarked || pd < pinReach) dropPin[c] = true;
+                                if (onMarked || pd < pinDrop) dropPin[c] = true;
                             }
                         Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "': " + marked + " grid points marked, line " + (len * 1000f).ToString("0") + " mm, " + line.Length + " points (" + (byCol ? "across the rows, on the " + (high ? "lower" : "higher") + "-index side of the marked set along the run" : "along the run, on the " + (high ? "lower" : "higher") + "-index side of the marked set across it") + ").");
                     }
@@ -457,7 +460,7 @@ namespace Surgeo.Editor.BodyParts3D
                             Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': every far-edge pin lay on the seam's wrong side or within reach of it; the " + order.Length + " farthest are kept.");
                         }
                         float nearestKept = float.MaxValue; for (int c = 0; c < cols; c++) if (!dropPin[c]) nearestKept = Mathf.Min(nearestKept, pinSeamD[c]);
-                        pinNote = nearestKept < float.MaxValue ? "; the nearest kept pin is " + (nearestKept * 1000f).ToString("0.0") + " mm from the seam (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm)" : "";
+                        pinNote = nearestKept < float.MaxValue ? "; the nearest kept pin is " + (nearestKept * 1000f).ToString("0.0") + " mm from the seam (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm, dropped within " + (pinDrop * 1000f).ToString("0.0") + " mm)" : "";
                         t.Pinned = t.Pinned.Where((pp, i) => !dropPin[i]).ToArray();
                     }
                     Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': touches " + (touches.Count == 0 ? "nothing" : string.Join(", ", touches)) + "; far-edge pins dropped " + dropped + ", kept " + t.Pinned.Length + " of " + pinsBefore + pinNote + (t.Pinned.Length == 0 ? " (WARNING: the sheet is pinned nowhere)" : "") + ".");
@@ -821,17 +824,23 @@ namespace Surgeo.Editor.BodyParts3D
                 // The bed is declared (case.json Bed: part ids or names), not guessed from the surfaces: in data mode every data
                 // tissue glues to the organs of the bed, so a colon that only touches the spleen must not become one. A
                 // declared part is looked up among the static organs (a CT patient's by its name).
-                foreach (string d in _f.Bed ?? Array.Empty<string>())
+                // the static parts a Bed entry names (the case's, or a structure's)
+                List<BodyPartEntry> FindBedParts(string entry, string role)
                 {
-                    var found = candidates.Select(c => c.part).Where(q => string.Equals(q.Id, d, StringComparison.OrdinalIgnoreCase) || string.Equals(q.Name, d, StringComparison.OrdinalIgnoreCase)).ToList();
-                    bool isId = d.Length > 2 && d.StartsWith("FJ", StringComparison.OrdinalIgnoreCase) && char.IsDigit(d[2]);
-                    if (found.Count == 0 && !isId) found = candidates.Select(c => c.part).Where(q => (q.Name ?? "").IndexOf(d, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-                    if (found.Count == 0 && isId && IsPatient(x) && x.Catalog.Find(d) == null)
+                    var res = candidates.Select(c => c.part).Where(q => string.Equals(q.Id, entry, StringComparison.OrdinalIgnoreCase) || string.Equals(q.Name, entry, StringComparison.OrdinalIgnoreCase)).ToList();
+                    bool entryIsId = entry.Length > 2 && entry.StartsWith("FJ", StringComparison.OrdinalIgnoreCase) && char.IsDigit(entry[2]);
+                    if (res.Count == 0 && !entryIsId) res = candidates.Select(c => c.part).Where(q => (q.Name ?? "").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                    if (res.Count == 0 && entryIsId && IsPatient(x) && x.Catalog.Find(entry) == null)
                     {
                         // an atlas id the patient's catalog dropped: its CT stand-in, if a multi-part rule took it (the liver's segments)
-                        BodyPartEntry ct = StandInFor(x, d, "Bed");
-                        if (ct != null) found = candidates.Select(cd => cd.part).Where(q => q.Id == ct.Id).ToList();
+                        BodyPartEntry ctPart = StandInFor(x, entry, role);
+                        if (ctPart != null) res = candidates.Select(cd => cd.part).Where(q => q.Id == ctPart.Id).ToList();
                     }
+                    return res;
+                }
+                foreach (string d in _f.Bed ?? Array.Empty<string>())
+                {
+                    var found = FindBedParts(d, "Bed");
                     if (found.Count == 0)
                     {
                         string msg = "Surgeo: data case '" + _f.Key + "': Bed '" + d + "' is not a static organ of this catalog" + (IsPatient(x) ? " (the CT patient's): the case's bed does not resolve." : "; left out.");
@@ -845,6 +854,41 @@ namespace Surgeo.Editor.BodyParts3D
                 if (bed.Any(b => b.part.Look == "Liver"))
                     foreach (BodyPartEntry lp in near0.Where(q => q.Look == "Liver" && bed.All(b => b.part.Id != q.Id)).ToList())
                         bed.Add((lp, BoundsGap(all, lp.Mesh.bounds)));
+                // ---- each tissue's own bed (WorldTissue.Bed): what the structure lists, and for a tube or sheet its own EndAt, Of and
+                // far part when those are static parts (not structures of the case). A tube or sheet is glued to these alone; an
+                // organ with none keeps the case's bed above.
+                foreach (DataStructureSpec st in _f.Structures)
+                {
+                    if (!_world.TryGetValue(st.Name, out WorldTissue wt) || wt == null) continue;
+                    var named = new List<string>();
+                    var explicitBed = (st.Bed ?? Array.Empty<string>()).Where(e => !string.IsNullOrWhiteSpace(e)).ToList();
+                    named.AddRange(explicitBed);
+                    if (st.Builder == "tube") { if (!string.IsNullOrEmpty(st.EndAt) && !_world.ContainsKey(st.EndAt)) named.Add(st.EndAt); }
+                    else if (st.Builder == "sheet")
+                    {
+                        named.AddRange(st.Parts ?? Array.Empty<string>());
+                        if (!string.IsNullOrEmpty(st.Of) && !_world.ContainsKey(st.Of)) named.Add(st.Of);
+                    }
+                    var tBed = new List<BodyPartEntry>();
+                    foreach (string nm in named)
+                    {
+                        var hit = FindBedParts(nm, "structure '" + st.Name + "' Bed");
+                        if (hit.Count == 0 && explicitBed.Contains(nm))
+                        {
+                            string msg = "Surgeo: data case '" + _f.Key + "': structure '" + st.Name + "' Bed '" + nm + "' is not a static organ of this catalog" + (IsPatient(x) ? " (the CT patient's): its bed does not resolve." : "; left out.");
+                            if (IsPatient(x)) Debug.LogError(msg); else Debug.LogWarning(msg);
+                        }
+                        foreach (BodyPartEntry q in hit) if (tBed.All(b => b.Id != q.Id)) tBed.Add(q);
+                    }
+                    if (tBed.Any(b => b.Look == "Liver"))
+                        foreach (BodyPartEntry lp in near0.Where(q => q.Look == "Liver" && tBed.All(b => b.Id != q.Id)).ToList()) tBed.Add(lp);
+                    // atlas parts by their FJ id (the world compares it exactly); a CT part by its name up to "(CT"
+                    wt.Bed = tBed.Select(b => IsCtPart(b) || string.IsNullOrEmpty(b.Id) ? WorldPattern(WorldName(b)).TrimEnd('*') : b.Id).Distinct().ToArray();
+                    wt.BedSet = true;
+                    // a Root-free tube attached only at its EndAt (the appendix): glued there, not along its length
+                    wt.GlueReach = st.Builder == "tube" && string.Equals(st.Root, "free", StringComparison.OrdinalIgnoreCase) && explicitBed.Count == 0 && wt.Bed.Length > 0 ? WorldInto + 0.001f : 0f;
+                    log.Append("tissue bed of '" + st.Name + "' (" + st.Builder + "): " + (st.Builder == "organ" && wt.Bed.Length == 0 ? "the case's bed" : wt.Bed.Length == 0 ? "none (it only collides with the organs it lies on)" : string.Join(", ", tBed.Select(b => b.Name)) + (wt.GlueReach > 0f ? ", within " + (wt.GlueReach * 1000f).ToString("0") + " mm of it" : "")) + "\n");
+                }
                 var bedIds = new HashSet<string>(bed.Select(b => b.part.Id));
                 // -organs matches by substring and does not read a star (OrganParts), so a CT part is its name up to the tag
                 string organs = bed.Count == 0 ? "none" : string.Join(";", bed.Select(b => WorldPattern(WorldName(b.part)).TrimEnd('*')).Distinct());

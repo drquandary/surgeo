@@ -1,0 +1,3 @@
+clean
+Bed 'FJ9999' is not in the BodyParts3D catalog
+Bed 'Nosuch organ' names no part

@@ -263,6 +263,26 @@ namespace Surgeo.Runtime
             return s_More;
         }
 
+        /// <summary>A bed entry or a static organ's name for matching: underscores as spaces, a trailing star off.</summary>
+        static string BedName(string name) => (name ?? "").Replace('_', ' ').Trim().TrimEnd('*').Trim();
+
+        /// <summary>
+        /// Whether a static organ ("FJ2820 Hepatovenous segment IV", a CT part "CT_liver Liver (CT s1233)") is a Bed entry: an atlas
+        /// id (or CT id) equals its leading token exactly; a name equals the organ's name exactly, a CT part's up to "(CT".
+        /// </summary>
+        static bool BedMatches(string organName, string entry)
+        {
+            string on = (organName ?? "").Trim(), en = (entry ?? "").Trim();
+            if (en.Length == 0) return false;
+            int sp = on.IndexOf(' ');
+            string lead = sp > 0 ? on.Substring(0, sp) : on, rest = sp > 0 ? on.Substring(sp + 1) : on;
+            if ((en.IndexOf(' ') < 0 && en.IndexOf('_') < 0) || en.StartsWith("CT_", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(lead, en, StringComparison.OrdinalIgnoreCase)) return true;
+            string rk = CtKey(BedName(rest)), ek = CtKey(BedName(en));
+            return ek.Length > 0 && string.Equals(rk, ek, StringComparison.OrdinalIgnoreCase);
+        }
+        static string CtKey(string n) { int ct = n.IndexOf("(CT", StringComparison.OrdinalIgnoreCase); return (ct > 0 ? n.Substring(0, ct) : n).Trim(); }
+
         static string Bare(string name)
         {
             if (name.Length > 3 && name[0] == 'F' && name[1] == 'J' && char.IsDigit(name[2])) { int sp = name.IndexOf(' '); if (sp > 0) return name.Substring(sp + 1).Trim(); }
@@ -888,6 +908,37 @@ namespace Surgeo.Runtime
             }
             if (_organs.Count < B + 1) { Debug.LogWarning("[Surgeo] Dissect world: no static organ matched (" + string.Join(";", OrganParts()) + "); off."); _failed = true; _failWhy = "no static organ matched (" + string.Join(";", OrganParts()) + ")"; Release(); return; }
 
+            // ---- each data tissue's bed (WorldTissue.Bed): the static organs it is attached to. A fine one (a tube, a sheet) is
+            // taken into a static organ's blocks (glued) only for those; an organ keeps the case's bed unless it lists its own
+            // (not applied here: logged). null = no restriction (today's behaviour).
+            var bedOk = new bool[_organs.Count][]; var bedReach = new float[_organs.Count]; bool staleBedWarned = false;
+            for (int oi = 0; oi < B; oi++)
+            {
+                WorldTissue bt = _organs[oi].Data;
+                if (bt == null) continue;
+                bool thinKind = bt.Kind == "tube" || bt.Kind == "sheet", given = bt.Bed != null && bt.Bed.Length > 0;
+                if (!thinKind && !given) continue;
+                if (!bt.BedSet)
+                {
+                    if (!staleBedWarned) { Debug.LogWarning("[Surgeo] Dissect world: the scene predates per-structure Bed (WorldTissue.BedSet is false); tubes and sheets keep gluing to everything they touch. Rebuild the scene."); staleBedWarned = true; }
+                    continue;
+                }
+                if (!_organs[oi].Fine)
+                {
+                    if (given) Debug.LogWarning("[Surgeo] Dissect world: '" + bt.name + "' lists a Bed but is not on the fine lattice; the world glues it as the case's bed does.");
+                    continue;
+                }
+                var okBed = new bool[_organs.Count];
+                if (given)
+                    for (int si = B; si < _organs.Count; si++)
+                    {
+                        foreach (string pat in bt.Bed) if (BedMatches(_organs[si].Name, pat)) { okBed[si] = true; break; }
+                    }
+                bedOk[oi] = okBed; bedReach[oi] = Mathf.Max(0f, bt.GlueReach);
+            }
+            var leftOut = new Dictionary<long, HashSet<int>>();     // (data organ, static organ) -> the blocks they only touch in
+            int bridgeBlocks = 0;
+
             // ---- one lattice for all of them
             Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
             foreach (Organ o in _organs) if (!o.Lining) foreach (Vector3 p in o.V) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
@@ -1146,7 +1197,7 @@ namespace Surgeo.Runtime
             if (_fine != null)
             {
                 Lat f = _fine;
-                var inCube = new List<int>();
+                var inCube = new List<int>(); var heldBack = new List<int>(); var statHere = new List<int>(); var statNodes = new List<int>();
                 for (int r = 0; r < whole; r++)
                 {
                     if (blockFine[r]) continue;
@@ -1159,11 +1210,89 @@ namespace Surgeo.Runtime
                     int j0 = Mathf.Max(0, Mathf.CeilToInt((lo3.y - f.Origin.y) / f.H)), j1 = Mathf.Min(f.Ny - 1, Mathf.FloorToInt((hi3.y - f.Origin.y) / f.H));
                     int k0 = Mathf.Max(0, Mathf.CeilToInt((lo3.z - f.Origin.z) / f.H)), k1 = Mathf.Min(f.Nz - 1, Mathf.FloorToInt((hi3.z - f.Origin.z) / f.H));
                     if (i0 > i1 || j0 > j1 || k0 > k1) continue;
-                    inCube.Clear();
+                    // the static organs this block holds (glue), and whether it holds a data tissue's particles
+                    statHere.Clear(); statNodes.Clear(); int dataHere = 0;
+                    for (int q = 0; q < 64; q++)
+                    {
+                        int a = regNodes[r * 64 + q]; if (a < 0) continue;
+                        if ((_info[a] & 255) == 1) dataHere++;
+                        else { int so = (_info[a] >> 16) & 0xFFF; if (!statHere.Contains(so)) statHere.Add(so); statNodes.Add(a); }
+                    }
+                    inCube.Clear(); heldBack.Clear();
                     for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
                     {
                         int a = f.NodeAt[i + f.Nx * (j + f.Ny * k)];
-                        if (a >= 0) inCube.Add(a);
+                        if (a < 0) continue;
+                        // a fine tissue lying on a static organ of this block that is not in its Bed only collides with it
+                        bool[] okBed = bedOk[(_info[a] >> 16) & 0xFFF];
+                        bool pass = true;
+                        if (okBed != null && statHere.Count > 0)
+                        {
+                            pass = false; foreach (int so in statHere) if (okBed[so]) { pass = true; break; }
+                            // a tube attached only at its end (GlueReach): glued only where it lies within that reach (and half a
+                            // lattice spacing, the organ's particles being that coarse) of the Bed organ's particles
+                            float reach = pass ? bedReach[(_info[a] >> 16) & 0xFFF] : 0f;
+                            if (reach > 0f)
+                            {
+                                float lim = reach + 0.5f * h; lim *= lim; pass = false;
+                                foreach (int sn in statNodes) if (okBed[(_info[sn] >> 16) & 0xFFF] && (_rest[a] - _rest[sn]).sqrMagnitude <= lim) { pass = true; break; }
+                            }
+                        }
+                        if (pass) inCube.Add(a); else heldBack.Add(a);
+                    }
+                    if (heldBack.Count > 0)
+                    {
+                        foreach (int a in heldBack)
+                        {
+                            int dOrgan = (_info[a] >> 16) & 0xFFF;
+                            foreach (int so in statHere)
+                            {
+                                if (bedOk[dOrgan][so] && bedReach[dOrgan] <= 0f) continue;
+                                long lk = ((long)dOrgan << 20) | (long)so;
+                                if (!leftOut.TryGetValue(lk, out HashSet<int> lb)) { lb = new HashSet<int>(); leftOut[lk] = lb; }
+                                lb.Add(r);
+                            }
+                        }
+                        // the data tissues of the block (the gall bladder) still hold the held-back tissue (the duct), as when no
+                        // static organ lies there: a region of their particles and its, without the static organ's
+                        if (dataHere > 0)
+                        {
+                            var bridge = new int[64]; int bn = 0;
+                            for (int q = 0; q < 64 && bn < 64; q++)
+                            {
+                                int a = regNodes[r * 64 + q];
+                                if (a < 0 || (_info[a] & 255) != 1) continue;
+                                bridge[bn++] = a;
+                            }
+                            int bcap = Mathf.Min(64 - bn, 16), bevery = bcap > 0 ? (heldBack.Count + bcap - 1) / bcap : 0, kept = 0;
+                            var bslot = new int[64];
+                            for (int q = 0; q < bn; q++)
+                            {
+                                int a = bridge[q]; bslot[q] = -1;
+                                for (int sl = 8; sl < NR; sl++) if (nodeReg[NR * a + sl] < 0) { bslot[q] = sl; break; }
+                            }
+                            if (bevery > 0)
+                            {
+                                var bnodes = new List<int>(64); var bslots = new List<int>(64);
+                                for (int q = 0; q < bn; q++) if (bslot[q] >= 0) { bnodes.Add(bridge[q]); bslots.Add(bslot[q]); }
+                                int dataIn = bnodes.Count;
+                                for (int s = 0; s < heldBack.Count && bnodes.Count < 64; s += bevery)
+                                {
+                                    int a = heldBack[s], slot = -1;
+                                    for (int sl = 8; sl < NR; sl++) if (nodeReg[NR * a + sl] < 0) { slot = sl; break; }
+                                    if (slot < 0) continue;
+                                    bnodes.Add(a); bslots.Add(slot); kept++;
+                                }
+                                if (dataIn > 0 && kept > 0)
+                                {
+                                    int bid = regOn.Count;
+                                    for (int q = 0; q < 64; q++) regNodes.Add(q < bnodes.Count ? bnodes[q] : -1);
+                                    for (int q = 0; q < bnodes.Count; q++) nodeReg[NR * bnodes[q] + bslots[q]] = bid;
+                                    regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
+                                    bridgeBlocks++;
+                                }
+                            }
+                        }
                     }
                     if (inCube.Count == 0) continue;
                     int cap = Mathf.Min(free, 16), every = (inCube.Count + cap - 1) / cap, q0 = 0; bool any = false;
@@ -1199,6 +1328,41 @@ namespace Surgeo.Runtime
                 if (g1 && g2) crossOf.Add(r);
             }
             _crossRegs = crossOf.ToArray();
+            // the glue per data tissue, by static organ (the log; data-to-data shared blocks are not glue and not counted here)
+            {
+                var glueOf = new Dictionary<long, HashSet<int>>();
+                var dOrgans = new List<int>(); var sOrgans = new List<int>();
+                foreach (int r in crossOf)
+                {
+                    dOrgans.Clear(); sOrgans.Clear();
+                    for (int q = 0; q < 64; q++)
+                    {
+                        int a = regNodes[r * 64 + q]; if (a < 0) continue;
+                        int ob = (_info[a] >> 16) & 0xFFF;
+                        if ((_info[a] & 255) == 1) { if (!dOrgans.Contains(ob)) dOrgans.Add(ob); }
+                        else if (!sOrgans.Contains(ob)) sOrgans.Add(ob);
+                    }
+                    foreach (int dOb in dOrgans) foreach (int sOb in sOrgans)
+                    {
+                        long gk = ((long)dOb << 20) | (long)sOb;
+                        if (!glueOf.TryGetValue(gk, out HashSet<int> gb)) { gb = new HashSet<int>(); glueOf[gk] = gb; }
+                        gb.Add(r);
+                    }
+                }
+                for (int oi = 0; oi < B; oi++)
+                {
+                    if (_organs[oi].Data == null) continue;
+                    var to = new List<string>(); var out0 = new List<string>();
+                    for (int si = B; si < _organs.Count; si++)
+                    {
+                        long key = ((long)oi << 20) | (long)si;
+                        if (glueOf.TryGetValue(key, out HashSet<int> gset)) to.Add(_organs[si].Name + " " + gset.Count + " blocks");
+                        if (leftOut.TryGetValue(key, out HashSet<int> lset)) out0.Add(_organs[si].Name + " " + lset.Count + " blocks");
+                    }
+                    Debug.Log("[Surgeo] Dissect world: glue: '" + _organs[oi].Name + "' " + (to.Count == 0 ? "to none" : "to " + string.Join(", ", to)) + (out0.Count > 0 ? "; left out (touching, not attached): " + string.Join(", ", out0) : "") + (bedOk[oi] != null ? " (Bed: " + (_organs[oi].Data.Bed != null && _organs[oi].Data.Bed.Length > 0 ? string.Join(", ", _organs[oi].Data.Bed) : "none") + ")" : "") + ".");
+                }
+                if (bridgeBlocks > 0) Debug.Log("[Surgeo] Dissect world: " + bridgeBlocks + " blocks keep a held-back tissue joined to the data tissues of a block that also holds a static organ (the duct to the gall bladder), without that organ.");
+            }
             foreach (int r in crossOf)
             {
                 for (int part = 0; part < 2; part++)

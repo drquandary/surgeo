@@ -26,6 +26,13 @@ namespace Surgeo.Runtime
         public Vector3[] Pinned = new Vector3[0];
         public float PinRadius = 0.003f;
 
+        [Tooltip("From the builder: the static organs this tissue is truly attached to (FJ ids, matched exactly against a static organ's leading FJ token; CT parts by their name up to \"(CT\"). A tube or a sheet (Kind) is glued only to these, else it only collides with an organ it lies on; an organ with none keeps the case's bed.")]
+        public string[] Bed = new string[0];
+        [Tooltip("True when the builder wrote Bed (a scene built before per-structure beds has it false: the world then glues the tissue to everything it touches).")]
+        public bool BedSet;
+        [Tooltip("When above 0 (m): a tube attached only at its end is glued to its Bed organ only where it lies within this of the organ's particles (the appendix's base, not its length).")]
+        public float GlueReach;
+
         [Tooltip("Optional, from the builder: the structure's centre line (world, at rest). When set, the plan uses it in place of the line it fits from the points (a folded slab or a tortuous tube has bin means off the tissue).")]
         public Vector3[] Line = new Vector3[0];
         [Tooltip("Optional: a sheet's lines across it (world, at rest), serialized flat: LinesFlat holds the points of every line one after another, LineCounts the number of points of each.")]

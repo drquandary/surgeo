@@ -175,6 +175,9 @@ def type_pass(obj, cls, fields, where, rep):
 
 # ---------------------------------------------------------------- the catalog (bounding boxes, mm)
 
+CAT_NAMES = {}
+
+
 def load_catalog():
     if not os.path.exists(CATALOG_TSV):
         return None
@@ -190,6 +193,8 @@ def load_catalog():
             except (ValueError, KeyError, IndexError):
                 continue
             cat[v[col["id"]].lower()] = (lo, hi)
+            if "name" in col:
+                CAT_NAMES[v[col["id"]].lower()] = v[col["name"]]
     return cat
 
 
@@ -499,6 +504,21 @@ def check(case_dir, clean, patient=None):
                     rep.e("%s: part '%s' on patient %s: %s" % (where, pid, patient, why))
             if b == "organ" and not s.get("Parts"):
                 rep.e("%s: an organ with no Parts" % where)
+            for bid in (s.get("Bed") or []):
+                # as the C# finds a Bed entry: an atlas id, a part's name, or (not an id) a word its name contains
+                bs = str(bid)
+                is_id = bool(re.match(r"FJ\d", bs, re.I))
+                if is_id:
+                    if not part_ok(bs):
+                        rep.e("%s: Bed '%s' is not in the BodyParts3D catalog" % (where, bs))
+                    elif patient_gone is not None:
+                        why = patient_problem(patient_gone, bs, standin=True)
+                        if why:
+                            rep.e("%s: Bed '%s' on patient %s: %s" % (where, bs, patient, why))
+                elif bs in c_names:
+                    rep.e("%s: Bed '%s' is a structure of the case; a Bed names static parts (the structures hold to each other through their EndAt and Of)" % (where, bs))
+                elif cat is not None and CAT_NAMES and not any(bs.lower() in nm.lower() for nm in CAT_NAMES.values()):
+                    rep.e("%s: Bed '%s' names no part of the BodyParts3D catalog" % (where, bs))
             ea = s.get("EndAt", "")
             if ea:
                 if ea in c_names and c_names.index(ea) > i:
