@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Reflection;
 using System.Collections.Generic;
 using System.Text;
 using Surgeo.Runtime;
@@ -22,7 +23,7 @@ namespace Surgeo.Demo
         const int Settle = 60, Measure = 300;
         const float BuildTimeout = 300f;
 
-        sealed class Result { public string Name; public float Median, P95, Gpu = -1f, Cpu = -1f, StepsPerFrame; }
+        sealed class Result { public string Name; public float Median, P95, Gpu = -1f, Cpu = -1f, StepsPerFrame, Base = -1f; public string Part; }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
@@ -102,6 +103,55 @@ namespace Surgeo.Demo
                     { var e = RunPhase(results[results.Count - 1], world); while (e.MoveNext()) yield return e.Current; }
                     RunUndo(undo);
                 }
+                // R2b step 1: the shadows. Each light's shadows alone (world step and draw off), the static anatomy not casting
+                // (world off, all lights on), the world tissue not casting (step off, draw ON: its baseline is "world step off").
+                var shadowed = new List<Light>();
+                foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None)) if (l.isActiveAndEnabled && l.shadows != LightShadows.None) shadowed.Add(l);
+                for (int k = 0; k < shadowed.Count; k++)
+                {
+                    Light l = shadowed[k];
+                    DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
+                    Result res = Phase("world off + light " + k + " shadows off [" + LightInfo(l) + "]");
+                    res.Part = "light " + k + " (" + l.name + ")"; res.Base = results[3].Median;
+                    results.Add(res);
+                    LightShadows was = l.shadows;
+                    undo.Add(() => { if (l != null) l.shadows = was; });
+                    l.shadows = LightShadows.None;
+                    { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
+                    RunUndo(undo);
+                }
+                {
+                    DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
+                    Result res = Phase("world off + static anatomy not casting shadows");
+                    res.Part = "static anatomy casting"; res.Base = results[3].Median;
+                    results.Add(res);
+                    var rs = new List<MeshRenderer>(); var modes = new List<UnityEngine.Rendering.ShadowCastingMode>();
+                    undo.Add(() => { for (int i = 0; i < rs.Count; i++) if (rs[i] != null) rs[i].shadowCastingMode = modes[i]; });
+                    foreach (StaticSplatRenderer ss in FindObjectsByType<StaticSplatRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+                        foreach (MeshRenderer mr in ss.GetComponentsInChildren<MeshRenderer>(true))
+                            if (mr.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.Off) { rs.Add(mr); modes.Add(mr.shadowCastingMode); mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; }
+                    Debug.Log("[Surgeo] Perf probe: static anatomy casting off: " + rs.Count + " renderers.");
+                    { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
+                    RunUndo(undo);
+                }
+                {
+                    var rs = new List<MeshRenderer>(); var modes = new List<UnityEngine.Rendering.ShadowCastingMode>();
+                    foreach (MeshRenderer mr in world.GetComponentsInChildren<MeshRenderer>(true))
+                        if (mr.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.Off) { rs.Add(mr); modes.Add(mr.shadowCastingMode); }
+                    if (rs.Count == 0) Debug.Log("[Surgeo] Perf probe: world tissue casts no shadows (0 renderers); phase skipped.");
+                    else
+                    {
+                        DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = false;
+                        Result res = Phase("world step off, draw on + world tissue not casting shadows");
+                        res.Part = "world tissue casting (vs step off)"; res.Base = results[1].Median;
+                        results.Add(res);
+                        undo.Add(() => { for (int i = 0; i < rs.Count; i++) if (rs[i] != null) rs[i].shadowCastingMode = modes[i]; });
+                        foreach (MeshRenderer mr in rs) mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        Debug.Log("[Surgeo] Perf probe: world tissue casting off: " + rs.Count + " renderers.");
+                        { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
+                        RunUndo(undo);
+                    }
+                }
                 ok = true;
             }
             finally
@@ -111,7 +161,7 @@ namespace Surgeo.Demo
                 // -surgeo-vsync 0 asks for no vertical sync for the whole run (SurgeoPlayerAutomation applies it a little
                 // after start): never restore a vsync read before that
                 QualitySettings.vSyncCount = SurgeoCommandLine.Value("-surgeo-vsync") == "0" ? 0 : vsync;
-                if (!ok) Debug.Log("[Surgeo] Perf probe: failed: stopped after " + results.Count + " of 11 phases (see the exception); everything restored, surgeon released.");
+                if (!ok) Debug.Log("[Surgeo] Perf probe: failed: stopped after " + results.Count + " of the phases (see the exception); everything restored, surgeon released.");
                 DissectWorld.ProbeSkipStep = false; DissectWorld.ProbeHideDraw = false;
                 foreach (Behaviour b in disabled) if (b != null) b.enabled = true;
                 if (world != null) world.ProbeSubsteps = subs;
@@ -220,12 +270,39 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Perf probe phase '" + r.Name + "': median " + r.Median.ToString("0.0") + " ms, p95 " + r.P95.ToString("0.0") + " ms, GPU " + F(r.Gpu) + ", CPU " + F(r.Cpu) + ", " + r.StepsPerFrame.ToString("0.00") + " world steps a frame.");
         }
 
+        // name, type, angle between the light's axis and the eye camera's, shadow resolution and update mode (HDRP's light data by reflection)
+        static string LightInfo(Light l)
+        {
+            Camera cam = null; float top = float.NegativeInfinity;
+            foreach (Camera c in Camera.allCameras) if (c.isActiveAndEnabled && c.depth > top) { top = c.depth; cam = c; }
+            string ang = cam != null ? Vector3.Angle(l.transform.forward, cam.transform.forward).ToString("0") + " deg" : "no camera";
+            string res = "res " + l.shadowResolution, upd = "update ?";
+            foreach (Component c in l.GetComponents<Component>())
+            {
+                if (c == null || c.GetType().Name != "HDAdditionalLightData") continue;
+                System.Type t = c.GetType();
+                try { upd = "update " + t.GetProperty("shadowUpdateMode")?.GetValue(c); } catch (System.Exception) { }
+                try
+                {
+                    object sr = t.GetProperty("shadowResolution")?.GetValue(c);
+                    if (sr != null)
+                    {
+                        System.Type st = sr.GetType();
+                        object use = st.GetProperty("useOverride")?.GetValue(sr);
+                        res = use is bool && (bool)use ? "res " + st.GetProperty("override")?.GetValue(sr) : "res level " + st.GetProperty("level")?.GetValue(sr);
+                    }
+                }
+                catch (System.Exception) { }
+            }
+            return l.name + ", " + l.type + ", " + ang + " off the scope axis, " + res + ", " + upd;
+        }
+
         static string F(float v) { return v < 0f ? "n/a" : v.ToString("0.0"); }
 
         static void Log(List<Result> r, int vsync)
         {
             float asIs = r[0].Median, stepOff = r[1].Median, drawOff = r[2].Median, both = r[3].Median;
-            var b = new StringBuilder("[Surgeo] Perf probe: ");
+            var b = new StringBuilder("[Surgeo] Perf probe: PERF PROBE RUN (gates not comparable): ");
             b.Append("as is ").Append(asIs.ToString("0.0")).Append(" (p95 ").Append(r[0].P95.ToString("0.0")).Append(") ms; ");
             b.Append("world step off ").Append(stepOff.ToString("0.0")).Append("; draw off ").Append(drawOff.ToString("0.0")).Append("; both off ").Append(both.ToString("0.0"));
             b.Append("; OrganGive+WallDent off ").Append(r[4].Median.ToString("0.0")).Append("; ").Append(r[5].Name).Append(" ").Append(r[5].Median.ToString("0.0"));
@@ -244,6 +321,14 @@ namespace Surgeo.Demo
                  .Append(", half scale ~").Append((both - r[9].Median).ToString("0.0"))
                  .Append(", all off ").Append(r[10].Median.ToString("0.0")).Append(" ms; fog not measured (HDRP default profile).");
             }
+            bool any = false;
+            for (int i = 11; i < r.Count; i++)
+            {
+                if (r[i].Part == null) continue;
+                b.Append(any ? ", " : " Shadow parts (each vs its baseline, ms): ").Append(r[i].Part).Append(" ~").Append((r[i].Base - r[i].Median).ToString("0.0"));
+                any = true;
+            }
+            if (any) b.Append(".");
             Debug.Log(b.ToString());
         }
     }

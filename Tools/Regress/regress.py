@@ -362,6 +362,8 @@ def main():
         if g: hard.append(g)
     g = readback_gate(cur)
     if g and cur.get("finished") and perf.get("perf_finished"): hard.append(g)   # a run that did not finish already has its own failure
+    probe_run = "Perf probe on:" in read(lperf) or "Perf probe on:" in read(lprobe)   # -surgeo-perf-probe: its frames are in the run's totals
+    if probe_run: lines.append("PERF PROBE RUN (info): -surgeo-perf-probe was on, so the timing and gate numbers of this run are not comparable and are not to be baselined.")
     if perf.get("steps_over_33ms"):
         lines.append(f"Real time (info): steps with a median frame over 33.3 ms: {perf['steps_over_33ms']}")
     if base is None:
@@ -382,6 +384,8 @@ def main():
     with open(os.path.join(outdir, f"regress_{case}_{tag}.md"), "w", encoding="utf-8") as f:
         f.write(rep)
     if accept:
+        if probe_run:
+            print("not accepted: a perf-probe run"); sys.exit(1)
         if hard:
             print("not accepted: " + "; ".join(hard)); sys.exit(1)
         if base is not None:
