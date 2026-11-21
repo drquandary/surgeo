@@ -1,0 +1,16 @@
+{
+ "Structures": [
+  {"Name": "adrenal_gland", "Kind": "organ", "Body": "Left adrenal gland", "LineFrom": "inferior pole", "LineTo": "superior pole",
+   "FromNear": "Left renal vein", "Frees": ["adrenal_attachments", "middle_suprarenal_artery", "suprarenal_vein"],
+   "HalfWidthMm": 4, "ReachMm": 14, "GrabMm": 6, "BedSide": [0.5, 0.2, 0.8], "StrokeDraw": [-0.002, 0, -0.002]},
+  {"Name": "spleen", "Kind": "organ", "Body": "Spleen", "LineFrom": "lower pole", "LineTo": "upper pole", "FromNear": "Descending colon",
+   "Frees": ["splenorenal_ligament"], "HalfWidthMm": 6, "ReachMm": 20, "GrabMm": 10, "BedSide": [0.6, 0, 0.8]},
+  {"Name": "splenorenal_ligament", "Kind": "sheet", "Body": "Splenorenal ligament", "SheetLines": 2},
+  {"Name": "suprarenal_vein", "Kind": "tube", "Body": "Left suprarenal vein", "LineFrom": "towards the left renal vein", "LineTo": "the adrenal gland",
+   "FromNear": "Left renal vein", "NeedsClosure": true, "HalfWidthMm": 1.3, "ReachMm": 5},
+  {"Name": "middle_suprarenal_artery", "Kind": "tube", "Body": "Left middle suprarenal artery", "LineFrom": "towards the aorta", "LineTo": "the adrenal gland",
+   "FromNear": "Abdominal aorta", "NeedsClosure": true, "HalfWidthMm": 1.0, "ReachMm": 4},
+  {"Name": "adrenal_attachments", "Kind": "sheet", "Body": "Adrenal peritoneal attachments", "SheetLines": 2}
+ ],
+ "Effects": ["table_tilt"]
+}

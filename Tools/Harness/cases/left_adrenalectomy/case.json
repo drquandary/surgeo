@@ -1,0 +1,29 @@
+{
+ "Key": "left_adrenalectomy",
+ "Title": "Laparoscopic left adrenalectomy (made from data)",
+ "Instructions": "Laparoscopic left transperitoneal adrenalectomy, made from data only (Tools/Harness/cases/left_adrenalectomy). P plays the operation, Backspace resets. Simulated: the left adrenal gland, the spleen and its splenorenal ligament, the left suprarenal vein, the middle suprarenal artery and the peritoneal attachments of the gland.",
+ "Target": "adrenal_gland",
+ "Tilt": {"Direction": [-0.3, -0.9, 0.25], "DistanceMm": 45, "RightFull": -0.02, "RightNone": -0.10, "LowFull": 1.02, "LowNone": 0.94,
+          "Slides": ["small_bowel", "transverse colon", "colic flexure", "descending colon", "mesocolon"]},
+ "PortsNote": "Left lateral decubitus transperitoneal approach: three working ports along the left subcostal margin. Sites copied from the splenectomy case (same left upper quadrant field); run with -surgeo-data-auto-ports the builder re-sites them for this body. Atlas: left adrenal gland FJ3129 (organ), left suprarenal vein FJ3480 (a real mesh, so no Path), middle suprarenal artery FJ3472 (mesh), spleen FJ2561, left kidney FJ3145, left psoas FJ1431M, left renal vein FJ3478, diaphragm FJ3131, pancreas FJ1895. The two sheets have no atlas part of their own: the splenorenal ligament is stood in by the kidney as its far side, the adrenal's peritoneal and fatty attachments (Gerota fascia) also by the kidney (the diaphragm FJ3131 as far side blew the fine lattice to 77 million cells).",
+ "Ports": [
+  {"Name": "Right paraumbilical port 5 mm", "Skin": [-0.030, 0.920], "DiameterMm": 5},
+  {"Name": "Left lower port 12 mm", "Skin": [0.045, 0.905], "DiameterMm": 12},
+  {"Name": "Left lateral port 5 mm", "Skin": [0.100, 0.910], "DiameterMm": 5}
+ ],
+ "Bed": ["FJ3145", "FJ1431M", "FJ3478"],
+ "Structures": [
+  {"Name": "adrenal_gland", "Builder": "organ", "Parts": ["FJ3129"], "Compliance": 0.04},
+  {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
+  {"Name": "splenorenal_ligament", "Builder": "sheet", "Of": "spleen", "Parts": ["FJ3145"], "WidthMm": 14, "BandMm": 12},
+  {"Name": "suprarenal_vein", "Builder": "tube", "Parts": ["FJ3480"], "EndAt": "adrenal_gland", "RadiusMm": 1.6, "WallMm": 0.5, "Look": "Vein"},
+  {"Name": "middle_suprarenal_artery", "Builder": "tube", "Parts": ["FJ3472"], "EndAt": "adrenal_gland", "RadiusMm": 0.9, "WallMm": 0.4, "Look": "Artery"},
+  {"Name": "adrenal_attachments", "Builder": "sheet", "Of": "adrenal_gland", "Parts": ["FJ3145"], "WidthMm": 10, "BandMm": 12}
+ ],
+ "Tools": ["grasper", "grasper", "hook", "sealer", "clip_applier", "scissors", "bag", "suction"],
+ "Shots": [
+  {"Name": "Adrenal vein", "At": "suprarenal_vein", "OffsetMm": [0, 0, -8], "DistanceMm": 60},
+  {"Name": "Adrenal gland", "At": "adrenal_gland", "OffsetMm": [0, 0, -10], "DistanceMm": 80}
+ ],
+ "World": "-surgeo-dissect-world-main Left_adrenal_gland -surgeo-dissect-world-organs Spleen -surgeo-dissect-world-bodies Left_suprarenal_vein;Left_middle_suprarenal_artery -surgeo-dissect-world-more Left_kidney;Pancreas;Stomach;Descending_colon;Transverse_colon;jejunum*+ileum*"
+}

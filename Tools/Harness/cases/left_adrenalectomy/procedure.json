@@ -1,0 +1,35 @@
+{
+ "Name": "Laparoscopic left adrenalectomy (data only)",
+ "Steps": [
+  {"Title": "Table tilted, right side down: the colon and the bowel fall away", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Lower pole of the spleen grasped and lifted", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "spleen", "Share": 0.15},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [12, 18, 10]}]},
+  {"Title": "Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open", "Actions": [
+    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "splenorenal_ligament", "Line": "line_1"},
+    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "splenorenal_ligament", "Line": "line_2"}]},
+  {"Title": "Adrenal gland found above the kidney", "Actions": [
+    {"Verb": "look", "Structure": "adrenal_gland", "Share": 0.5, "Distance": 80, "Seconds": 2}]},
+  {"Title": "Adrenal gently held by its fat and lifted", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_2", "Structure": "adrenal_gland", "Share": 0.3},
+    {"Verb": "retract", "Tool": "grasper_2", "Move": [-6, 10, 12]}]},
+  {"Title": "Peritoneal and fatty attachments divided with the hook, the vein skeletonised", "Actions": [
+    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "adrenal_attachments", "Line": "seam_suprarenal_vein"},
+    {"Verb": "divide_sheet", "Tool": "hook_1", "Structure": "adrenal_attachments", "Line": "line_1"}]},
+  {"Title": "Middle suprarenal artery clipped and divided", "Actions": [
+    {"Verb": "clip", "Tool": "clip_applier_1", "Structure": "middle_suprarenal_artery", "Shares": [0.30, 0.45, 0.72]},
+    {"Verb": "divide", "Tool": "scissors_1", "Structure": "middle_suprarenal_artery", "Share": 0.60}]},
+  {"Title": "Left suprarenal vein clipped and divided", "Actions": [
+    {"Verb": "clip", "Tool": "clip_applier_1", "Structure": "suprarenal_vein", "Shares": [0.30, 0.45, 0.72]},
+    {"Verb": "divide", "Tool": "scissors_1", "Structure": "suprarenal_vein", "Share": 0.60}]},
+  {"Title": "Adrenal freed from the kidney and psoas", "Actions": [
+    {"Verb": "dissect_off", "Tool": "hook_1", "Structure": "adrenal_gland", "Share": 0.0, "ShareTo": 1.0, "Strokes": 8}]},
+  {"Title": "Adrenal in the bag, out through the left port", "Actions": [
+    {"Verb": "bag", "Tool": "bag_1", "Structure": "adrenal_gland"},
+    {"Verb": "release", "Tool": "grasper_2"},
+    {"Verb": "release", "Tool": "grasper_1"}]},
+  {"Title": "Hemostasis check, irrigation and suction", "Actions": [
+    {"Verb": "suction", "Tool": "suction_1", "Structure": "adrenal_gland", "Share": 0.5},
+    {"Verb": "suction", "Tool": "suction_1", "Structure": "suprarenal_vein", "Share": 0.6}]}
+ ]
+}
