@@ -1167,7 +1167,11 @@ namespace Surgeo.Editor.BodyParts3D
                     // the cut's near-the-blade margins by each particle's own lattice: the clean tubes and sheets are all on the
                     // fine one, which the coarse margins searched 14 mm round the blade (app w11: the same cut, step 10's p99
                     // 87 to 57 ms; the clean ligament's sweeps 32-82 ms each in w25)
-                    + "-surgeo-dissect-world-cut-fine-reach\n";
+                    + "-surgeo-dissect-world-cut-fine-reach\n"
+                    // 3 substeps, not 6: w32's chole at 3 held every gate its 6-substep control held (soft_in_static 0,
+                    // world_deepest 1.74 vs 1.71 mm, behind_lining and the plan the same) and its worst frame median fell
+                    // from 50.9 to 40.3 ms. To be confirmed per case (w35, the baseline set with a 6-substep control).
+                    + "-surgeo-dissect-world-substeps 3\n";
                 string path = WorldArgsPath();
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(path, text);
