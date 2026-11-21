@@ -99,6 +99,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// organs it touches; an organ with none keeps the case's Bed.
         /// </summary>
         public string[] Bed = Array.Empty<string>();
+        /// <summary>A sheet: when a tube it touches is divided, this sheet is cut across its full width at that share, not only inside the tube's square (default false). A sheet only.</summary>
+        public bool CutAcross;
         /// <summary>How softly it is held to its rest shape (the hold lets go where it is freed).</summary>
         public float Compliance = 0.05f;
     }

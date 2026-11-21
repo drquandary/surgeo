@@ -516,6 +516,8 @@ def check(case_dir, clean, patient=None):
         for i, s in enumerate(c_structs):
             nm, b = s.get("Name", ""), s.get("Builder", "organ")
             where = "case.json structure '%s'" % nm
+            if s.get("CutAcross") and b != "sheet":
+                rep.e("%s: CutAcross is for a sheet only (this is a %s)" % (where, b))
             for pid in s.get("Parts", []) or []:
                 if not part_ok(pid):
                     rep.e("%s: part '%s' is not in the BodyParts3D catalog" % (where, pid))

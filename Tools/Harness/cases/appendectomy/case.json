@@ -55,6 +55,7 @@
   {
    "Name": "mesoappendix",
    "Builder": "sheet",
+   "CutAcross": true,
    "Of": "appendix",
    "Parts": [
     "FJ3397"

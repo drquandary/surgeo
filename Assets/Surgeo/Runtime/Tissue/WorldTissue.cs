@@ -50,6 +50,8 @@ namespace Surgeo.Runtime
         public string[] SeamKinds = new string[0];
         [Tooltip("From the builder: a sheet too narrow for a join zone, a cut and a pin zone (under 90% of its columns reach the minimum free width). It has no pins; its far side is glued to its far part (Bed); dividing it releases that glue along a line. All its seams and lines are kind glue.")]
         public bool Narrow;
+        [Tooltip("From the case (CutAcross, a sheet only): the divide of a tube this sheet touches cuts it across its full width at that share, not only inside the tube's square. Off: as before.")]
+        public bool CutAcross;
         [Tooltip("Optional, from the builder: how each line of AllLines() divides, one entry per line in LinesFlat / LineCounts order: glue (a Narrow sheet: release the glue along it) or free (cut the sheet along it).")]
         public string[] LineKinds = new string[0];
         public Vector3[] SeamFlat = new Vector3[0];

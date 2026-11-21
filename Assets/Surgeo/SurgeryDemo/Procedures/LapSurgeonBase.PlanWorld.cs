@@ -1013,7 +1013,9 @@ namespace Surgeo.Demo
                 int steps = Mathf.Clamp(s.CutSteps / 3, 3, 12);
                 // what is in the jaws goes too: each sheet that touches this tube (its Touches) and has points inside the cut square
                 // is cut by the same sweeps (they count as intended: the strip it left on the tube parts at the tube's own cut)
+                // a sheet with CutAcross (not Narrow) is cut across its full width; every other sheet, a Narrow one too, by the square as before
                 List<ITissue> alsoCut = WorldSheetsInSquare(s, at, axis, u, v, half);
+                List<SheetAcross> across = WorldSheetsAcross(s, at, axis);
                 // the whole square goes to the world as ONE quad when the jaws start to close: strips cut one frame apart land on
                 // different planes when the tube shifts as it is partly cut (cut_rule_check.py: 0.2 mm a strip breaks a cut), so
                 // the sweeps below only close the jaws
@@ -1021,6 +1023,7 @@ namespace Surgeo.Demo
                 float axial0 = WorldAxialMean(t, axialIdx, at, axis);
                 t.Cut(at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half);
                 foreach (ITissue sh in alsoCut) sh.Cut(at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half);
+                foreach (SheetAcross sa in across) sa.Sheet.Cut(sa.C00, sa.C01, sa.C10, sa.C11);   // the same batch as the tube's quad
                 Count(s.Name);
                 for (int k = 0; k < steps; k++)
                 {
@@ -1030,6 +1033,8 @@ namespace Surgeo.Demo
                 float axial1 = WorldAxialMean(t, axialIdx, at, axis);
                 Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut round " + (round + 1) + ": tube moved " + ((axial1 - axial0) * 1000f).ToString("0.00") + " mm along its axis during the round (" + axialIdx.Count + " points at the cut plane); the whole " + (2000f * half).ToString("0") + " mm square sent as one quad.");
                 yield return WorldCutsApplied(t);
+                foreach (SheetAcross sa in across)
+                    Debug.Log("[Surgeo] Plan (world): the cut of " + s.Name + " also cut " + sa.Name + " across its full width: " + (sa.Width * 1000f).ToString("0") + " mm in the tube's cut plane (" + sa.Points + " of its points there, out to the far rim + 2 mm); its pieces " + sa.Before + " before, " + sa.Sheet.Pieces() + " after" + (_worldSweepsPending ? " (sweeps pending)" : "") + ".");
                 through = WorldThrough(t, before, out numbers);
                 Debug.Log("[Surgeo] Plan (world): " + s.Name + " cut across at " + (x.Share * 100f).ToString("0") + " % (radius " + (r * 1000f).ToString("0.0") + " mm, one quad " + (2000f * half).ToString("0") + " mm wide): " + numbers + (through ? ": through." : ": not through."));
                 if (through) break;
@@ -1066,6 +1071,65 @@ namespace Surgeo.Demo
             return sum / idx.Count;
         }
 
+        /// <summary>A sheet's full-width cut at a tube's divide: its quad's corners (world) and what to log.</summary>
+        sealed class SheetAcross
+        {
+            public ITissue Sheet; public string Name; public Vector3 C00, C01, C10, C11; public float Width; public int Points, Before;
+        }
+
+        /// <summary>
+        /// Each sheet that touches tube s (its Touches names it), not Narrow, with points in the tube's cut plane (within 3 mm of the
+        /// plane through at, normal axis, and 80 mm of at): one quad in that plane, from the sheet's near end of its points to its far
+        /// rim + 2 mm, along the sheet's across direction (the builder's LineFrames at the line point nearest the tube, else the
+        /// direction to the points' centre; signed to point outward from the tube) and over the points' spread the other way (at least 3 mm each side of the tube's axis, + 1 mm).
+        /// </summary>
+        List<SheetAcross> WorldSheetsAcross(PlanStructure s, Vector3 at, Vector3 axis)
+        {
+            var found = new List<SheetAcross>();
+            Vector3 restAt = s.World.PointCount > 0 ? RestNear(s.World, at) : at;
+            foreach (PlanStructure sh in _anatS.Values)
+            {
+                if (sh == null || sh == s || sh.World == null || !(sh.World is WorldTissue wt) || !wt.CutAcross || wt.Narrow || wt.Touches == null || System.Array.IndexOf(wt.Touches, s.Name) < 0) continue;
+                var pts = new List<Vector3>(); Vector3 sum = Vector3.zero;
+                for (int i = 0; i < wt.PointCount; i++)
+                {
+                    Vector3 q = wt.PointNow(i), d = q - at;
+                    float al = Vector3.Dot(d, axis);
+                    if (Mathf.Abs(al) > 0.003f || (d - al * axis).magnitude > 0.08f) continue;
+                    pts.Add(q); sum += q - al * axis;
+                }
+                if (pts.Count == 0) continue;
+                Vector3 toCentre = Vector3.ProjectOnPlane(sum / pts.Count - at, axis);
+                Vector3 w = Vector3.zero; string how = "the direction to its points' centre";
+                if (wt.LineFrames != null && wt.LinesFlat != null && wt.LinesFlat.Length > 0 && wt.LineFrames.Length >= 3 * wt.LinesFlat.Length)
+                {
+                    int best = 0; float bd = float.MaxValue;
+                    for (int i = 0; i < wt.LinesFlat.Length; i++) { float d = (wt.LinesFlat[i] - restAt).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+                    Vector3 acr = Vector3.ProjectOnPlane(wt.LineFrames[3 * best + 1], axis);
+                    if (acr.magnitude > 0.3f) { w = acr.normalized; how = "the builder's across"; }
+                }
+                if (w == Vector3.zero) { if (toCentre.magnitude < 1e-4f) continue; w = toCentre.normalized; }
+                else if (Vector3.Dot(w, toCentre) < 0f && toCentre.magnitude > 0.002f) w = -w;   // outward from the tube
+                Vector3 p = Vector3.Cross(axis, w).normalized;
+                float minA = 0f, maxA = 0f, minB = -0.003f, maxB = 0.003f;
+                foreach (Vector3 q in pts)
+                {
+                    Vector3 d = q - at;
+                    float a = Vector3.Dot(d, w), b = Vector3.Dot(d, p);
+                    minA = Mathf.Min(minA, a); maxA = Mathf.Max(maxA, a); minB = Mathf.Min(minB, b); maxB = Mathf.Max(maxB, b);
+                }
+                float a0 = minA - 0.001f, a1 = maxA + 0.002f, b0 = minB - 0.001f, b1 = maxB + 0.001f;
+                var sa = new SheetAcross
+                {
+                    Sheet = wt, Name = sh.Name, Width = a1 - a0, Points = pts.Count, Before = wt.Pieces(),
+                    C00 = at + w * a0 + p * b0, C01 = at + w * a0 + p * b1, C10 = at + w * a1 + p * b0, C11 = at + w * a1 + p * b1,
+                };
+                found.Add(sa);
+                Debug.Log("[Surgeo] Plan (world): the cut of " + s.Name + " also parts the sheet " + sh.Name + " across its full width (" + (sa.Width * 1000f).ToString("0") + " mm along " + how + ", " + ((b1 - b0) * 1000f).ToString("0") + " mm over; " + pts.Count + " of its points within 3 mm of the cut plane).");
+            }
+            return found;
+        }
+
         /// <summary>The sheets that touch tube s (their Touches names it) and have a point inside the cut square: within the blade's 3 mm of the
         /// plane through at (normal axis) and within half along u and v. Logged.</summary>
         List<ITissue> WorldSheetsInSquare(PlanStructure s, Vector3 at, Vector3 axis, Vector3 u, Vector3 v, float half)
@@ -1073,7 +1137,7 @@ namespace Surgeo.Demo
             var found = new List<ITissue>();
             foreach (PlanStructure sh in _anatS.Values)
             {
-                if (sh == null || sh == s || sh.World == null || !(sh.World is WorldTissue wt) || wt.Touches == null || System.Array.IndexOf(wt.Touches, s.Name) < 0) continue;
+                if (sh == null || sh == s || sh.World == null || !(sh.World is WorldTissue wt) || (wt.CutAcross && !wt.Narrow) || wt.Touches == null || System.Array.IndexOf(wt.Touches, s.Name) < 0) continue;
                 int n = 0;
                 for (int i = 0; i < sh.World.PointCount; i++)
                 {

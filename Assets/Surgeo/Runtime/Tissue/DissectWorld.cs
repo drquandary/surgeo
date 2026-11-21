@@ -1455,7 +1455,7 @@ namespace Surgeo.Runtime
             }
             // the fine lattice's blocks that hold two data tissues: kept whole where the pair is declared and near, else split
             // into one block per group of tissues that are joined (the tube against the sheet that is not its own)
-            int fineSplit = 0;
+            int fineSplit = 0, finePairSplit = 0; var finePairRegions = new Dictionary<long, int>();
             if (j2On && _fine != null)
             {
                 var fnb = new List<int>(64); var forgs = new List<int>();
@@ -1471,6 +1471,7 @@ namespace Surgeo.Runtime
                     }
                     if (forgs.Count < 2) continue;
                     var label = new int[forgs.Count]; for (int i = 0; i < label.Length; i++) label[i] = i;
+                    var okm = new bool[forgs.Count, forgs.Count];
                     for (int i = 0; i < forgs.Count; i++) for (int j = i + 1; j < forgs.Count; j++)
                     {
                         int d = forgs[i], e = forgs[j]; bool okPair = false;
@@ -1478,30 +1479,71 @@ namespace Surgeo.Runtime
                         {
                             foreach (int a in fnb) { int ob = (_info[a] >> 16) & 0xFFF; if ((ob == d && JoinOk(a, d, e, fnb)) || (ob == e && JoinOk(a, e, d, fnb))) { okPair = true; RecordPair(ob, ob == d ? e : d, r, true, a); } }
                         }
-                        if (okPair) { int from = label[j], to = label[i]; for (int k = 0; k < label.Length; k++) if (label[k] == from) label[k] = to; }
+                        if (okPair) { okm[i, j] = okm[j, i] = true; int from = label[j], to = label[i]; for (int k = 0; k < label.Length; k++) if (label[k] == from) label[k] = to; }
                         else RecordPair(d, e, r, false, -1);
                     }
                     var seenLabels = new List<int>();
                     for (int i = 0; i < label.Length; i++) if (!seenLabels.Contains(label[i])) seenLabels.Add(label[i]);
-                    if (seenLabels.Count < 2) continue;
-                    for (int ci = 1; ci < seenLabels.Count; ci++)
+                    // the regions of the block: one per group of joined tissues whose join graph is complete (a pair, or all of them
+                    // when every pair is joined); where it is not (A-S and B-S joined, A-B not) one per joined pair, so A and B never
+                    // share a region through S (not transitive); a tissue of several pairs (S) is in each, in spare slots
+                    var specs = new List<List<int>>(); bool byPair = false;
+                    foreach (int lab in seenLabels)
                     {
-                        int id = regOn.Count; int any = 0;
-                        for (int q = 0; q < 64; q++)
+                        var members = new List<int>(); for (int i = 0; i < label.Length; i++) if (label[i] == lab) members.Add(i);
+                        int edges = 0; for (int i = 0; i < members.Count; i++) for (int j = i + 1; j < members.Count; j++) if (okm[members[i], members[j]]) edges++;
+                        if (members.Count <= 2 || edges == members.Count * (members.Count - 1) / 2) specs.Add(members);
+                        else
                         {
-                            int a = regNodes[r * 64 + q];
-                            int idx = a >= 0 ? forgs.IndexOf((_info[a] >> 16) & 0xFFF) : -1;
-                            bool mine = idx >= 0 && label[idx] == seenLabels[ci];
-                            regNodes.Add(mine ? a : -1);
-                            if (mine) { any++; for (int sl = 0; sl < NR; sl++) if (nodeReg[NR * a + sl] == r) nodeReg[NR * a + sl] = id; }
-                        }
-                        regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
-                        for (int q = 0; q < 64; q++)
-                        {
-                            int a = regNodes[id * 64 + q];
-                            if (a >= 0) regNodes[r * 64 + q] = -1;
+                            byPair = true;
+                            for (int i = 0; i < members.Count; i++) for (int j = i + 1; j < members.Count; j++)
+                                if (okm[members[i], members[j]])
+                                {
+                                    specs.Add(new List<int> { members[i], members[j] });
+                                    long pk = ((long)Math.Min(forgs[members[i]], forgs[members[j]]) << 20) | (long)Math.Max(forgs[members[i]], forgs[members[j]]);
+                                    finePairRegions[pk] = finePairRegions.TryGetValue(pk, out int pc) ? pc + 1 : 1;
+                                }
                         }
                     }
+                    if (specs.Count < 2) continue;
+                    var snapshot = new int[64]; for (int q = 0; q < 64; q++) snapshot[q] = regNodes[r * 64 + q];
+                    // each particle is in exactly one region of the block (its base slot, no spare slots taken: the mixed stage's glue
+                    // and the bridges need them): a particle of a tissue in several pair-regions (the sheet) goes to the region whose
+                    // other tissue lies nearer to it; its 8 overlapping blocks connect it to the others
+                    var specOf = new int[64];
+                    for (int q = 0; q < 64; q++)
+                    {
+                        specOf[q] = -1;
+                        int a = snapshot[q]; if (a < 0) continue;
+                        int idx = forgs.IndexOf((_info[a] >> 16) & 0xFFF); if (idx < 0) continue;
+                        float best = float.MaxValue;
+                        for (int si = 0; si < specs.Count; si++)
+                        {
+                            if (!specs[si].Contains(idx)) continue;
+                            float dmin = 0f;
+                            if (specs[si].Count == 2 && byPair)
+                            {
+                                int other = forgs[specs[si][0] == idx ? specs[si][1] : specs[si][0]];
+                                dmin = float.MaxValue;
+                                foreach (int n2 in fnb) if (((_info[n2] >> 16) & 0xFFF) == other) dmin = Mathf.Min(dmin, (_rest[a] - _rest[n2]).sqrMagnitude);
+                            }
+                            if (dmin < best) { best = dmin; specOf[q] = si; }
+                        }
+                    }
+                    for (int q = 0; q < 64; q++) if (specOf[q] > 0) regNodes[r * 64 + q] = -1;
+                    for (int si = 1; si < specs.Count; si++)
+                    {
+                        int id = regOn.Count;
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int a = snapshot[q];
+                            bool mine = a >= 0 && specOf[q] == si;
+                            regNodes.Add(mine ? a : -1);
+                            if (mine) for (int sl = 0; sl < NR; sl++) if (nodeReg[NR * a + sl] == r) { nodeReg[NR * a + sl] = id; break; }
+                        }
+                        regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
+                    }
+                    if (byPair) finePairSplit++;
                     fineSplit++;
                 }
             }
@@ -1737,6 +1779,8 @@ namespace Surgeo.Runtime
                         Debug.Log("[Surgeo] Dissect world: joins: '" + _organs[pa].Name + "' and '" + _organs[pb].Name + "': " + kept0 + " blocks kept, " + drop0 + " dropped as contact only" + (Declared(pa, pb) ? " (declared)" : " (not declared)") + range + ".");
                     }
                     Debug.Log("[Surgeo] Dissect world: joins: " + fineSplit + " fine-lattice blocks split between tissues that are not joined here.");
+                    foreach (var kv in finePairRegions) Debug.Log("[Surgeo] Dissect world: joins: '" + _organs[(int)(kv.Key >> 20)].Name + "' and '" + _organs[(int)(kv.Key & 0xFFFFF)].Name + "': " + kv.Value + " fine-block regions of their own (the block also holds a tissue they are each joined to, not to each other; a particle of that tissue is in the region of the nearer one).");
+                    Debug.Log("[Surgeo] Dissect world: joins: fine blocks split by pair (non-transitive): " + finePairSplit + "; no spare slot taken (each particle keeps its base slot)" + ".");
                 }
                 else Debug.Log("[Surgeo] Dissect world: joins: the scene predates BedSet; data tissues join wherever they touch (as before).");
                 if (coarseBedBridges > 0) Debug.Log("[Surgeo] Dissect world: " + coarseBedBridges + " blocks keep a tissue with an explicit Bed glued to its Bed parts where it also touches parts it does not list.");

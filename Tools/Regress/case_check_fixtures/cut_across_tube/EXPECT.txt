@@ -1,0 +1,2 @@
+clean
+CutAcross is for a sheet only

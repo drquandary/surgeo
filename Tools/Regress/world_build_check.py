@@ -1016,6 +1016,8 @@ class World:
         self.fine_split = 0
         self.mixed_blocks = self.mixed_nodes = 0
         self.rec_mixed, self.rec_bridges, self.rec_fine_groups = {}, [], {}
+        self.fine_pair_split, self.fine_pair_regions = 0, {}
+        self.slot_drops = dict(mixed=0, bridge_fixed=0, bridge_extra=0)
         self.bed_ok = [None] * self.NO
         self.coarse_bed = [None] * self.NO       # a coarse tissue's explicit Bed: glued to those parts only, whatever their class
         self.bed_reach = np.zeros(self.NO)
@@ -1195,6 +1197,7 @@ class World:
         if len(forgs) < 2:
             return
         label = list(range(len(forgs)))
+        okm = set()
         for i in range(len(forgs)):
             for j in range(i + 1, len(forgs)):
                 d, e = forgs[i], forgs[j]
@@ -1209,20 +1212,52 @@ class World:
                             okp = True
                             self.record_pair(ob, oth, ("f", blk), True, node_pos=p)
                 if okp:
+                    okm.add((i, j))
                     fr, to = label[j], label[i]
                     label = [to if x == fr else x for x in label]
                 else:
                     self.record_pair(d, e, ("f", blk), False)
-        if len(set(label)) >= 2:
+        seen_l = []
+        for l in label:
+            if l not in seen_l:
+                seen_l.append(l)
+        # one region per group of joined tissues whose join graph is complete; where it is not (A-S, B-S joined, A-B not) one per joined
+        # pair (not transitive); a tissue of several pairs is in each (DissectWorld.cs, the fine-block split)
+        specs, by_pair = [], False
+        for lab in seen_l:
+            mem = [i for i, l in enumerate(label) if l == lab]
+            edges = sum(1 for i in mem for j in mem if i < j and (i, j) in okm)
+            if len(mem) <= 2 or edges == len(mem) * (len(mem) - 1) // 2:
+                specs.append(mem)
+            else:
+                by_pair = True
+                for i in mem:
+                    for j in mem:
+                        if i < j and (i, j) in okm:
+                            specs.append([i, j])
+                            k = (min(forgs[i], forgs[j]), max(forgs[i], forgs[j]))
+                            self.fine_pair_regions[k] = self.fine_pair_regions.get(k, 0) + 1
+        if len(specs) >= 2:
             self.fine_split += 1
-            order, seen_l = [], []
-            for l in label:
-                if l not in seen_l:
-                    seen_l.append(l)
-            groups = [[] for _ in seen_l]
-            for nd, o in zip(nodes, norg):
-                gi = seen_l.index(label[forgs.index(int(o))]) if int(o) in forgs else 0
-                groups[gi].append(int(nd))
+            if by_pair:
+                self.fine_pair_split += 1
+            groups = [[] for _ in specs]
+            for nd, o, pt in zip(nodes, norg, npos):
+                if int(o) not in forgs:
+                    continue
+                ti = forgs.index(int(o))
+                best, bg = None, 0
+                for gi, sp in enumerate(specs):
+                    if ti not in sp:
+                        continue
+                    dd = 0.0
+                    if by_pair and len(sp) == 2:
+                        other = forgs[sp[0] if sp[1] == ti else sp[1]]
+                        m = norg == other
+                        dd = float(((npos[m] - pt) ** 2).sum(1).min()) if m.any() else 0.0
+                    if best is None or dd < best:
+                        best, bg = dd, gi
+                groups[bg].append(int(nd))       # one region per particle: its base slot, no spare slot taken
             self.rec_fine_groups[bid] = groups
 
     # ------------------------------------------------------------ coarse glue: blocks that hold a data tissue and a static organ
@@ -1454,6 +1489,7 @@ class World:
             for s0 in range(0, len(ic), every):
                 a = int(ic[s0])
                 if used.get(FOFF + a, 0) >= EXTRA:
+                    self.slot_drops["mixed"] += 1
                     continue
                 if len(took) + int(reg[r].sum()) >= 64:
                     break
@@ -1482,6 +1518,8 @@ class World:
                 break
             if used.get(x, 0) < EXTRA or getattr(self.opts, "unlimited_fixed_slots", False):
                 bn.append(x)
+            else:
+                self.slot_drops["bridge_fixed"] += 1
         if not bn or not extra:
             return None
         bcap = min(64 - len(bn), 16)
@@ -1494,6 +1532,7 @@ class World:
                 break
             x = extra[s0]
             if used.get(x, 0) >= EXTRA:
+                self.slot_drops["bridge_extra"] += 1
                 continue
             sampled.append(x)
         if not sampled:
@@ -1582,6 +1621,8 @@ class World:
         res["joins"] = joins
         res["bridges"] = dict(held_back=self.bridge_blocks, static=self.static_bridge_blocks, mixed_blocks=self.mixed_blocks,
                               mixed_nodes=self.mixed_nodes, fine_blocks_split=self.fine_split, j2on=self.j2on, explicit_joins=self.explicit)
+        res["fine_pair_split"] = self.fine_pair_split
+        res["slot_use"] = dict(self.slot_drops, full=int(sum(1 for v in self.used.values() if v >= EXTRA)), used=len(self.used))
         # independent re-check of every kept join: the pair is named by one side (or both are organs) and the node lies at the junction
         bad_out, bad_undecl = [], []
         seen = set()
@@ -1993,15 +2034,20 @@ class Regs:
             extra_rows = []
             for g, groups in W.rec_fine_groups.items():
                 row = F[g]
+                orig = row.copy()
+                g0 = set(int(x) for x in groups[0])
+                for q in range(64):
+                    # the first region stays as the block; the others' particles leave its row
+                    if orig[q] >= 0 and int(orig[q]) not in g0 and any(int(orig[q]) in set(int(x) for x in grp) for grp in groups[1:]):
+                        row[q] = -1
                 for grp in groups[1:]:
                     gs = set(int(x) for x in grp)
                     new = -np.ones(64, np.int32)
                     k = 0
                     for q in range(64):
-                        if row[q] >= 0 and int(row[q]) in gs:
-                            new[k] = row[q]
+                        if orig[q] >= 0 and int(orig[q]) in gs:
+                            new[k] = orig[q]
                             k += 1
-                            row[q] = -1
                     extra_rows.append((new, g))
             self.R_fine = nb
             rows_f = F
@@ -2944,9 +2990,13 @@ def report(res, scene_name, args_src, notes, fails, opts):
     if res["left_out"]:
         L.append("  left out (touching, not in the Bed): " + ", ".join("%s->%s %d" % (x["tissue"], x["static"], x["blocks"]) for x in res["left_out"]))
     b = res["bridges"]
-    L.append("blocks: mixed %d (%d particles taken), held-back bridges %d, static bridges %d, fine blocks split %d; J2 %s, joins %s"
-             % (b["mixed_blocks"], b["mixed_nodes"], b["held_back"], b["static"], b["fine_blocks_split"], "on" if b["j2on"] else "off",
+    L.append("blocks: mixed %d (%d particles taken), held-back bridges %d, static bridges %d, fine blocks split %d (by pair, not transitive: %d); J2 %s, joins %s"
+             % (b["mixed_blocks"], b["mixed_nodes"], b["held_back"], b["static"], b["fine_blocks_split"], res.get("fine_pair_split", 0), "on" if b["j2on"] else "off",
                 "named (JoinedTo)" if b["explicit_joins"] else "inferred"))
+    su = res.get("slot_use")
+    if su:
+        L.append("spare slots (4 a particle, after its 8 base blocks): %d particles use any, %d use all 4; dropped for want of one: mixed stage %d, bridge fixed %d, bridge sampled %d%s" % (
+            su["used"], su["full"], su["mixed"], su["bridge_fixed"], su["bridge_extra"], "  <-- particles ran out" if su["mixed"] or su["bridge_fixed"] or su["bridge_extra"] else ""))
     L.append("pins:")
     for n, p in res["pins"].items():
         L.append("  %-28s %d points: %d kept (a particle within %.1f mm), %d dropped; %d particles pinned%s" % (
@@ -3332,6 +3382,21 @@ def selftest():
     org = _tissue("organ", "organ", *_box([0.010, 0.0, 0.0], [0.030, 0.020, 0.020], 0.004), main=True, fine=False, bed=["FJ9"])
     res, fails = run([org], [sa, sb])
     check("a Bed that gives no glue at all fails naming the part", any("FJ9" in x and "none of it" in x for x in fails), "; ".join(fails))
+
+    # ---- H: two tubes that share fine blocks through a sheet joined to both (J2c): the join is not transitive
+    print("selftest H: tube A and tube B joined to a sheet S, not to each other")
+    main = _tissue("organ", "organ", *_box([0.0, 0.040, 0.0], [0.020, 0.060, 0.020], 0.004), main=True, fine=False)
+    av, at_ = _cyl([0.004, 0.0100, 0.010], [0.024, 0.0100, 0.010], 0.0012)
+    bv, bt_ = _cyl([0.004, 0.0112, 0.010], [0.024, 0.0112, 0.010], 0.0012)
+    sv, st2 = _box([0.004, 0.0085, 0.0112], [0.024, 0.0127, 0.0126], 0.001)
+    lineA = np.stack([np.linspace(0.024, 0.004, 9), np.full(9, 0.0100), np.full(9, 0.010)], 1)
+    lineB = np.stack([np.linspace(0.024, 0.004, 9), np.full(9, 0.0112), np.full(9, 0.010)], 1)
+    ta = _tissue("A", "tube", av, at_, line=lineA)
+    tb = _tissue("B", "tube", bv, bt_, line=lineB)
+    ts = _tissue("S", "sheet", sv, st2, joined_to=["A", "B"], touches=["A", "B"])
+    res, fails = run([main, ta, tb, ts], [stat])
+    W = res["world"] if "world" in res else None
+    check("the blocks holding A, B and S are split by pair", res["bridges"]["fine_blocks_split"] > 0 and res.get("fine_pair_split", 0) > 0, "split %s, by pair %s" % (res["bridges"]["fine_blocks_split"], res.get("fine_pair_split")))
     print("selftest %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

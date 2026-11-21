@@ -615,6 +615,8 @@ namespace Surgeo.Editor.BodyParts3D
                 t.Pinned = ks.Select(kf => l2w.MultiplyPoint3x4(Far(kf))).ToArray();
                 t.PinRadius = 0.002f;
                 t.Narrow = narrow;
+                t.CutAcross = s.CutAcross;
+                if (s.CutAcross) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': CutAcross: a tube divide that touches it cuts it across its full width.");
                 if (narrow) t.Pinned = new Vector3[0];     // a narrow sheet has no pins: the world's glue (its Bed, the far part) holds it
                 // the slab's mid-surface rows (one per row of the grid, from Of's side to the part's): the plan's lines across it, each along the sheet
                 // at one place across, 6 mm apart and 2 mm past both ends; the plan picks the rows nearest its k/(n+1) shares across (n = SheetLines)
