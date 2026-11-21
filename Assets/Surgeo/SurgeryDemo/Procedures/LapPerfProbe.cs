@@ -23,7 +23,7 @@ namespace Surgeo.Demo
         const int Settle = 60, Measure = 300;
         const float BuildTimeout = 300f;
 
-        sealed class Result { public string Name; public float Median, P95, Gpu = -1f, Cpu = -1f, StepsPerFrame, Base = -1f; public string Part; }
+        sealed class Result { public string Name; public float Median, P95, Gpu = -1f, Cpu = -1f, StepsPerFrame, Base = -1f; public string Part, Tag; public bool Cost; }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
@@ -103,20 +103,50 @@ namespace Surgeo.Demo
                     { var e = RunPhase(results[results.Count - 1], world); while (e.MoveNext()) yield return e.Current; }
                     RunUndo(undo);
                 }
-                // R2b step 1: the shadows. Each light's shadows alone (world step and draw off), the static anatomy not casting
-                // (world off, all lights on), the world tissue not casting (step off, draw ON: its baseline is "world step off").
-                var shadowed = new List<Light>();
-                foreach (Light l in FindObjectsByType<Light>(FindObjectsSortMode.None)) if (l.isActiveAndEnabled && l.shadows != LightShadows.None) shadowed.Add(l);
+                // R2b step 1b: the shadows, world step and draw off. Every light with shadows on (inactive objects and disabled
+                // lights too) is logged; then all shadows off (the reference), each live light casting alone, and through a
+                // runtime HDRP volume (reflection, fail-safe) contact shadows off, screen-space shadows off, cascades cut to 1.
+                var shadowed = new List<Light>(); var live = new List<Light>();
+                foreach (Light l in FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None)) if (l.shadows != LightShadows.None) shadowed.Add(l);
                 for (int k = 0; k < shadowed.Count; k++)
                 {
-                    Light l = shadowed[k];
+                    bool on = shadowed[k].isActiveAndEnabled;
+                    if (on) live.Add(shadowed[k]);
+                    Debug.Log("[Surgeo] Perf probe: shadow light " + k + ": " + LightInfo(shadowed[k]) + (on ? "" : " [not active and enabled: costs nothing]"));
+                }
+                Debug.Log("[Surgeo] Perf probe: " + shadowed.Count + " lights with shadows on, " + live.Count + " live; " + CascadeInfo() + ".");
+                {
                     DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
-                    Result res = Phase("world off + light " + k + " shadows off [" + LightInfo(l) + "]");
-                    res.Part = "light " + k + " (" + l.name + ")"; res.Base = results[3].Median;
+                    Result res = Phase("world off + ALL shadows off (reference)");
+                    res.Part = "all shadows off"; res.Tag = "ref"; res.Base = results[3].Median;
                     results.Add(res);
-                    LightShadows was = l.shadows;
-                    undo.Add(() => { if (l != null) l.shadows = was; });
-                    l.shadows = LightShadows.None;
+                    ShadowsOnly(shadowed, null, undo);
+                    { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
+                    RunUndo(undo);
+                }
+                float refMedian = results[results.Count - 1].Median;
+                for (int k = 0; k < live.Count; k++)
+                {
+                    DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
+                    Result res = Phase("world off + only light " + live[k].name + " casting [" + LightInfo(live[k]) + "]");
+                    res.Part = "light " + k + " (" + live[k].name + ") alone costs"; res.Tag = "single"; res.Cost = true; res.Base = refMedian;
+                    results.Add(res);
+                    ShadowsOnly(shadowed, live[k], undo);
+                    { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
+                    RunUndo(undo);
+                }
+                string[,] vols = {
+                    { "contact shadows off", "contact", "UnityEngine.Rendering.HighDefinition.ContactShadows", "enable", "false" },
+                    { "screen-space shadows off", "screen", "UnityEngine.Rendering.HighDefinition.ScreenSpaceShadows", "enable", "false" },
+                    { "cascades cut to 1", "cascade", "UnityEngine.Rendering.HighDefinition.HDShadowSettings", "cascadeShadowSplitCount", "1" } };
+                for (int k = 0; k < vols.GetLength(0); k++)
+                {
+                    DissectWorld.ProbeSkipStep = true; DissectWorld.ProbeHideDraw = true;
+                    object val = vols[k, 4] == "false" ? (object)false : (object)1;
+                    if (!ApplyVolume(vols[k, 2], vols[k, 3], val, undo)) { RunUndo(undo); Debug.Log("[Surgeo] Perf probe: " + vols[k, 0] + ": no such HDRP volume override here (or it failed); not measured."); continue; }
+                    Result res = Phase("world off + " + vols[k, 0] + " (all lights casting)");
+                    res.Part = vols[k, 0]; res.Tag = vols[k, 1]; res.Base = results[3].Median;
+                    results.Add(res);
                     { var e = RunPhase(res, world); while (e.MoveNext()) yield return e.Current; }
                     RunUndo(undo);
                 }
@@ -270,6 +300,71 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Perf probe phase '" + r.Name + "': median " + r.Median.ToString("0.0") + " ms, p95 " + r.P95.ToString("0.0") + " ms, GPU " + F(r.Gpu) + ", CPU " + F(r.Cpu) + ", " + r.StepsPerFrame.ToString("0.00") + " world steps a frame.");
         }
 
+        // Every light but keep (null: all) gets shadows None; the undo is registered before anything changes.
+        static void ShadowsOnly(List<Light> all, Light keep, List<System.Action> undo)
+        {
+            var was = new List<LightShadows>();
+            foreach (Light l in all) was.Add(l != null ? l.shadows : LightShadows.None);
+            undo.Add(() => { for (int i = 0; i < all.Count; i++) if (all[i] != null) all[i].shadows = was[i]; });
+            foreach (Light l in all) if (l != null && l != keep) l.shadows = LightShadows.None;
+        }
+
+        static System.Type FindType(string full)
+        {
+            foreach (System.Reflection.Assembly a in System.AppDomain.CurrentDomain.GetAssemblies()) { System.Type t = a.GetType(full, false); if (t != null) return t; }
+            return null;
+        }
+
+        const BindingFlags Pub = BindingFlags.Public | BindingFlags.Instance;
+        static object GetM(object o, string n) { var t = o.GetType(); var f = t.GetField(n, Pub); if (f != null) return f.GetValue(o); var p = t.GetProperty(n, Pub); return p != null ? p.GetValue(o) : null; }
+        static bool SetM(object o, string n, object v)
+        {
+            var t = o.GetType(); var f = t.GetField(n, Pub); if (f != null) { f.SetValue(o, v); return true; }
+            var p = t.GetProperty(n, Pub); if (p != null && p.CanWrite) { p.SetValue(o, v); return true; }
+            return false;
+        }
+
+        // A global volume made at run time (priority 1000) overriding one parameter of one HDRP volume component. False when the
+        // type, the parameter or the profile is not there; the undo (destroy the volume) is registered first.
+        bool ApplyVolume(string compType, string field, object value, List<System.Action> undo)
+        {
+            try
+            {
+                System.Type ct = FindType(compType), vt = FindType("UnityEngine.Rendering.Volume"), pt = FindType("UnityEngine.Rendering.VolumeProfile");
+                if (ct == null || vt == null || pt == null) return false;
+                var go = new GameObject("PerfProbe volume");
+                UnityEngine.Object prof = ScriptableObject.CreateInstance(pt);
+                undo.Add(() => { if (go != null) Destroy(go); if (prof != null) Destroy(prof); });
+                Component vol = go.AddComponent(vt);
+                SetM(vol, "isGlobal", true); SetM(vol, "priority", 1000f); SetM(vol, "weight", 1f); SetM(vol, "sharedProfile", prof);
+                MethodInfo add = pt.GetMethod("Add", new[] { typeof(System.Type), typeof(bool) });
+                if (add == null) return false;
+                object comp = add.Invoke(prof, new object[] { ct, false });
+                object param = comp != null ? GetM(comp, field) : null;
+                if (param == null) return false;
+                SetM(param, "overrideState", true);
+                return SetM(param, "value", value);
+            }
+            catch (System.Exception e) { Debug.LogWarning("[Surgeo] Perf probe: volume override " + compType + "." + field + " failed: " + e.GetType().Name + " " + e.Message); return false; }
+        }
+
+        // The cascade count of the default volume stack (best effort: a scene volume can differ), and the built-in setting.
+        static string CascadeInfo()
+        {
+            string hd = "?";
+            try
+            {
+                object vm = FindType("UnityEngine.Rendering.VolumeManager")?.GetProperty("instance")?.GetValue(null);
+                object stack = vm != null ? GetM(vm, "stack") : null;
+                System.Type sm = FindType("UnityEngine.Rendering.HighDefinition.HDShadowSettings");
+                object comp = stack != null && sm != null ? stack.GetType().GetMethod("GetComponent", new[] { typeof(System.Type) })?.Invoke(stack, new object[] { sm }) : null;
+                object par = comp != null ? GetM(comp, "cascadeShadowSplitCount") : null;
+                if (par != null) hd = GetM(par, "value")?.ToString() ?? "?";
+            }
+            catch (System.Exception) { }
+            return "directional cascades: HDRP default stack " + hd + ", built-in setting " + QualitySettings.shadowCascades;
+        }
+
         // name, type, angle between the light's axis and the eye camera's, shadow resolution and update mode (HDRP's light data by reflection)
         static string LightInfo(Light l)
         {
@@ -294,7 +389,8 @@ namespace Surgeo.Demo
                 }
                 catch (System.Exception) { }
             }
-            return l.name + ", " + l.type + ", " + ang + " off the scope axis, " + res + ", " + upd;
+            string where = (l.transform.parent != null ? "parent " + l.transform.parent.name : "no parent") + (l.GetComponentInParent<Camera>() != null ? " (camera/scope rig)" : "") + (l.gameObject.activeInHierarchy ? "" : ", object inactive") + (l.enabled ? "" : ", light disabled");
+            return l.name + ", " + l.type + (l.type == LightType.Directional ? " (" + CascadeInfo() + ")" : "") + ", " + where + ", " + ang + " off the scope axis, " + res + ", " + upd;
         }
 
         static string F(float v) { return v < 0f ? "n/a" : v.ToString("0.0"); }
@@ -325,10 +421,26 @@ namespace Surgeo.Demo
             for (int i = 11; i < r.Count; i++)
             {
                 if (r[i].Part == null) continue;
-                b.Append(any ? ", " : " Shadow parts (each vs its baseline, ms): ").Append(r[i].Part).Append(" ~").Append((r[i].Base - r[i].Median).ToString("0.0"));
+                b.Append(any ? ", " : " Shadow parts (each vs its baseline, ms): ").Append(r[i].Part).Append(" ~").Append((r[i].Cost ? r[i].Median - r[i].Base : r[i].Base - r[i].Median).ToString("0.0"));
                 any = true;
             }
             if (any) b.Append(".");
+            Result refR = null, casc = null; float minS = float.MaxValue, maxS = float.MinValue, sumS = 0f; string maxName = ""; int nS = 0;
+            for (int i = 11; i < r.Count; i++)
+            {
+                if (r[i].Tag == "ref") refR = r[i];
+                else if (r[i].Tag == "cascade") casc = r[i];
+                else if (r[i].Tag == "single") { float c = r[i].Median - r[i].Base; nS++; sumS += c; minS = Mathf.Min(minS, c); if (c > maxS) { maxS = c; maxName = r[i].Part; } }
+            }
+            if (refR != null)
+            {
+                float T = both - refR.Median;
+                b.Append(" Shadows verdict: all lights cost ~").Append(T.ToString("0.0")).Append(" ms; ");
+                if (casc != null && both - casc.Median >= 0.5f * T) b.Append("cascades hold it (cut to 1 saves ~").Append((both - casc.Median).ToString("0.0")).Append(").");
+                else if (nS > 0 && minS >= 0.5f * T) b.Append("fixed overhead (even the cheapest single light costs ~").Append(minS.ToString("0.0")).Append(").");
+                else if (nS > 0 && maxS >= 0.5f * T) b.Append("one light holds it: ").Append(maxName).Append(" ~").Append(maxS.ToString("0.0")).Append(".");
+                else b.Append("spread over the lights (singles sum ~").Append(sumS.ToString("0.0")).Append(nS > 0 ? ", cheapest ~" + minS.ToString("0.0") : "").Append(casc != null ? "; cascades to 1 saves ~" + (both - casc.Median).ToString("0.0") : "; cascades not measured").Append(").");
+            }
             Debug.Log(b.ToString());
         }
     }
