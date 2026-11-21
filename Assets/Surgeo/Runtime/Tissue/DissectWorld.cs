@@ -4017,6 +4017,9 @@ namespace Surgeo.Runtime
                 if (_eyeCam == null) _eyeCam = Camera.main;
             }
             Vector4 eyeAt = _eyeCam != null ? (Vector4)_eyeCam.transform.position : Vector4.zero;
+            // -surgeo-hollow-probe 1 (a measuring switch, default off): skin splats seen from their inside drawn flat green (SkinWorld)
+            bool hollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") == "1";
+            Shader.SetGlobalFloat("_SurgeoHollowProbe", hollowProbe ? 1f : 0f);
             foreach (Organ o in _organs)
             {
                 if (o.Draw == null) continue;
@@ -4031,6 +4034,7 @@ namespace Surgeo.Runtime
                 CtSkinParams(cmd, cs, o);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
                 cmd.SetComputeFloatParam(cs, "_Lift", o.IsTissue && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
+                cmd.SetComputeIntParam(cs, "_HollowProbe", hollowProbe ? 1 : 0);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));

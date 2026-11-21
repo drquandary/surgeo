@@ -764,6 +764,7 @@ float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, do
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
 static uint g_Col = 0xBF4080FFu;
+int _HollowProbe;     // -surgeo-hollow-probe 1: a skin splat seen from its inside is turned to the eye and drawn pure green (alpha 1/255 marks it for the shader)
 void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
 {
     uint o = v * (uint)_Stride;
@@ -852,6 +853,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     if (inside) nw = skinN;
     if (_Lift > 0) { float3 ln3 = inside ? skinN : nw; x += _Lift * ln3; }
     float3 u = ft * half, v = fb * half;
+    if (_HollowProbe != 0 && !inside && dot(nw, _Eye.xyz - x) < 0) { v = -v; nw = -nw; g_Col = 0x0100FF00u; }
     float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
     float3 th = t * half, bh = bt * half;
     float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);

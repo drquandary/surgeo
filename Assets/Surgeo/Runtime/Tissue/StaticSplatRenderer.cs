@@ -37,6 +37,8 @@ namespace Surgeo.Runtime
         /// <summary>A sheet seen from inside (the wall's lining): its splats face the eye and it casts no shadow of its own.</summary>
         public bool Inward;
         static Camera s_Eye;
+        // -surgeo-hollow-probe 1 (default off): skin splats seen from their inside are drawn flat magenta (SkinStatic)
+        static readonly bool s_HollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") == "1";
         public int SmoothPasses = 3;
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -468,7 +470,7 @@ namespace Surgeo.Runtime
             bool swapped = m != _source;
             if (!BindSource()) return false;
             int version = MeshBlend.VersionOf(m);
-            if (!swapped && !refresh && version == _lastVersion && !(Inward && (Time.frameCount & 3) == 0)) return false;
+            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && (Time.frameCount & 3) == 0)) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
             if (Inward)
@@ -482,6 +484,15 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(_cs, "_FaceEye", new Vector4(eyeL.x, eyeL.y, eyeL.z, 1f));
             }
             else cmd.SetComputeVectorParam(_cs, "_FaceEye", Vector4.zero);
+            if (s_HollowProbe)
+            {
+                // -surgeo-hollow-probe 1: the eye in this mesh's space, so SkinStatic can find the skin splats facing away from it
+                Camera pc = null; float pTop = float.NegativeInfinity;
+                foreach (Camera eyeC in Camera.allCameras) if (eyeC.isActiveAndEnabled && eyeC.depth > pTop) { pTop = eyeC.depth; pc = eyeC; }
+                Vector3 pe = pc != null ? transform.InverseTransformPoint(pc.transform.position) : Vector3.zero;
+                cmd.SetComputeVectorParam(_cs, "_ProbeEye", new Vector4(pe.x, pe.y, pe.z, pc != null ? 1f : 0f));
+            }
+            else cmd.SetComputeVectorParam(_cs, "_ProbeEye", Vector4.zero);
             cmd.SetComputeIntParam(_cs, "_SrcStride", _srcStride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", _srcPosOff);
             cmd.SetComputeBufferParam(_cs, _kStatic, "_SrcVerts", _srcVb);
             cmd.DispatchCompute(_cs, _kStatic, (_count + 127) / 128, 1, 1);

@@ -75,13 +75,14 @@ void ParticleMatrices(uint id : SV_DispatchThreadID)
 float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, dot(_ToLocal1.xyz, x) + _ToLocal1.w, dot(_ToLocal2.xyz, x) + _ToLocal2.w); }
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
+static uint g_Col = 0xBF4080FFu;
 void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
 {
     uint o = v * (uint)_Stride;
     _Vertices.Store3(o, asuint(p));
     _Vertices.Store3(o + _OffNormal, asuint(n));
     // the colour TissueBleeding writes on unbled tissue (no blood, no coagulation); TissueHDRP reads blood from it
-    _Vertices.Store(o + _OffColor, 0xBF4080FFu);
+    _Vertices.Store(o + _OffColor, g_Col);
     _Vertices.Store2(o + _OffUV0, asuint(uv0));
     _Vertices.Store2(o + _OffUV1, asuint(uv1));
     _Vertices.Store2(o + _OffUV2, asuint(uv2));
@@ -161,6 +162,7 @@ StructuredBuffer<StaticSplat> _Static;
 StructuredBuffer<int> _SrcTris;
 ByteAddressBuffer _SrcVerts;
 int _SrcStride, _SrcPosOff, _StaticCount, _StaticFirst;
+float4 _ProbeEye;     // w > 0 (-surgeo-hollow-probe 1): xyz = the eye in the mesh's space; a skin splat facing away from it is turned to it and drawn pure magenta
 float4 _FaceEye;      // w > 0: a sheet seen from inside (the wall's lining): each splat takes its triangle's facing as it is now, turned to the eye at xyz (the mesh's own space)
 
 float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
@@ -185,6 +187,8 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     float3 t = normalize(cross(n, ax));
     float3 bt = cross(n, t);
     float3 th = t * _Half, bh = bt * _Half;
+    g_Col = 0xBF4080FFu;
+    if (_ProbeEye.w > 0 && dot(n, _ProbeEye.xyz - x) < 0) { bh = -bh; n = -n; g_Col = 0x01FF00FFu; }
     float3 r0 = r.rest - th - bh, r1 = r.rest + th - bh, r2 = r.rest + th + bh, r3 = r.rest - th + bh;
     uint q = (uint)(_StaticFirst + s);
     WriteVertex(4 * q + 0, x - th - bh, n, float2(-1, -1), float2(r0.z, n.z), r0.xy, n.xy);

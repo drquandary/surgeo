@@ -377,8 +377,18 @@ void GetSurfaceAndBuiltinData(FragInputs input, float3 V, inout PositionInputs p
     #endif
 #endif
 
+#if defined(VARYINGS_NEED_COLOR) && !defined(SHADER_STAGE_RAY_TRACING)
+    // Surgeo hollow probe: a marked splat (vertex alpha < 0.02) is flat and unlit, in its vertex colour
+    bool hollowMark = _SurgeoHollowProbe > 0.5 && _SurgeoSplat > 0.5 && input.color.a < 0.02;
+    if (hollowMark) { surfaceData.baseColor = 0; surfaceData.metallic = 0; surfaceData.perceptualSmoothness = 0; }
+#endif
+
     // Caution: surfaceData must be fully initialize before calling GetBuiltinData
     GetBuiltinData(input, V, posInput, surfaceData, alpha, bentNormalWS, depthOffset, layerTexCoord.base, builtinData);
+
+#if defined(VARYINGS_NEED_COLOR) && !defined(SHADER_STAGE_RAY_TRACING)
+    if (hollowMark) builtinData.emissiveColor = input.color.rgb * 3.0 * GetInverseCurrentExposureMultiplier();
+#endif
 
 #ifdef _ALPHATEST_ON
     // Used for sharpening by alpha to mask

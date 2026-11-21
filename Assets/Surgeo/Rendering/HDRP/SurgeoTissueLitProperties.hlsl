@@ -104,6 +104,10 @@ SAMPLER(sampler_LayerInfluenceMaskMap);
 
 #endif
 
+// Surgeo hollow probe (-surgeo-hollow-probe 1, global): a splat the compute kernels marked (vertex alpha < 0.02, the colour in
+// rgb) is drawn flat and unlit in that colour, so a skin seen from its inside shows up on the screen.
+float _SurgeoHollowProbe;
+
 CBUFFER_START(UnityPerMaterial)
 
 // shared constant between lit and layered lit
