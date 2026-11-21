@@ -38,6 +38,8 @@ namespace Surgeo.Runtime
         [Tooltip("Optional: a sheet's lines across it (world, at rest), serialized flat: LinesFlat holds the points of every line one after another, LineCounts the number of points of each.")]
         public Vector3[] LinesFlat = new Vector3[0];
         public int[] LineCounts = new int[0];
+        [Tooltip("Optional, from the builder: each line point's frame, 3 Vector3 per point (world, unit, orthonormal): [3i] along the line (the sheet's run), [3i+1] across it (from Of's side to the far part's), [3i+2] the normal (cross(across, along): the slab's grid-normal side). The points are those of LinesFlat in its order when LinesFlat is set (a sheet's Line is line number rows/2 of them, LineCounts index rows/2, the grid's middle row; its frames start after the points of the lines before it), else those of Line (a tube: along is the tangent, across and normal are any perpendicular pair). Empty when the builder gave none.")]
+        public Vector3[] LineFrames = new Vector3[0];
         [Tooltip("Optional, from the builder: the structures this sheet lies on (its grid within 1.5 mm of their mesh), whether or not a seam line could be run. The scissors' cut of a tube also parts the sheets that touch it.")]
         public string[] Touches = new string[0];
         [Tooltip("Optional, from the builder: a sheet's seam lines (world, at rest), one per tissue it touches, named seam_<structure>, serialized flat as the lines are: SeamFlat holds every line's points, SeamCounts their numbers, SeamNames the names. Each runs along the boundary of where the sheet lies on that tissue, 1 to 2 mm on the free side.")]

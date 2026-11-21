@@ -164,6 +164,7 @@ namespace Surgeo.Editor.BodyParts3D
                 t.PinRadius = rad[0] + 0.001f;
                 // the sweep's own centre points (the path the rod was swept along, world at rest): the plan aims at these, not at bin means of the wall's points
                 t.Line = LineWorld(pts.Select(CoreConvert.ToVector3).ToList(), l2w, 0.002f, 0f);
+                t.LineFrames = TubeFrames(t.Line);
                 Debug.Log("Surgeo: data case: clean tube '" + s.Name + "': plan centre line from the sweep, " + t.Line.Length + " points.");
                 _thin[s.Name] = 2f * rad.Min();
                 x.SoftRest.Add(rod);
@@ -272,17 +273,21 @@ namespace Surgeo.Editor.BodyParts3D
             /// A polyline of catalog-frame points taken to world (at rest, as the tissue's mesh stands): points kept at least
             /// step apart along it (its last always), the ends run on by extend (m) along their own direction there.
             /// </summary>
-            static Vector3[] LineWorld(IList<Vector3> local, Matrix4x4 l2w, float step, float extend)
+            static Vector3[] LineWorld(IList<Vector3> local, Matrix4x4 l2w, float step, float extend) => LineWorld(local, l2w, step, extend, null);
+
+            /// <summary>As above; when idx is given it gets, per kept point, the index in local it came from.</summary>
+            static Vector3[] LineWorld(IList<Vector3> local, Matrix4x4 l2w, float step, float extend, List<int> idx)
             {
                 var keep = new List<Vector3>();
+                idx?.Clear();
                 for (int i = 0; i < local.Count; i++)
                 {
                     Vector3 w = l2w.MultiplyPoint3x4(local[i]);
                     if (keep.Count == 0 || (w - keep[keep.Count - 1]).magnitude >= step || i == local.Count - 1)
                     {
                         // the last point replaces a kept one closer than half a step (no stub), else it is added
-                        if (i == local.Count - 1 && keep.Count > 1 && (w - keep[keep.Count - 1]).magnitude < 0.5f * step) keep[keep.Count - 1] = w;
-                        else keep.Add(w);
+                        if (i == local.Count - 1 && keep.Count > 1 && (w - keep[keep.Count - 1]).magnitude < 0.5f * step) { keep[keep.Count - 1] = w; if (idx != null) idx[idx.Count - 1] = i; }
+                        else { keep.Add(w); idx?.Add(i); }
                     }
                 }
                 if (extend > 0f && keep.Count >= 2)
@@ -291,6 +296,23 @@ namespace Surgeo.Editor.BodyParts3D
                     keep[0] += d0 * extend; keep[keep.Count - 1] += d1 * extend;
                 }
                 return keep.ToArray();
+            }
+
+            /// <summary>WorldTissue.LineFrames for a tube's line: per point [along (tangent), across, normal], the perpendicular pair carried along the line without twist (a tube has no across).</summary>
+            static Vector3[] TubeFrames(Vector3[] line)
+            {
+                var f = new Vector3[line.Length * 3];
+                Vector3 prevN = Vector3.zero;
+                for (int i = 0; i < line.Length; i++)
+                {
+                    Vector3 a = (line[Mathf.Min(line.Length - 1, i + 1)] - line[Mathf.Max(0, i - 1)]);
+                    a = a.sqrMagnitude > 1e-18f ? a.normalized : Vector3.right;
+                    Vector3 n = prevN.sqrMagnitude > 0f ? prevN - a * Vector3.Dot(prevN, a) : (Mathf.Abs(a.y) < 0.9f ? Vector3.up : Vector3.right) - a * Vector3.Dot(Mathf.Abs(a.y) < 0.9f ? Vector3.up : Vector3.right, a);
+                    n = n.sqrMagnitude > 1e-12f ? n.normalized : Vector3.Cross(a, Vector3.forward).normalized;
+                    prevN = n;
+                    f[3 * i] = a; f[3 * i + 1] = Vector3.Cross(a, n); f[3 * i + 2] = n;
+                }
+                return f;
             }
 
             /// <summary>The point at arc length at (m) along a polyline (its last point past its end).</summary>
@@ -328,35 +350,69 @@ namespace Surgeo.Editor.BodyParts3D
                 float width = s.WidthMm * 1e-3f;
                 Vector3 Near(float kf) { int k = Mathf.Min(along - 1, (int)kf); return Vector3.Lerp(nearPts[k], nearPts[k + 1], kf - k); }
                 Vector3 Far(float kf) { int k = Mathf.Min(along - 1, (int)kf); return Vector3.Lerp(farPts[k], farPts[k + 1], kf - k); }
+                float thick = Mathf.Max(0.0015f, FineH + 0.002f);
+                // the old bulge (width minus the gap, halved, plus 2 mm) is a half-sine arch: over a gap c and height h its top turns
+                // with radius c^2 / (h pi^2), and where that is under half the slab's thickness the two limbs fuse into one lump in
+                // the lattice (the gastrosplenic ligament: gap 2.4 mm, 7.8 mm high). So: under 2 x (thickness + 1 mm) of gap a flat
+                // bridge with at most a 2 mm arch (and no sharper a turn than the slab's own thickness allows); above it the bulge, cut
+                // to the height at which the limbs at the turn stay thickness + 1 mm apart (2 R >= thickness + 1 mm).
+                float apart = thick + 0.001f;
+                float ArchHeight(float c, bool log, ref int nFlat, ref int nBulged, ref float maxArch, ref float minLimbs)
+                {
+                    float full = Mathf.Max(0f, (width - c) * 0.5f) + 0.002f;
+                    bool flat = c < 2f * apart;
+                    float s = flat ? thick : apart;
+                    float ok = 2f * c * c / (s * Mathf.PI * Mathf.PI);
+                    float h = Mathf.Min(flat ? Mathf.Min(0.002f, full) : full, ok);
+                    if (log)
+                    {
+                        if (flat) { nFlat++; maxArch = Mathf.Max(maxArch, h); }
+                        else { nBulged++; if (h > 1e-6f) minLimbs = Mathf.Min(minLimbs, 2f * c * c / (h * Mathf.PI * Mathf.PI)); }
+                    }
+                    return h;
+                }
+                int dN = 0, dB = 0; float dA = 0f, dL = float.MaxValue;
                 // the old path's surface at kf stations along (0 .. along) and u across (0 on Of, 1 on the part): at whole
-                // stations the old grid's points themselves
+                // stations the old grid's points, but for the arch's height
                 Vector3 At(float kf, float u)
                 {
                     Vector3 n0 = Near(kf), f0 = Far(kf);
-                    float bulge = Mathf.Max(0f, (width - Vector3.Distance(n0, f0)) * 0.5f) + 0.002f;
+                    float bulge = ArchHeight(Vector3.Distance(n0, f0), false, ref dN, ref dB, ref dA, ref dL);
                     return Vector3.Lerp(n0, f0, u) + cavity * (bulge * Mathf.Sin(u * Mathf.PI));
                 }
-                // along: each station's step cut so no row's step is over the spacing
+                // along: each station's step cut so no row's step is over the spacing, measured on the flat bridge (the lines
+                // between the near and far points), not on the arch
+                Vector3 Flat(float kf, float u) => Vector3.Lerp(Near(kf), Far(kf), u);
                 var ks = new List<float>();
                 for (int k = 0; k < along; k++)
                 {
                     float most = 0f;
-                    for (int j = 0; j <= 12; j++) most = Mathf.Max(most, Vector3.Distance(At(k, j / 12f), At(k + 1, j / 12f)));
+                    for (int j = 0; j <= 12; j++) most = Mathf.Max(most, Vector3.Distance(Flat(k, j / 12f), Flat(k + 1, j / 12f)));
                     int n = Mathf.Max(1, Mathf.CeilToInt(most / WorldSpacing));
                     for (int q = 0; q < n; q++) ks.Add(k + (float)q / n);
                 }
                 ks.Add(along);
+                // what was done, per sheet
+                int nFlat = 0, nBulged = 0; float maxArch = 0f, minLimbs = float.MaxValue;
+                foreach (float kf in ks) ArchHeight(Vector3.Distance(Near(kf), Far(kf)), true, ref nFlat, ref nBulged, ref maxArch, ref minLimbs);
+                string shape = (nFlat > 0 ? "flat bridge, arch " + (maxArch * 1000f).ToString("0.0") + " mm at most (" + nFlat + " of " + ks.Count + " columns, gap under " + (2f * apart * 1000f).ToString("0.0") + " mm)" : "")
+                             + (nFlat > 0 && nBulged > 0 ? "; " : "")
+                             + (nBulged > 0 ? "bulged, limbs >= " + (minLimbs == float.MaxValue ? "n/a" : (minLimbs * 1000f).ToString("0.0")) + " mm apart (" + nBulged + " of " + ks.Count + " columns)" : "");
+                Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': " + shape + ".");
                 // across: rows even in u, as many as its steepest stretch needs
                 float steep = 0f;
                 foreach (float kf in ks)
                     for (int j = 0; j < 48; j++) steep = Mathf.Max(steep, Vector3.Distance(At(kf, j / 48f), At(kf, (j + 1) / 48f)) * 48f);
-                int across = Mathf.Max(6, Mathf.CeilToInt(steep / WorldSpacing));
+                int across = Mathf.Max(4, Mathf.CeilToInt(steep / WorldSpacing));      // the path is now nearly the flat width; 4 rows keep a 2.4 mm gap at 0.6 mm
                 int rows = across + 1, cols = ks.Count;
                 var grid = new Vec3[rows * cols];
                 for (int r = 0; r < rows; r++)
                     for (int c = 0; c < cols; c++) grid[r * cols + c] = CoreConvert.ToVec3(At(ks[c], (float)r / across));
-                float thick = Mathf.Max(0.0015f, FineH + 0.002f);
                 MeshData slab = Slab(grid, rows, cols, thick, WorldSpacing, Pretty(s.Name) + "Slab");
+                int overBy = OverusedByPlace(slab);
+                int fused = FusedPoints(grid, rows, cols, 2f * thick, apart, out float fusedD);
+                Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': fused points " + fused + (fused > 0 ? " (closest " + (fusedD * 1000f).ToString("0.00") + " mm)" : "") + "; edges overused by place " + overBy + " (coincident stations, zero-area triangles: information only).");
+                if (fused > 0) Debug.LogError("Surgeo: data case: clean sheet '" + s.Name + "': the slab folds onto itself: fused points " + fused + " (closest " + (fusedD * 1000f).ToString("0.00") + " mm; far apart along the surface, nearer in space than thickness + 1 mm = " + (apart * 1000f).ToString("0.0") + " mm) (" + shape + "); the lattice would fuse them and no cut could part the sheet. Check the gap and WidthMm.");
                 string look = string.IsNullOrEmpty(s.Look) ? "Fat" : s.Look;
                 Material fat = x.Catalog.MaterialFor(look) ?? TissueMaterialLibrary.ForTissue(look);
                 var mats = new[] { fat };
@@ -368,12 +424,27 @@ namespace Surgeo.Editor.BodyParts3D
                 // the slab's mid-surface rows (one per row of the grid, from Of's side to the part's): the plan's lines across it, each along the sheet
                 // at one place across, 6 mm apart and 2 mm past both ends; the plan picks the rows nearest its k/(n+1) shares across (n = SheetLines)
                 var rowLines = new List<Vector3[]>();
+                var frames = new List<Vector3>();
+                var kept = new List<int>();
                 for (int r = 0; r < rows; r++)
                 {
                     var row = new List<Vector3>(cols);
                     for (int c = 0; c < cols; c++) row.Add(CoreConvert.ToVector3(grid[r * cols + c]));
-                    rowLines.Add(LineWorld(row, l2w, 0.006f, 0.002f));
+                    rowLines.Add(LineWorld(row, l2w, 0.006f, 0.002f, kept));
+                    // each kept point's frame from the grid at its column: along (the row's run), across (the column's, Of to the part), normal = across x along
+                    foreach (int c in kept)
+                    {
+                        Vector3 aw = l2w.MultiplyVector(row[Mathf.Min(cols - 1, c + 1)] - row[Mathf.Max(0, c - 1)]);
+                        for (int w = 2; aw.sqrMagnitude < 1e-18f && w < cols; w++) aw = l2w.MultiplyVector(row[Mathf.Min(cols - 1, c + w)] - row[Mathf.Max(0, c - w)]);
+                        Vector3 cw = l2w.MultiplyVector(CoreConvert.ToVector3(grid[Mathf.Min(rows - 1, r + 1) * cols + c]) - CoreConvert.ToVector3(grid[Mathf.Max(0, r - 1) * cols + c]));
+                        aw = aw.sqrMagnitude > 1e-18f ? aw.normalized : Vector3.right;
+                        Vector3 nw = Vector3.Cross(cw, aw);
+                        if (nw.sqrMagnitude < 1e-18f) nw = Vector3.Cross(Mathf.Abs(aw.y) < 0.9f ? Vector3.up : Vector3.right, aw);
+                        nw.Normalize();
+                        frames.Add(aw); frames.Add(Vector3.Cross(aw, nw)); frames.Add(nw);
+                    }
                 }
+                t.LineFrames = frames.ToArray();
                 t.LinesFlat = rowLines.SelectMany(l => l).ToArray();
                 t.LineCounts = rowLines.Select(l => l.Length).ToArray();
                 t.Line = rowLines[rows / 2];     // its centre line: the middle row
@@ -421,7 +492,7 @@ namespace Surgeo.Editor.BodyParts3D
                         bool high = byCol ? sumC / marked > (cols - 1) * 0.5 : sumR / marked > (rows - 1) * 0.5;
                         int n = byCol ? rows : cols, m = byCol ? cols : rows;
                         int globalB = byCol ? (high ? minC - inw : maxC + inw) : (high ? minR - inw : maxR + inw);
-                        if (globalB < 0 || globalB >= m) { Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "': " + marked + " grid points marked but no free side (the set reaches the sheet's edge)."); continue; }
+                        if (globalB < 0 || globalB >= m) { Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "': " + marked + " grid points marked but no free side (the set reaches the sheet's edge). Meaning: the sheet lies wholly on '" + other + "' along its edge: no seam line; it is attached there (its Bed) and nothing on that side is free to part. Fix, if the case means to divide it from '" + other + "': leave '" + other + "' out of the sheet's Bed and give the sheet a free margin along that edge (a wider WidthMm, or a different Of / Parts)."); continue; }
                         var seam = new List<Vector3>(); var bs = new int[n];
                         for (int k = 0; k < n; k++)
                         {
@@ -437,13 +508,22 @@ namespace Surgeo.Editor.BodyParts3D
                         // a sheet is pinned only where it runs on into tissue that stays: for the seam to the target (the specimen) the far-edge pins
                         // on the marked tissue's side of it (within the marked set's span), and those near enough to hold across it, are dropped
                         if (other == _f.Target)
+                        {
+                            var pds = new float[cols]; float nearestPin = float.MaxValue;
+                            for (int c = 0; c < cols; c++) { pds[c] = PointToLine(t.Pinned[c], line); if (!byCol && c >= minC && c <= maxC) nearestPin = Mathf.Min(nearestPin, pds[c]); }     // only an along-run seam, only the pins in the marked span (a seam across the rows ends on its own pin)
+                            // a seam within the pins' reach of the far edge: the sheet is too narrow there to separate a strip from the pins; none dropped
+                            bool narrow = nearestPin < pinReach;
+                            if (narrow) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': the seam with '" + other + "' lies " + (nearestPin * 1000f).ToString("0.0") + " mm from the far edge (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm): too narrow to part a strip there; no far-edge pins dropped for it.");
+                            int span = Mathf.CeilToInt(pinDrop / WorldSpacing);       // the reach drop applies only within the marked span (and this margin)
                             for (int c = 0; c < cols; c++)
                             {
-                                float pd = PointToLine(t.Pinned[c], line);
-                                pinSeamD[c] = Mathf.Min(pinSeamD[c], pd);
+                                pinSeamD[c] = Mathf.Min(pinSeamD[c], pds[c]);
+                                if (narrow) continue;
                                 bool onMarked = byCol ? (high ? c > bs[rows - 1] : c < bs[rows - 1]) : (c >= minC && c <= maxC && (high ? rows - 1 > bs[c] : rows - 1 < bs[c]));
-                                if (onMarked || pd < pinDrop) dropPin[c] = true;
+                                bool inSpan = byCol ? (c >= minC - span && c <= maxC + span) : (c >= minC - span && c <= maxC + span);
+                                if (onMarked || (pds[c] < pinDrop && inSpan)) dropPin[c] = true;
                             }
+                        }
                         Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "': " + marked + " grid points marked, line " + (len * 1000f).ToString("0") + " mm, " + line.Length + " points (" + (byCol ? "across the rows, on the " + (high ? "lower" : "higher") + "-index side of the marked set along the run" : "along the run, on the " + (high ? "lower" : "higher") + "-index side of the marked set across it") + ").");
                     }
                     t.Touches = touches.ToArray();
@@ -672,6 +752,65 @@ namespace Surgeo.Editor.BodyParts3D
                     }
                 }
                 return new MeshData(pos.ToArray(), all.ToArray(), name);
+            }
+
+            /// <summary>The edges used by more than two triangles once the vertices are welded by place (MeshNote's "overused by place").</summary>
+            static int OverusedByPlace(MeshData m)
+            {
+                var weld = new Dictionary<(int, int, int), int>();
+                var id = new int[m.VertexCount];
+                for (int i = 0; i < id.Length; i++)
+                {
+                    Vec3 p = m.Positions[i];
+                    var key = ((int)MathF.Round(p.x * 1e6f), (int)MathF.Round(p.y * 1e6f), (int)MathF.Round(p.z * 1e6f));
+                    if (!weld.TryGetValue(key, out int w)) { w = weld.Count; weld[key] = w; }
+                    id[i] = w;
+                }
+                var uses = new Dictionary<long, int>();
+                int[] tri = m.Triangles;
+                for (int t = 0; t + 2 < tri.Length; t += 3)
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int a = id[tri[t + e]], b = id[tri[t + (e + 1) % 3]];
+                        long k = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                        uses[k] = uses.TryGetValue(k, out int n) ? n + 1 : 1;
+                    }
+                int over = 0;
+                foreach (int c in uses.Values) if (c > 2) over++;
+                return over;
+            }
+
+            /// <summary>
+            /// Fusion of a sheet's grid (the mid-surface): points far apart along the surface (more than apartAlong, by the arc lengths
+            /// along a row and down a column) yet nearer in space than apartIn. A fold's limbs are such points; coincident stations
+            /// (zero-area triangles) lie close along the surface too, so they do not count. Returns the number of such points
+            /// and the closest such distance (m).
+            /// </summary>
+            static int FusedPoints(Vec3[] grid, int rows, int cols, float apartAlong, float apartIn, out float closest)
+            {
+                var P = new Vector3[grid.Length];
+                for (int i = 0; i < P.Length; i++) P[i] = CoreConvert.ToVector3(grid[i]);
+                var arcRow = new float[grid.Length];      // along row r to column c
+                var arcCol = new float[grid.Length];      // down column c to row r
+                for (int r = 0; r < rows; r++) for (int c = 1; c < cols; c++) arcRow[r * cols + c] = arcRow[r * cols + c - 1] + Vector3.Distance(P[r * cols + c], P[r * cols + c - 1]);
+                for (int c = 0; c < cols; c++) for (int r = 1; r < rows; r++) arcCol[r * cols + c] = arcCol[(r - 1) * cols + c] + Vector3.Distance(P[r * cols + c], P[(r - 1) * cols + c]);
+                float in2 = apartIn * apartIn; int n = 0; float best = float.MaxValue;
+                for (int a = 0; a < P.Length; a++)
+                {
+                    int ra = a / cols, ca = a % cols;
+                    for (int b = a + 1; b < P.Length; b++)
+                    {
+                        float d2 = (P[a] - P[b]).sqrMagnitude;
+                        if (d2 >= in2) continue;
+                        int rb = b / cols, cb = b % cols;
+                        float dv = arcCol[ra * cols + ca] - arcCol[rb * cols + ca], dh = arcRow[rb * cols + ca] - arcRow[rb * cols + cb];
+                        float surf = Mathf.Sqrt(dv * dv + dh * dh);
+                        if (surf <= apartAlong) continue;
+                        n++; best = Mathf.Min(best, Mathf.Sqrt(d2));
+                    }
+                }
+                closest = best;
+                return n;
             }
 
             /// <summary>
