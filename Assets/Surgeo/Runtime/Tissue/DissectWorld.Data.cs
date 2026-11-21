@@ -281,6 +281,16 @@ namespace Surgeo.Runtime
             public string Tissue; public int Size, Shared, Pins, GlueBlocks;
             public readonly Dictionary<string, int> GlueTo = new Dictionary<string, int>();
             public readonly List<Vector3> Rest = new List<Vector3>();
+            public readonly List<BagShared> Blocks = new List<BagShared>();
+        }
+
+        /// <summary>One block a staying piece shares with the specimen: where its staying particles lie (rest, world), and its specimen-side
+        /// particles by owner (the tissue's name; the particles' rest places). A block with a specimen-side particle of the piece's own tissue is one
+        /// tissue's (a cut left a bridge); otherwise it is a join between two tissues.</summary>
+        public sealed class BagShared
+        {
+            public Vector3 StayAt;
+            public readonly Dictionary<string, List<Vector3>> Spec = new Dictionary<string, List<Vector3>>();
         }
 
         /// <summary>The staying pieces the last BagTears met, most shared blocks first (at most 6; empty when nothing would tear).</summary>
@@ -319,7 +329,25 @@ namespace Surgeo.Runtime
             {
                 inBlock.Clear();
                 for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && !_bagged[a] && pieceOf[a] >= 0) inBlock.Add(pieceOf[a]); }
-                foreach (int pi in inBlock) pieces[pi].Shared++;
+                BagShared proto = null;
+                var specSide = new Dictionary<string, List<Vector3>>();
+                for (int q = 0; q < 64; q++)
+                {
+                    int a = _regNodesA[r * 64 + q];
+                    if (a < 0 || (_info[a] & Loose) != 0 || !_bagged[a] || !IsDataParticle(a)) continue;
+                    string own = TissueLabel((_info[a] >> 16) & 0xFFF);
+                    if (!specSide.TryGetValue(own, out List<Vector3> l)) specSide[own] = l = new List<Vector3>();
+                    l.Add(_rest[a]);
+                }
+                foreach (int pi in inBlock)
+                {
+                    pieces[pi].Shared++;
+                    Vector3 sum = Vector3.zero; int cnt = 0;
+                    for (int q = 0; q < 64; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && !_bagged[a] && pieceOf[a] == pi) { sum += _rest[a]; cnt++; } }
+                    proto = new BagShared { StayAt = cnt > 0 ? sum / cnt : Vector3.zero };
+                    foreach (var kv in specSide) proto.Spec[kv.Key] = kv.Value;
+                    pieces[pi].Blocks.Add(proto);
+                }
             }
             foreach (int r in _crossRegs)
             {

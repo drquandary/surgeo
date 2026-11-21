@@ -259,7 +259,33 @@ namespace Surgeo.Demo
                 var names = new List<KeyValuePair<string, int>>(st.GlueTo);
                 names.Sort((x, y) => y.Value != x.Value ? y.Value.CompareTo(x.Value) : string.CompareOrdinal(x.Key, y.Key));
                 foreach (var kv in names) { if (glue.Length > 0) glue.Append(", "); glue.Append(kv.Key + " " + kv.Value); }
-                Debug.Log("[Surgeo] Plan (world): bag of " + specimen.Name + ": stays: " + st.Tissue + " piece " + st.Size + " particles (share " + range + "): glue " + st.GlueBlocks + " blocks" + (glue.Length > 0 ? " to " + glue : "") + ", pins " + st.Pins + "; shares " + st.Shared + " blocks with the specimen.");
+                // what the shared blocks are: one tissue's own (a specimen-side particle of the piece's tissue: a bridge a cut left) or a join to another tissue;
+                // and where along the piece they sit (10 bins of its structure's line)
+                int same = 0, both = 0; var bothN = new Dictionary<string, int>(); var sameShares = new List<float>();
+                var joinN = new Dictionary<string, int>(); var joinShares = new Dictionary<string, List<float>>();
+                var hist = new int[10]; int noPlace = 0;
+                foreach (DissectWorld.BagShared bl in st.Blocks)
+                {
+                    bool own = bl.Spec.ContainsKey(st.Tissue), mixed = own && bl.Spec.Count > 1;
+                    if (mixed) { both++; foreach (var kv in bl.Spec) if (kv.Key != st.Tissue) { bothN.TryGetValue(kv.Key, out int bc); bothN[kv.Key] = bc + 1; } }
+                    else if (own) same++;
+                    foreach (var kv in bl.Spec)
+                    {
+                        if (own && kv.Key != st.Tissue) continue;
+                        PlanStructure os = PlanFindOf(kv.Key);
+                        List<float> sl = own ? sameShares : (joinShares.TryGetValue(kv.Key, out List<float> jl) ? jl : (joinShares[kv.Key] = new List<float>()));
+                        if (!own) { joinN.TryGetValue(kv.Key, out int jc); joinN[kv.Key] = jc + 1; }
+                        if (os != null) foreach (Vector3 q in kv.Value) { float sh = LineShareOfRest(os, q); if (sh >= 0f) sl.Add(sh); }
+                    }
+                    float at = ps != null ? LineShareOfRest(ps, bl.StayAt) : -1f;
+                    if (at < 0f) noPlace++; else hist[Mathf.Min(9, (int)(at * 10f))]++;
+                }
+                System.Func<List<float>, string> span = l => { if (l == null || l.Count == 0) return ""; l.Sort(); return ", specimen side share " + Pct(l[0]) + "-" + Pct(l[l.Count - 1]) + " %"; };
+                var kinds = new System.Text.StringBuilder();
+                if (same + both > 0) kinds.Append(same + " same-tissue (" + st.Tissue + span(sameShares) + ")");
+                if (both > 0) kinds.Append(", " + both + " both (" + st.Tissue + " + " + string.Join(" + ", bothN.Keys) + ": cutting the bridge leaves the join)");
+                foreach (var kv in joinN) { if (kinds.Length > 0) kinds.Append(", "); kinds.Append(kv.Value + " joins to " + kv.Key + span(joinShares[kv.Key])); }
+                Debug.Log("[Surgeo] Plan (world): bag of " + specimen.Name + ": stays: " + st.Tissue + " piece " + st.Size + " particles (share " + range + "): glue " + st.GlueBlocks + " blocks" + (glue.Length > 0 ? " to " + glue : "") + ", pins " + st.Pins + "; shares " + st.Shared + " blocks: " + kinds + "; along the piece: [" + string.Join(" ", hist) + "]" + (noPlace > 0 ? " (" + noPlace + " not placed)" : "") + ".");
             }
         }
 
