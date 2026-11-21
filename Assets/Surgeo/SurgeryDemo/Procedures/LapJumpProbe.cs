@@ -161,7 +161,7 @@ namespace Surgeo.Demo
                 }
             }
             catch (System.Exception e) { Debug.LogWarning("[Surgeo] Jump probe: no csv (" + e.Message + ")."); }
-            Debug.Log("[Surgeo] Jump probe on: a drawn point jumps when its motion from the frame before changes by more than " + (JumpSpeed * 1000f).ToString("0") + " mm/s and " + (JumpDistance * 1000f).ToString("0.0") + " mm, or it is drawn faster than " + (FastSpeed * 1000f).ToString("0") + " mm/s (moves of more than " + (JumpDistance * 1000f).ToString("0.0") + " mm in a physics step faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s are logged, not checked).");
+            Debug.Log("[Surgeo] Jump probe on: a drawn point jumps when its motion from the frame before changes by more than " + (JumpSpeed * 1000f).ToString("0") + " mm/s and " + (JumpDistance * 1000f).ToString("0.0") + " mm, or it is drawn faster than " + (FastSpeed * 1000f).ToString("0") + " mm/s (moves of more than " + (JumpDistance * 1000f).ToString("0.0") + " mm in a physics step faster than " + (JumpSpeed * 1000f).ToString("0") + " mm/s are logged, not checked). World tissues: judged once at least " + WorldMinSteps + " world steps of readback data have passed since the last judged one, and only over spans of up to " + WorldMaxSteps + " steps (a longer span only sets the velocity); a point jumps when its velocity changes by more than " + (WorldJumpSpeed * 1000f).ToString("0") + " mm/s between two judged spans and it moved more than " + (WorldJumpDistance * 1000f).ToString("0.0") + " mm in the later one, or it is drawn faster than " + (FastSpeed * 1000f).ToString("0") + " mm/s and moved more than " + (JumpDistance * 1000f).ToString("0.0") + " mm. Note: a velocity change over " + (WorldJumpSpeed * 1000f).ToString("0") + " mm/s between spans of 100 ms or more can fire on a smooth acceleration of about 1 m/s2 once the tissue moves fast (the old per-frame rule needed about 6 m/s2), so brisk retraction or extraction may count.");
         }
 
         static float Arg(string flag, float fallback)
@@ -478,14 +478,21 @@ namespace Surgeo.Demo
                 if (!_world.TryGetValue(t, out WorldDrawn wd)) _world[t] = wd = new WorldDrawn();
                 int n = t.PointCount;
                 // The points stand still between readbacks and then move at once: a frame with no new readback shows what
-                // the frame before showed, so it is not judged. A fresh readback is judged over the span since the last
-                // one (its motion and speed over that span).
+                // the frame before showed, so it is not judged. A fixed time base: a tissue is judged only once at least
+                // WorldMinSteps world steps of data have passed since the last judged readback (ReadStep), over the actual
+                // span between the two; readbacks that arrive sooner are skipped for judging (the points are still drawn).
                 if (wd.Count == n && t.ReadSerial == wd.Serial) continue;
-                // The data's own span: the physics steps between the two readbacks' data (the time between applying them
-                // varies with the readback's lag, and requests are skipped while 6 are pending).
-                float span = (t.ReadStep - wd.Step) * Time.fixedDeltaTime;
-                bool compare = wd.Count == n && span > 0f;
+                wd.Serial = t.ReadSerial;
+                int steps = t.ReadStep - wd.Step;
+                // steps < 0: the world was rebuilt (its step count restarted): re-baseline, nothing to compare
+                if (wd.Count == n && steps >= 0 && steps < WorldMinSteps) { _worldSkipped++; continue; }
+                float span = steps * Time.fixedDeltaTime;
+                bool compare = wd.Count == n && steps > 0;
+                // a span longer than WorldMaxSteps is a gap: it only sets the velocity (the floor would grow with the span)
+                bool gap = compare && steps > WorldMaxSteps;
                 if (wd.Seen.Length < n) { wd.Seen = new Vector3[n]; wd.SeenVel = new Vector3[n]; }
+                // the first judged span only sets the velocity (a tissue that starts to move has no velocity to change from)
+                bool judge = compare && !gap && wd.Judged > 0;
                 int over = 0, mostAt = -1;
                 float most = 0f, mostSpeed = 0f;
                 Vector3 at = Vector3.zero;
@@ -494,7 +501,7 @@ namespace Surgeo.Demo
                     Vector3 w = t.PointNow(i);
                     // Points the world has taken out of play (cut away, in the bag) go where their carriers go: not drawn tissue.
                     if (t.IsGone(i)) { wd.SeenVel[i] = Vector3.zero; wd.Seen[i] = w; continue; }
-                    if (compare && Judge(w, ref wd.Seen[i], ref wd.SeenVel[i], span, out float jerk, out float speed))
+                    if (compare && JudgeWorld(w, ref wd.Seen[i], ref wd.SeenVel[i], span, judge, out float jerk, out float speed))
                     {
                         over++;
                         if (jerk > most) { most = jerk; mostSpeed = speed; mostAt = i; at = w; }
@@ -502,28 +509,68 @@ namespace Surgeo.Demo
                     else if (!compare) wd.SeenVel[i] = Vector3.zero;
                     wd.Seen[i] = w;
                 }
-                wd.Count = n; wd.At = now; wd.Serial = t.ReadSerial;
-                if (compare && !_floorLogged)
-                {
-                    _floorLogged = true;
-                    Debug.Log("[Surgeo] Jump probe: world tissues are judged once per readback over its data span (" + (span * 1000f).ToString("0") + " ms the first time); a jump there must exceed " + (Mathf.Max(JumpDistance, JumpSpeed * span) * 1000f).ToString("0.0") + " mm (JumpSpeed x span, at least " + (JumpDistance * 1000f).ToString("0.0") + " mm): smaller pops inside a span are not seen.");
-                }
-                wd.Step = t.ReadStep;
+                wd.Count = n; wd.At = now; wd.Step = t.ReadStep;
+                if (compare) { wd.Judged++; if (judge) _spanSteps.Add(steps); else if (gap) _worldGaps++; }
+                else wd.Judged = 0;
                 if (!compare) continue;
                 measured = true;
                 string name = t.name + " (world)";
                 if (most > _step.DrawnMost) { _step.DrawnMost = most; _step.DrawnMostSpeed = mostSpeed; _step.DrawnMostWhat = name; _step.DrawnMostAt = now; }
+                if (!_worldStep.TryGetValue(name, out WStat ws)) _worldStep[name] = ws = new WStat();
+                ws.Spans++;
                 if (over == 0) continue;
                 jumped = true;
                 _step.DrawnVertices += over;
+                ws.N++;
+                if (most > ws.Worst) { ws.Worst = most; ws.Speed = mostSpeed; ws.Point = mostAt; ws.Share = LineShare(t, mostAt); }
                 Row("drawn", name, over, most, mostSpeed, at, mostAt + ",world point");
             }
             if (measured) _step.DrawnFrames++;
             if (jumped) _step.DrawnJumps++;
         }
 
-        sealed class WorldDrawn { public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0]; public int Count = -1, Serial = -1, Step; public float At; }
-        bool _floorLogged;
+        sealed class WorldDrawn { public Vector3[] Seen = new Vector3[0], SeenVel = new Vector3[0]; public int Count = -1, Serial = -1, Step, Judged; public float At; }
+
+        // Fixed time base and thresholds for the world tissues (physical units, independent of the first span): judged once
+        // at least WorldMinSteps world steps of data lie between two readbacks; a point jumps when its velocity changes by
+        // more than WorldJumpSpeed between two consecutive judged spans AND it moved more than WorldJumpDistance in the
+        // later one (the old rule at a 100 ms span: 100 mm/s x 0.1 s = 10 mm), or it is drawn faster than FastSpeed and moved
+        // more than JumpDistance.
+        const int WorldMinSteps = 5, WorldMaxSteps = 10;
+        float WorldJumpSpeed => JumpSpeed;
+        float WorldJumpDistance => JumpSpeed * 0.1f;
+        readonly List<int> _spanSteps = new List<int>();
+        int _worldSkipped, _worldGaps;
+        sealed class WStat { public int N, Spans, Point = -1; public float Worst, Speed, Share = -1f; }
+        readonly Dictionary<string, WStat> _worldStep = new Dictionary<string, WStat>();
+
+        bool JudgeWorld(Vector3 w, ref Vector3 last, ref Vector3 vel, float span, bool judge, out float jerk, out float speed)
+        {
+            Vector3 move = w - last;
+            Vector3 v = move / span;
+            float dv = (v - vel).magnitude;
+            float dist = move.magnitude;
+            vel = v;
+            speed = dist / span;
+            jerk = 0f;
+            if (!judge) return false;
+            float sudden = dv * span;
+            jerk = Mathf.Max(sudden, speed > FastSpeed ? dist : 0f);
+            return (dv > WorldJumpSpeed && dist > WorldJumpDistance) || (dist > JumpDistance && speed > FastSpeed);
+        }
+
+        /// <summary>Where along the tissue's centre line (0 to 1, by the nearest line point's length) a point's rest place lies; -1 when it has no line.</summary>
+        static float LineShare(WorldTissue t, int point)
+        {
+            Vector3[] line = t.Line;
+            if (line == null || line.Length < 2 || point < 0) return -1f;
+            Vector3 r = t.RestPoint(point);
+            int best = 0; float bd = float.MaxValue;
+            for (int k = 0; k < line.Length; k++) { float d = (line[k] - r).sqrMagnitude; if (d < bd) { bd = d; best = k; } }
+            float total = 0f, upTo = 0f;
+            for (int k = 1; k < line.Length; k++) { float l = Vector3.Distance(line[k], line[k - 1]); total += l; if (k <= best) upTo += l; }
+            return total > 1e-9f ? upTo / total : -1f;
+        }
         readonly Dictionary<WorldTissue, WorldDrawn> _world = new Dictionary<WorldTissue, WorldDrawn>();
 
         bool _lateSinceStep;
@@ -606,6 +653,18 @@ namespace Surgeo.Demo
         {
             if (_phase < 0) return;
             Debug.Log("[Surgeo] Jump probe step " + _phase + " '" + _phaseName + "': " + _step.Line() + ".");
+            if (_worldStep.Count > 0)
+            {
+                var wb = new StringBuilder();
+                foreach (var kv in _worldStep)
+                {
+                    WStat ws = kv.Value;
+                    wb.Append(wb.Length > 0 ? "; " : "").Append(kv.Key).Append(": ").Append(ws.N).Append(" jumps in ").Append(ws.Spans).Append(" judged spans");
+                    if (ws.N > 0) wb.Append(", worst ").Append((ws.Worst * 1000f).ToString("0.0")).Append(" mm at ").Append((ws.Speed * 1000f).ToString("0")).Append(" mm/s (point ").Append(ws.Point).Append(ws.Share >= 0f ? ", " + (ws.Share * 100f).ToString("0") + "% along its line" : ", no line").Append(")");
+                }
+                Debug.Log("[Surgeo] Jump probe world step " + _phase + " '" + _phaseName + "': " + wb + ".");
+                _worldStep.Clear();
+            }
             _total.Add(_step);
             _step = new Tally();
             _csv?.Flush();
@@ -617,6 +676,14 @@ namespace Surgeo.Demo
             _done = true;
             Flush();
             Debug.Log("[Surgeo] Jump probe total: " + _total.Line() + ".");
+            if (_spanSteps.Count > 0)
+            {
+                var sorted = new List<int>(_spanSteps); sorted.Sort();
+                int med = sorted[sorted.Count / 2];
+                float dtms = Time.fixedDeltaTime * 1000f;
+                Debug.Log("[Surgeo] Jump probe world spans: jump_span_ms_median " + (med * dtms).ToString("0") + " (judged spans " + sorted.Count + ": min " + sorted[0] + " steps = " + (sorted[0] * dtms).ToString("0") + " ms, median " + med + " steps, max " + sorted[sorted.Count - 1] + " steps = " + (sorted[sorted.Count - 1] * dtms).ToString("0") + " ms); readbacks skipped as under " + WorldMinSteps + " steps from the last judged " + _worldSkipped + "; gaps (spans over " + WorldMaxSteps + " steps, velocity set only, not judged) " + _worldGaps + ".");
+                if (med * dtms > 200f) Debug.LogWarning("[Surgeo] Jump probe: the median judged span is " + (med * dtms).ToString("0") + " ms (over 200 ms): the readback is too slow for the jump count to mean much.");
+            }
             if (_csv != null) { _csv.Flush(); _csv.Dispose(); _csv = null; }
         }
 

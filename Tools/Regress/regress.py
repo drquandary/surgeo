@@ -192,6 +192,9 @@ def probe_metrics(t):
         s = m.group(1)
         out["drawn_jumps"] = count(s, "drawn jumps")
         out["shown_hidden"] = count(s, "shown or hidden in view")
+    # info, not gated: the median span (ms) the jump probe judged world tissues over; a long span (over 200 ms) means the jump count says little
+    mj = last(r"Jump probe world spans: jump_span_ms_median (\d+)", t)
+    if mj: out["jump_span_ms_median"] = int(mj.group(1))
     ov = re.findall(r"overlapping at the end of a step \(mean over \d+ steps\): past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+), past [\d.]+ mm ([\d.]+); deepest [\d.]+ mm \(ever ([\d.]+) mm", t)
     if ov:
         out["world_overlap_half"] = round(max(float(o[1]) for o in ov), 1)
@@ -342,6 +345,10 @@ def selftest():
     if sp.get("behind_lining_unreferenced") != 2165 or sp.get("behind_lining") != 4 or "behind_lining_unreferenced" in RULES: bad.append("behind_lining_unreferenced: got %s / behind_lining %s" % (sp.get("behind_lining_unreferenced"), sp.get("behind_lining")))
     if sp.get("behind_lining_exempt_worst_mm") != 21.5 or "behind_lining_exempt_worst_mm" in RULES: bad.append("behind_lining_exempt_worst_mm: got %s" % sp.get("behind_lining_exempt_worst_mm"))
     if "behind_lining_unreferenced" in probe_metrics("[Surgeo] Surface probe total: 5 samples: behind the lining, more than 3 mm, 4 (most 5.0 mm, x)."): bad.append("behind_lining_unreferenced appeared without the text")
+    JS = "[Surgeo] Jump probe world spans: jump_span_ms_median 100 (judged spans 40: min 5 steps = 100 ms, median 5 steps, max 10 steps = 200 ms); readbacks skipped as under 5 steps from the last judged 12; gaps (spans over 10 steps, velocity set only, not judged) 3."
+    js = probe_metrics("noise" + NL + JS)
+    if js.get("jump_span_ms_median") != 100 or "jump_span_ms_median" in RULES: bad.append("jump_span_ms_median: got %s" % js.get("jump_span_ms_median"))
+    if "jump_span_ms_median" in probe_metrics("noise"): bad.append("jump_span_ms_median appeared without the line")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
     sys.exit(1 if bad else 0)
 
