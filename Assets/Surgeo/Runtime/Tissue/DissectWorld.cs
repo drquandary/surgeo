@@ -707,6 +707,7 @@ namespace Surgeo.Runtime
         /// <summary>Probe: true skips the step (no solver, skin or readback dispatches); the particles stay where they are.</summary>
         public static bool ProbeSkipStep;
         /// <summary>Probe: true hides the splat draw objects (no splat draw calls); the step still skins them.</summary>
+        static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
         public static bool ProbeHideDraw;
         /// <summary>Probe: the steps taken so far, and whether the build failed (read only).</summary>
         public int ProbeSteps => _step;
@@ -2143,7 +2144,8 @@ namespace Surgeo.Runtime
             _kind = new int[P]; _kin = new Vector3[P]; _attStart = new int[P + 1]; _attFill = new int[P + 1];
 
             // ---- the splats: each organ's surface shell, carried by the lattice particles of its own group
-            int culledInside = 0, bedSplats = 0;
+            int culledInside = 0, bedSplats = 0, contactKept = 0;
+            bool contactSkin = Arg("-surgeo-world-contact-skin", 0f) > 0.5f;      // keep the static skin splats that are dropped for lying in the body's cells or against the same Class
             for (int bi = 0; bi < B; bi++)
             {
                 BakeShell(_organs[bi], _bodySplatMm * 1e-3f, Arg("-surgeo-body-splat-band", 1.6f), 4);
@@ -2163,6 +2165,7 @@ namespace Surgeo.Runtime
                     int beyond = OwnerAt(o.SplatAt[s] + o.SplatN[s] * h);
                     int far = OwnerAt(o.SplatAt[s] + o.SplatN[s] * (2f * h));
                     bool drop = (here >= 1 && here <= B) || (beyond > B && beyond != oi + 1 && _organs[beyond - 1].Class == o.Class && far > B && _organs[far - 1].Class == o.Class);
+                    if (drop && contactSkin) { contactKept++; drop = false; }
                     if (drop) { culledInside++; continue; }
                     o.SplatAt[keep] = o.SplatAt[s]; o.SplatN[keep] = o.SplatN[s]; o.SplatSub[keep] = o.SplatSub[s]; keep++;
                 }
@@ -2234,6 +2237,8 @@ namespace Surgeo.Runtime
                     var surf = new Dictionary<long, List<int>>(o.SplatAt.Count / 2 + 1);
                     long Key(Vector3 kq) { return ((long)(Mathf.FloorToInt(kq.x / cellS) + 100000) << 42) | ((long)(Mathf.FloorToInt(kq.y / cellS) + 100000) << 21) | (long)(Mathf.FloorToInt(kq.z / cellS) + 100000); }
                     for (int fs = 0; fs < o.SplatAt.Count; fs++) { long fk = Key(o.SplatAt[fs]); if (!surf.TryGetValue(fk, out List<int> fl)) surf[fk] = fl = new List<int>(4); fl.Add(fs); }
+                    float fillDepth = Arg("-surgeo-world-fill-depth", 0.5f);      // the keep margin under the skin, in fill spacings
+                    float fillHalf = Arg("-surgeo-world-fill-solid", 0f) > 0.5f ? 1.2f : 0.8f;      // fill splat half size, in fill spacings
                     Vector3 fMid = Vector3.zero; foreach (int fm in nodesOf[oIndex]) fMid += _rest[fm]; fMid /= nodesOf[oIndex].Count;
                     foreach (int fa in nodesOf[oIndex])
                     {
@@ -2252,8 +2257,8 @@ namespace Surgeo.Runtime
                             // A thin tissue (half a millimetre of wall) has no inside farther from its skin than the search looks:
                             // no skin near means outside it, past its rim (drawn before: loose squares round the yellow patch, run dw50).
                             if (fBs < 0 && o.Fine && Arg("-surgeo-dissect-world-fill-far", 0f) < 0.5f) { fillSkipped++; continue; }
-                            if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > (shell ? -0.5f * fSt : 0f)) { fillSkipped++; continue; }
-                            splats.Add(new WSplat { Rest = fPw, Sub = o.SubCount - 1, N = fBs >= 0 ? o.SplatN[fBs] : ((fPw - fMid).sqrMagnitude > 1e-12f ? (fPw - fMid).normalized : Vector3.up), Pad = 0.8f * fSt, N0 = new int4(fa, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) });
+                            if (fBs >= 0 && Vector3.Dot(fPw - o.SplatAt[fBs], o.SplatN[fBs]) > (shell ? -fillDepth * fSt : 0f)) { fillSkipped++; continue; }
+                            splats.Add(new WSplat { Rest = fPw, Sub = o.SubCount - 1, N = fBs >= 0 ? o.SplatN[fBs] : ((fPw - fMid).sqrMagnitude > 1e-12f ? (fPw - fMid).normalized : Vector3.up), Pad = fillHalf * fSt, N0 = new int4(fa, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) });
                             fillMade++;
                         }
                     }
@@ -2273,6 +2278,7 @@ namespace Surgeo.Runtime
                 while (sub < o.SubCount) _subStarts[o][++sub] = o.SplatCount;
             }
 
+            if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
             _kPredict = _cs.FindKernel("Predict"); _kRegion = _cs.FindKernel("Region"); _kGoal = _cs.FindKernel("Goal"); _kEmbed = _cs.FindKernel("Embed");
@@ -4035,7 +4041,7 @@ namespace Surgeo.Runtime
                 CtSkinParams(cmd, cs, o);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
                 cmd.SetComputeFloatParam(cs, "_Lift", o.IsTissue && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
-                cmd.SetComputeIntParam(cs, "_HollowProbe", hollowLevel);
+                cmd.SetComputeIntParam(cs, "_HollowProbe", hollowLevel); cmd.SetComputeIntParam(cs, "_FillSolid", s_FillSolid ? 1 : 0);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));

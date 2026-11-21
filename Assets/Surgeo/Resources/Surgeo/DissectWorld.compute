@@ -764,6 +764,7 @@ float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, do
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
 static uint g_Col = 0xBF4080FFu;
+int _FillSolid;       // -surgeo-world-fill-solid 1: an inside splat grows with its local stretch (capped 3x), its rest normal is the stored one
 int _HollowProbe;     // -surgeo-hollow-probe 1: a skin splat seen from its inside is turned to the eye and drawn pure green (alpha 1/255 marks it for the shader)
 void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
 {
@@ -835,8 +836,11 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float half = r.pad > 0 ? r.pad : _Half;
     bool inside = r.pad > 0;      // a splat of the organ's inside: turned to the eye, not stretched, lit like the skin nearest it
     float3 skinN = n;
+    float half0 = half;      // the half size for the rest mapping
+    float3 restN = n;
     if (inside)
     {
+        if (_FillSolid != 0) half *= clamp(max(length(F.c0), max(length(F.c1), length(F.c2))), 1.0, 3.0);
         float3 e = _Eye.xyz - x; float le = length(e);
         n = le > 1e-6 ? e / le : float3(0, 1, 0);
         skinN = MulM(F, skinN); float ls = length(skinN);
@@ -859,8 +863,8 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float3 u = ft * half, v = fb * half;
     if (_HollowProbe != 0 && !inside && dot(nw, _Eye.xyz - x) < 0) { v = -v; nw = -nw; g_Col = 0x0100FF00u; }
     if (_HollowProbe >= 2) { if (inside) g_Col = 0x01FFFF00u; if (torn) g_Col = 0x01FF0000u; }      // level 2: the inside cyan, the torn blue
-    float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
-    float3 th = t * half, bh = bt * half;
+    float3 rn = NormalToLocal((inside && _FillSolid != 0) ? restN : n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
+    float3 th = t * half0, bh = bt * half0;
     float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);
     WriteVertex(4 * quad + 0, x - u - v, nw, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
     WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
