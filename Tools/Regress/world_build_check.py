@@ -281,7 +281,7 @@ def load_unity_scene(path, project, raw=False):
             line=vec_list(f.get("Line", [])), touches=list(f.get("Touches", [])),
             seam_names=list(f.get("SeamNames", [])), seam_flat=vec_list(f.get("SeamFlat", [])),
             seam_counts=int_list(f.get("SeamCounts", [])), line_counts=int_list(f.get("LineCounts", [])),
-            seam_kinds=list(f.get("SeamKinds", [])), narrow=num("Narrow") > 0, line_kinds=list(f.get("LineKinds", [])),
+            lines_flat=vec_list(f.get("LinesFlat", [])), seam_kinds=list(f.get("SeamKinds", [])), narrow=num("Narrow") > 0, line_kinds=list(f.get("LineKinds", [])),
             V=V, T=T))
     statics = []
     for i in give_ids:
@@ -919,6 +919,7 @@ def build_world(scene, args, case, opts, notes):
     res["timing"]["total_s"] = round(time.time() - t0, 2)
     res["organs"] = organs
     res["B"] = B
+    res["world"] = W
     return res
 
 
@@ -1014,6 +1015,7 @@ class World:
         self.static_bridge_blocks = 0
         self.fine_split = 0
         self.mixed_blocks = self.mixed_nodes = 0
+        self.rec_mixed, self.rec_bridges, self.rec_fine_groups = {}, [], {}
         self.bed_ok = [None] * self.NO
         self.coarse_bed = [None] * self.NO       # a coarse tissue's explicit Bed: glued to those parts only, whatever their class
         self.bed_reach = np.zeros(self.NO)
@@ -1177,9 +1179,9 @@ class World:
             rel = ijk[nodes] - np.array(bxy)
             qo = np.argsort(rel[:, 0] + 4 * rel[:, 1] + 16 * rel[:, 2], kind="stable")
             nodes = nodes[qo]
-            self._fine_block_joins(int(g), nodes)
+            self._fine_block_joins(int(g), nodes, int(bsorted[gstart[g]]))
 
-    def _fine_block_joins(self, blk, nodes):
+    def _fine_block_joins(self, blk, nodes, bid=None):
         B = self.B
         norg = self.f_org[nodes]
         npos = self.f_pos[nodes]
@@ -1210,6 +1212,15 @@ class World:
                     self.record_pair(d, e, ("f", blk), False)
         if len(set(label)) >= 2:
             self.fine_split += 1
+            order, seen_l = [], []
+            for l in label:
+                if l not in seen_l:
+                    seen_l.append(l)
+            groups = [[] for _ in seen_l]
+            for nd, o in zip(nodes, norg):
+                gi = seen_l.index(label[forgs.index(int(o))]) if int(o) in forgs else 0
+                groups[gi].append(int(nd))
+            self.rec_fine_groups[bid] = groups
 
     # ------------------------------------------------------------ coarse glue: blocks that hold a data tissue and a static organ
     def _cube(self, bs):
@@ -1447,6 +1458,7 @@ class World:
                 took.append(a)
                 self.mixed_nodes += 1
             if took:
+                self.rec_mixed[blk] = (list(took), int(firstcls[r]))
                 self.mixed_blocks += 1
                 for a in took:
                     d1 = int(f_org[a])
@@ -1485,6 +1497,7 @@ class World:
             return None
         for x in bn + sampled:
             used[x] = used.get(x, 0) + 1
+        self.rec_bridges.append((list(bn), list(sampled)))
         return bn, sampled
 
     # ------------------------------------------------------------ pieces (DissectWorld.Data.cs PieceSizes)
@@ -1873,6 +1886,953 @@ def fused_points(P, rows, cols, thick):
     return count, closest
 
 
+# ================================================================== the bag dry run (offline, at rest)
+#
+# After the build: the case's procedure.json cuts applied to the block model, then the bag's own marking (BagTissue's flood,
+# DataBagStays, TakeCrumbs) and its test (BagTears / BlockTears) counted per pair. Movement is NOT simulated: every position is a
+# rest position, the cuts are made where the plan would aim at rest, and blocks keep the members the build gave them.
+
+BAG_ALLOWED = 10        # LapSurgeonBase.PlanWorld.cs, case "bag": const int allowed
+CRUMB_MAX = 50          # DissectWorld.Data.cs CrumbMax
+PIN_ROOT = 1 << 0
+
+
+def _mt_cross(p, d, a, b, c):
+    """DissectWorld.CrossTri, vectorised: does the segment p -> p + d cross triangle abc, t strictly inside (0, 1). p, d: (..., 3)."""
+    e1, e2 = b - a, c - a
+    h = np.cross(d, e2)
+    det = (e1 * h).sum(-1)
+    ok = np.abs(det) >= 1e-14
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    sv = p - a
+    u = (sv * h).sum(-1) * inv
+    qv = np.cross(sv, e1)
+    v = (d * qv).sum(-1) * inv
+    t = (e2 * qv).sum(-1) * inv
+    return ok & (u >= 0) & (u <= 1) & (v >= 0) & (u + v <= 1) & (t > 0) & (t < 1)
+
+
+def _tri_dist(p, a, b, c):
+    """Distance from each row of p (n, 3) to triangle abc."""
+    q = closest_on_tri(p, np.broadcast_to(a, p.shape).copy(), np.broadcast_to(b, p.shape).copy(), np.broadcast_to(c, p.shape).copy())
+    return np.linalg.norm(q - p, axis=1)
+
+
+def _groups(lab):
+    """The index arrays of each label >= 0 in lab."""
+    idx = np.flatnonzero(lab >= 0)
+    if len(idx) == 0:
+        return []
+    o = np.argsort(lab[idx], kind="stable")
+    ls = lab[idx][o]
+    cuts = np.flatnonzero(ls[1:] != ls[:-1]) + 1
+    return np.split(idx[o], cuts)
+
+
+class Regs:
+    """The world's blocks (regions) as arrays, rebuilt from the build simulation: every fine block (the J2 splits applied), the coarse
+    blocks around the coarse data particles and those that took fine particles (the mixed stage), the bridges, and for each region that
+    holds a data particle and another the two alt parts of the glue (off until released). Nodes: fine particles first, then the
+    coarse ones the regions hold."""
+
+    def __init__(self, W):
+        self.W = W
+        B = W.B
+        nf = len(W.f_ijk)
+        self.nf = nf
+        nx, ny, nz = W.dims
+        # ---- the coarse regions
+        blocks1 = set()
+        if len(W.cd_ijk):
+            blocks1 = set(map(tuple, W._blocks_of(W.cd_ijk).tolist()))
+        for blk, (took, fc) in W.rec_mixed.items():
+            if fc == 1:
+                blocks1.add(blk)
+        specs = [(b, 1) for b in sorted(blocks1)] + [(b, fc) for b, (took, fc) in sorted(W.rec_mixed.items()) if fc != 1]
+        if specs:
+            bs = np.array([s[0] for s in specs], np.int64)
+            cls = np.array([s[1] for s in specs], np.int64)
+            own, I, J, K = W._cube(bs)
+            mask = (own > 0) & (W.cls_of[own] == cls[:, None])
+            lin = I + nx * (J + ny * K)
+        else:
+            bs = np.zeros((0, 3), np.int64)
+            own = np.zeros((0, 64), np.int64)
+            mask = np.zeros((0, 64), bool)
+            lin = np.zeros((0, 64), np.int64)
+        c_lin = np.unique(lin[mask]) if mask.any() else np.zeros(0, np.int64)
+        nc = len(c_lin)
+        self.c_lin = c_lin
+        ci = np.stack([c_lin % nx, (c_lin // nx) % ny, c_lin // (nx * ny)], 1) if nc else np.zeros((0, 3), np.int64)
+        N = nf + nc
+        self.N = N
+        self.org = np.r_[W.f_org, W.owner[ci[:, 0], ci[:, 1], ci[:, 2]].astype(np.int64) - 1] if nc else W.f_org.copy()
+        self.pos = np.vstack([W.f_pos, W.cpos(ci)]) if nc else W.f_pos.copy()
+        self.isdata = self.org < B
+        # ---- rows
+        rows = []           # list of arrays (64,) int32
+        kinds, blk_keys, lat = [], [], []
+        # fine blocks
+        if nf:
+            bid = W.fine_bid                              # (nf, 8)
+            nb = W.fine_blocks_n
+            pairs_b = bid.ravel()
+            pairs_n = np.repeat(np.arange(nf), 8)
+            o = np.argsort(pairs_b, kind="stable")
+            pb, pn = pairs_b[o], pairs_n[o]
+            first = np.r_[True, pb[1:] != pb[:-1]]
+            gstart = np.flatnonzero(first)
+            rank = np.arange(len(pb)) - np.repeat(gstart, np.diff(np.r_[gstart, len(pb)]))
+            F = -np.ones((nb, 64), np.int32)
+            F[pb, rank] = pn
+            uk = W.fine_bkey
+            fb_xyz = np.stack([(uk >> 42) - 4, ((uk >> 21) & ((1 << 21) - 1)) - 4, (uk & ((1 << 21) - 1)) - 4], 1)
+            extra_rows = []
+            for g, groups in W.rec_fine_groups.items():
+                row = F[g]
+                for grp in groups[1:]:
+                    gs = set(int(x) for x in grp)
+                    new = -np.ones(64, np.int32)
+                    k = 0
+                    for q in range(64):
+                        if row[q] >= 0 and int(row[q]) in gs:
+                            new[k] = row[q]
+                            k += 1
+                            row[q] = -1
+                    extra_rows.append((new, g))
+            self.R_fine = nb
+            rows_f = F
+        else:
+            rows_f = np.zeros((0, 64), np.int32)
+            fb_xyz = np.zeros((0, 3), np.int64)
+            extra_rows = []
+        # coarse regions: ids from the unique list
+        if len(bs):
+            cid = np.where(mask, nf + np.searchsorted(c_lin, np.where(mask, lin, 0)), -1).astype(np.int32)
+            idx = np.argsort(~mask, axis=1, kind="stable")
+            rows_c = np.take_along_axis(cid, idx, 1)
+        else:
+            rows_c = np.zeros((0, 64), np.int32)
+        spec_of = {s[0]: i for i, s in enumerate(specs) if s[1] == 1}
+        spec_other = {s[0]: i for i, s in enumerate(specs) if s[1] != 1}
+        # mixed additions
+        for blk, (took, fc) in W.rec_mixed.items():
+            ri = spec_of.get(blk) if fc == 1 else spec_other.get(blk)
+            if ri is None:
+                continue
+            row = rows_c[ri]
+            free = np.flatnonzero(row < 0)
+            for a, q in zip(took, free):
+                row[q] = a
+        # bridges
+        rows_b = []
+        for fixed, sampled in W.rec_bridges:
+            ids = []
+            for x in list(fixed) + list(sampled):
+                if x >= FOFF:
+                    ids.append(int(x - FOFF))
+                else:
+                    k = int(np.searchsorted(c_lin, x))
+                    if k < nc and c_lin[k] == x:
+                        ids.append(nf + k)
+            ids = ids[:64]
+            r = -np.ones(64, np.int32)
+            r[:len(ids)] = ids
+            rows_b.append(r)
+        parts = [rows_f]
+        kind = [np.zeros(len(rows_f), np.int8)]
+        bkey = [np.concatenate([fb_xyz, np.zeros((len(fb_xyz), 1), np.int64)], 1) if len(fb_xyz) else np.zeros((0, 4), np.int64)]
+        if extra_rows:
+            parts.append(np.array([e[0] for e in extra_rows], np.int32))
+            kind.append(np.zeros(len(extra_rows), np.int8))
+            bkey.append(np.array([list(fb_xyz[e[1]]) + [0] for e in extra_rows], np.int64))
+        parts.append(rows_c)
+        kind.append(np.ones(len(rows_c), np.int8))
+        bkey.append(np.concatenate([bs, cls[:, None]], 1) if len(bs) else np.zeros((0, 4), np.int64))
+        if rows_b:
+            parts.append(np.array(rows_b, np.int32))
+            kind.append(np.full(len(rows_b), 2, np.int8))
+            bkey.append(np.zeros((len(rows_b), 4), np.int64))
+        REG = np.vstack(parts).astype(np.int32)
+        KIND = np.concatenate(kind)
+        BKEY = np.vstack(bkey)
+        # ---- the glue: a region holding a data particle and a non-data one gets two alt parts (data, other), off until released
+        R0 = len(REG)
+        v = REG >= 0
+        safe = np.where(v, REG, 0)
+        hasd = (v & self.isdata[safe]).any(1)
+        hasn = (v & ~self.isdata[safe]).any(1)
+        cross = np.flatnonzero(hasd & hasn)
+        alt = -np.ones((R0, 2), np.int32)
+        a0 = np.where((v & self.isdata[safe])[cross], REG[cross], -1)
+        a1 = np.where((v & ~self.isdata[safe])[cross], REG[cross], -1)
+        REG = np.vstack([REG, a0, a1]).astype(np.int32)
+        alt[cross, 0] = R0 + np.arange(len(cross))
+        alt[cross, 1] = R0 + len(cross) + np.arange(len(cross))
+        self.ALT = np.vstack([alt, -np.ones((2 * len(cross), 2), np.int32)])
+        self.REG = REG
+        self.R = len(REG)
+        self.ON = np.r_[np.ones(R0, np.int8), np.zeros(2 * len(cross), np.int8)]
+        self.IS_ALT = np.r_[np.zeros(R0, bool), np.ones(2 * len(cross), bool)]
+        self.KIND = np.r_[KIND, KIND[cross], KIND[cross]]          # an alt part is the same block
+        self.BKEY = np.vstack([BKEY, BKEY[cross], BKEY[cross]])
+        self.PARENT = np.r_[np.arange(R0), cross, cross]
+        self.cross = cross
+        # ---- per node
+        base = REG[:R0]
+        vb = base >= 0
+        self.ncount = np.bincount(base[vb], minlength=N).astype(np.int32)
+        pr, pq = np.nonzero(vb)
+        pn_ = base[pr, pq]
+        o = np.argsort(pn_, kind="stable")
+        pn_s, pr_s = pn_[o], pr[o]
+        first = np.r_[True, pn_s[1:] != pn_s[:-1]]
+        gs = np.flatnonzero(first)
+        rk = np.arange(len(pn_s)) - np.repeat(gs, np.diff(np.r_[gs, len(pn_s)]))
+        keep = rk < NR
+        self.NODEREG = -np.ones((N, NR), np.int32)
+        self.NODEREG[pn_s[keep], rk[keep]] = pr_s[keep]
+        self.in_extra = np.zeros(N, bool)
+        ex = (self.KIND[:R0] >= 1)
+        m = vb & ex[:, None]
+        self.in_extra[base[m]] = True
+        self.loose = np.zeros(N, bool)
+        self.loose[self.ncount == 0] = True        # a particle in no region at the build (none expected)
+        self.pinned = np.zeros(N, bool)
+        for oi in range(B):
+            d = W.data[oi]
+            if len(d["pinned"]) == 0:
+                continue
+            spc = W.hf if W.organs[oi].fine else W.h
+            reach = max(d["pin_radius"] + spc, 3 * spc)
+            sel = np.flatnonzero((self.org == oi))
+            for p in d["pinned"]:
+                self.pinned[sel[((self.pos[sel] - p) ** 2).sum(1) <= reach * reach]] = True
+        self.onodes = {oi: np.flatnonzero(self.org == oi) for oi in range(B)}
+        self.quads = {}     # organ -> [(label, B0, T0, B1, T1)]
+
+    # ---------------------------------------------------------------- the graph
+    def components(self, keep):
+        """Labels (N,) of the connected components of the kept, non-loose nodes through the regions that are on (an alt that is on counts as its
+        own region); -1 for the rest. FloodCore's walk: a block off is walked through its part of the node's group."""
+        N = self.N
+        usable = keep & ~self.loose
+        rows = np.flatnonzero(self.ON == 1)
+        M = self.REG[rows]
+        safe = np.where(M >= 0, M, 0)
+        valid = (M >= 0) & usable[safe]
+        ri, qi = np.nonzero(valid)
+        pn = M[ri, qi].astype(np.int64)
+        cnt = np.bincount(ri, minlength=len(rows))
+        okr = cnt[ri] >= 2
+        pn, ri = pn[okr], ri[okr]
+        L = np.where(usable, np.arange(N), -1)
+        if len(pn) == 0:
+            return L
+        rfirst = np.r_[True, ri[1:] != ri[:-1]]
+        rstarts = np.flatnonzero(rfirst)
+        rcounts = np.diff(np.r_[rstarts, len(ri)])
+        order = np.argsort(pn, kind="stable")
+        pns = pn[order]
+        nfirst = np.r_[True, pns[1:] != pns[:-1]]
+        nstarts = np.flatnonzero(nfirst)
+        nodes_u = pns[nstarts]
+        lab = np.arange(N)
+        while True:
+            rl = lab[pn]
+            rmin = np.minimum.reduceat(rl, rstarts)
+            per = np.repeat(rmin, rcounts)
+            nm = np.minimum.reduceat(per[order], nstarts)
+            new = lab.copy()
+            new[nodes_u] = np.minimum(lab[nodes_u], nm)
+            new = new[new]
+            new = new[new]
+            if np.array_equal(new, lab):
+                break
+            lab = new
+        return np.where(usable, lab, -1)
+
+    def pieces(self, organ):
+        """TissuePieces: sizes (largest first) of the organ's pieces joined through its own blocks."""
+        keep = np.zeros(self.N, bool)
+        keep[self.onodes[organ]] = True
+        lab = self.components(keep)
+        l = lab[lab >= 0]
+        return sorted(np.unique(l, return_counts=True)[1].tolist(), reverse=True) if len(l) else []
+
+    # ---------------------------------------------------------------- the cut (ApplySweep)
+    def sweep(self, organ, B0, T0, B1, T1, hc, hf, fine_reach):
+        """One quad through a tissue: members of that tissue whose segment from their block's centroid crosses the quad leave the block."""
+        P = self.pos
+        c = (B0 + T0 + B1 + T1) * 0.25
+        rad = math.sqrt(max(((x - c) ** 2).sum() for x in (B0, T0, B1, T1)))
+        n = np.cross(T1 - B0, T0 - B1)
+        nl = float(np.linalg.norm(n))
+        nodes = self.onodes[organ]
+        nodes = nodes[~self.loose[nodes]]
+        if len(nodes) == 0:
+            return 0
+        reach = rad + 7 * hc
+        if nl > 1e-12:
+            n = n / nl
+            slab = max(abs(float(np.dot(x - c, n))) for x in (B0, T0, B1, T1)) + 5.5 * hc
+        else:
+            slab = float("inf")
+        d = P[nodes] - c
+        r2 = np.full(len(nodes), reach * reach)
+        sb = np.full(len(nodes), slab)
+        if fine_reach and nl > 1e-12:
+            fn = (nodes < self.nf) & ~self.in_extra[nodes]
+            r2[fn] = (rad + 7 * hf) ** 2
+            sb[fn] = slab - 5.5 * hc + 5.5 * hf
+        near = ((d * d).sum(1) <= r2) & (np.abs(d @ n) <= sb if nl > 1e-12 else True)
+        near_nodes = nodes[near]
+        if len(near_nodes) == 0:
+            return 0
+        cand = np.unique(self.NODEREG[near_nodes].ravel())
+        cand = cand[cand >= 0]
+        altc = self.ALT[cand].ravel()
+        cand = np.unique(np.r_[cand, altc[altc >= 0]])
+        M = self.REG[cand]
+        valid = M >= 0
+        safe = np.where(valid, M, 0)
+        cnt = valid.sum(1)
+        X = P[safe]
+        xm = (X * valid[..., None]).sum(1) / np.maximum(cnt, 1)[:, None]
+        seg = X - xm[:, None, :]
+        pp = np.broadcast_to(xm[:, None, :], seg.shape)
+        cr = _mt_cross(pp, seg, B0, T0, T1) | _mt_cross(pp, seg, B0, T1, B1)
+        rem = valid & (self.org[safe] == organ) & cr & (cnt >= 2)[:, None]
+        if not rem.any():
+            return 0
+        rr, qq = np.nonzero(rem)
+        nodes_rem = M[rr, qq]
+        self.REG[cand[rr], qq] = -1
+        nonalt = ~self.IS_ALT[cand[rr]]
+        np.subtract.at(self.ncount, nodes_rem[nonalt], 1)
+        touched = np.unique(nodes_rem)
+        self.loose[touched[self.ncount[touched] <= 0]] = True
+        return int(len(rr))
+
+    # ---------------------------------------------------------------- the glue and the joins
+    def glue_along(self, organ, A, Bp, radius, exclusive, release):
+        """ReleaseGlueAlong / ReleaseBedOwn: cross regions still on that hold the tissue's particles and whose centre of them lies within
+        radius of the segment A-B are let go (the region off, its alts on). Returns the blocks (let go)."""
+        ab = Bp - A
+        broke = 0
+        for r in self.cross:
+            if self.ON[r] == 0:
+                continue
+            m = self.REG[r]
+            mm = m[m >= 0]
+            o = self.org[mm]
+            if exclusive and ((o != organ) & self.isdata[mm]).any():
+                continue
+            mine = mm[o == organ]
+            if len(mine) == 0:
+                continue
+            ctr = self.pos[mine].mean(0)
+            u = min(1.0, max(0.0, float(np.dot(ctr - A, ab)) / max(1e-12, float(np.dot(ab, ab)))))
+            if float(((A + ab * u - ctr) ** 2).sum()) <= radius * radius:
+                broke += 1
+                if release:
+                    self.ON[r] = 0
+                    for part in range(2):
+                        al = self.ALT[r, part]
+                        if al >= 0:
+                            self.ON[al] = 1
+        return broke
+
+    def glue_left(self, organ):
+        n = 0
+        for r in self.cross:
+            if self.ON[r] == 0:
+                continue
+            m = self.REG[r]
+            if (self.org[m[m >= 0]] == organ).any():
+                n += 1
+        return n
+
+    def joins_along(self, sheet, other, line, radius, release):
+        """ReleaseJoinsAlong: in each region (counted by its data part when the glue is off) that holds the sheet's particles and the other's,
+        whose centre of the sheet's lies within radius of the line, the sheet's particles leave the region and its alts."""
+        broke = 0
+        sn = self.onodes[sheet]
+        sn = sn[~self.loose[sn]]
+        regs = np.unique(self.NODEREG[sn].ravel())
+        regs = regs[regs >= 0]
+        for r in regs:
+            e = r if self.ON[r] else (self.ALT[r, 0] if self.ALT[r, 0] >= 0 and self.ON[self.ALT[r, 0]] else -1)
+            if e < 0:
+                continue
+            m = self.REG[e]
+            mm = m[m >= 0]
+            o = self.org[mm]
+            mine = mm[(o == sheet) & ~self.loose[mm]]
+            if len(mine) == 0 or not (o == other).any():
+                continue
+            ctr = self.pos[mine].mean(0)
+            hit = False
+            for k in range(len(line) - 1):
+                ab = line[k + 1] - line[k]
+                u = min(1.0, max(0.0, float(np.dot(ctr - line[k], ab)) / max(1e-12, float(np.dot(ab, ab)))))
+                if float(((line[k] + ab * u - ctr) ** 2).sum()) <= radius * radius:
+                    hit = True
+                    break
+            if not hit:
+                continue
+            broke += 1
+            if release:
+                for rr in [r] + [int(a) for a in self.ALT[r] if a >= 0]:
+                    row = self.REG[rr]
+                    sel = (row >= 0) & (self.org[np.where(row >= 0, row, 0)] == sheet)
+                    gone = row[sel]
+                    row[sel] = -1
+                    if not self.IS_ALT[rr]:
+                        np.subtract.at(self.ncount, gone, 1)
+                    self.loose[gone[self.ncount[gone] <= 0]] = True
+        return broke
+
+    # ---------------------------------------------------------------- the bag
+    def glued_mask(self):
+        g = np.zeros(self.N, bool)
+        for r in self.cross:
+            if self.ON[r] == 0:
+                continue
+            m = self.REG[r]
+            mm = m[m >= 0]
+            if (~self.isdata[mm]).any():
+                g[mm[self.isdata[mm]]] = True
+        return g
+
+    def bag(self, target):
+        """BagTissue's marking then DataBagStays and TakeCrumbs, on a scratch copy; returns (bagged mask, crumb pieces, crumb particles)."""
+        N = self.N
+        data = self.isdata
+        usable = data & ~self.loose & ~self.pinned
+        lab = self.components(usable)
+        seeds = self.onodes[target]
+        seeds = seeds[usable[seeds]]
+        spec_labels = np.unique(lab[seeds])
+        bagged = np.isin(lab, spec_labels) & (lab >= 0)
+        bagged_orgs = sorted(set(int(o) for o in np.unique(self.org[bagged])))
+        # DataBagStays: nothing pinned goes out; a piece of a bagged tissue joined to a pinned particle or held by glue stays
+        glued = self.glued_mask()
+        for ob in bagged_orgs:
+            keep = np.zeros(N, bool)
+            keep[self.onodes[ob]] = True
+            pl = self.components(keep)
+            for mem in _groups(pl):
+                if (self.pinned[mem] | glued[mem]).any():
+                    bagged[mem] = False
+        # TakeCrumbs: a small pinned staying piece of a bagged tissue that shares a block with the specimen goes with it
+        crumbs_p = crumbs_n = 0
+        for ob in bagged_orgs:
+            keep = np.zeros(N, bool)
+            sel = self.onodes[ob]
+            keep[sel[~bagged[sel]]] = True
+            pl = self.components(keep)
+            for mem in _groups(pl):
+                if len(mem) >= CRUMB_MAX or not self.pinned[mem].any():
+                    continue
+                if self._touches_bagged(mem, bagged):
+                    bagged[mem] = True
+                    crumbs_p += 1
+                    crumbs_n += len(mem)
+        return bagged, crumbs_p, crumbs_n
+
+    def _touches_bagged(self, mem, bagged):
+        regs = np.unique(self.NODEREG[mem].ravel())
+        regs = regs[regs >= 0]
+        for r in regs:
+            if not self.ON[r]:
+                continue
+            m = self.REG[r]
+            mm = m[m >= 0]
+            if (bagged[mm] & self.isdata[mm]).any():
+                return True
+        return False
+
+    def tears(self, bagged):
+        """BagTears: the regions (on) that hold a bagged data particle and a staying one of data (BlockTears), with their members."""
+        nb = np.flatnonzero(bagged & ~self.loose)
+        regs = np.unique(self.NODEREG[nb].ravel())
+        regs = regs[regs >= 0]
+        cand = set(int(r) for r in regs)
+        for r in list(cand):
+            for a in self.ALT[r]:
+                if a >= 0:
+                    cand.add(int(a))
+        out, joins = [], 0
+        for r in sorted(cand):
+            if not self.ON[r]:
+                continue
+            m = self.REG[r]
+            mm = m[m >= 0]
+            mm = mm[~self.loose[mm]]
+            b_data = bagged[mm] & self.isdata[mm]
+            stay = ~bagged[mm]
+            if b_data.any() and stay.any():
+                joins += 1
+            if b_data.any() and (stay & self.isdata[mm]).any():
+                out.append((r, mm))
+        return out, joins
+
+
+class DryRun:
+    """The procedure's cuts, in order, then the bag."""
+
+    def __init__(self, W, case_key, opts, notes):
+        self.W, self.opts, self.notes = W, opts, notes
+        self.case_key = case_key
+        self.regs = Regs(W)
+        self.log = []
+        self.anat = {}
+        p = os.path.join(CASES, case_key or "", "anatomy.json")
+        if case_key and os.path.exists(p):
+            with open(p, encoding="utf-8") as fh:
+                self.anat = {s["Name"]: s for s in json.load(fh).get("Structures", [])}
+        self.by_name = {d["tissue"]: i for i, d in enumerate(W.data)}
+        self.fine_reach = W.args.has("-surgeo-dissect-world-cut-fine-reach")
+        self.divided = set()
+        self.normal_fell, self.last_normal = False, None
+
+    # ------------------------------------------------------------ geometry at rest
+    def line_pt(self, oi, arc):
+        ln = self.W.data[oi]["line"]
+        seg = np.linalg.norm(np.diff(ln, axis=0), axis=1)
+        cum = np.r_[0.0, np.cumsum(seg)]
+        s = arc * cum[-1]
+        k = int(min(len(seg) - 1, max(0, np.searchsorted(cum, s, side="right") - 1)))
+        t = (s - cum[k]) / max(seg[k], 1e-12)
+        p = ln[k] + (ln[k + 1] - ln[k]) * min(1.0, max(0.0, t))
+        ax = ln[k + 1] - ln[k]
+        return p, ax / max(np.linalg.norm(ax), 1e-12)
+
+    def plan_arc(self, oi, share):
+        d = self.W.data[oi]
+        end_static = d.get("end_at_static", not d["joined_to"])
+        return 1.0 - share if end_static else share
+
+    def mesh_radius(self, oi, at, axis, fallback):
+        V = self.W.organs[oi].V.astype(np.float64)
+        dv = V - at
+        al = dv @ axis
+        m = np.abs(al) <= 0.0015
+        off = np.linalg.norm(dv[m] - al[m, None] * axis, axis=1)
+        off = off[off <= 0.012]
+        return float(off.mean()) if len(off) else fallback
+
+    def half_width(self, oi, c, axis, fallback):
+        """WorldHalfWidth: the nearest cluster of the mesh vertices' offsets from the axis (within 1.5 mm along it)."""
+        V = self.W.organs[oi].V.astype(np.float64)
+        dv = V - c
+        al = dv @ axis
+        m = np.abs(al) <= 0.0015
+        if not m.any():
+            return fallback
+        offs = np.sort(np.linalg.norm(dv[m] - al[m, None] * axis, axis=1))
+        best = offs[0]
+        for k in range(1, len(offs)):
+            if offs[k] - offs[k - 1] >= 0.005:
+                break
+            best = offs[k]
+        return float(best)
+
+    def baseline(self, oi):
+        sizes = self.regs.pieces(oi)
+        total = sum(sizes)
+        need = max(20, int(math.ceil(0.03 * total)))
+        return need, sum(1 for s in sizes if s >= need), total
+
+    def through(self, oi, base):
+        need, big0, _ = base
+        sizes = self.regs.pieces(oi)
+        big = sum(1 for s in sizes if s >= need)
+        return big > big0, "%d pieces of at least %d particles (before %d)" % (big, need, big0)
+
+    def cut(self, oi, B0, T0, B1, T1, label):
+        W = self.W
+        self.regs.quads.setdefault(oi, []).append((label, B0, T0, B1, T1))
+        return self.regs.sweep(oi, B0, T0, B1, T1, W.h, W.hf, self.fine_reach)
+
+    # ------------------------------------------------------------ the steps
+    def run(self, notes):
+        p = os.path.join(CASES, self.case_key or "", "procedure.json")
+        if not self.case_key or not os.path.exists(p):
+            raise CannotCheck("no procedure.json for the case")
+        with open(p, encoding="utf-8") as fh:
+            steps = json.load(fh).get("Steps", [])
+        res = dict(steps=[], tears=None)
+        for st in steps:
+            for a in st.get("Actions", []):
+                v = a.get("Verb")
+                s = a.get("Structure")
+                if v == "divide" and s in self.by_name:
+                    res["steps"].append(self.divide_tube(a))
+                elif v == "divide_sheet" and s in self.by_name:
+                    res["steps"].append(self.divide_sheet(a))
+                elif v == "dissect_off" and s in self.by_name:
+                    res["steps"].append(self.dissect_off(a))
+                elif v == "bag" and s in self.by_name:
+                    res.update(self.bag_step(a))
+        if res["tears"] is None:
+            res["steps"].append("no bag step in the procedure: nothing to count")
+        return res
+
+    def divide_tube(self, a):
+        W = self.W
+        s = a["Structure"]
+        oi = self.by_name[s]
+        arc = self.plan_arc(oi, float(a.get("Share", 0.5)))
+        at, axis = self.line_pt(oi, arc)
+        spec = self.anat.get(s, {})
+        cut_half = float(spec.get("CutHalfMm", 4)) * 1e-3
+        steps = max(3, min(12, int(spec.get("CutSteps", 24)) // 3))
+        r = self.mesh_radius(oi, at, axis, 0.003)
+        v = np.cross(axis, [0.31, 0.57, 0.77])
+        v /= np.linalg.norm(v)
+        u = np.cross(axis, v)
+        base = self.baseline(oi)
+        msg = ""
+        thr = False
+        for rnd in range(3):
+            half = (r + cut_half) * (1 + 0.5 * rnd)
+            n = self.cut(oi, at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half, "%s divide" % s)
+            for sh in range(len(W.data)):
+                d = W.data[sh]
+                if d["kind"] != "sheet" or s not in d["touches"]:
+                    continue
+                P = W.organs[sh].V.astype(np.float64) - at
+                if ((np.abs(P @ axis) <= 0.003) & (np.abs(P @ u) <= half) & (np.abs(P @ v) <= half)).any():
+                    self.cut(sh, at - u * half - v * half, at - u * half + v * half, at + u * half - v * half, at + u * half + v * half, "%s divide (touching sheet)" % s)
+            thr, msg = self.through(oi, base)
+            if thr:
+                break
+        if thr:
+            self.divided.add(s)
+        return "divide %s at plan share %.2f (line %.2f), radius %.1f mm, round %d, %s: %s" % (s, a.get("Share", 0.5), arc, r * 1e3, rnd + 1, msg, "through" if thr else "NOT through")
+
+    def seam_points(self, oi, name):
+        d = self.W.data[oi]
+        if name.startswith("seam_"):
+            if name not in d["seam_names"]:
+                return None
+            k = d["seam_names"].index(name)
+            i0 = sum(d["seam_counts"][:k])
+            return d["seam_flat"][i0:i0 + d["seam_counts"][k]]
+        if name.startswith("line_"):
+            cnt = d["line_counts"]
+            if not cnt:
+                return None
+            n = int(self.anat.get(d["tissue"], {}).get("SheetLines", 3))
+            kk = int(name[5:])
+            rows = len(cnt)
+            lf = d.get("lines_flat")
+            if lf is None or not len(lf):
+                return None
+            picks = [min(rows - 1, max(0, int(round(k2 / (n + 1.0) * (rows - 1))))) for k2 in range(1, n + 1)]
+            lines = [lf[sum(cnt[:r2]):sum(cnt[:r2]) + cnt[r2]] for r2 in picks]
+            af = self.anat.get(d["tissue"], {}).get("AcrossFrom")
+            if af and "@" in af:
+                nm, _, sh = af.partition("@")
+                if nm in self.by_name and len(self.W.data[self.by_name[nm]]["line"]) >= 2:
+                    ap_, _ = self.line_pt(self.by_name[nm], self.plan_arc(self.by_name[nm], float(sh or 0)))
+                    lines.sort(key=lambda l: float(((l[0] + l[-1]) * 0.5 - ap_) @ ((l[0] + l[-1]) * 0.5 - ap_)))
+            return lines[min(kk, len(lines)) - 1]
+        return None
+
+    def line_kind(self, oi, name):
+        d = self.W.data[oi]
+        if name.startswith("seam_"):
+            k = None
+            if name in d["seam_names"]:
+                i = d["seam_names"].index(name)
+                kinds = d.get("seam_kinds") or []
+                k = kinds[i] if i < len(kinds) else None
+            return k if k in ("glue", "join") else None
+        return "glue" if d.get("narrow") else None
+
+    # WorldNormal / WorldNormalFit / WorldSnapAlong / WorldThickness (LapSurgeonBase.PlanWorld.cs), on the sheet's mesh vertices
+    PORT_FALLBACK = np.array([0.0, 0.0, -1.0])      # the plan uses the port's place, then Anterior; the catalog frame's anterior is -z
+
+    def _fit(self, V, at, radius):
+        m = ((V - at) ** 2).sum(1) <= radius * radius
+        pts = V[m]
+        if len(pts) < 3:
+            return None
+        Q = pts - pts.mean(0)
+        w, vec = np.linalg.eigh(Q.T @ Q)               # ascending: the smallest axis is the normal
+        lmax, lmid = w[2], w[1]
+        if not (lmax > 1e-12 and lmid > 0.01 * lmax):
+            return None
+        return vec[:, 0]
+
+    def sheet_normal(self, oi, at, stroke):
+        """WorldNormal: fit within 8 mm, then 16 and 32 mm; a fit lying along the stroke (|n x dir|^2 < 0.09) is rejected; else the last
+        normal, else the plane of the stroke towards the port (here the anterior direction). Sets self.normal_fell."""
+        V = self.W.organs[oi].V.astype(np.float64)
+        dr = stroke / max(np.linalg.norm(stroke), 1e-12)
+        for widen in (1, 2, 4):
+            n = self._fit(V, at, 0.008 * widen)
+            if n is not None and float((np.cross(n, dr) ** 2).sum()) >= 0.09:
+                self.normal_fell = False
+                self.last_normal = n
+                return n
+        self.normal_fell = True
+        if self.last_normal is not None and float((np.cross(self.last_normal, dr) ** 2).sum()) > 0.09:
+            return self.last_normal
+        f = self.PORT_FALLBACK - dr * float(self.PORT_FALLBACK @ dr)
+        if float(f @ f) < 1e-8:
+            f = np.array([1.0, 0, 0]) - dr * dr[0]
+        self.last_normal = f / np.linalg.norm(f)
+        return self.last_normal
+
+    def snap_along(self, oi, p, n, opposite):
+        """WorldSnapAlong: the point moved along the normal onto the nearest surface point within 3 mm of the normal's line (the opposite
+        face on the second and third passes when one lies within 7 mm of the first)."""
+        V = self.W.organs[oi].V.astype(np.float64)
+        d = V - p
+        al = d @ n
+        ok = (((d - al[:, None] * n) ** 2).sum(1) <= 0.003 ** 2) & (np.abs(al) <= 0.015)
+        if not ok.any():
+            return p
+        a_ok = al[ok]
+        best = a_ok[np.argmin(np.abs(a_ok))]
+        if opposite:
+            sign = 1.0 if best >= 0 else -1.0
+            cand = a_ok[(a_ok * sign < 0) & (np.abs(a_ok - best) <= 0.007)]
+            if len(cand):
+                return p + n * cand[np.argmin(np.abs(cand))]
+        return p + n * best
+
+    def thickness(self, oi, at, n):
+        """WorldThickness: the spread of the points within 6 mm along the normal (2.5 mm when fewer than 4), and its middle."""
+        V = self.W.organs[oi].V.astype(np.float64)
+        m = ((V - at) ** 2).sum(1) <= 0.006 ** 2
+        if m.sum() < 4:
+            return 0.0025, 0.0
+        d = (V[m] - at) @ n
+        return float(min(0.006, max(0.001, d.max() - d.min()))), float(0.5 * (d.max() + d.min()))
+
+    def divide_sheet(self, a):
+        W = self.W
+        s, line = a["Structure"], a.get("Line")
+        oi = self.by_name[s]
+        pts = self.seam_points(oi, line or "")
+        if pts is None or len(pts) < 2:
+            return "divide_sheet %s along '%s': no such line in the scene (the plan would fail or pass it)" % (s, line)
+        kind = self.line_kind(oi, line)
+        if kind is not None:
+            return self.release_line(oi, line, pts, kind)
+        base = self.baseline(oi)
+        spacing = float(np.linalg.norm(np.diff(pts, axis=0), axis=1).mean())
+        # past the line's ends by two point spacings, 2.5 mm at most for a seam line (already 1.5 mm past the rim), 4 mm for another
+        ext = min(2 * spacing, 0.0025 if line.startswith("seam_") else 0.004)
+        thr, msg, nq = False, "", 0
+        self.last_normal = None
+        for pas in range(3):
+            side = (0.0, 0.0015, -0.0015)[pas]
+            bsp = []
+            for k in range(len(pts)):
+                pw = pts[k]
+                dk = pts[min(k + 1, len(pts) - 1)] - pts[max(k - 1, 0)]
+                if float(dk @ dk) < 1e-10:
+                    bsp.append(pw)
+                    continue
+                nk = self.sheet_normal(oi, pw, dk)
+                bsp.append(pw if self.normal_fell else self.snap_along(oi, pw, nk, pas > 0))
+            for k in range(len(pts) - 1):
+                p0, p1 = bsp[k].copy(), bsp[k + 1].copy()
+                if float(((p1 - p0) ** 2).sum()) < 1e-10:
+                    continue
+                n = self.sheet_normal(oi, (p0 + p1) / 2, p1 - p0)
+                thick, mid = 0.0025, 0.0
+                if not self.normal_fell:
+                    thick, mid = self.thickness(oi, (p0 + p1) / 2, n)
+                    if pas > 0:
+                        mid = 0.0
+                p0, p1 = p0 + n * mid, p1 + n * mid
+                hd = thick + 0.001
+                if side != 0.0:
+                    acr = np.cross(n, p1 - p0)
+                    acr /= max(np.linalg.norm(acr), 1e-12)
+                    p0, p1 = p0 + acr * side, p1 + acr * side
+                sd = (p1 - p0) / np.linalg.norm(p1 - p0)
+                if k == 0:
+                    p0 = p0 - sd * ext
+                if k + 2 == len(pts):
+                    p1 = p1 + sd * ext
+                if k > 0:
+                    p0 = p0 - sd * 0.0005
+                if k + 2 < len(pts):
+                    p1 = p1 + sd * 0.0005
+                for q in range(2):
+                    qa, qb = p0 + (p1 - p0) * (q * 0.5), p0 + (p1 - p0) * ((q + 1) * 0.5)
+                    if q > 0:
+                        qa = qa - sd * 0.0005
+                    if q < 1:
+                        qb = qb + sd * 0.0005
+                    self.cut(oi, qa - n * hd, qa + n * hd, qb - n * hd, qb + n * hd, "%s %s" % (s, line))
+                    nq += 1
+            thr, msg = self.through(oi, base)
+            if thr:
+                break
+        if thr:
+            self.divided.add(s)
+        return "divide_sheet %s along '%s' (free cut, %d quads, pass %d): %s: %s" % (s, line, nq, pas + 1, msg, "through" if thr else "NOT through")
+
+    def release_line(self, oi, line, pts, kind):
+        W = self.W
+        s = W.data[oi]["tissue"]
+        radius = 0.0
+        for k in range(0, len(pts), max(1, len(pts) // 8)):
+            dr = pts[min(k + 1, len(pts) - 1)] - pts[max(k - 1, 0)]
+            if np.linalg.norm(dr) < 1e-9:
+                continue
+            radius = max(radius, self.half_width(oi, pts[k], dr / np.linalg.norm(dr), 0.003))
+        radius += 0.001
+        if kind == "join":
+            other = self.by_name.get(line[5:])
+            if other is None:
+                return "divide_sheet %s along '%s': names no world tissue" % (s, line)
+            b = self.regs.joins_along(oi, other, pts, radius, True)
+            return "divide_sheet %s along '%s' (join line, radius %.1f mm): %d joins to %s let go" % (s, line, radius * 1e3, b, line[5:])
+        b = 0
+        for k in range(len(pts) - 1):
+            b += self.regs.glue_along(oi, pts[k], pts[k + 1], radius, True, True)
+        return "divide_sheet %s along '%s' (glue line, radius %.1f mm): %d glue blocks let go" % (s, line, radius * 1e3, b)
+
+    def dissect_off(self, a):
+        W = self.W
+        s = a["Structure"]
+        oi = self.by_name[s]
+        ln = W.data[oi]["line"]
+        sh0, sh1 = float(a.get("Share", 0)), float(a.get("ShareTo", 1))
+        if len(ln) < 2:
+            # an organ's structure line is not saved in the scene: a pass over the whole line (Share 0 to 1) lets go of all its glue
+            if min(sh0, sh1) <= 0.001 and max(sh0, sh1) >= 0.999:
+                before = self.regs.glue_left(oi)
+                P = W.organs[oi].V.astype(np.float64)
+                c = P.mean(0)
+                broke = self.regs.glue_along(oi, c, c + np.array([0.0, 0.0, 1e-6]), 10.0, False, True)
+                return "dissect_off %s (whole line; its line is not in the scene, so all its glue is let go): %d glue blocks let go, %d left of %d" % (s, broke, self.regs.glue_left(oi), before)
+            return "dissect_off %s: no line in the scene and a part of the line only: not modelled" % s
+        sh0, sh1 = float(a.get("Share", 0)), float(a.get("ShareTo", 1))
+        n = max(1, min(40, int(a.get("Strokes", 8))))
+        before = self.regs.glue_left(oi)
+        broke = 0
+        for i in range(n):
+            t0, t1 = sh0 + (sh1 - sh0) * i / n, sh0 + (sh1 - sh0) * (i + 1) / n
+            ra, d0 = self.line_pt(oi, t0)
+            rb, d1 = self.line_pt(oi, t1)
+            hw = max(self.half_width(oi, ra, d0, 0.008), self.half_width(oi, rb, d1, 0.008))
+            broke += self.regs.glue_along(oi, ra, rb, hw + 0.008, False, True)
+        return "dissect_off %s (%d strokes): %d glue blocks let go, %d left of %d" % (s, n, broke, self.regs.glue_left(oi), before)
+
+    # ------------------------------------------------------------ the bag
+    def bag_step(self, a):
+        W, R = self.W, self.regs
+        s = a["Structure"]
+        oi = self.by_name[s]
+        bagged, cp, cn = R.bag(oi)
+        torn, joins = R.tears(bagged)
+        by_stay, by_pair, blocks = {}, {}, []
+        for r, mm in torn:
+            spec = sorted({W.data[int(o)]["tissue"] for o in R.org[mm[bagged[mm] & R.isdata[mm]]]})
+            stay = sorted({W.data[int(o)]["tissue"] for o in R.org[mm[~bagged[mm] & R.isdata[mm]]]})
+            for t in stay:
+                by_stay[t] = by_stay.get(t, 0) + 1
+                for sp in spec:
+                    by_pair[(t, sp)] = by_pair.get((t, sp), 0) + 1
+            if len(blocks) < getattr(self.opts, "bag_detail", 12):
+                blocks.append(self.block_detail(r, mm, bagged, spec, stay))
+        return dict(tears=len(torn), joins=joins, allowed=BAG_ALLOWED, by_tissue=by_stay,
+                    by_pair=[dict(stays=k[0], specimen=k[1], blocks=v) for k, v in sorted(by_pair.items(), key=lambda kv: -kv[1])],
+                    crumbs=dict(pieces=cp, particles=cn), blocks=blocks, bagged=int(bagged.sum()))
+
+    def block_detail(self, r, mm, bagged, spec, stay):
+        """What the planner asked for each torn block: lattice, the sheet's particles' distance from the nearest seam quad's plane and side,
+        the other tissue's particles' distance from the sheet's surface, and whether any seam quad passes through the block."""
+        W, R = self.W, self.regs
+        kind = int(R.KIND[r])
+        lat = ("fine", "coarse", "bridge")[kind]
+        P = R.pos[mm]
+        org = R.org[mm]
+        det = dict(region=int(r), lattice=lat, specimen=spec, staying=stay, members=len(mm),
+                   centre=[round(float(x), 4) for x in P.mean(0)])
+        sheets = [int(o) for o in np.unique(org) if o < W.B and W.data[int(o)]["kind"] == "sheet"]
+        det["sheets"] = []
+        for sh in sheets:
+            sp = P[org == sh]
+            quads = R.quads.get(sh, [])
+            rec = dict(sheet=W.data[sh]["tissue"], particles=int(len(sp)), staying=bool(not bagged[mm[org == sh]].all()),
+                       specimen_side=int(bagged[mm[org == sh]].sum()))
+            if quads:
+                best = None
+                for lab, B0, T0, B1, T1 in quads:
+                    n = np.cross(T1 - B0, T0 - B1)
+                    nl = np.linalg.norm(n)
+                    if nl < 1e-12:
+                        continue
+                    n = n / nl
+                    c = (B0 + T0 + B1 + T1) / 4
+                    dist = np.minimum(_tri_dist(sp, B0, T0, T1), _tri_dist(sp, B0, T1, B1))
+                    sg = (sp - c) @ n
+                    if best is None:
+                        best = [dist.copy(), sg.copy(), [lab] * len(sp)]
+                    else:
+                        better = dist < best[0]
+                        best[0] = np.where(better, dist, best[0])
+                        best[1] = np.where(better, sg, best[1])
+                        best[2] = [lab if b else o for b, o, lab in zip(better, best[2], [lab] * len(sp))]
+                rec["nearest_quad_mm"] = [round(float(best[0].min() * 1e3), 2), round(float(np.median(best[0]) * 1e3), 2), round(float(best[0].max() * 1e3), 2)]
+                rec["plane_dist_mm"] = [round(float(best[1].min() * 1e3), 2), round(float(best[1].max() * 1e3), 2)]
+                rec["sides"] = dict(positive=int((best[1] > 0).sum()), negative=int((best[1] <= 0).sum()))
+                rec["nearest_seam"] = sorted(set(best[2]))
+            else:
+                rec["nearest_quad_mm"] = None
+            # the other tissues' particles: their distance from this sheet's surface
+            V, T = W.organs[sh].V.astype(np.float64), W.organs[sh].T
+            others = {}
+            for o in np.unique(org):
+                if int(o) == sh or int(o) >= W.B:
+                    continue
+                op = P[org == o]
+                dmin = np.full(len(op), np.inf)
+                sel = np.flatnonzero((np.abs(V - op.mean(0)) < 0.02).all(1))
+                tri = T[np.isin(T[:, 0], sel) | np.isin(T[:, 1], sel) | np.isin(T[:, 2], sel)]
+                if len(tri) == 0:
+                    sel = np.argsort(np.linalg.norm(V - op.mean(0), axis=1))[:300]
+                    tri = T[np.isin(T[:, 0], sel) | np.isin(T[:, 1], sel) | np.isin(T[:, 2], sel)]
+                for t in tri[:600]:
+                    dmin = np.minimum(dmin, _tri_dist(op, V[t[0]], V[t[1]], V[t[2]]))
+                others[W.data[int(o)]["tissue"]] = [round(float(dmin.min() * 1e3), 2), round(float(np.median(dmin) * 1e3), 2), round(float(dmin.max() * 1e3), 2)]
+            rec["other_tissues_from_sheet_surface_mm"] = others
+            det["sheets"].append(rec)
+        # does any seam quad of any sheet pass through the block's extent
+        if kind == 2:
+            lo, hi = P.min(0) - 0.0005, P.max(0) + 0.0005
+        else:
+            bx, by, bz, cl = (int(x) for x in R.BKEY[r])
+            if kind == 0:
+                sp, o0 = W.hf, W.forigin.astype(np.float64)
+            else:
+                sp, o0 = W.h, W.origin.astype(np.float64)
+            lo = o0 + np.array([bx, by, bz]) * sp - 0.5 * sp
+            hi = lo + 4 * sp
+        through = []
+        for sh, quads in R.quads.items():
+            for lab, B0, T0, B1, T1 in quads:
+                uu, vv = np.meshgrid(np.linspace(0, 1, 14), np.linspace(0, 1, 14))
+                pts = (B0[None, None] * ((1 - uu) * (1 - vv))[..., None] + T0[None, None] * ((1 - uu) * vv)[..., None]
+                       + B1[None, None] * (uu * (1 - vv))[..., None] + T1[None, None] * (uu * vv)[..., None]).reshape(-1, 3)
+                if ((pts >= lo) & (pts <= hi)).all(1).any():
+                    through.append(lab)
+        det["seam_quads_through_block"] = sorted(set(through))
+        return det
+
+
 # ================================================================== checks
 
 def run_checks(res, opts):
@@ -1890,6 +2850,10 @@ def run_checks(res, opts):
     for j in (res["joins"] if getattr(opts, "free_side_fails", False) else []):
         if j.get("sheet_free_side_joined"):
             fails.append("%d joined particles of the sheet in '%s' + '%s' lie on the free side of its seam (the strip would stay held)" % (j["sheet_free_side_joined"], j["a"], j["b"]))
+    bg = res.get("bag")
+    if getattr(opts, "bag_fails", False) and bg and bg.get("tears") is not None and bg["tears"] > bg["allowed"]:
+        fails.append("the bag would tear %d blocks between the specimen and tissue that stays (allowed %d): %s" % (
+            bg["tears"], bg["allowed"], ", ".join("%s by %d" % kv for kv in sorted(bg["by_tissue"].items(), key=lambda kv: -kv[1]))))
     for oi in range(B):
         d = organs[oi].data
         if d is not None and d["kind"] == "sheet" and d.get("narrow") and len(d["pinned"]) == 0:
@@ -1980,6 +2944,28 @@ def report(res, scene_name, args_src, notes, fails, opts):
     L.append("sheets:")
     for t, f in res["fused"].items():
         L.append("  %-28s %s" % (t, ("grid %dx%d, %d fused points%s" % (f["rows"], f["cols"], f["fused_points"], (" (closest %.2f mm)" % f["closest_mm"]) if f["closest_mm"] else "")) if f.get("checked") else f["why"]))
+    bg = res.get("bag")
+    if bg:
+        L.append("bag dry run (REST POSITIONS ONLY: nothing moves; the cuts are where the plan aims at rest, %.0f s):" % bg.get("seconds", 0))
+        for s in bg["steps"]:
+            L.append("  " + s)
+        if bg.get("tears") is not None:
+            L.append("  bagged %d particles; crumbs %d pieces (%d particles); blocks joining the specimen to anything that stays: %d" % (
+                bg["bagged"], bg["crumbs"]["pieces"], bg["crumbs"]["particles"], bg["joins"]))
+            L.append("  TEARS: %d blocks (allowed %d)" % (bg["tears"], bg["allowed"]))
+            for pr in bg["by_pair"]:
+                L.append("    stays %-26s specimen %-26s %3d blocks" % (pr["stays"], pr["specimen"], pr["blocks"]))
+            for i, b in enumerate(bg["blocks"][:getattr(opts, "bag_detail", 12)]):
+                L.append("    block %d: %s lattice, %d members, at %s; specimen %s, stays %s; a seam quad passes through its extent: %s" % (
+                    i + 1, b["lattice"], b["members"], b["centre"], "+".join(b["specimen"]), "+".join(b["staying"]),
+                    ", ".join(b["seam_quads_through_block"]) or "none"))
+                for sh in b["sheets"]:
+                    L.append("       sheet %s: %d particles (%d on the specimen side); nearest cut quad %s mm (min/median/max), plane distance %s mm, sides %s %s" % (
+                        sh["sheet"], sh["particles"], sh["specimen_side"], sh.get("nearest_quad_mm"), sh.get("plane_dist_mm"), sh.get("sides"), sh.get("nearest_seam", "")))
+                    for o, dd in sh["other_tissues_from_sheet_surface_mm"].items():
+                        L.append("         %s particles from the sheet's surface (min/median/max): %s mm" % (o, dd))
+    if res.get("bag_error"):
+        L.append("bag dry run error: " + res["bag_error"])
     L.append("time %.1f s (coarse fill %.1f s, fills %.1f s)" % (res["timing"]["total_s"], res["timing"]["coarse_fill_s"], res["timing"]["fill_s"]))
     if fails:
         L.append("FAIL")
@@ -1991,7 +2977,7 @@ def report(res, scene_name, args_src, notes, fails, opts):
 
 
 def jsonable(res, scene_name, args_src, notes, fails):
-    out = {k: v for k, v in res.items() if k not in ("organs", "B")}
+    out = {k: v for k, v in res.items() if k not in ("organs", "B", "world", "bag_error")}
     out["scene"] = scene_name
     out["args"] = args_src
     out["notes"] = notes
@@ -2085,6 +3071,18 @@ def check_scene(target, opts):
         opts.divide = procedure_divides(case_key)
         if opts.divide:
             notes.append("divides from procedure.json: " + ", ".join(opts.divide))
+    if not getattr(opts, "no_bag", False):
+        t1 = time.time()
+        try:
+            dr = DryRun(res["world"], case_key, opts, notes)
+            res["bag"] = dr.run(notes)
+            res["bag"]["seconds"] = round(time.time() - t1, 1)
+        except CannotCheck:
+            raise
+        except Exception as e:
+            import traceback
+            notes.append("the bag dry run could not run: %s" % e)
+            res["bag_error"] = traceback.format_exc()
     fails = run_checks(res, opts)
     return res, scene_name, src, notes, fails
 
@@ -2224,6 +3222,25 @@ def selftest():
             check("declared: nothing to fail", not fails, "; ".join(fails))
         else:
             check("not declared: nothing kept, the pair only collides", kept == 0, "kept %d" % kept)
+    # ---- G: the bag dry run on a small cut: a pinned tube joined to the organ, bagged undivided, then divided and bagged
+    print("selftest bag: the offline bag, undivided and divided")
+    org = _tissue("organ", "organ", *_box([0.020, 0.0, 0.0], [0.036, 0.020, 0.020], 0.004), main=True, fine=False)
+    tv, tt = _cyl([0.034, 0.010, 0.010], [0.050, 0.010, 0.010], 0.0025)
+    line = np.stack([np.linspace(0.050, 0.034, 9), np.full(9, 0.01), np.full(9, 0.01)], 1)
+    tube = _tissue("tube", "tube", tv, tt, line=line, joined_to=["organ"], pinned=np.array([[0.0505, 0.01, 0.01]]), pin_radius=0.003)
+    args = Args(merge_flags(parse_flags("-surgeo-dissect-world 2 -surgeo-dissect-world-fine 4 -surgeo-dissect-world-organs STAT -surgeo-dissect-world-more none".split())))
+    sc = dict(tissues=[org, tube], statics=[dict(name=n, loader=(lambda v=v: v)) for n, v in [stat]])
+    res = build_world(sc, args, None, O, [])
+    dr = DryRun(res["world"], None, O, [])
+    undivided = dr.bag_step({"Structure": "organ"})
+    check("bagged undivided: the pinned tube stays and shares blocks with the specimen", undivided["tears"] > 0, "%d tears" % undivided["tears"])
+    check("the tears are by the tube", set(undivided["by_tissue"]) == {"tube"}, str(undivided["by_tissue"]))
+    dr = DryRun(res["world"], None, O, [])
+    msg = dr.divide_tube({"Structure": "tube", "Share": 0.5})
+    check("a divide at half way parts the tube into two pieces", "through" in msg and "NOT" not in msg, msg)
+    divided = dr.bag_step({"Structure": "organ"})
+    check("bagged after the divide: nothing torn (the root piece shares no block with the specimen)", divided["tears"] == 0, "%d tears" % divided["tears"])
+    check("the tube's far half and the organ went into the bag", divided["bagged"] > undivided["bagged"])
     print("selftest C: the failures the checker reports")
     fake = dict(organs=res["organs"], B=res["B"], pieces={"tube": dict(big=[400, 90])}, undeclared_joins=[("a", "b")], joins_outside_junction_n=2,
                 joins_outside_junction=[dict(a="a", b="b", at=[0.0, 0.0, 0.0])], fused={"sheet": dict(checked=True, fused_points=3, closest_mm=1.0)}, glue=[])
@@ -2310,6 +3327,9 @@ def main():
     ap.add_argument("--fused-fails", action="store_true", help="a fused sheet is a failure (default: reported only)")
     ap.add_argument("--ignore-lock", action="store_true", help="check although a pc_busy lock names the project (reads only; assets still must not be newer than the scene)")
     ap.add_argument("--free-side-fails", action="store_true", help="joined sheet particles on the free side of its seam are a failure (default: reported; the side rule is mine, see the report)")
+    ap.add_argument("--bag-fails", dest="bag_fails", action="store_true", help="more bag tears than the allowance (10) fail the run (default: reported only)")
+    ap.add_argument("--no-bag", dest="no_bag", action="store_true", help="skip the offline bag dry run")
+    ap.add_argument("--bag-detail", dest="bag_detail", type=int, default=12, help="how many torn blocks to describe (default 12; 0 none)")
     ap.add_argument("--no-lining", action="store_true", help="leave the wall's lining out of the coarse lattice (the offline experiments did)")
     ap.add_argument("--main-bed", dest="main_bed", action="store_true", help="give the main tissue the case's Bed as its explicit Bed (for a scene built before the builder wrote it)")
     ap.add_argument("--selftest", action="store_true")
