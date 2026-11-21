@@ -708,6 +708,8 @@ namespace Surgeo.Runtime
         public static bool ProbeSkipStep;
         /// <summary>Probe: true hides the splat draw objects (no splat draw calls); the step still skins them.</summary>
         public static bool ProbeHideDraw;
+        static readonly bool s_ContactSkin = Arg("-surgeo-world-contact-skin", 0f) > 0.5f;      // a kept contact splat is carried by its own organ's particles
+        static readonly bool s_FillNormalEye = Arg("-surgeo-world-fill-normal-eye", 0f) > 0.5f;      // fill splats lit with the eye facing normal
         static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
         /// <summary>Probe: the steps taken so far, and whether the build failed (read only).</summary>
         public int ProbeSteps => _step;
@@ -2498,11 +2500,17 @@ namespace Surgeo.Runtime
             }
             int i0 = Mathf.FloorToInt(g.x), j0 = Mathf.FloorToInt(g.y), k0 = Mathf.FloorToInt(g.z);
             float fx = g.x - i0, fy = g.y - j0, fz = g.z - k0, sum = 0f;
+            // -surgeo-world-contact-skin 1: a static organ's splat is carried by its own organ's particles when there are any (pass 0)
+            bool ownFirst = s_ContactSkin && organ >= 0 && group != 1;
+            for (int pass = ownFirst ? 0 : 1; pass < 2; pass++)
+            {
+            bool ownOnly = pass == 0; sum = 0f;
             for (int q = 0; q < 8; q++)
             {
                 int i = i0 + (q & 1), j = j0 + ((q >> 1) & 1), k = k0 + (q >> 2);
                 int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
                 if (a >= 0 && (((_info[a] & 255) == 1) != (group == 1) || ((_info[a] >> 10) & 63) != cls)) a = -1;
+                if (a >= 0 && ownOnly && ((_info[a] >> 16) & 0xFFF) != organ) a = -1;
                 float w = ((q & 1) != 0 ? fx : 1f - fx) * (((q >> 1) & 1) != 0 ? fy : 1f - fy) * ((q >> 2) != 0 ? fz : 1f - fz);
                 if (a < 0 || w <= 1e-6f) { nodes[at + q] = -1; weights[at + q] = 0f; continue; }
                 nodes[at + q] = a; weights[at + q] = w; sum += w;
@@ -2516,12 +2524,13 @@ namespace Surgeo.Runtime
                 if (i < 0 || j < 0 || k < 0 || i >= _nx || j >= _ny || k >= _nz) continue;
                 int a = _nodeAt[Idx(i, j, k)];
                 if (a < 0 || ((_info[a] & 255) == 1) != (group == 1) || ((_info[a] >> 10) & 63) != cls) continue;
+                if (ownOnly && ((_info[a] >> 16) & 0xFFF) != organ) continue;
                 float d = (_rest[a] - p).sqrMagnitude;
                 if (d < bd) { bd = d; best = a; }
             }
-            if (best < 0) return false;
-            nodes[at] = best; weights[at] = 1f;
-            return true;
+            if (best >= 0) { nodes[at] = best; weights[at] = 1f; return true; }
+            }
+            return false;
         }
 
         /// <summary>
@@ -4041,7 +4050,7 @@ namespace Surgeo.Runtime
                 CtSkinParams(cmd, cs, o);
                 cmd.SetComputeFloatParam(cs, "_Half", o.Half);
                 cmd.SetComputeFloatParam(cs, "_Lift", o.IsTissue && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
-                cmd.SetComputeIntParam(cs, "_HollowProbe", hollowLevel); cmd.SetComputeIntParam(cs, "_FillSolid", s_FillSolid ? 1 : 0);
+                cmd.SetComputeIntParam(cs, "_HollowProbe", hollowLevel); cmd.SetComputeIntParam(cs, "_FillSolid", s_FillSolid ? 1 : 0); cmd.SetComputeIntParam(cs, "_FillNormalEye", s_FillNormalEye ? 1 : 0);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
                 cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
                 cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));
