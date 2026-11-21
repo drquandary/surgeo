@@ -49,6 +49,9 @@ namespace Surgeo.Runtime
         public Vector3[] SeamFlat = new Vector3[0];
         public int[] SeamCounts = new int[0];
 
+        /// <summary>How near (m) a sheet's particle must lie to another tissue's to be joined to it: the marking reach, 1.5 mm, and half the fine lattice's spacing fineH. The builder measures it from the slab's two faces and places a seam this plus 0.5 mm off the tissue.</summary>
+        public static float SheetJoinReach(float fineH) => 0.0015f + 0.5f * fineH;
+
         /// <summary>A seam line by name (world, at rest); null when the sheet has none of that name.</summary>
         public Vector3[] SeamLine(string name)
         {

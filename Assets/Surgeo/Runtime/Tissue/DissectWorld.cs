@@ -421,6 +421,60 @@ namespace Surgeo.Runtime
 
         // ------------------------------------------------------------------ lattice
 
+        /// <summary>A tissue's rest surface in a hash grid: whether a point lies within reach of it (point to triangle, Ericson 5.1.5). Built once per tissue at build time.</summary>
+        sealed class SurfaceGrid
+        {
+            readonly Vector3[] _v; readonly int[] _t; readonly float _cell, _reach;
+            readonly Dictionary<long, List<int>> _at = new Dictionary<long, List<int>>();
+            static long Key(int x, int y, int z) => ((long)(x + 1048576) << 42) | ((long)(y + 1048576) << 21) | (long)(z + 1048576);
+            public SurfaceGrid(Mesh m, Matrix4x4 l2w, float reach)
+            {
+                _reach = reach; _cell = Mathf.Max(0.004f, 2f * reach);
+                if (m == null) { _v = new Vector3[0]; _t = new int[0]; return; }
+                _v = m.vertices; for (int i = 0; i < _v.Length; i++) _v[i] = l2w.MultiplyPoint3x4(_v[i]);
+                _t = m.triangles;
+                for (int i = 0; i + 2 < _t.Length; i += 3)
+                {
+                    Vector3 a = _v[_t[i]], b = _v[_t[i + 1]], c = _v[_t[i + 2]];
+                    Vector3 lo = Vector3.Min(a, Vector3.Min(b, c)) - Vector3.one * reach, hi = Vector3.Max(a, Vector3.Max(b, c)) + Vector3.one * reach;
+                    for (int ix = Mathf.FloorToInt(lo.x / _cell); ix <= Mathf.FloorToInt(hi.x / _cell); ix++)
+                        for (int iy = Mathf.FloorToInt(lo.y / _cell); iy <= Mathf.FloorToInt(hi.y / _cell); iy++)
+                            for (int iz = Mathf.FloorToInt(lo.z / _cell); iz <= Mathf.FloorToInt(hi.z / _cell); iz++)
+                            {
+                                long k = Key(ix, iy, iz);
+                                if (!_at.TryGetValue(k, out List<int> l)) { l = new List<int>(); _at[k] = l; }
+                                l.Add(i);
+                            }
+                }
+            }
+            public bool Within(Vector3 p)
+            {
+                if (!_at.TryGetValue(Key(Mathf.FloorToInt(p.x / _cell), Mathf.FloorToInt(p.y / _cell), Mathf.FloorToInt(p.z / _cell)), out List<int> l)) return false;
+                foreach (int i in l) if (Dist(p, _v[_t[i]], _v[_t[i + 1]], _v[_t[i + 2]]) <= _reach) return true;
+                return false;
+            }
+            static float Dist(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+            {
+                Vector3 ab = b - a, ac = c - a, ap = p - a;
+                float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+                if (d1 <= 0f && d2 <= 0f) return (p - a).magnitude;
+                Vector3 bp = p - b;
+                float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+                if (d3 >= 0f && d4 <= d3) return (p - b).magnitude;
+                float vc = d1 * d4 - d3 * d2;
+                if (vc <= 0f && d1 >= 0f && d3 <= 0f) return (p - (a + ab * (d1 / (d1 - d3)))).magnitude;
+                Vector3 cp = p - c;
+                float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+                if (d6 >= 0f && d5 <= d6) return (p - c).magnitude;
+                float vb = d5 * d2 - d1 * d6;
+                if (vb <= 0f && d2 >= 0f && d6 <= 0f) return (p - (a + ac * (d2 / (d2 - d6)))).magnitude;
+                float va = d3 * d6 - d5 * d4;
+                if (va <= 0f && d4 - d3 >= 0f && d5 - d6 >= 0f) return (p - (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))))).magnitude;
+                float denom = 1f / (va + vb + vc);
+                return (p - (a + ab * (vb * denom) + ac * (vc * denom))).magnitude;
+            }
+        }
+
         sealed class Organ
         {
             public string Name;
@@ -1200,7 +1254,16 @@ namespace Surgeo.Runtime
             var endReach = new float[B]; var endD = new float[B][]; var touchOf = new HashSet<int>[B]; var joinedOf = new HashSet<int>[B]; bool explicitJoins = false;
             var pairKept = new Dictionary<long, HashSet<int>>(); var pairDropped = new Dictionary<long, HashSet<int>>();
             var pairShare = new Dictionary<long, Vector2>();
-            float sheetReach = 0.0025f + 0.5f * h;
+            float sheetReach = WorldTissue.SheetJoinReach(_fine != null ? _fine.H : h);
+            // a sheet's particle joins a tissue where it lies within sheetReach of the tissue's SURFACE (its rest mesh), as the builder places the seam
+            // (the tissue's own particles sit up to half a spacing outside it, so a particle-to-particle test would reach further)
+            var surfGrid = new SurfaceGrid[B];
+            bool NearSurf(int tissue, Vector3 p)
+            {
+                if (tissue >= B) return false;
+                if (surfGrid[tissue] == null) surfGrid[tissue] = new SurfaceGrid(_organs[tissue].Filter != null ? _organs[tissue].Filter.sharedMesh : null, _organs[tissue].T != null ? _organs[tissue].T.localToWorldMatrix : Matrix4x4.identity, sheetReach);
+                return surfGrid[tissue].Within(p);
+            }
             if (j2On)
             {
                 var byTissue = new Dictionary<string, int>();
@@ -1253,8 +1316,9 @@ namespace Surgeo.Runtime
                         int x0 = side == 0 ? d : e, y0 = side == 0 ? e : d;      // x0 names y0
                         if (!joinedOf[x0].Contains(y0)) continue;
                         if (hasEnd[x0]) { if ((pt - tubeEnd[x0]).sqrMagnitude <= endReach[x0] * endReach[x0]) return true; continue; }
-                        float lim0 = sheetReach * sheetReach;
-                        foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && (pt - _rest[n2]).sqrMagnitude <= lim0) return true;
+                        // x0 is the sheet: its own particle (side 0) against the tissue's surface, or (side 1) the sheet's particles in the block against ours
+                        if (side == 0) { if (NearSurf(e, pt)) return true; }
+                        else foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && NearSurf(d, _rest[n2])) return true;
                     }
                     return OrganKind(d) && OrganKind(e);
                 }
@@ -1263,7 +1327,10 @@ namespace Surgeo.Runtime
                 if (touchOf[d].Contains(e) || touchOf[e].Contains(d))
                 {
                     float lim = sheetReach * sheetReach;
-                    foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && (pt - _rest[n2]).sqrMagnitude <= lim) return true;
+                    bool dSheet = _organs[d].Data != null && _organs[d].Data.Kind == "sheet", eSheet = _organs[e].Data != null && _organs[e].Data.Kind == "sheet";
+                    if (dSheet && !eSheet) { if (NearSurf(e, pt)) return true; }
+                    else if (eSheet && !dSheet) { foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && NearSurf(d, _rest[n2])) return true; }
+                    else foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && (pt - _rest[n2]).sqrMagnitude <= lim) return true;
                 }
                 return OrganKind(d) && OrganKind(e);
             }
