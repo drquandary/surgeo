@@ -1,0 +1,2081 @@
+#!/usr/bin/env python3
+"""Offline check of what a clean scene's world makes at build (option C), before anyone starts Unity.
+
+    python -I Tools/Regress/world_build_check.py <scene-or-case> [--patient P] [--json] [--project DIR]
+                                                 [--divide TUBE:SHARE]... [--as-scene]
+    python -I Tools/Regress/world_build_check.py --selftest
+
+<scene-or-case>: a case name (appendectomy, cholecystectomy, splenectomy), a scene name (FullBodyLapData_appendectomy)
+or a .unity path. The project is the one that holds the built scene and its World/*.asset meshes (--project, else
+$SURGEO_WORLD_PROJECT, else this repo, else a sibling Surgeo-world).
+
+It reads the scene's YAML (the WorldTissue fields, the transforms, the static organs in OrganGive.Organs), the tissue and
+organ mesh assets (Unity text serialisation: m_IndexBuffer and _typelessdata hex), the scene's .world.args merged over
+Tools/Regress/args_world.txt the way regress_run does, and re-runs the world's build on them with numpy:
+the coarse and fine lattice fills (first come: tubes, sheets, then organ index), the blocks (4x4x4 at stride 2), the
+glue (blocks shared with static organs, WorldTissue.Bed and GlueReach), the J2 joins between data tissues
+(WorldTissue.JoinedTo / Touches), the bridges, the pins.
+
+Every rule cites the C# it models (DissectWorld.cs TryBuild unless said otherwise). Where a rule is approximated the
+comment says so.
+
+A scene built before J1/J2 has no Kind, Bed, BedSet, JoinedTo or GlueReach in its WorldTissue data. By default those are
+derived the way the builder writes them (FullBodySurgerySceneBuilder.LapDataClean.cs, from the case's case.json: Kind =
+the structure's Builder, Bed from FindBedParts, JoinedTo from EndAt / Of / seams, GlueReach for a Root free tube). With
+--as-scene the scene's own fields are used as saved (a scene without BedSet then glues to everything it touches and
+joins wherever tissues touch, as the world does for it).
+
+Not modelled: the union fill's cell owner between two parts of one class is decided layer by layer, not by the C# queue; thin static
+vessels (-surgeo-dissect-world-vessels, which data cases strip) are not in the glue; the glue released at the cut (regAlt) and
+everything after the build. Offline experiments (the reviewers' scripts) differ from the C# in three ways the hidden flags
+--origin, --raw-frame and --vertex-free-only replay: their lattice origin and frame, and the main body's vertex cells taken only
+where free (the C# takes them unconditionally), which is what makes the appendix's glue 6 blocks here and 13 to 24 there.
+
+Exit 0 and "ok"; 2 when it could not check (missing scene or asset, parse error, a pc_busy lock naming the project, World assets newer than the scene); 1 and every failure: a tube in more than one piece (>= 50 particles); a data join outside its
+declared junction; an undeclared join between data tissues; a fused sheet; glue on a tube's specimen side past its
+divide (only with --divide TUBE:SHARE; the share counts from the tube's anchor: its EndAt end when that is a static
+organ (the appendix's base), else its first line point).
+"""
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+CASES = os.path.join(ROOT, "Tools", "Harness", "cases")
+ARGS_WORLD = os.path.join(HERE, "args_world.txt")
+SCRIPT_TISSUE = "e9fb62692500449d833c9bc846f92803"     # WorldTissue.cs.meta
+SCRIPT_GIVE = "d62164127fe775449a6b0fee3e649e2c"       # OrganGive.cs.meta
+NR = 12                     # DissectWorld.cs, NR: blocks a particle can be in: 8 of its own lattice, 4 more
+EXTRA = NR - 8
+FOFF = 1 << 40              # a fine node's id is FOFF + its cell's linear index; a coarse node's its cell's
+MIN_PIECE = 50              # a tube's pieces under this many particles are not counted
+
+# builder constants (FullBodySurgerySceneBuilder.LapDataClean.cs)
+WORLD_INTO = 0.002          # :46
+FINE_H = 0.0005             # :48
+SEAM_SHIFT = 0.0015         # :50
+WORLD_REACH = 0.04          # (builder)
+
+
+# ================================================================== reading Unity text assets
+
+DOC_RE = re.compile(r"^--- !u!(\d+) &(\d+)", re.M)
+FLOAT = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def split_docs(text):
+    ms = list(DOC_RE.finditer(text))
+    docs = {}
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
+        docs[int(m.group(2))] = (int(m.group(1)), text[m.end():end])
+    return docs
+
+
+def fileid(text, key):
+    m = re.search(r"^\s*%s: \{fileID: (-?\d+)" % key, text, re.M)
+    return int(m.group(1)) if m else 0
+
+
+def vec_of(text, key, n=3):
+    m = re.search(r"^\s*%s: \{(.*?)\}" % key, text, re.M)
+    names = "xyzw"[:n]
+    return [float(re.search(r"%s: (%s)" % (c, FLOAT), m.group(1)).group(1)) for c in names]
+
+
+def yaml_fields(text):
+    """The top-level fields of a MonoBehaviour document: key -> scalar string, or list of item strings."""
+    out = {}
+    key = None
+    for ln in text.splitlines():
+        m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):\s?(.*)$", ln)
+        if m:
+            key = m.group(1)
+            v = m.group(2).strip()
+            out[key] = [] if v in ("", "[]") else v
+            continue
+        m = re.match(r"^  - (.*)$", ln)
+        if m and key is not None:
+            if not isinstance(out[key], list):
+                out[key] = []
+            out[key].append(m.group(1).strip())
+    return out
+
+
+def int_list(v):
+    """An int array field: Unity writes it as the little-endian int32 hex of its bytes (an empty one as nothing)."""
+    if isinstance(v, list):
+        return [int(x) for x in v]
+    v = v.strip()
+    return np.frombuffer(bytes.fromhex(v), "<i4").tolist() if v else []
+
+
+def vec_list(items):
+    if not items:
+        return np.zeros((0, 3))
+    rx = re.compile(r"x: (%s), y: (%s), z: (%s)" % (FLOAT, FLOAT, FLOAT))
+    return np.array([[float(g) for g in rx.search(s).groups()] for s in items], float)
+
+
+def quat_matrix(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def load_mesh(path, cache={}):
+    """(V float32 (n, 3), tris int64 (m, 3)) of a Unity text-serialised Mesh asset (triangle submeshes only, as the world reads it)."""
+    if path in cache:
+        return cache[path]
+    with open(path, encoding="utf-8") as fh:
+        t = fh.read()
+    n = int(re.search(r"m_VertexCount: (\d+)", t).group(1))
+    vd = bytes.fromhex(re.search(r"_typelessdata: ([0-9a-f]*)", t).group(1))
+    chans = re.findall(r"- stream: (\d+)\n\s+offset: (\d+)\n\s+format: (\d+)\n\s+dimension: (\d+)", t)
+    if not chans or chans[0][:4] != ("0", "0", "0", "3") or any(c[0] != "0" and c[3] != "0" for c in chans):
+        raise ValueError("%s: vertex layout not position-first in one stream" % path)
+    stride = len(vd) // n
+    V = np.frombuffer(vd, "<f4").reshape(n, stride // 4)[:, :3].copy()
+    ib = bytes.fromhex(re.search(r"m_IndexBuffer: ([0-9a-f]*)", t).group(1))
+    fmt = int(re.search(r"m_IndexFormat: (\d)", t).group(1))
+    idx = np.frombuffer(ib, "<u2" if fmt == 0 else "<u4").astype(np.int64)
+    isz = 2 if fmt == 0 else 4
+    head = t[t.index("m_SubMeshes:"):t.index("m_Shapes:")]
+    subs = re.findall(r"firstByte: (\d+)\n\s+indexCount: (\d+)\n\s+topology: (\d+)\n\s+baseVertex: (\d+)", head)
+    tris = []
+    for fb, ic, tp, bv in subs:
+        if int(tp) != 0:
+            continue
+        a = int(fb) // isz
+        tris.append(idx[a:a + int(ic)].reshape(-1, 3) + int(bv))
+    T = np.concatenate(tris) if tris else np.zeros((0, 3), np.int64)
+    cache[path] = (V, T)
+    return V, T
+
+
+def guid_paths(project, wanted):
+    """guid -> mesh asset path for the wanted guids (scans the .asset.meta files under Assets)."""
+    out = {}
+    rx = re.compile(r"^guid: ([0-9a-f]{32})", re.M)
+    for dp, _, fns in os.walk(os.path.join(project, "Assets")):
+        for fn in fns:
+            if not fn.endswith(".asset.meta"):
+                continue
+            p = os.path.join(dp, fn)
+            with open(p, encoding="utf-8", errors="ignore") as fh:
+                m = rx.search(fh.read(300))
+            if m and m.group(1) in wanted:
+                out[m.group(1)] = p[:-5]
+    return out
+
+
+def load_unity_scene(path, project, raw=False):
+    """The scene's data tissues (WorldTissue + mesh in world space) and static organs (OrganGive.Organs) as plain dicts."""
+    with open(path, encoding="utf-8") as fh:
+        docs = split_docs(fh.read())
+    gos, trs, mfs, tis, gives = {}, {}, {}, [], []
+    for i, (cl, tx) in docs.items():
+        if cl == 1:
+            gos[i] = dict(name=re.search(r"^  m_Name: (.*)$", tx, re.M).group(1).strip(),
+                          active=re.search(r"m_IsActive: (\d)", tx).group(1) == "1")
+        elif cl == 4:
+            trs[i] = dict(go=fileid(tx, "m_GameObject"), father=fileid(tx, "m_Father"), pos=vec_of(tx, "m_LocalPosition"),
+                          rot=vec_of(tx, "m_LocalRotation", 4), scale=vec_of(tx, "m_LocalScale"))
+        elif cl == 33:
+            m = re.search(r"m_Mesh: \{fileID: (-?\d+)(?:, guid: ([0-9a-f]+))?", tx)
+            mfs[i] = dict(go=fileid(tx, "m_GameObject"), guid=m.group(2) if m else None)
+        elif cl == 114:
+            if SCRIPT_TISSUE in tx[:600]:
+                tis.append(dict(go=fileid(tx, "m_GameObject"), f=yaml_fields(tx), enabled=re.search(r"m_Enabled: (\d)", tx).group(1) == "1"))
+            elif SCRIPT_GIVE in tx[:600]:
+                gives.append(yaml_fields(tx))
+    go_tr = {t["go"]: i for i, t in trs.items()}
+    go_mf = {m["go"]: i for i, m in mfs.items()}
+    mat_cache = {}
+
+    def world(tid):
+        if tid in mat_cache:
+            return mat_cache[tid]
+        t = trs[tid]
+        m = np.eye(4)
+        m[:3, :3] = quat_matrix(t["rot"]) * np.array(t["scale"])[None, :]
+        m[:3, 3] = t["pos"]
+        if t["father"] in trs:
+            m = world(t["father"]) @ m
+        mat_cache[tid] = m
+        return m
+
+    def active(goid):
+        tid = go_tr.get(goid)
+        while True:
+            if not gos[goid]["active"]:
+                return False
+            f = trs[tid]["father"] if tid else 0
+            if f not in trs:
+                return True
+            tid = f
+            goid = trs[tid]["go"]
+
+    def mesh_of(mfid):
+        g = mfs[mfid]["guid"]
+        return g
+
+    # the guids we need
+    need = set()
+    for t in tis:
+        if t["go"] in go_mf:
+            need.add(mfs[go_mf[t["go"]]]["guid"])
+    ng = gives[0] if gives else {}
+    give_ids = [int(re.search(r"fileID: (-?\d+)", s).group(1)) for s in ng.get("Organs", [])]
+    for i in give_ids:
+        if i in mfs:
+            need.add(mfs[i]["guid"])
+    lining_id = 0
+    if isinstance(ng.get("Lining"), str):
+        mm = re.search(r"fileID: (-?\d+)", ng["Lining"])
+        lining_id = int(mm.group(1)) if mm else 0
+    if lining_id in mfs:
+        need.add(mfs[lining_id]["guid"])
+    paths = guid_paths(project, need)
+
+    def verts(mfid):
+        g = mfs[mfid]["guid"]
+        V, T = load_mesh(paths[g])
+        if raw:         # validation only: the assets' own frame (an offline experiment that ignored the scene's transforms)
+            return V, T
+        M = world(go_tr[mfs[mfid]["go"]])
+        W = (V.astype(np.float64) @ M[:3, :3].T + M[:3, 3]).astype(np.float32)
+        if np.linalg.det(M[:3, :3]) < 0:
+            T = T[:, ::-1]
+        return W, T
+
+    tissues = []
+    for t in tis:
+        f = t["f"]
+        if t["go"] not in go_mf or not t["enabled"] or not active(t["go"]):
+            continue
+        V, T = verts(go_mf[t["go"]])
+        num = lambda k, d=0.0: float(f[k]) if k in f and not isinstance(f[k], list) else d
+        tissues.append(dict(
+            name=gos[t["go"]]["name"], tissue=f.get("TissueName", ""), main=num("Main") > 0, fine=num("Fine") > 0,
+            kind=f.get("Kind", "") if not isinstance(f.get("Kind", ""), list) else "",
+            bed=list(f.get("Bed", [])), bed_set=num("BedSet") > 0, glue_reach=num("GlueReach"),
+            joined_to=list(f.get("JoinedTo", [])), pinned=vec_list(f.get("Pinned", [])), pin_radius=num("PinRadius", 0.003),
+            line=vec_list(f.get("Line", [])), touches=list(f.get("Touches", [])),
+            seam_names=list(f.get("SeamNames", [])), seam_flat=vec_list(f.get("SeamFlat", [])),
+            seam_counts=int_list(f.get("SeamCounts", [])), line_counts=int_list(f.get("LineCounts", [])),
+            V=V, T=T))
+    statics = []
+    for i in give_ids:
+        if i not in mfs or mfs[i]["go"] not in go_tr:
+            continue
+        nm = gos[mfs[i]["go"]]["name"]
+        statics.append(dict(name=nm, mf=i))
+    for s in statics:
+        s["loader"] = (lambda mfid: (lambda: verts(mfid)))(s.pop("mf"))
+    lining = None
+    if lining_id in mfs and mfs[lining_id]["go"] in go_tr:
+        lining = dict(name=gos[mfs[lining_id]["go"]]["name"], loader=(lambda mfid: (lambda: verts(mfid)))(lining_id))
+    return dict(tissues=tissues, statics=statics, lining=lining)
+
+
+# ================================================================== flags (the world's command line)
+
+def parse_flags(tokens):
+    """[(flag, value or None)] from a token list (a value is a token that does not start with '-')."""
+    out = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t.startswith("-"):
+            if i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+                out.append((t, tokens[i + 1]))
+                i += 2
+                continue
+            out.append((t, None))
+        i += 1
+    return out
+
+
+def merge_flags(*lists):
+    d = {}
+    for l in lists:
+        for f, v in l:
+            d[f] = v
+    return d
+
+
+def read_args(project, scene_name, case_key, patient):
+    """args_world.txt (data cases: without -vessels and -bodies), the case's World flags, then the scene's derived .world.args on top
+    (regress_run.data_case, Tools/Regress/regress_run.py)."""
+    with open(ARGS_WORLD, encoding="utf-8") as fh:
+        base = parse_flags(fh.read().strip().split())
+    base = [(f, v) for f, v in base if f not in ("-surgeo-dissect-world-vessels", "-surgeo-dissect-world-bodies")]
+    case_flags = []
+    cj = load_case(case_key)
+    if cj:
+        case_flags = parse_flags([t for t in ((cj.get("WorldCt") if patient else None) or cj.get("World") or "").split(" ") if t])
+    derived = []
+    dp = os.path.join(project, "Assets", "Surgeo", "Scenes", "WorldArgs~", scene_name + ".world.args")
+    src = "args_world.txt"
+    if os.path.exists(dp):
+        with open(dp, encoding="utf-8") as fh:
+            derived = parse_flags([t for ln in fh.read().splitlines() if not ln.lstrip().startswith("#") for t in ln.split()])
+        src = "args_world.txt + " + os.path.basename(dp)
+    return merge_flags(base, case_flags, derived), src
+
+
+def load_case(key):
+    if not key:
+        return None
+    p = os.path.join(CASES, key, "case.json")
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+class Args:
+    def __init__(self, d):
+        self.d = d
+
+    def has(self, f):
+        return f in self.d
+
+    def raw(self, f):
+        v = self.d.get(f)
+        return v if v else ""
+
+    def num(self, f, fb):
+        try:
+            v = float(self.raw(f))
+            return v if v > 0 else fb
+        except ValueError:
+            return fb
+
+
+# ================================================================== static organs: class, bed matching (DissectWorld.cs OrganParts..BedMatches)
+
+def bare(name):
+    """DissectWorld.Bare: the part's name without its FJ id."""
+    if len(name) > 3 and name[0] == "F" and name[1] == "J" and name[2].isdigit():
+        sp = name.find(" ")
+        if sp > 0:
+            return name[sp + 1:].strip()
+    return name.strip()
+
+
+def organ_parts(args):
+    s = args.raw("-surgeo-dissect-world-organs")
+    s = "Hepatovenous segment;Caudate lobe of liver" if not s else s.replace("_", " ")
+    return [] if s.strip().lower() == "none" else s.split(";")
+
+
+def more_parts(args):
+    s = args.raw("-surgeo-dissect-world-more")
+    if not s:
+        s = "Stomach+Duodenum;Transverse colon+Ascending colon"
+    s = s.replace("_", " ")
+    out = []
+    if s.strip().lower() != "none":
+        for e in s.split(";"):
+            names = [n.replace("_", " ").strip() for n in e.split("+")]
+            names = [n for n in names if n]
+            if names:
+                out.append(names)
+    return out
+
+
+THIN_VESSELS = ["Common hepatic duct", "Right hepatic duct", "Left hepatic duct", "Hepatic artery proper", "Common hepatic artery",
+                "Trunk of right hepatic artery", "Trunk of left hepatic artery", "Trunk of gastroduodenal artery"]
+WIDE_VESSELS = ["Hepatic portal vein", "Pre-hepatic portal vein", "Trunk of right portal vein", "Trunk of left portal vein"]
+
+
+def class_of(name, args):
+    """DissectWorld.ClassOf: 1 the liver (data tissues are class 1 too), 2 and up the others, 0 not in the world."""
+    vessels = args.has("-surgeo-dissect-world-vessels")
+    if any(p.strip() and p.strip().lower() in name.lower() for p in organ_parts(args)):
+        return 1
+    b = bare(name)
+    if vessels and any(b.lower() == v.lower() for v in WIDE_VESSELS + THIN_VESSELS):
+        return 1
+    more = more_parts(args)
+    for c, parts in enumerate(more[:60]):
+        for part in parts:
+            if part.endswith("*"):
+                if part.rstrip("*").strip().lower() in b.lower():
+                    return c + 2
+            elif b.lower() == part.lower():
+                return c + 2
+    return 0
+
+
+def bed_name(n):
+    return (n or "").replace("_", " ").strip().rstrip("*").strip()
+
+
+def ct_key(n):
+    i = n.lower().find("(ct")
+    return (n[:i] if i > 0 else n).strip()
+
+
+def bed_matches(organ_name, entry):
+    """DissectWorld.BedMatches: an FJ id equals the organ's leading token; a name equals the organ's name (a CT part's up to "(CT")."""
+    on, en = (organ_name or "").strip(), (entry or "").strip()
+    if not en:
+        return False
+    sp = on.find(" ")
+    lead, rest = (on[:sp], on[sp + 1:]) if sp > 0 else (on, on)
+    if (" " not in en and "_" not in en) or en.lower().startswith("ct_"):
+        if lead.lower() == en.lower():
+            return True
+    rk, ek = ct_key(bed_name(rest)), ct_key(bed_name(en))
+    return len(ek) > 0 and rk.lower() == ek.lower()
+
+
+def catalog_looks(project):
+    p = os.path.join(project, "Assets", "Surgeo", "Generated", "BodyParts3D", "BodyPartCatalog.tsv")
+    if not os.path.exists(p):
+        p = os.path.join(ROOT, "Assets", "Surgeo", "Generated", "BodyParts3D", "BodyPartCatalog.tsv")
+    out = {}
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as fh:
+            hdr = fh.readline().rstrip("\n").split("\t")
+            ii, li = hdr.index("id"), hdr.index("look")
+            for ln in fh:
+                c = ln.rstrip("\n").split("\t")
+                out[c[ii]] = c[li]
+    return out
+
+
+def derive_tissue_fields(tissues, statics, case, project, notes):
+    """What the builder writes (LapDataClean.cs, the per-tissue bed loop) for a scene that predates it: Kind, Bed, BedSet, JoinedTo, GlueReach."""
+    specs = {s["Name"]: s for s in (case or {}).get("Structures", [])}
+    names = {t["tissue"] for t in tissues}
+    looks = catalog_looks(project)
+    sv_bounds = None
+    allv = np.vstack([t["V"] for t in tissues]).astype(np.float64)
+    lo, hi = allv.min(0), allv.max(0)
+
+    def liver_near(sname, bounds):
+        mn, mx = bounds
+        gap = np.maximum(0, np.maximum(mn - hi, lo - mx))
+        return float(np.linalg.norm(gap)) <= WORLD_REACH
+
+    liver_statics = []
+    for s in statics:
+        fid = s["name"].split(" ")[0]
+        if looks.get(fid) == "Liver" or "Hepatovenous segment" in s["name"] or "Caudate lobe" in s["name"]:
+            V = s["loader"]()[0].astype(np.float64)
+            if liver_near(s["name"], (V.min(0), V.max(0))):
+                liver_statics.append(s["name"])
+
+    def find_bed(entry):
+        res = [s["name"] for s in statics if s["name"].split(" ")[0].lower() == entry.lower() or bare(s["name"]).lower() == entry.lower()]
+        is_id = len(entry) > 2 and entry[:2].upper() == "FJ" and entry[2].isdigit()
+        if not res and not is_id:
+            res = [s["name"] for s in statics if entry.lower() in bare(s["name"]).lower()]
+        return res
+
+    for t in tissues:
+        sp = specs.get(t["tissue"])
+        if sp is None:
+            continue
+        builder = sp.get("Builder", "")
+        if not t["kind"]:
+            t["kind"] = builder
+        t["derived"] = True
+        explicit = [e for e in (sp.get("Bed") or []) if e and e.strip()]
+        named = list(explicit)
+        if builder == "tube":
+            if sp.get("EndAt") and sp["EndAt"] not in names:
+                named.append(sp["EndAt"])
+        elif builder == "sheet":
+            named.extend(sp.get("Parts") or [])
+            if sp.get("Of") and sp["Of"] not in names:
+                named.append(sp["Of"])
+        tbed = []
+        for nm in named:
+            hit = find_bed(nm)
+            if not hit and nm in explicit:
+                notes.append("Bed '%s' of '%s' resolves to no static organ of the scene" % (nm, t["tissue"]))
+            for q in hit:
+                if q not in tbed:
+                    tbed.append(q)
+        if any(looks.get(q.split(" ")[0]) == "Liver" or "Hepatovenous" in q or "Caudate" in q for q in tbed):
+            for q in liver_statics:
+                if q not in tbed:
+                    tbed.append(q)
+        t["bed"] = [q.split(" ")[0] for q in tbed]
+        t["bed_set"] = True
+        jt = []
+        if builder == "tube" and sp.get("EndAt") and sp["EndAt"] in names:
+            jt.append(sp["EndAt"])
+        if builder == "sheet":
+            if sp.get("Of") and sp["Of"] in names:
+                jt.append(sp["Of"])
+            for sn in t["seam_names"]:
+                other = sn[5:] if sn.startswith("seam_") else sn
+                if other in names and other not in jt:
+                    jt.append(other)
+        t["joined_to"] = jt
+        t["glue_reach"] = (WORLD_INTO + 0.001) if (builder == "tube" and str(sp.get("Root", "")).lower() == "free"
+                                                   and not explicit and t["bed"]) else 0.0
+        t["end_at_static"] = builder == "tube" and bool(sp.get("EndAt")) and sp["EndAt"] not in names
+    return specs
+
+
+# ================================================================== lattice geometry (DissectWorld.cs MarkNear, Voxelize)
+
+def to_cells(V, origin, h):
+    """(V - origin) / h in float32, as the world computes it, widened."""
+    return ((V.astype(np.float32) - np.float32(origin)) / np.float32(h)).astype(np.float64)
+
+
+def voxelize(s, T, dims):
+    """DissectWorld.Voxelize: inside votes from a closed surface, along each axis the cells between an odd and the next even
+    crossing of the grid line a hair off the lattice. Returns (votes int16 over the mesh's box, box low corner); same arithmetic
+    as the C#, the crossings sorted per line and paired."""
+    s = np.asarray(s, np.float64)
+    dims = np.asarray(dims)
+    lo = np.maximum(0, np.floor(s.min(0)).astype(int) - 2)
+    hi = np.minimum(dims - 1, np.ceil(s.max(0)).astype(int) + 2)
+    size = hi - lo + 1
+    votes = np.zeros(tuple(size), np.int16)
+    P0, P1, P2 = s[T[:, 0]], s[T[:, 1]], s[T[:, 2]]
+    for axis in range(3):
+        b, c = (axis + 1) % 3, (axis + 2) % 3
+        nb, nc, na = dims[b], dims[c], dims[axis]
+        ab0, ac0, bb0, bc0, cb0, cc0 = P0[:, b], P0[:, c], P1[:, b], P1[:, c], P2[:, b], P2[:, c]
+        det = (bb0 - ab0) * (cc0 - ac0) - (cb0 - ab0) * (bc0 - ac0)
+        ok = np.abs(det) >= 1e-12
+        ib0 = np.maximum(0, np.ceil(np.minimum(ab0, np.minimum(bb0, cb0)) - 1)).astype(np.int64)
+        ib1 = np.minimum(nb - 1, np.floor(np.maximum(ab0, np.maximum(bb0, cb0)))).astype(np.int64)
+        ic0 = np.maximum(0, np.ceil(np.minimum(ac0, np.minimum(bc0, cc0)) - 1)).astype(np.int64)
+        ic1 = np.minimum(nc - 1, np.floor(np.maximum(ac0, np.maximum(bc0, cc0)))).astype(np.int64)
+        wb = np.maximum(0, ib1 - ib0 + 1)
+        cnt = wb * np.maximum(0, ic1 - ic0 + 1)
+        cnt[~ok] = 0
+        keys, tas = [], []
+        order = np.flatnonzero(cnt)
+        start = 0
+        while start < len(order):
+            csum = np.cumsum(cnt[order[start:]])
+            stop = start + max(1, int(np.searchsorted(csum, 3_000_000, side="right")))
+            ti = order[start:stop]
+            start = stop
+            cn = cnt[ti]
+            rep = np.repeat(ti, cn)
+            off = np.arange(len(rep)) - np.repeat(np.cumsum(cn) - cn, cn)
+            w = wb[rep]
+            ib = ib0[rep] + off % w
+            ic = ic0[rep] + off // w
+            pb, pc = ib + 0.00037, ic + 0.00061
+            d = det[rep]
+            u = ((pb - ab0[rep]) * (cc0[rep] - ac0[rep]) - (cb0[rep] - ab0[rep]) * (pc - ac0[rep])) / d
+            ww = ((bb0[rep] - ab0[rep]) * (pc - ac0[rep]) - (pb - ab0[rep]) * (bc0[rep] - ac0[rep])) / d
+            hit = (u >= 0) & (ww >= 0) & (u + ww <= 1)
+            r_ = rep[hit]
+            ta = P0[r_, axis] + u[hit] * (P1[r_, axis] - P0[r_, axis]) + ww[hit] * (P2[r_, axis] - P0[r_, axis])
+            keys.append((ib[hit] - lo[b]) + size[b] * (ic[hit] - lo[c]))
+            tas.append(ta)
+        if not keys:
+            continue
+        K = np.concatenate(keys)
+        TA = np.concatenate(tas)
+        o = np.lexsort((TA, K))
+        K, TA = K[o], TA[o]
+        first = np.r_[True, K[1:] != K[:-1]]
+        gstart = np.flatnonzero(first)
+        gid = np.cumsum(first) - 1
+        rank = np.arange(len(K)) - gstart[gid]
+        gcnt = np.diff(np.r_[gstart, len(K)])
+        sel = np.flatnonzero((rank % 2 == 0) & (rank + 1 < gcnt[gid]))
+        a0 = np.maximum(0, np.ceil(TA[sel])).astype(np.int64)
+        a1 = np.minimum(na - 1, np.floor(TA[sel + 1])).astype(np.int64)
+        good = a1 >= a0
+        sel, a0, a1 = sel[good], a0[good] - lo[axis], a1[good] - lo[axis]
+        kb = K[sel] % size[b]
+        kc = K[sel] // size[b]
+        shp = (size[b], size[c], size[axis] + 1)
+        flat0 = (kb * size[c] + kc) * shp[2] + a0
+        flat1 = (kb * size[c] + kc) * shp[2] + a1 + 1
+        D = (np.bincount(flat0, minlength=int(np.prod(shp))) - np.bincount(flat1, minlength=int(np.prod(shp)))).reshape(shp)
+        run = np.cumsum(D, axis=2)[:, :, :size[axis]]
+        pos = {b: 0, c: 1, axis: 2}
+        votes += np.transpose(run, (pos[0], pos[1], pos[2])).astype(np.int16)
+    return votes, lo
+
+
+def closest_on_tri(p, a, b, c):
+    """DissectWorld.ClosestOnTriangle, vectorised: the closest point of triangle abc to each row of p."""
+    with np.errstate(all="ignore"):
+        ab, ac, ap = b - a, c - a, p - a
+        d1, d2 = (ab * ap).sum(1), (ac * ap).sum(1)
+        res = np.empty_like(p)
+        done = np.zeros(len(p), bool)
+
+        def put(mask, val):
+            m = mask & ~done
+            res[m] = val[m]
+            done[m] = True
+
+        put((d1 <= 0) & (d2 <= 0), a)
+        bp = p - b
+        d3, d4 = (ab * bp).sum(1), (ac * bp).sum(1)
+        put((d3 >= 0) & (d4 <= d3), b)
+        vc = d1 * d4 - d3 * d2
+        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + ab * (d1 / (d1 - d3))[:, None])
+        cp = p - c
+        d5, d6 = (ab * cp).sum(1), (ac * cp).sum(1)
+        put((d6 >= 0) & (d5 <= d6), c)
+        vb = d5 * d2 - d1 * d6
+        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), a + ac * (d2 / (d2 - d6))[:, None])
+        va = d3 * d6 - d5 * d4
+        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))[:, None])
+        den = va + vb + vc
+        tiny = np.abs(den) < 1e-20
+        put(tiny, a)
+        put(np.ones(len(p), bool), a + ab * (vb / den)[:, None] + ac * (vc / den)[:, None])
+    return res
+
+
+def near_cells(s, T, reach, dims, owner):
+    """The cells (N, 3) free in owner within reach (in cells) of a triangle  (: only free cells are taken,
+    and the result is a set, so the order of the triangles does not matter)."""
+    s = np.asarray(s, np.float64)
+    dims = np.asarray(dims)
+    A, B, C = s[T[:, 0]], s[T[:, 1]], s[T[:, 2]]
+    lo = np.minimum(A, np.minimum(B, C))
+    hi = np.maximum(A, np.maximum(B, C))
+    i0 = np.maximum(0, np.ceil(lo - reach)).astype(np.int64)
+    i1 = np.minimum(dims - 1, np.floor(hi + reach)).astype(np.int64)
+    ext = np.maximum(0, i1 - i0 + 1)
+    cnt = ext[:, 0] * ext[:, 1] * ext[:, 2]
+    found = []
+    order = np.flatnonzero(cnt)
+    start = 0
+    while start < len(order):
+        csum = np.cumsum(cnt[order[start:]])
+        stop = start + max(1, int(np.searchsorted(csum, 1_500_000, side="right")))
+        ti = order[start:stop]
+        start = stop
+        cn = cnt[ti]
+        rep = np.repeat(ti, cn)
+        off = np.arange(len(rep)) - np.repeat(np.cumsum(cn) - cn, cn)
+        ex, ey = ext[rep, 0], ext[rep, 1]
+        ci = i0[rep, 0] + off % ex
+        cj = i0[rep, 1] + (off // ex) % ey
+        ck = i0[rep, 2] + off // (ex * ey)
+        free = owner[ci, cj, ck] == 0
+        rep, ci, cj, ck = rep[free], ci[free], cj[free], ck[free]
+        p = np.stack([ci, cj, ck], 1).astype(np.float64)
+        q = closest_on_tri(p, A[rep], B[rep], C[rep])
+        hit = ((q - p) ** 2).sum(1) <= reach * reach
+        found.append(np.stack([ci[hit], cj[hit], ck[hit]], 1))
+    return np.concatenate(found) if found else np.zeros((0, 3), np.int64)
+
+
+def vertex_cells(s, dims):
+    """The cell nearest each vertex (Mathf.RoundToInt rounds half to even, as np.rint does), clamped into the lattice."""
+    return np.clip(np.rint(s).astype(np.int64), 0, np.asarray(dims) - 1)
+
+
+def f32_ceil_dims(hi, origin, h, add):
+    return [int(math.ceil(float((np.float32(hi[k]) - np.float32(origin[k])) / np.float32(h)))) + add for k in range(3)]
+
+
+# ================================================================== the world's build
+
+class Organ:
+    pass
+
+
+def build_world(scene, args, case, opts, notes):
+    """Runs the world's build on the scene's tissues and returns everything the checks and the report read."""
+    t0 = time.time()
+    res = dict(timing={})
+    h = args.num("-surgeo-dissect-world", 3.0) * 1e-3
+    fdiv = int(args.num("-surgeo-dissect-world-fine", 0.0))
+    fdiv = fdiv if fdiv >= 2 else 0
+    hf = h / fdiv if fdiv else h
+    vessels = args.has("-surgeo-dissect-world-vessels")
+    if vessels:
+        notes.append("-surgeo-dissect-world-vessels is on: thin static vessels on the fine lattice are modelled only in the fill and the lattice's box, not in the glue")
+    # ---- the organs: data tissues (main first, then by name), then the claimed static organs
+    data = sorted(scene["tissues"], key=lambda t: (0 if t["main"] else 1, t["name"]))
+    organs = []
+    for t in data:
+        o = Organ()
+        o.name, o.data, o.group, o.cls = t["name"], t, 1, 1
+        o.V, o.T = t["V"], t["T"]
+        o.fine = fdiv > 0 and t["fine"]
+        o.kind = t["kind"]
+        o.lining = False
+        organs.append(o)
+    B = len(organs)
+    for s in scene["statics"]:
+        cl = class_of(s["name"], args)
+        if cl <= 0:
+            continue
+        o = Organ()
+        o.name, o.data, o.group, o.cls = s["name"], None, 2, cl
+        o.V, o.T = s["loader"]()
+        if len(o.T) == 0:
+            continue
+        b = bare(o.name)
+        o.fine = fdiv > 0 and vessels and any(b.lower() == v.lower() for v in THIN_VESSELS)
+        o.kind = ""
+        o.lining = False
+        organs.append(o)
+    if B == 0:
+        raise SystemExit("no data tissue in the scene")
+    if len(organs) <= B:
+        raise SystemExit("no static organ matched (%s)" % ";".join(organ_parts(args)))
+    # the wall's lining as coarse particles: a shell of cells on the lining, in a class of its own (top + 1)
+    lining_on = args.has("-surgeo-dissect-world-lining") and scene.get("lining") is not None and not getattr(opts, "no_lining", False)
+    lo_ = None
+    if lining_on:
+        lo_ = Organ()
+        lo_.name, lo_.data, lo_.group, lo_.cls = scene["lining"]["name"], None, 3, max(o.cls for o in organs) + 1
+        lo_.V, lo_.T = scene["lining"]["loader"]()
+        lo_.fine, lo_.kind, lo_.lining = False, "", True
+        organs.append(lo_)
+    elif args.has("-surgeo-dissect-world-lining"):
+        notes.append("the lining is on in the run's flags but the scene's OrganGive has no Lining mesh: not modelled")
+    NO = len(organs)
+    cls_of = np.zeros(NO + 1, np.int64)
+    for i, o in enumerate(organs):
+        cls_of[i + 1] = o.cls
+    # ---- one lattice for all
+    allv = np.vstack([o.V for o in organs if not o.lining])
+    lo32, hi32 = allv.min(0), allv.max(0)
+    origin = (lo32 - np.float32(2 * h)).astype(np.float32)
+    if getattr(opts, "origin", None) is not None:       # validation only: the coarse lattice's origin of an offline experiment
+        origin = np.asarray(opts.origin, np.float32)
+    dims = f32_ceil_dims(hi32, origin, h, 3)
+    cells = int(np.prod(dims, dtype=np.int64))
+    if cells > 40_000_000:
+        raise SystemExit("the lattice would have %d cells; raise the spacing" % cells)
+    res["coarse"] = dict(spacing_mm=h * 1e3, dims=dims, origin=[float(x) for x in origin])
+    owner = np.zeros(dims, np.int16)
+    S = {}   # coarse cell coordinates per organ
+
+    def cs(i):
+        if i not in S:
+            S[i] = to_cells(organs[i].V, origin, h)
+        return S[i]
+
+    # statics: first come
+    for oi in range(B, NO):
+        if organs[oi].fine or organs[oi].lining:
+            continue
+        votes, lo = voxelize(cs(oi), organs[oi].T, dims)
+        sl = tuple(slice(lo[k], lo[k] + votes.shape[k]) for k in range(3))
+        sub = owner[sl]
+        m = (votes >= 2) & (sub == 0)
+        sub[m] = oi + 1
+    # a class of several parts is also filled as one; layered growth (the C# grows from a queue, the layers differ only
+    # in which neighbouring part wins a cell between two parts of one class, i.e. the owner among class-mates)
+    for cl in range(1, int(cls_of.max()) + 1):
+        parts = [oi for oi in range(B, NO) if organs[oi].cls == cl and not organs[oi].fine and not organs[oi].lining]
+        if len(parts) < 2:
+            continue
+        vs, ts, base = [], [], 0
+        for oi in parts:
+            vs.append(cs(oi))
+            ts.append(organs[oi].T + base)
+            base += len(organs[oi].V)
+        votes, lo = voxelize(np.vstack(vs), np.vstack(ts), dims)
+        sl = tuple(slice(lo[k], lo[k] + votes.shape[k]) for k in range(3))
+        sub = owner[sl]
+        cand = (votes >= 2) & (sub == 0)
+        front = (sub > B) & (cls_of[sub] == cl)
+        while front.any():
+            newf = np.zeros_like(front)
+            for ax in range(3):
+                for sg in (1, -1):
+                    src = [slice(None)] * 3
+                    dst = [slice(None)] * 3
+                    if sg == 1:
+                        src[ax], dst[ax] = slice(0, -1), slice(1, None)
+                    else:
+                        src[ax], dst[ax] = slice(1, None), slice(0, -1)
+                    src, dst = tuple(src), tuple(dst)
+                    take = np.zeros_like(front)
+                    take[dst] = front[src] & cand[dst]
+                    if take.any():
+                        o_src = np.zeros_like(sub)
+                        o_src[dst] = sub[src]
+                        sub[take] = o_src[take]
+                        cand &= ~take
+                        newf |= take
+            front = newf
+    # the main body, then every other solid data tissue, then each solid data tissue's own vertices' cells
+    if not organs[0].fine:
+        votes, lo = voxelize(cs(0), organs[0].T, dims)
+        sl = tuple(slice(lo[k], lo[k] + votes.shape[k]) for k in range(3))
+        owner[sl][votes >= 2] = 1
+    for bi in range(1, B):
+        if organs[bi].fine:
+            continue
+        votes, lo = voxelize(cs(bi), organs[bi].T, dims)
+        sl = tuple(slice(lo[k], lo[k] + votes.shape[k]) for k in range(3))
+        sub = owner[sl]
+        m = (votes >= 2) & ((sub == 0) | (sub > B))
+        sub[m] = bi + 1
+    for bi in range(B):
+        if organs[bi].fine:
+            continue
+        g = vertex_cells(cs(bi), dims)
+        cur = owner[g[:, 0], g[:, 1], g[:, 2]]
+        if bi == 0 and not getattr(opts, "vertex_free_only", False):       # validation: the offline experiments gave the main body's vertex cells only where free
+            m = np.ones(len(g), bool)
+        elif getattr(opts, "vertex_free_only", False):
+            m = cur == 0
+        else:
+            m = (cur == 0) | (cur > B)
+        owner[g[m, 0], g[m, 1], g[m, 2]] = bi + 1
+    if lo_ is not None:
+        li = NO - 1
+        nc_ = near_cells(cs(li), lo_.T, 0.6, dims, owner)
+        owner[nc_[:, 0], nc_[:, 1], nc_[:, 2]] = li + 1
+        res["lining_cells"] = int(len(nc_))
+        notes.append("the lining is modelled whenever the flag is on and the scene's OrganGive names a Lining mesh (the MeshBlend condition of the source is not checked)")
+    res["timing"]["coarse_fill_s"] = round(time.time() - t0, 2)
+    # ---- the fine lattice: tubes first, then sheets, then by organ index (the fill is first come)
+    fowner = None
+    fdims = None
+    forigin = None
+    fine_idx = [i for i, o in enumerate(organs) if o.fine]
+    fill_order = []
+    if fine_idx:
+        fv = np.vstack([organs[i].V for i in fine_idx])
+        flo, fhi = fv.min(0), fv.max(0)
+        forigin = (flo - np.float32(3 * hf)).astype(np.float32)
+        fdims = f32_ceil_dims(fhi, forigin, hf, 4)
+        fcells = int(np.prod(fdims, dtype=np.int64))
+        if fcells > 40_000_000:
+            raise SystemExit("the fine lattice would have %d cells; lower -surgeo-dissect-world-fine" % fcells)
+        fowner = np.zeros(fdims, np.int16)
+
+        def rank(i):
+            kd = organs[i].kind if organs[i].data is not None else ""
+            return 0 if kd == "tube" else 1 if kd == "sheet" else 2
+
+        fill_order = sorted(fine_idx, key=lambda i: (rank(i), i))
+        fill_info = []
+        for bi in fill_order:
+            sf = to_cells(organs[bi].V, forigin, hf)
+            before = int((fowner == bi + 1).sum())
+            votes, lo = voxelize(sf, organs[bi].T, fdims)
+            sl = tuple(slice(lo[k], lo[k] + votes.shape[k]) for k in range(3))
+            sub = fowner[sl]
+            inside = votes >= 2
+            alone = int(inside.sum())
+            taken = int((inside & (sub != 0)).sum())
+            sub[inside & (sub == 0)] = bi + 1
+            nc_ = near_cells(sf, organs[bi].T, 0.6, fdims, fowner)
+            fowner[nc_[:, 0], nc_[:, 1], nc_[:, 2]] = bi + 1
+            g = vertex_cells(sf, fdims)
+            m = fowner[g[:, 0], g[:, 1], g[:, 2]] == 0
+            fowner[g[m, 0], g[m, 1], g[m, 2]] = bi + 1
+            fill_info.append((organs[bi].name, alone, taken, int((fowner == bi + 1).sum())))
+        res["fill"] = [dict(tissue=n, rank=("tube", "sheet", "organ")[rank(i)], fill_cells=a, taken_before=tk, cells=c)
+                       for (n, a, tk, c), i in zip(fill_info, fill_order)]
+        res["fine"] = dict(spacing_mm=hf * 1e3, dims=fdims, origin=[float(x) for x in forigin])
+    res["timing"]["fill_s"] = round(time.time() - t0, 2)
+    W = World(organs, B, h, hf, origin, dims, owner, cls_of, forigin, fdims, fowner, args, opts, notes)
+    W.analyse(res)
+    res["timing"]["total_s"] = round(time.time() - t0, 2)
+    res["organs"] = organs
+    res["B"] = B
+    return res
+
+
+class World:
+    """The world's blocks over the two lattices, and the rules that act on them."""
+
+    def __init__(self, organs, B, h, hf, origin, dims, owner, cls_of, forigin, fdims, fowner, args, opts, notes):
+        self.organs, self.B, self.h, self.hf = organs, B, h, hf
+        self.origin, self.dims, self.owner, self.cls_of = origin, dims, owner, cls_of
+        self.forigin, self.fdims, self.fowner = forigin, fdims, fowner
+        self.args, self.opts, self.notes = args, opts, notes
+        self.NO = len(organs)
+
+    # ------------------------------------------------------------ node helpers
+    def cpos(self, ijk):
+        return (self.origin.astype(np.float32) + np.asarray(ijk).astype(np.float32) * np.float32(self.h)).astype(np.float64)
+
+    def fpos(self, ijk):
+        return (self.forigin.astype(np.float32) + np.asarray(ijk).astype(np.float32) * np.float32(self.hf)).astype(np.float64)
+
+    def analyse(self, res):
+        B, organs = self.B, self.organs
+        data = [o.data for o in organs[:B]]
+        # ---------------- J2 setup
+        j2on = all(d["bed_set"] for d in data)
+        names = {d["tissue"]: i for i, d in enumerate(data)}
+        joined = [set() for _ in range(B)]
+        touch = [set() for _ in range(B)]
+        explicit = False
+        has_end = [False] * B
+        tube_end = np.zeros((B, 3))
+        tube_line = [None] * B
+        line_arc = [None] * B
+        end_reach = np.zeros(B)
+        for i, d in enumerate(data):
+            for jn in d["joined_to"]:
+                if jn in names and names[jn] != i:
+                    joined[i].add(names[jn])
+                    explicit = True
+            for tn in d["touches"]:
+                if tn in names:
+                    touch[i].add(names[tn])
+            if d["kind"] == "tube" and len(d["line"]) >= 2:
+                ln = d["line"]
+                tube_line[i] = ln
+                has_end[i] = True
+                tube_end[i] = ln[-1]
+                arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(ln, axis=0), axis=1))]
+                line_arc[i] = arc / arc[-1] if arc[-1] > 1e-9 else arc
+                end_reach[i] = (d["glue_reach"] if d["glue_reach"] > 0 else 0.003) + 0.5 * self.h
+        self.j2on, self.explicit, self.joined, self.touch = j2on, explicit, joined, touch
+        self.has_end, self.tube_end, self.end_reach = has_end, tube_end, end_reach
+        self.tube_line, self.line_arc = tube_line, line_arc
+        self.sheet_reach = 0.0025 + 0.5 * self.h
+        self.data = data
+        # all data particles' positions and organs (coarse and fine) for the end distances and the pieces
+        cown = self.owner
+        cidx = np.argwhere((cown > 0) & (cown <= B))
+        self.cd_ijk = cidx
+        self.cd_org = cown[cidx[:, 0], cidx[:, 1], cidx[:, 2]].astype(np.int64) - 1
+        self.cd_pos = self.cpos(cidx)
+        if self.fowner is not None:
+            fidx = np.argwhere(self.fowner > 0)
+            self.f_ijk = fidx
+            self.f_org = self.fowner[fidx[:, 0], fidx[:, 1], fidx[:, 2]].astype(np.int64) - 1
+            self.f_pos = self.fpos(fidx)
+        else:
+            self.f_ijk = np.zeros((0, 3), np.int64)
+            self.f_org = np.zeros(0, np.int64)
+            self.f_pos = np.zeros((0, 3))
+        self.f_lin = (self.f_ijk[:, 0] + self.fdims[0] * (self.f_ijk[:, 1] + self.fdims[1] * self.f_ijk[:, 2])).astype(np.int64) if self.fowner is not None else np.zeros(0, np.int64)
+        self.fid_of = None
+        if self.fowner is not None:
+            self.fnode = -np.ones(self.fdims, np.int64)
+            self.fnode[self.f_ijk[:, 0], self.f_ijk[:, 1], self.f_ijk[:, 2]] = np.arange(len(self.f_ijk))
+        # endD[d][ob]: the least squared distance of any data particle of ob to tube d's end
+        fdata = self.f_org < B
+        allpos = np.vstack([self.cd_pos, self.f_pos[fdata]])
+        allorg = np.r_[self.cd_org, self.f_org[fdata]]
+        self.end_d = np.full((B, B), np.inf)
+        for d in range(B):
+            if has_end[d]:
+                d2 = ((allpos - tube_end[d]) ** 2).sum(1)
+                np.minimum.at(self.end_d[d], allorg, d2)
+        self.pair_kept, self.pair_drop, self.pair_share, self.kept_nodes = {}, {}, {}, []
+        self.glue = {}          # (data organ, static organ) -> set of block keys
+        self.glue_nodes = {}    # (data organ, static organ) -> fine node ids glued
+        self.left_out = {}
+        self.used = {}          # extra slots used per node id
+        self.bridge_blocks = 0
+        self.static_bridge_blocks = 0
+        self.fine_split = 0
+        self.mixed_blocks = self.mixed_nodes = 0
+        self.bed_ok = [None] * self.NO
+        self.bed_reach = np.zeros(self.NO)
+        self._bed_setup()
+        self._fine_blocks(res)
+        self._coarse_glue()
+        if self.fowner is not None:
+            self._mixed_blocks()
+        self._report_pieces(res)
+        self._report_glue_joins(res)
+        self._pins(res)
+        self._fused(res)
+
+    # ------------------------------------------------------------ bed
+    def _bed_setup(self):
+        B = self.B
+        for oi in range(B):
+            d = self.data[oi]
+            thin = d["kind"] in ("tube", "sheet")
+            given = len(d["bed"]) > 0
+            if not thin and not given:
+                continue
+            if not d["bed_set"]:
+                continue
+            if not self.organs[oi].fine:
+                continue
+            ok = np.zeros(self.NO, bool)
+            if given:
+                for si in range(B, self.NO):
+                    if any(bed_matches(self.organs[si].name, e) for e in d["bed"]):
+                        ok[si] = True
+            self.bed_ok[oi] = ok
+            self.bed_reach[oi] = max(0.0, d["glue_reach"])
+
+    # ------------------------------------------------------------ J2 rules
+    def organ_kind(self, x):
+        return self.data[x]["kind"] == "organ"
+
+    def declared(self, d, e):
+        if not self.j2on or d == e:
+            return True
+        if self.explicit:
+            return e in self.joined[d] or d in self.joined[e] or (self.organ_kind(d) and self.organ_kind(e))
+        return self.decl_end(d, e) or self.decl_end(e, d) or e in self.touch[d] or d in self.touch[e] or (self.organ_kind(d) and self.organ_kind(e))
+
+    def decl_end(self, d, e):
+        return d != e and self.has_end[d] and self.end_d[d][e] <= self.end_reach[d] ** 2
+
+    def join_ok_vec(self, pts, d, e, npos, norg):
+        """JoinOk for each point (rows of pts) of tissue d against tissue e, with the block's particles (npos, norg)."""
+        n = len(pts)
+        if not self.j2on or d == e or d >= self.B or e >= self.B:
+            return np.ones(n, bool)
+        sr2 = self.sheet_reach ** 2
+        near_e = None
+
+        def near_nodes():
+            nonlocal near_e
+            if near_e is None:
+                m = norg == e
+                if not m.any():
+                    near_e = np.zeros(n, bool)
+                else:
+                    dd = ((pts[:, None, :] - npos[m][None, :, :]) ** 2).sum(2)
+                    near_e = (dd <= sr2).any(1)
+            return near_e
+
+        def near_end(x):
+            return ((pts - self.tube_end[x]) ** 2).sum(1) <= self.end_reach[x] ** 2
+
+        ok = np.zeros(n, bool)
+        if self.explicit:
+            for x0, y0 in ((d, e), (e, d)):
+                if y0 not in self.joined[x0]:
+                    continue
+                ok |= near_end(x0) if self.has_end[x0] else near_nodes()
+        else:
+            if self.decl_end(d, e):
+                ok |= near_end(d)
+            if self.decl_end(e, d):
+                ok |= near_end(e)
+            if e in self.touch[d] or d in self.touch[e]:
+                ok |= near_nodes()
+        if self.organ_kind(d) and self.organ_kind(e):
+            ok[:] = True
+        return ok
+
+    def share_along(self, d, pt):
+        ln = self.tube_line[d]
+        k = int(np.argmin(((ln - pt) ** 2).sum(1)))
+        return float(self.line_arc[d][k])
+
+    def record_pair(self, d, e, blk, kept, node_id=None, node_pos=None):
+        B = self.B
+        if d >= B or e >= B or d == e:
+            return
+        key = (min(d, e), max(d, e))
+        (self.pair_kept if kept else self.pair_drop).setdefault(key, set()).add(blk)
+        if kept and node_pos is not None and self.tube_line[d] is not None:
+            sh = self.share_along(d, node_pos)
+            old = self.pair_share.get((d, e))
+            self.pair_share[(d, e)] = (sh, sh) if old is None else (min(old[0], sh), max(old[1], sh))
+        if kept and node_pos is not None:
+            self.kept_nodes.append((d, e, node_pos))
+
+    # ------------------------------------------------------------ the fine lattice's blocks
+    def _fine_blocks(self, res):
+        self.fine_bid = None
+        if self.fowner is None:
+            return
+        ijk = self.f_ijk
+        nf = len(ijk)
+        q = np.arange(8)
+        bx = (ijk[:, 0:1] & ~1) - 2 * (q[None, :] & 1)
+        by = (ijk[:, 1:2] & ~1) - 2 * ((q[None, :] >> 1) & 1)
+        bz = (ijk[:, 2:3] & ~1) - 2 * ((q[None, :] >> 2) & 1)
+        key = ((bx + 4) << 42) | ((by + 4) << 21) | (bz + 4)
+        uk, inv = np.unique(key.ravel(), return_inverse=True)
+        self.fine_bid = inv.reshape(nf, 8)
+        self.fine_blocks_n = len(uk)
+        self.fine_bkey = uk
+        B = self.B
+        if not self.j2on:
+            res["j2"] = "off (the scene predates BedSet; data tissues join wherever they touch)"
+        # blocks that hold two data tissues
+        order = np.argsort(inv, kind="stable")
+        node_of = np.repeat(np.arange(nf), 8)[order]
+        bsorted = inv[order]
+        org = self.f_org[node_of]
+        isd = org < B
+        first = np.r_[True, bsorted[1:] != bsorted[:-1]]
+        gstart = np.flatnonzero(first)
+        big = 1 << 30
+        omin = np.minimum.reduceat(np.where(isd, org, big), gstart)
+        omax = np.maximum.reduceat(np.where(isd, org, -1), gstart)
+        multi = np.flatnonzero((omin != omax) & (omax >= 0) & (omin < big))
+        gend = np.r_[gstart[1:], len(bsorted)]
+        # the blocks' cell origins decode from the key
+        for g in multi:
+            nodes = node_of[gstart[g]:gend[g]]
+            bkey = int(uk[bsorted[gstart[g]]])
+            bxy = ((bkey >> 42) - 4, ((bkey >> 21) & ((1 << 21) - 1)) - 4, (bkey & ((1 << 21) - 1)) - 4)
+            # q order inside the block: x fastest
+            rel = ijk[nodes] - np.array(bxy)
+            qo = np.argsort(rel[:, 0] + 4 * rel[:, 1] + 16 * rel[:, 2], kind="stable")
+            nodes = nodes[qo]
+            self._fine_block_joins(int(g), nodes)
+
+    def _fine_block_joins(self, blk, nodes):
+        B = self.B
+        norg = self.f_org[nodes]
+        npos = self.f_pos[nodes]
+        forgs = []
+        for o in norg:
+            if o < B and o not in forgs:
+                forgs.append(int(o))
+        if len(forgs) < 2:
+            return
+        label = list(range(len(forgs)))
+        for i in range(len(forgs)):
+            for j in range(i + 1, len(forgs)):
+                d, e = forgs[i], forgs[j]
+                okp = False
+                if self.declared(d, e):
+                    for ob, oth in ((d, e), (e, d)):
+                        m = norg == ob
+                        if not m.any():
+                            continue
+                        ok = self.join_ok_vec(npos[m], ob, oth, npos, norg)
+                        for p in npos[m][ok]:
+                            okp = True
+                            self.record_pair(ob, oth, ("f", blk), True, node_pos=p)
+                if okp:
+                    fr, to = label[j], label[i]
+                    label = [to if x == fr else x for x in label]
+                else:
+                    self.record_pair(d, e, ("f", blk), False)
+        if len(set(label)) >= 2:
+            self.fine_split += 1
+
+    # ------------------------------------------------------------ coarse glue: blocks that hold a data tissue and a static organ
+    def _cube(self, bs):
+        """(owner values (nb, 64), cell coords) of the coarse blocks with origins bs (nb, 3), q order (x fastest)."""
+        qx = np.arange(64) & 3
+        qy = (np.arange(64) >> 2) & 3
+        qz = np.arange(64) >> 4
+        I = bs[:, 0:1] + qx[None, :]
+        J = bs[:, 1:2] + qy[None, :]
+        K = bs[:, 2:3] + qz[None, :]
+        nx, ny, nz = self.dims
+        valid = (I >= 0) & (J >= 0) & (K >= 0) & (I < nx) & (J < ny) & (K < nz)
+        own = np.zeros(I.shape, np.int64)
+        own[valid] = self.owner[I[valid], J[valid], K[valid]]
+        return own, I, J, K
+
+    def _blocks_of(self, ijk):
+        q = np.arange(8)
+        bx = (ijk[:, 0:1] & ~1) - 2 * (q[None, :] & 1)
+        by = (ijk[:, 1:2] & ~1) - 2 * ((q[None, :] >> 1) & 1)
+        bz = (ijk[:, 2:3] & ~1) - 2 * ((q[None, :] >> 2) & 1)
+        key = np.unique((((bx + 4) << 42) | ((by + 4) << 21) | (bz + 4)).ravel())
+        return np.stack([(key >> 42) - 4, ((key >> 21) & ((1 << 21) - 1)) - 4, (key & ((1 << 21) - 1)) - 4], 1)
+
+    def _coarse_glue(self):
+        B = self.B
+        cd = self.cd_ijk[self.cd_org >= 0]
+        if len(cd) == 0:
+            return
+        bs = self._blocks_of(cd)
+        for s in range(0, len(bs), 200000):
+            chunk = bs[s:s + 200000]
+            own, I, J, K = self._cube(chunk)
+            cl = self.cls_of[own]
+            c1 = (own > 0) & (cl == 1)
+            has_d = ((own > 0) & (own <= B) & c1).any(1)
+            has_s = ((own > B) & c1).any(1)
+            for r in np.flatnonzero(has_d & has_s):
+                row = own[r][c1[r]]
+                dorg = sorted(set(int(x) - 1 for x in row if x <= B))
+                sorg = sorted(set(int(x) - 1 for x in row if x > B))
+                key = tuple(int(x) for x in chunk[r])
+                for d in dorg:
+                    for so in sorg:
+                        self.glue.setdefault((d, so), set()).add(key)
+
+    # ------------------------------------------------------------ mixed blocks
+    def _mixed_blocks(self):
+        B, h, hf = self.B, self.h, self.hf
+        organs = self.organs
+        f_ijk, f_pos, f_org = self.f_ijk, self.f_pos, self.f_org
+        # candidate blocks: those whose cube (origin + b h - 0.25 h, 3.5 h wide) can hold a fine particle
+        g = (f_pos - self.origin.astype(np.float64)) / h
+        cand = set()
+        base = 2 * np.ceil((g - 3.75) / 2).astype(np.int64)
+        for dx in (0, 2, 4):
+            for dy in (0, 2, 4):
+                for dz in (0, 2, 4):
+                    b = base + np.array([dx, dy, dz])
+                    ok = (b <= g + 0.75).all(1)
+                    for row in np.unique(b[ok], axis=0):
+                        cand.add((int(row[0]), int(row[1]), int(row[2])))
+        if not cand:
+            return
+        bs = np.array(sorted(cand), np.int64)
+        own, I, J, K = self._cube(bs)
+        cl = self.cls_of[own]
+        nz = own > 0
+        # the first class in q order decides the block's region: the region keeps nodes of that class only
+        firstcol = np.where(nz.any(1), np.argmax(nz, axis=1), 0)
+        firstcls = np.where(nz.any(1), cl[np.arange(len(bs)), firstcol], -1)
+        reg = nz & (cl == firstcls[:, None])
+        free = 64 - reg.sum(1)
+        keep = (firstcls == 1) & (free > 0)
+        # C# block order: a block first appears with the lowest node (by linear cell index) of its cube, at that node's q
+        lin = I + self.dims[0] * (J + self.dims[1] * K)
+        linm = np.where(nz, lin, np.iinfo(np.int64).max)
+        amin = linm.min(1)
+        argm = linm.argmin(1)
+        ni = I[np.arange(len(bs)), argm]
+        nj = J[np.arange(len(bs)), argm]
+        nk = K[np.arange(len(bs)), argm]
+        # bx = (i & ~1) - 2 qx  =>  qx = ((i & ~1) - bx) / 2 ; bx is at most (i&~1), so qx in {0, 1}
+        qi = ((ni & ~1) - bs[:, 0]) // 2
+        qj = ((nj & ~1) - bs[:, 1]) // 2
+        qk = ((nk & ~1) - bs[:, 2]) // 2
+        qq = qi + 2 * qj + 4 * qk
+        ordk = amin.astype(object) * 8 + qq.astype(object)
+        idxs = [r for r in np.argsort(np.array([int(x) for x in ordk], dtype=object), kind="stable") if keep[r]]
+        fo = self.forigin.astype(np.float32)
+        fdims = self.fdims
+        bed_ok, bed_reach = self.bed_ok, self.bed_reach
+        used = self.used
+        co32 = self.origin.astype(np.float32)
+        for r in idxs:
+            b = bs[r]
+            lo3 = co32 + b.astype(np.float32) * np.float32(h) - np.float32(0.25 * h)
+            hi3 = lo3 + np.float32(3.5 * h)
+            i0 = [max(0, int(math.ceil(float((lo3[k] - fo[k]) / np.float32(hf))))) for k in range(3)]
+            i1 = [min(fdims[k] - 1, int(math.floor(float((hi3[k] - fo[k]) / np.float32(hf))))) for k in range(3)]
+            if any(i0[k] > i1[k] for k in range(3)):
+                continue
+            sub = self.fnode[i0[0]:i1[0] + 1, i0[1]:i1[1] + 1, i0[2]:i1[2] + 1]
+            inc = sub.transpose(2, 1, 0).reshape(-1)           # k outermost, i fastest, as the C# loops
+            inc = inc[inc >= 0]
+            if len(inc) == 0:
+                continue
+            blk = tuple(int(x) for x in b)
+            # the region's coarse nodes
+            rm = reg[r]
+            rcell = np.stack([I[r][rm], J[r][rm], K[r][rm]], 1)
+            rown = own[r][rm] - 1                              # organ index
+            rpos = self.cpos(rcell)
+            rid = (rcell[:, 0] + self.dims[0] * (rcell[:, 1] + self.dims[1] * rcell[:, 2])).astype(np.int64)
+            isdata = rown < B
+            stat_here = []
+            for o in rown[~isdata]:
+                if int(o) not in stat_here:
+                    stat_here.append(int(o))
+            data_orgs = []
+            for o in rown[isdata]:
+                if int(o) not in data_orgs:
+                    data_orgs.append(int(o))
+            dpos = rpos[isdata]
+            dorg_arr = rown[isdata]
+            did = rid[isdata]
+            spos = rpos[~isdata]
+            sorg = rown[~isdata]
+            sid = rid[~isdata]
+            fpos = f_pos[inc]
+            forg = f_org[inc]
+            m = len(inc)
+            passed = np.ones(m, bool)
+            # Bed and GlueReach
+            if len(stat_here):
+                for o in np.unique(forg):
+                    ok = bed_ok[o]
+                    if ok is None:
+                        continue
+                    sel = forg == o
+                    p = any(ok[so] for so in stat_here)
+                    if not p:
+                        passed[sel] = False
+                        continue
+                    reach = bed_reach[o]
+                    if reach > 0:
+                        lim = (reach + 0.5 * h) ** 2
+                        bed_nodes = np.array([ok[so] for so in sorg], bool)
+                        if not bed_nodes.any():
+                            passed[sel] = False
+                            continue
+                        dd = ((fpos[sel][:, None, :] - spos[bed_nodes][None, :, :]) ** 2).sum(2)
+                        passed[np.flatnonzero(sel)[~(dd <= lim).any(1)]] = False
+            stat_ok = passed.copy()
+            # J2: a join with a data tissue of this block it is not declared to, or not near the junction of
+            databad = np.zeros(m, bool)
+            masks = np.zeros(m, np.int64)
+            for ei, e in enumerate(data_orgs):
+                for o in np.unique(forg):
+                    sel = forg == o
+                    if o == e:
+                        masks[sel] |= 1 << ei
+                        continue
+                    ok = self.join_ok_vec(fpos[sel], int(o), e, dpos, dorg_arr)
+                    masks[np.flatnonzero(sel)[ok]] |= 1 << ei
+                    if not ok.all():
+                        databad[np.flatnonzero(sel)[~ok]] = True
+                        self.record_pair(int(o), e, blk, False)
+            in_cube = passed & ~databad
+            held = np.flatnonzero(~in_cube)
+            if len(held):
+                for hx in held:
+                    if stat_ok[hx]:
+                        continue
+                    do = int(forg[hx])
+                    for so in stat_here:
+                        if bed_ok[do] is None or (bed_ok[do][so] and bed_reach[do] <= 0):
+                            continue
+                        self.left_out.setdefault((do, so), set()).add(blk)
+                held_orgs = []
+                for hx in held:
+                    if int(forg[hx]) not in held_orgs:
+                        held_orgs.append(int(forg[hx]))
+                for d0 in held_orgs:
+                    # (1) the data tissues of the block the held-back tissue passed its join test for still hold the nodes that passed, without the static organ
+                    for ei, e in enumerate(data_orgs):
+                        if e == d0:
+                            continue
+                        enodes = [(int(did[k]), dpos[k]) for k in range(len(did)) if dorg_arr[k] == e]
+                        pas = [int(inc[hx]) for hx in held if forg[hx] == d0 and (masks[hx] >> ei) & 1]
+                        if not pas or not enodes:
+                            continue
+                        got = self._make_bridge([n for n, _ in enodes], [FOFF + p for p in pas])
+                        if got is not None:
+                            self.bridge_blocks += 1
+                            for sa in got[1]:
+                                self.record_pair(d0, e, blk, True, node_pos=f_pos[sa - FOFF] if sa >= FOFF else None)
+                    # (2) the nodes that passed their Bed but failed a data join keep their static glue
+                    okn = [int(inc[hx]) for hx in held if stat_ok[hx] and forg[hx] == d0]
+                    if okn and len(sid):
+                        bn = [int(sid[k]) for k in range(len(sid)) if bed_ok[d0] is None or bed_ok[d0][sorg[k]]]
+                        got = self._make_bridge(bn, [FOFF + p for p in okn])
+                        if got is not None:
+                            self.static_bridge_blocks += 1
+                            nx_, ny_ = self.dims[0], self.dims[1]
+                            sset = {int(self.owner[x % nx_, (x // nx_) % ny_, x // (nx_ * ny_)]) - 1 for x in got[0]}
+                            for so in sset:
+                                self.glue.setdefault((d0, so), set()).add(("sb", blk))
+                                self.glue_nodes.setdefault((d0, so), []).extend(x - FOFF for x in got[1])
+            ic = inc[in_cube]
+            if len(ic) == 0:
+                continue
+            cap = min(int(free[r]), 16)
+            every = (len(ic) + cap - 1) // cap
+            took = []
+            for s0 in range(0, len(ic), every):
+                a = int(ic[s0])
+                if used.get(FOFF + a, 0) >= EXTRA:
+                    continue
+                if len(took) + int(reg[r].sum()) >= 64:
+                    break
+                used[FOFF + a] = used.get(FOFF + a, 0) + 1
+                took.append(a)
+                self.mixed_nodes += 1
+            if took:
+                self.mixed_blocks += 1
+                for a in took:
+                    d1 = int(f_org[a])
+                    for e1 in data_orgs:
+                        if e1 != d1:
+                            self.record_pair(d1, e1, blk, True, node_pos=f_pos[a])
+                    for so in stat_here:
+                        self.glue.setdefault((d1, so), set()).add(blk)
+                        self.glue_nodes.setdefault((d1, so), []).append(a)
+                # a data tissue's block with coarse data and the static organ is glue already (the coarse pass)
+
+    def _make_bridge(self, fixed, extra):
+        """MakeBridge: one more region of the fixed nodes (up to 48, those with a free slot) and an even sample of extra."""
+        used = self.used
+        bn = []
+        for x in fixed:
+            if len(bn) >= 48:
+                break
+            if used.get(x, 0) < EXTRA or getattr(self.opts, "unlimited_fixed_slots", False):
+                bn.append(x)
+        if not bn or not extra:
+            return None
+        bcap = min(64 - len(bn), 16)
+        if bcap <= 0:
+            return None
+        every = (len(extra) + bcap - 1) // bcap
+        sampled = []
+        for s0 in range(0, len(extra), every):
+            if len(bn) + len(sampled) >= 64:
+                break
+            x = extra[s0]
+            if used.get(x, 0) >= EXTRA:
+                continue
+            sampled.append(x)
+        if not sampled:
+            return None
+        for x in bn + sampled:
+            used[x] = used.get(x, 0) + 1
+        return bn, sampled
+
+    # ------------------------------------------------------------ pieces (DissectWorld.Data.cs PieceSizes)
+    @staticmethod
+    def _components(bids):
+        """Connected components of nodes (rows of bids: the blocks each is in); returns the sizes, largest first."""
+        n = len(bids)
+        if n == 0:
+            return []
+        parent = list(range(n))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        flat = bids.ravel()
+        nodes = np.repeat(np.arange(n), bids.shape[1])
+        o = np.argsort(flat, kind="stable")
+        fs, ns = flat[o], nodes[o]
+        same = np.flatnonzero(fs[1:] == fs[:-1])
+        for t in same.tolist():
+            a, b = find(int(ns[t])), find(int(ns[t + 1]))
+            if a != b:
+                parent[a] = b
+        roots = np.array([find(i) for i in range(n)])
+        return sorted(np.unique(roots, return_counts=True)[1].tolist(), reverse=True)
+
+    def _report_pieces(self, res):
+        B = self.B
+        out = {}
+        for oi in range(B):
+            o = self.organs[oi]
+            if o.fine:
+                m = self.f_org == oi
+                bids = self.fine_bid[m]
+            else:
+                m = self.cd_org == oi
+                bs = self.cd_ijk[m]
+                q = np.arange(8)
+                bx = (bs[:, 0:1] & ~1) - 2 * (q[None, :] & 1)
+                by = (bs[:, 1:2] & ~1) - 2 * ((q[None, :] >> 1) & 1)
+                bz = (bs[:, 2:3] & ~1) - 2 * ((q[None, :] >> 2) & 1)
+                bids = (((bx + 4) << 42) | ((by + 4) << 21) | (bz + 4))
+            sizes = self._components(bids)
+            out[o.name] = dict(particles=int(m.sum()), pieces=sizes, big=[s for s in sizes if s >= MIN_PIECE])
+        res["pieces"] = out
+
+    # ------------------------------------------------------------ glue and joins report
+    def _report_glue_joins(self, res):
+        B, organs = self.B, self.organs
+        glue = []
+        for (d, so), blocks in sorted(self.glue.items()):
+            rec = dict(tissue=organs[d].name, static=organs[so].name, blocks=len(blocks))
+            nodes = self.glue_nodes.get((d, so))
+            if nodes and self.tube_line[d] is not None:
+                p = self.f_pos[np.array(sorted(set(nodes)), np.int64)]
+                arc = np.array([self.share_along(d, x) for x in p])
+                rec["arc_share"] = [float(arc.min()), float(arc.max())]
+                rec["arc_nodes"] = arc.tolist()
+            glue.append(rec)
+        res["glue"] = glue
+        res["left_out"] = [dict(tissue=organs[d].name, static=organs[so].name, blocks=len(b)) for (d, so), b in sorted(self.left_out.items())]
+        joins = []
+        keys = sorted(set(self.pair_kept) | set(self.pair_drop))
+        for k in keys:
+            d, e = k
+            rec = dict(a=organs[d].name, b=organs[e].name, kept=len(self.pair_kept.get(k, ())), dropped=len(self.pair_drop.get(k, ())),
+                       declared=self._declared_independent(d, e), shares={})
+            for x, y in ((d, e), (e, d)):
+                if (x, y) in self.pair_share:
+                    rec["shares"][organs[x].name] = list(self.pair_share[(x, y)])
+            joins.append(rec)
+        res["joins"] = joins
+        res["bridges"] = dict(held_back=self.bridge_blocks, static=self.static_bridge_blocks, mixed_blocks=self.mixed_blocks,
+                              mixed_nodes=self.mixed_nodes, fine_blocks_split=self.fine_split, j2on=self.j2on, explicit_joins=self.explicit)
+        # independent re-check of every kept join: the pair is named by one side (or both are organs) and the node lies at the junction
+        bad_out, bad_undecl = [], []
+        seen = set()
+        for d, e, p in self.kept_nodes:
+            key = (d, e, tuple(np.round(p, 6)))
+            if key in seen:
+                continue
+            seen.add(key)
+            if not self._declared_independent(d, e):
+                bad_undecl.append((organs[d].name, organs[e].name))
+                continue
+            if not self._near_junction(d, e, p):
+                bad_out.append((organs[d].name, organs[e].name, p))
+        res["undeclared_joins"] = sorted(set(bad_undecl))
+        res["joins_outside_junction"] = [dict(a=a, b=b, at=[float(x) for x in p]) for a, b, p in bad_out[:20]]
+        res["joins_outside_junction_n"] = len(bad_out)
+
+    def _declared_independent(self, d, e):
+        if self.organ_kind(d) and self.organ_kind(e):
+            return True
+        if self.explicit:
+            return e in self.joined[d] or d in self.joined[e]
+        # no tissue names its junction (a scene without JoinedTo): the world infers it from a tube's end and a sheet's touches
+        return self.decl_end(d, e) or self.decl_end(e, d) or e in self.touch[d] or d in self.touch[e]
+
+    def _near_junction(self, d, e, p):
+        """Whether a kept join's node (of d, against e) lies at the junction one of them names: within a tube end's reach of that
+        end (GlueReach, 3 mm, + half the lattice), or within the sheet reach (2.5 mm + half a lattice) of the other tissue's particles."""
+        if self.organ_kind(d) and self.organ_kind(e):
+            return True
+        for x, y in ((d, e), (e, d)):
+            named = (y in self.joined[x]) if self.explicit else True
+            if not named:
+                continue
+            if self.has_end[x]:
+                if float(((p - self.tube_end[x]) ** 2).sum()) <= self.end_reach[x] ** 2:
+                    return True
+            elif self._near_tissue(e, p, self.sheet_reach):
+                return True
+        return False
+
+    def _near_tissue(self, e, p, r):
+        """Whether a particle of tissue e lies within r (m) of the point p (a window of the lattice e lives on)."""
+        if self.organs[e].fine and self.fowner is not None:
+            o, hh, lat, ow, dims = self.forigin.astype(np.float64), self.hf, self.fpos, self.fowner, self.fdims
+        else:
+            o, hh, lat, ow, dims = self.origin.astype(np.float64), self.h, self.cpos, self.owner, self.dims
+        c = np.rint((p - o) / hh).astype(int)
+        w = int(math.ceil(r / hh)) + 1
+        lo = np.maximum(0, c - w)
+        hi = np.minimum(np.array(dims) - 1, c + w)
+        if np.any(hi < lo):
+            return False
+        sub = ow[lo[0]:hi[0] + 1, lo[1]:hi[1] + 1, lo[2]:hi[2] + 1]
+        cells = np.argwhere(sub == e + 1)
+        if len(cells) == 0:
+            return False
+        return float((((lat(cells + lo) - p) ** 2).sum(1)).min()) <= r * r
+
+    # ------------------------------------------------------------ pins
+    def _pins(self, res):
+        out = {}
+        for oi in range(self.B):
+            d = self.data[oi]
+            pts = d["pinned"]
+            if len(pts) == 0:
+                continue
+            o = self.organs[oi]
+            spc = self.hf if (o.fine and self.fowner is not None) else self.h
+            reach = max(d["pin_radius"] + spc, 3 * spc)
+            if o.fine:
+                pos = self.f_pos[self.f_org == oi]
+            else:
+                pos = self.cd_pos[self.cd_org == oi]
+            dd = ((pts[:, None, :] - pos[None, :, :]) ** 2).sum(2) if len(pos) * len(pts) < 5e7 else None
+            if dd is None:
+                near = np.array([((pos - p) ** 2).sum(1).min() for p in pts])
+                pinned_nodes = int(sum((((pos - p) ** 2).sum(1) <= reach ** 2).sum() for p in pts))   # upper bound (overlap counted twice)
+                kept = int((near <= reach ** 2).sum())
+            else:
+                inr = dd <= reach ** 2
+                kept = int(inr.any(1).sum())
+                pinned_nodes = int(inr.any(0).sum())
+            rec = dict(points=len(pts), kept=kept, dropped=len(pts) - kept, pinned_particles=pinned_nodes, reach_mm=reach * 1e3)
+            # a pin on the specimen's side of a seam (LapDataClean.cs, dropPin in BuildSheetClean): within the builder's drop reach of a seam line
+            if d["seam_names"] and len(d["seam_flat"]):
+                pin_reach = max(d["pin_radius"] + FINE_H, 3 * FINE_H) + FINE_H + SEAM_SHIFT
+                drop = pin_reach + 2 * FINE_H
+                near_seam = 0
+                for p in pts:
+                    if float(np.min(np.linalg.norm(d["seam_flat"] - p, axis=1))) < drop:
+                        near_seam += 1
+                rec["pins_within_seam_drop_reach"] = near_seam
+            out[o.name] = rec
+        res["pins"] = out
+
+    # ------------------------------------------------------------ fused sheet (LapDataClean.cs FusedPoints)
+    def _fused(self, res):
+        out = {}
+        for oi in range(self.B):
+            d = self.data[oi]
+            if d["kind"] != "sheet":
+                continue
+            V = self.organs[oi].V.astype(np.float64)
+            rows = len(d["line_counts"])
+            r = self._slab_grid(V, rows)
+            if r is None:
+                out[d["tissue"]] = dict(checked=False, why="the slab's vertex count matches no rows x cols grid")
+                continue
+            grid, rows, cols, thick = r
+            fused_n, closest = fused_points(grid, rows, cols, thick)
+            out[d["tissue"]] = dict(checked=True, rows=rows, cols=cols, thickness_mm=thick * 1e3, fused_points=fused_n,
+                                    closest_mm=closest * 1e3 if closest is not None else None)
+        res["fused"] = out
+
+    @staticmethod
+    def _slab_grid(V, rows):
+        """The grid of a slab from its mesh (Slab(), LapDataClean.cs): the first rows*cols vertices are the grid plus half the
+        thickness along the normals, the next rows*cols minus it, then the rim's middle levels. The grid is the mean of the pair."""
+        nv = len(V)
+        for levels in (3, 2, 4, 1, 5, 6):
+            # nv = 2 r c + (levels - 1) (2 (r - 1) + 2 (c - 1))
+            den = 2 * rows + 2 * (levels - 1)
+            num = nv - (levels - 1) * (2 * (rows - 1) - 2)
+            if den > 0 and num > 0 and num % den == 0:
+                cols = num // den
+                n = rows * cols
+                if cols >= 2 and 2 * n <= nv:
+                    top, bot = V[:n], V[n:2 * n]
+                    grid = 0.5 * (top + bot)
+                    thick = float(np.median(np.linalg.norm(top - bot, axis=1)))
+                    return grid, rows, cols, thick
+        return None
+
+
+def fused_points(P, rows, cols, thick):
+    """FusedPoints (LapDataClean.cs) on a sheet's mid-surface grid (rows x cols points, row major), as BuildSheetClean calls it
+    : points more than 2 x thickness apart along the surface (the arc lengths down a column and along a row) that lie nearer
+    in space than thickness + 1 mm. Returns (the number of such pairs, the closest such distance in m or None)."""
+    apart_along, apart_in = 2.0 * thick, thick + 0.001
+    Pg = P.reshape(rows, cols, 3)
+    arc_row = np.zeros((rows, cols))
+    arc_col = np.zeros((rows, cols))
+    arc_row[:, 1:] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=1), axis=2), axis=1)
+    arc_col[1:, :] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=0), axis=2), axis=0)
+    ra = np.repeat(np.arange(rows), cols)
+    ca = np.tile(np.arange(cols), rows)
+    n = len(P)
+    Pc = P - P.mean(0)
+    sq = (Pc * Pc).sum(1)
+    count, closest = 0, None
+    for s0 in range(0, n, 1024):
+        s1 = min(n, s0 + 1024)
+        d2 = sq[s0:s1, None] + sq[None, :] - 2.0 * (Pc[s0:s1] @ Pc.T)
+        ia, ib = np.nonzero(d2 < apart_in * apart_in)
+        ia = ia + s0
+        keep = ib > ia
+        ia, ib = ia[keep], ib[keep]
+        if len(ia) == 0:
+            continue
+        dv = arc_col[ra[ia], ca[ia]] - arc_col[ra[ib], ca[ia]]
+        dh = arc_row[ra[ib], ca[ia]] - arc_row[ra[ib], ca[ib]]
+        far = np.sqrt(dv * dv + dh * dh) > apart_along
+        if far.any():
+            count += int(far.sum())
+            dd = float(np.sqrt(np.maximum(0.0, ((P[ia[far]] - P[ib[far]]) ** 2).sum(1))).min())
+            closest = dd if closest is None else min(closest, dd)
+    return count, closest
+
+
+# ================================================================== checks
+
+def run_checks(res, opts):
+    fails = []
+    organs, B = res["organs"], res["B"]
+    for name, p in res["pieces"].items():
+        o = next(x for x in organs[:B] if x.name == name)
+        if o.data["kind"] == "tube" and len(p["big"]) > 1:
+            fails.append("tube '%s' is in %d pieces of >= %d particles: %s" % (o.data["tissue"], len(p["big"]), MIN_PIECE, p["big"][:6]))
+    for a, b in res["undeclared_joins"]:
+        fails.append("undeclared join between data tissues '%s' and '%s' (kept blocks shared, neither names the other)" % (a, b))
+    if res["joins_outside_junction_n"]:
+        j = res["joins_outside_junction"][0]
+        fails.append("%d join nodes outside their declared junction, e.g. '%s' against '%s' at %s" % (res["joins_outside_junction_n"], j["a"], j["b"], [round(x, 4) for x in j["at"]]))
+    for t, f in res["fused"].items():
+        if getattr(opts, "fused_fails", False) and f.get("checked") and f["fused_points"] > 0:
+            fails.append("sheet '%s' is fused: %d points far apart along the surface lie %.2f mm apart in space" % (t, f["fused_points"], f["closest_mm"]))
+    for spec in opts.divide:
+        tube, _, sh = spec.partition(":")
+        share = float(sh)
+        o = next((x for x in organs[:B] if x.data["tissue"] == tube), None)
+        if o is None or o.data["kind"] != "tube":
+            fails.append("--divide %s: no such tube" % spec)
+            continue
+        end_static = o.data.get("end_at_static", not o.data["joined_to"])
+        past = 0
+        for g in res["glue"]:
+            if g["tissue"] == o.name and "arc_nodes" in g:
+                arc = np.array(g["arc_nodes"])
+                anchor = (1 - arc) if end_static else arc
+                past += int((anchor > share).sum())
+        if past:
+            fails.append("tube '%s': %d glued particles on its specimen side, past the divide at %.2f (share from its %s)" % (tube, past, share, "EndAt end" if end_static else "first line point"))
+    return fails
+
+
+def report(res, scene_name, args_src, notes, fails, opts):
+    organs, B = res["organs"], res["B"]
+    L = []
+    L.append("world build check: %s (%s)" % (scene_name, args_src))
+    c = res["coarse"]
+    L.append("coarse lattice %.1f mm, %s cells; %s" % (c["spacing_mm"], "x".join(map(str, c["dims"])),
+             ("fine %.2f mm, %s" % (res["fine"]["spacing_mm"], "x".join(map(str, res["fine"]["dims"]))) if "fine" in res else "no fine lattice")))
+    if "lining_cells" in res:
+        L.append("the wall's lining: %d coarse cells (class of its own; a block whose first cell is the lining's is no glue block)" % res["lining_cells"])
+    for n in notes:
+        L.append("note: " + n)
+    L.append("fine fill order (tube, sheet, organ; then index):")
+    for f in res.get("fill", []):
+        L.append("  %-28s %-5s fill %6d, %5d already taken, %6d cells" % (f["tissue"], f["rank"], f["fill_cells"], f["taken_before"], f["cells"]))
+    L.append("pieces per tissue (on its own blocks; pieces under %d particles in brackets):" % MIN_PIECE)
+    for name, p in res["pieces"].items():
+        small = [s for s in p["pieces"] if s < MIN_PIECE]
+        L.append("  %-28s %6d particles, %d piece(s) >= %d: %s%s" % (name, p["particles"], len(p["big"]), MIN_PIECE, p["big"][:6],
+                 ("  [%d small: %s]" % (len(small), small[:6])) if small else ""))
+    L.append("joins between data tissues (blocks kept / dropped as contact only; share = arc from the tube's first line point, as the world logs it):")
+    if not res["joins"]:
+        L.append("  none")
+    for j in res["joins"]:
+        sh = "; ".join("%s at %.2f..%.2f (from its end %.2f..%.2f)" % (k, v[0], v[1], 1 - v[1], 1 - v[0]) for k, v in j["shares"].items())
+        L.append("  %s + %s: %d kept, %d dropped (%s)%s" % (j["a"], j["b"], j["kept"], j["dropped"], "declared" if j["declared"] else "NOT declared", ("; " + sh) if sh else ""))
+    L.append("glue (blocks that hold a data tissue and a static organ):")
+    if not res["glue"]:
+        L.append("  none")
+    for g in res["glue"]:
+        s = ""
+        if "arc_share" in g:
+            a = g["arc_share"]
+            s = "; fine particles at share %.2f..%.2f from the line start, %.2f..%.2f from its end" % (a[0], a[1], 1 - a[1], 1 - a[0])
+        L.append("  %-26s -> %-34s %4d blocks%s" % (g["tissue"], g["static"], g["blocks"], s))
+    if res["left_out"]:
+        L.append("  left out (touching, not in the Bed): " + ", ".join("%s->%s %d" % (x["tissue"], x["static"], x["blocks"]) for x in res["left_out"]))
+    b = res["bridges"]
+    L.append("blocks: mixed %d (%d particles taken), held-back bridges %d, static bridges %d, fine blocks split %d; J2 %s, joins %s"
+             % (b["mixed_blocks"], b["mixed_nodes"], b["held_back"], b["static"], b["fine_blocks_split"], "on" if b["j2on"] else "off",
+                "named (JoinedTo)" if b["explicit_joins"] else "inferred"))
+    L.append("pins:")
+    for n, p in res["pins"].items():
+        L.append("  %-28s %d points: %d kept (a particle within %.1f mm), %d dropped; %d particles pinned%s" % (
+            n, p["points"], p["kept"], p["reach_mm"], p["dropped"], p["pinned_particles"],
+            ("; %d within the seam drop reach" % p["pins_within_seam_drop_reach"]) if "pins_within_seam_drop_reach" in p else ""))
+    if not res["pins"]:
+        L.append("  none")
+    L.append("sheets:")
+    for t, f in res["fused"].items():
+        L.append("  %-28s %s" % (t, ("grid %dx%d, %d fused points%s" % (f["rows"], f["cols"], f["fused_points"], (" (closest %.2f mm)" % f["closest_mm"]) if f["closest_mm"] else "")) if f.get("checked") else f["why"]))
+    L.append("time %.1f s (coarse fill %.1f s, fills %.1f s)" % (res["timing"]["total_s"], res["timing"]["coarse_fill_s"], res["timing"]["fill_s"]))
+    if fails:
+        L.append("FAIL")
+        for f in fails:
+            L.append("  - " + f)
+    else:
+        L.append("ok")
+    return "\n".join(L)
+
+
+def jsonable(res, scene_name, args_src, notes, fails):
+    out = {k: v for k, v in res.items() if k not in ("organs", "B")}
+    out["scene"] = scene_name
+    out["args"] = args_src
+    out["notes"] = notes
+    out["failures"] = fails
+    out["ok"] = not fails
+    for g in out["glue"]:
+        g.pop("arc_nodes", None)
+    return out
+
+
+# ================================================================== driver
+
+def procedure_divides(key):
+    """TUBE:SHARE for each divide step of the case's procedure.json (the share counts from the tube's anchor)."""
+    p = os.path.join(CASES, key or "", "procedure.json")
+    if not key or not os.path.exists(p):
+        return []
+    out = []
+    with open(p, encoding="utf-8") as fh:
+        for st in json.load(fh).get("Steps", []):
+            for a in st.get("Actions", []):
+                if a.get("Verb") == "divide" and "Share" in a and a.get("Structure"):
+                    out.append("%s:%s" % (a["Structure"], a["Share"]))
+    return out
+
+
+class CannotCheck(Exception):
+    """The scene or its assets cannot be read now (exit 2, not a check failure)."""
+
+
+def preflight(project, path, ignore_lock=False):
+    if not os.path.exists(path):
+        raise CannotCheck("scene not found: " + path)
+    import glob
+    name = os.path.basename(os.path.normpath(project)).lower()
+    for f in ([] if ignore_lock else glob.glob(os.path.join(r"C:\Users\jeffr\SurgeoTest", "pc_busy_*.txt"))):
+        try:
+            with open(f, encoding="utf-8", errors="ignore") as fh:
+                if name in fh.read().lower():
+                    raise CannotCheck("a build or run is in progress on this project (%s)" % f)
+        except OSError:
+            pass
+    st = os.path.getmtime(path)
+    wd = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(path))), "Generated", os.path.splitext(os.path.basename(path))[0], "World")
+    newer = [fn for fn in (os.listdir(wd) if os.path.isdir(wd) else []) if fn.endswith(".asset") and os.path.getmtime(os.path.join(wd, fn)) > st + 2]
+    if newer:
+        raise CannotCheck("World assets newer than the scene (a rebuild in progress?): " + ", ".join(newer[:4]))
+
+
+def find_project(scene_name, opts):
+    cands = [opts.project, os.environ.get("SURGEO_WORLD_PROJECT"), ROOT, os.path.join(os.path.dirname(ROOT), "Surgeo-world")]
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "Assets", "Surgeo", "Scenes", scene_name + ".unity")):
+            return os.path.abspath(c)
+    raise SystemExit("scene %s.unity not found under any of: %s" % (scene_name, [c for c in cands if c]))
+
+
+def check_scene(target, opts):
+    notes = []
+    if target.endswith(".unity"):
+        scene_name = os.path.basename(target)[:-6]
+    elif target.startswith("FullBodyLapData_"):
+        scene_name = target
+    else:
+        scene_name = "FullBodyLapData_%s%s" % (target, ("_CT_" + opts.patient) if opts.patient else "")
+    m = re.match(r"FullBodyLapData_([A-Za-z0-9]+)(?:_CT_(.*))?$", scene_name)
+    case_key, patient = (m.group(1), m.group(2)) if m else (None, None)
+    project = find_project(scene_name, opts) if not target.endswith(".unity") else opts.project or os.path.abspath(os.path.join(os.path.dirname(target), "..", ".."))
+    path = target if target.endswith(".unity") else os.path.join(project, "Assets", "Surgeo", "Scenes", scene_name + ".unity")
+    preflight(project, path, getattr(opts, "ignore_lock", False))
+    case = load_case(case_key)
+    flags, src = read_args(project, scene_name, case_key, patient)
+    args = Args(flags)
+    scene = load_unity_scene(path, project, getattr(opts, "raw_frame", False))
+    stale = [t["tissue"] for t in scene["tissues"] if not t["bed_set"]]
+    if stale and not opts.as_scene:
+        derive_tissue_fields(scene["tissues"], scene["statics"], case, project, notes)
+        notes.append("the scene predates Kind/Bed/BedSet/JoinedTo/GlueReach (%s): derived as the builder writes them from case.json (--as-scene reads the scene as saved)" % ", ".join(stale))
+    elif stale:
+        notes.append("--as-scene: BedSet is false for %s; the world glues them to everything they touch and joins wherever tissues touch" % ", ".join(stale))
+    res = build_world(scene, args, case, opts, notes)
+    if not opts.divide:
+        opts.divide = procedure_divides(case_key)
+        if opts.divide:
+            notes.append("divides from procedure.json: " + ", ".join(opts.divide))
+    fails = run_checks(res, opts)
+    return res, scene_name, src, notes, fails
+
+
+# ================================================================== selftest
+
+def _cyl(p0, p1, r, n_ring=16, n_len=None, hh=0.0005):
+    """A closed cylinder mesh from p0 to p1 (V float32, T int64)."""
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    ax = p1 - p0
+    L = np.linalg.norm(ax)
+    ax /= L
+    u = np.cross(ax, [0.31, 0.57, 0.77])
+    u /= np.linalg.norm(u)
+    v = np.cross(ax, u)
+    n_len = n_len or max(2, int(L / (2 * hh)))
+    V = []
+    for i in range(n_len + 1):
+        c = p0 + ax * (L * i / n_len)
+        for k in range(n_ring):
+            a = 2 * math.pi * k / n_ring
+            V.append(c + r * (math.cos(a) * u + math.sin(a) * v))
+    T = []
+    for i in range(n_len):
+        for k in range(n_ring):
+            a, b = i * n_ring + k, i * n_ring + (k + 1) % n_ring
+            c, d = a + n_ring, b + n_ring
+            T += [[a, c, b], [b, c, d]]
+    c0, c1 = len(V), len(V) + 1
+    V.append(p0)
+    V.append(p1)
+    for k in range(n_ring):
+        T.append([c0, k, (k + 1) % n_ring])
+        a = n_len * n_ring + k
+        T.append([c1, n_len * n_ring + (k + 1) % n_ring, a])
+    return np.array(V, np.float32), np.array(T, np.int64)
+
+
+def _box(lo, hi, step):
+    """A closed box mesh from lo to hi, each face on a grid of about step."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    n = np.maximum(1, np.ceil((hi - lo) / step).astype(int))
+    V, T = [], []
+    for ax in range(3):
+        b, c = (ax + 1) % 3, (ax + 2) % 3
+        for side in (0, 1):
+            base = len(V)
+            for i in range(n[b] + 1):
+                for j in range(n[c] + 1):
+                    p = np.zeros(3)
+                    p[ax] = hi[ax] if side else lo[ax]
+                    p[b] = lo[b] + (hi[b] - lo[b]) * i / n[b]
+                    p[c] = lo[c] + (hi[c] - lo[c]) * j / n[c]
+                    V.append(p)
+            for i in range(n[b]):
+                for j in range(n[c]):
+                    a = base + i * (n[c] + 1) + j
+                    b_, c_, d = a + 1, a + n[c] + 1, a + n[c] + 2
+                    tri = [[a, b_, d], [a, d, c_]]
+                    if side == (ax != 1):
+                        tri = [[a, d, b_], [a, c_, d]]
+                    T += tri
+    return np.array(V, np.float32), np.array(T, np.int64)
+
+
+def _tissue(name, kind, V, T, **kw):
+    d = dict(name=name, tissue=name, main=False, fine=kind in ("tube", "sheet"), kind=kind, bed=[], bed_set=True, glue_reach=0.0,
+             joined_to=[], pinned=np.zeros((0, 3)), pin_radius=0.003, line=np.zeros((0, 3)), touches=[], seam_names=[],
+             seam_flat=np.zeros((0, 3)), seam_counts=[], line_counts=[], V=V, T=T)
+    d.update(kw)
+    return d
+
+
+def selftest():
+    """A tiny synthetic case, in memory (no Unity files): a static organ box S, a main organ box O, tubes of 22 mm and 16 mm, a folded and
+    a flat sheet grid. Checks the rules the world's checks rest on, and that each failure the checker reports does fail."""
+    ok = True
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        print("  %-70s %s%s" % (name, "ok" if cond else "FAIL", (" (" + detail + ")") if detail else ""))
+        ok = ok and bool(cond)
+
+    class O:
+        divide = []
+        patient = None
+        project = None
+        as_scene = False
+        fused_fails = True
+
+    def run(tissues, statics, divide=()):
+        args = Args(merge_flags(parse_flags("-surgeo-dissect-world 2 -surgeo-dissect-world-fine 4 -surgeo-dissect-world-organs STAT -surgeo-dissect-world-more none".split())))
+        sc = dict(tissues=tissues, statics=[dict(name=n, loader=(lambda v=v: v)) for n, v in statics])
+        res = build_world(sc, args, None, O, [])
+        O.divide = list(divide)
+        return res, run_checks(res, O)
+
+    def joins_of(res, a, b):
+        return [x for x in res["joins"] if {x["a"], x["b"]} == {a, b}]
+
+    # ---- A: a tube lying along a static organ's end, glued only near its EndAt (GlueReach), far from the main organ
+    print("selftest A: a Root-free tube attached at one end to a static organ")
+    stat = ("FJ1 STAT organ", _box([0, 0, 0], [0.010, 0.020, 0.020], 0.004))
+    org = _tissue("organ", "organ", *_box([0.0, 0.040, 0.0], [0.020, 0.060, 0.020], 0.004), main=True, fine=False)
+    tv, tt = _cyl([0.008, 0.010, 0.010], [0.030, 0.010, 0.010], 0.0025)
+    line = np.stack([np.linspace(0.030, 0.008, 12), np.full(12, 0.01), np.full(12, 0.01)], 1)       # the line runs tip to base; its end is at the static organ
+    tube = _tissue("tube", "tube", tv, tt, line=line, bed=["FJ1"], glue_reach=0.003, end_at_static=True)
+    res, fails = run([org, tube], [stat])
+    p = res["pieces"]["tube"]
+    check("the tube is one piece", len(p["big"]) == 1 and p["big"][0] > 300, str(p["big"][:3]))
+    check("the fill lists the tube as a tube", res["fill"][0]["rank"] == "tube")
+    g = [x for x in res["glue"] if x["tissue"] == "tube"]
+    check("the tube is glued to its Bed organ", bool(g) and g[0]["blocks"] > 0, str([(x["static"], x["blocks"]) for x in g]))
+    fe = (1 - np.array(g[0]["arc_nodes"])) if g and "arc_nodes" in g[0] else np.array([1.0])
+    check("the glue lies within 4 mm + a cell of the end (share from the end < 0.30)", fe.max() < 0.30, "max %.2f" % fe.max())
+    check("no failure without a divide", not fails, "; ".join(fails))
+    check("a divide at 0.45 from the end: no glue past it", not run([org, tube], [stat], ["tube:0.45"])[1])
+    check("a divide at 0.02 from the end: the glue past it fails", any("past the divide" in f for f in run([org, tube], [stat], ["tube:0.02"])[1]))
+    nobed = _tissue("tube", "tube", tv, tt, line=line, bed=[], glue_reach=0.0)
+    res2, _ = run([org, nobed], [stat])
+    check("a tube with no Bed only collides: no glue", not [x for x in res2["glue"] if x["tissue"] == "tube"])
+
+    # ---- B: a tube that ends in an organ, declared; and the same one not declared
+    print("selftest B: a tube ending in an organ (declared, then not)")
+    org = _tissue("organ", "organ", *_box([0.020, 0.0, 0.0], [0.036, 0.020, 0.020], 0.004), main=True, fine=False)
+    tv, tt = _cyl([0.034, 0.010, 0.010], [0.050, 0.010, 0.010], 0.0025)
+    line = np.stack([np.linspace(0.050, 0.034, 9), np.full(9, 0.01), np.full(9, 0.01)], 1)       # first point at the free end, last at the organ
+    for declared in (True, False):
+        tube = _tissue("tube", "tube", tv, tt, line=line, joined_to=["organ"] if declared else [], glue_reach=0.0)
+        other = _tissue("far", "organ", *_box([0.0, 0.040, 0.0], [0.010, 0.050, 0.010], 0.004), fine=False, joined_to=["organ"])
+        res, fails = run([org, tube, other], [stat])
+        j = joins_of(res, "tube", "organ")
+        kept = j[0]["kept"] if j else 0
+        if declared:
+            sh = j[0]["shares"].get("tube", [0, 0]) if j else [0, 0]
+            check("declared: kept near the end", kept > 0 and sh[0] >= 1 - 0.0075 / 0.016, "kept %d, share from %.2f" % (kept, sh[0]))
+            check("declared: nothing to fail", not fails, "; ".join(fails))
+        else:
+            check("not declared: nothing kept, the pair only collides", kept == 0, "kept %d" % kept)
+    print("selftest C: the failures the checker reports")
+    fake = dict(organs=res["organs"], B=res["B"], pieces={"tube": dict(big=[400, 90])}, undeclared_joins=[("a", "b")], joins_outside_junction_n=2,
+                joins_outside_junction=[dict(a="a", b="b", at=[0.0, 0.0, 0.0])], fused={"sheet": dict(checked=True, fused_points=3, closest_mm=1.0)}, glue=[])
+    f = run_checks(fake, O)
+    check("two pieces of a tube fail", any("2 pieces" in x for x in f))
+    check("an undeclared join fails", any("undeclared join" in x for x in f))
+    check("a join outside its junction fails", any("outside their declared junction" in x for x in f))
+    check("a fused sheet fails", any("is fused" in x for x in f))
+    fake["pieces"] = {"tube": dict(pieces=[400, 20], big=[400])}
+    check("a 20-particle crumb beside the tube is not a piece", not any("pieces" in x for x in run_checks(dict(fake, undeclared_joins=[], joins_outside_junction_n=0, fused={}), O)))
+
+    # ---- D: the sheet rules
+    print("selftest D: a fused and a flat sheet")
+    rows, cols, thick = 4, 12, 0.0025
+    flat = np.array([[0.001 * c, 0.002 * r, 0.0] for r in range(rows) for c in range(cols)])
+    fold = flat.copy()
+    for c in range(cols):
+        fold[3 * cols + c] = [0.001 * c, 0.0004, 0.0]                  # the last row folds back onto the first
+    nf, cf = fused_points(flat, rows, cols, thick)
+    nd, cd = fused_points(fold, rows, cols, thick)
+    check("a flat grid has no fused points", nf == 0, str(nf))
+    check("a grid folded onto itself does", nd > 0 and cd < 0.0035, "%d, closest %.2f mm" % (nd, (cd or 0) * 1e3))
+    n = rows * cols
+    nrm = np.tile([0, 0, 1.0], (n, 1))
+    V = np.vstack([fold + nrm * thick / 2, fold - nrm * thick / 2, np.zeros((2 * (2 * (rows - 1) + 2 * (cols - 1)), 3))])
+    g = World._slab_grid(V, rows)
+    check("the slab's grid and thickness are recovered from its vertices", g is not None and g[2] == cols and np.allclose(g[0], fold, atol=1e-9) and abs(g[3] - thick) < 1e-9)
+
+    # ---- E: geometry
+    print("selftest E: components and the voxel fill")
+    bids = np.array([[0, 1], [1, 2], [5, 6], [6, 7]] + [[9, 10]] * 60)
+    check("components: a 60-node piece and two of 2", World._components(bids) == [60, 2, 2], str(World._components(bids)))
+    bv, bt = _box([0.001, 0.001, 0.001], [0.011, 0.011, 0.011], 0.002)
+    votes, lo = voxelize(to_cells(bv, np.array([0, 0, 0], np.float32), 0.001), bt, [20, 20, 20])
+    check("a 10 mm box on a 1 mm lattice fills 10^3 to 11^3 cells", 1000 <= int((votes >= 2).sum()) <= 1331, str(int((votes >= 2).sum())))
+    print("selftest %s" % ("ok" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Offline check of what a clean scene's world makes at build.")
+    ap.add_argument("target", nargs="?", help="a case name, a scene name or a .unity path")
+    ap.add_argument("--patient", help="a CT patient's id (scene FullBodyLapData_<case>_CT_<patient>)")
+    ap.add_argument("--project", help="the Unity project that holds the built scene")
+    ap.add_argument("--json", action="store_true", help="the result as JSON on stdout")
+    ap.add_argument("--divide", action="append", default=[], metavar="TUBE:SHARE", help="a procedure's divide share on a tube: glue on its specimen side past it fails")
+    ap.add_argument("--as-scene", action="store_true", help="use the scene's WorldTissue fields as saved (do not derive Bed/JoinedTo/Kind)")
+    ap.add_argument("--fused-fails", action="store_true", help="a fused sheet is a failure (default: reported only)")
+    ap.add_argument("--ignore-lock", action="store_true", help="check although a pc_busy lock names the project (reads only; assets still must not be newer than the scene)")
+    ap.add_argument("--no-lining", action="store_true", help="leave the wall's lining out of the coarse lattice (the offline experiments did)")
+    ap.add_argument("--selftest", action="store_true")
+    # validation hooks: they replay the offline experiments' simplifications (their lattice origin and frame, the main body's vertex
+    # cells only where free, no slot limit on a bridge's fixed particles); see the notes at the top of the report of the appendectomy
+    ap.add_argument("--origin", type=lambda s: [float(x) for x in s.split(",")], help=argparse.SUPPRESS)
+    ap.add_argument("--raw-frame", dest="raw_frame", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--vertex-free-only", dest="vertex_free_only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--unlimited-fixed-slots", dest="unlimited_fixed_slots", action="store_true", help=argparse.SUPPRESS)
+    o = ap.parse_args()
+    if o.selftest:
+        return selftest()
+    if not o.target:
+        ap.error("a scene or case is required")
+    try:
+        res, scene_name, src, notes, fails = check_scene(o.target, o)
+    except (CannotCheck, SystemExit, Exception) as e:
+        if isinstance(e, SystemExit) and not e.code:
+            raise
+        print("world_build_check: could not check: %s" % (e if str(e) else repr(e)), file=sys.stderr)
+        return 2
+    if o.json:
+        print(json.dumps(jsonable(res, scene_name, src, notes, fails), indent=1))
+    else:
+        print(report(res, scene_name, src, notes, fails, o))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
