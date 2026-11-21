@@ -22,7 +22,9 @@ def count(path, radius):
     R, G, B = im[..., 0], im[..., 1], im[..., 2]
     green = scope & (G > 150) & (G > 2 * R) & (G > 2 * B)
     magenta = scope & (R > 150) & (B > 150) & (G < R / 2)
-    return int(green.sum()), int(magenta.sum()), int(scope.sum())
+    cyan = scope & (G > 150) & (B > 150) & (R < G / 3)
+    blue = scope & (B > 150) & (R < B / 3) & (G < B / 3)
+    return int(green.sum()), int(magenta.sum()), int(cyan.sum()), int(blue.sum()), int(scope.sum())
 
 
 def main():
@@ -36,16 +38,17 @@ def main():
         print("hollow_count: no PNG in " + a.shots)
         return 1
     rows = []
-    print("%-48s %9s %9s" % ("screenshot", "green", "magenta"))
+    print("%-40s %8s %8s %8s %8s" % ("screenshot", "green", "magenta", "cyan", "blue"))
     for f in files:
-        g, m, n = count(f, a.radius)
-        rows.append({"file": f, "green": g, "magenta": m, "scope_px": n})
-        print("%-48s %9d %9d" % (os.path.basename(f)[:48], g, m))
+        g, m, c, b, n = count(f, a.radius)
+        rows.append({"file": f, "green": g, "magenta": m, "cyan": c, "blue": b, "scope_px": n})
+        print("%-40s %8d %8d %8d %8d" % (os.path.basename(f)[:40], g, m, c, b))
     tg, tm = sum(r["green"] for r in rows), sum(r["magenta"] for r in rows)
-    print("%-48s %9d %9d" % ("TOTAL (%d shots)" % len(rows), tg, tm))
+    tc, tb = sum(r["cyan"] for r in rows), sum(r["blue"] for r in rows)
+    print("%-40s %8d %8d %8d %8d" % ("TOTAL (%d shots)" % len(rows), tg, tm, tc, tb))
     out = a.out or os.path.join(a.shots, "hollow.json")
     with open(out, "w", newline="\n") as fh:
-        json.dump({"shots": rows, "green_total": tg, "magenta_total": tm}, fh, indent=1)
+        json.dump({"shots": rows, "green_total": tg, "magenta_total": tm, "cyan_total": tc, "blue_total": tb}, fh, indent=1)
         fh.write("\n")
     print("wrote " + out)
     return 0

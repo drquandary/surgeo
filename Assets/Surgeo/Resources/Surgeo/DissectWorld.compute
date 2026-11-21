@@ -821,10 +821,14 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     x /= ws;
     // its particles no longer agree where it is (they have come apart: torn tissue): not drawn, where it was drawn as a
     // spike or a streak between them (run dw14)
+    bool torn = false;
     if (tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
     {
+        if (_HollowProbe >= 2) torn = true;      // probe level 2: drawn flat blue instead of hidden
+        else {
         for (uint k5 = 0; k5 < 4; k5++) WriteVertex(4 * quad + k5, x, float3(0, 1, 0), 0, 0, 0, 0);
         return;
+        }
     }
     M3 F; F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
     float3 n = r.n;
@@ -854,6 +858,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     if (_Lift > 0) { float3 ln3 = inside ? skinN : nw; x += _Lift * ln3; }
     float3 u = ft * half, v = fb * half;
     if (_HollowProbe != 0 && !inside && dot(nw, _Eye.xyz - x) < 0) { v = -v; nw = -nw; g_Col = 0x0100FF00u; }
+    if (_HollowProbe >= 2) { if (inside) g_Col = 0x01FFFF00u; if (torn) g_Col = 0x01FF0000u; }      // level 2: the inside cyan, the torn blue
     float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
     float3 th = t * half, bh = bt * half;
     float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);

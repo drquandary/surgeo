@@ -38,7 +38,7 @@ namespace Surgeo.Runtime
         public bool Inward;
         static Camera s_Eye;
         // -surgeo-hollow-probe 1 (default off): skin splats seen from their inside are drawn flat magenta (SkinStatic)
-        static readonly bool s_HollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") == "1";
+        static readonly bool s_HollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") is "1" or "2";
         public int SmoothPasses = 3;
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
