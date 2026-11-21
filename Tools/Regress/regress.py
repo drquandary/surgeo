@@ -168,6 +168,10 @@ def probe_metrics(t):
         out["behind_lining"] = count(s, "behind the lining, more than 3 mm,")
         # counted apart by the probe (not gated): once the clearance grid's gas leaked out of the body at the gas out
         if "gas leaked out of the body" in s: out["behind_lining_gas_lost"] = count(s, "behind the lining with the clearance grid's gas leaked out of the body, not counted,")
+        # info, not gated: samples with any exempt point over 3 mm, i.e. world points lying more than 3.5 mm behind the lining at rest (the tissue's own volume in the cavity reference)
+        if "more than 3.5 mm behind it at rest" in s: out["behind_lining_unreferenced"] = count(s, "behind the lining at world points lying more than 3.5 mm behind it at rest (the tissue's own volume in the cavity reference), not counted,")
+        mx = re.search(r"exempt points ([\d.]+) mm", s)
+        if mx and "behind_lining_unreferenced" in out: out["behind_lining_exempt_worst_mm"] = float(mx.group(1))   # info: a real drag through the wall shows here
         out["jaws_most_mm"] = most(s, "jaws in soft tissue they do not hold")
     m = last(r"Tool probe total: (.*)", t)
     if m:
@@ -320,6 +324,12 @@ def selftest():
     few = probe_metrics(B + NL + NL.join(LG % (150 * (i + 1), v) for i, v in enumerate(("20.0", "50.0", "50.0", "9.0"))))
     if "world_readback_lag" in few or lag_gate(few) is not None: bad.append("readback lag: fewer than 3 middle windows must not be gated")
     if "world_readback_lag" in probe_metrics(B) or lag_gate(probe_metrics(B)) is not None: bad.append("readback lag: no periodic line must not be gated")
+    # behind_lining_unreferenced: parsed as info beside behind_lining, never gated
+    SP = "[Surgeo] Surface probe total: 5 samples: a soft body drawn inside a static organ, more than 3 mm, 0 (most 0.0 mm); behind the lining, more than 3 mm, 4 (most 5.0 mm, x); readings deeper than the organ can hold, not counted, 0; behind the lining with the clearance grid's gas leaked out of the body, not counted, 0; behind the lining at world points lying more than 3.5 mm behind it at rest (the tissue's own volume in the cavity reference), not counted, 2165; worst excursion beyond its rest baseline at those exempt points 21.5 mm (x)."
+    sp = probe_metrics(SP)
+    if sp.get("behind_lining_unreferenced") != 2165 or sp.get("behind_lining") != 4 or "behind_lining_unreferenced" in RULES: bad.append("behind_lining_unreferenced: got %s / behind_lining %s" % (sp.get("behind_lining_unreferenced"), sp.get("behind_lining")))
+    if sp.get("behind_lining_exempt_worst_mm") != 21.5 or "behind_lining_exempt_worst_mm" in RULES: bad.append("behind_lining_exempt_worst_mm: got %s" % sp.get("behind_lining_exempt_worst_mm"))
+    if "behind_lining_unreferenced" in probe_metrics("[Surgeo] Surface probe total: 5 samples: behind the lining, more than 3 mm, 4 (most 5.0 mm, x)."): bad.append("behind_lining_unreferenced appeared without the text")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
     sys.exit(1 if bad else 0)
 

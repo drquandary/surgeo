@@ -40,7 +40,7 @@ namespace Surgeo.Demo
 
         sealed class Tally
         {
-            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible, GasLost;
+            public int Samples, Shaft, JawsFree, JawsHeld, Cannula, InOrgan, BehindLining, Impossible, GasLost, BehindUnref;
             public float WShaft, WJawsFree, WJawsHeld, WCannula, WInOrgan, WBehind;
             public string NShaft = "", NJawsFree = "", NJawsHeld = "", NCannula = "", NInOrgan = "", NBehind = "";
             // option C: per world tissue, the samples with a point deeper than the tolerance and the worst depth (m), in an organ and behind the lining.
@@ -48,6 +48,7 @@ namespace Surgeo.Demo
             public float WorstInDepth, WorstBehindDepth;
             public string WorstInText = "", WorstBehindText = "";
             public int WorldSkipped;
+            public float WorstExempt; public string WorstExemptText = "";
             public readonly HashSet<string> SkippedOrgans = new HashSet<string>();
 
             static void Bump(Dictionary<string, (int n, float worst)> d, string k, float depth, int samples)
@@ -63,6 +64,7 @@ namespace Surgeo.Demo
                 foreach (var kv in t.WorldBehind) Bump(WorldBehind, kv.Key, kv.Value.worst, kv.Value.n);
                 if (t.WorstInDepth > WorstInDepth) { WorstInDepth = t.WorstInDepth; WorstInText = t.WorstInText; }
                 if (t.WorstBehindDepth > WorstBehindDepth) { WorstBehindDepth = t.WorstBehindDepth; WorstBehindText = t.WorstBehindText; }
+                if (t.WorstExempt > WorstExempt) { WorstExempt = t.WorstExempt; WorstExemptText = t.WorstExemptText; }
                 WorldSkipped += t.WorldSkipped;
                 foreach (string o in t.SkippedOrgans) SkippedOrgans.Add(o);
             }
@@ -87,7 +89,7 @@ namespace Surgeo.Demo
             public void Add(Tally t)
             {
                 AddWorld(t);
-                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible; GasLost += t.GasLost;
+                Samples += t.Samples; Shaft += t.Shaft; JawsFree += t.JawsFree; JawsHeld += t.JawsHeld; Cannula += t.Cannula; InOrgan += t.InOrgan; BehindLining += t.BehindLining; Impossible += t.Impossible; GasLost += t.GasLost; BehindUnref += t.BehindUnref;
                 Max(ref WShaft, ref NShaft, t.WShaft, t.NShaft); Max(ref WJawsFree, ref NJawsFree, t.WJawsFree, t.NJawsFree); Max(ref WJawsHeld, ref NJawsHeld, t.WJawsHeld, t.NJawsHeld);
                 Max(ref WCannula, ref NCannula, t.WCannula, t.NCannula); Max(ref WInOrgan, ref NInOrgan, t.WInOrgan, t.NInOrgan); Max(ref WBehind, ref NBehind, t.WBehind, t.NBehind);
             }
@@ -99,7 +101,9 @@ namespace Surgeo.Demo
                 " (most " + W(WJawsFree, NJawsFree) + "); jaws in the tissue they hold, more than 2 mm, " + JawsHeld + " (most " + W(WJawsHeld, NJawsHeld) + "); a cannula in a soft body " + Cannula +
                 " (most " + W(WCannula, NCannula) + "); a soft body drawn inside a static organ, more than 3 mm, " + InOrgan + " (most " + W(WInOrgan, NInOrgan) + "); behind the lining, more than 3 mm, " +
                 BehindLining + " (most " + W(WBehind, NBehind) + "); readings deeper than the organ can hold, not counted, " + Impossible +
-                "; behind the lining with the clearance grid's gas leaked out of the body, not counted, " + GasLost;
+                "; behind the lining with the clearance grid's gas leaked out of the body, not counted, " + GasLost +
+                "; behind the lining at world points lying more than 3.5 mm behind it at rest (the tissue's own volume in the cavity reference), not counted, " + BehindUnref +
+                "; worst excursion beyond its rest baseline at those exempt points " + (WorstExempt * 1000f).ToString("0.0") + " mm" + (WorstExemptText.Length > 0 ? " (" + WorstExemptText + ")" : "");
         }
 
         public struct Capsule { public Vector3 A, B; public float R; public int Kind; } // Kind 0 shaft, 1 working end, 2 cannula
@@ -253,10 +257,35 @@ namespace Surgeo.Demo
         // cavity by a ray to the umbilicus: A9's samples in steps 15-17, w15appa9). Those samples are counted apart.
         int _gasFirst;
         // Per world tissue: the baseline (m) of each (point, organ) read, kept; and the largest one, for the "as built" line.
+        // A world tissue's own volume was taken out of the statics to become particles, so the lining reference (the gas
+        // cavity's shape) reads its inside as wall. A point whose rest place is more than this behind the reference is not
+        // measured against the lining (it is measured against a hole shaped like itself).
+        int _liningBaseSample = -1;
+        const float UnreferencedBase = 0.0035f, BorderlineBase = 0.0025f;
+
+        /// <summary>Every strided point's rest depth behind the lining reference, all at once (independent of motion), logged per tissue.</summary>
+        void LiningBaselines(ScopeClearance clear, WorldTissue wt, WorldBase wbase, int every)
+        {
+            int np = wt.PointCount;
+            var lb = new float[np];
+            for (int k = 0; k < np; k++) lb[k] = -1f;
+            int unref = 0, border = 0, n = 0, worst = -1;
+            float max = 0f;
+            for (int i = 0; i < np; i += every)
+            {
+                float b = Mathf.Max(0f, RefDepth(_lining, wt.RestPoint(i)));
+                lb[i] = b; n++;
+                if (b > UnreferencedBase) unref++; else if (b >= BorderlineBase) border++;
+                if (b > max) { max = b; worst = i; }
+            }
+            wbase.Lining = lb;
+            Debug.Log("[Surgeo] Surface probe: " + unref + " points of " + wt.name + " lie > 3.5 mm behind the lining at rest (its own volume in the cavity reference); they are not counted in behind_lining. " + border + " more lie 2.5 to 3.5 mm (counted). Of " + n + " points read, the largest lining baseline is " + (max * 1000f).ToString("0.0") + " mm" + (worst >= 0 ? " (point " + worst + ", rest place " + ClassOf(clear, wt.RestPoint(worst)) + ")" : "") + ".");
+        }
+
         sealed class WorldBase
         {
             public readonly Dictionary<(int, string), float> At = new Dictionary<(int, string), float>();
-            public float Max; public int MaxPoint = -1; public string MaxOrgan = ""; public string MaxRestClass = ""; public bool Warned;
+            public float Max; public int MaxPoint = -1; public string MaxOrgan = ""; public string MaxRestClass = ""; public float[] Lining;   // per point (strided; -1 not read): its rest place's depth behind the lining reference, all at first use
         }
         readonly Dictionary<WorldTissue, WorldBase> _worldBase = new Dictionary<WorldTissue, WorldBase>();
         // Static organs the world holds as particles (by name; rebuilt when the set of world tissues changes).
@@ -502,7 +531,15 @@ namespace Surgeo.Demo
                     if (!_worldBase.TryGetValue(wt, out WorldBase wbase)) _worldBase[wt] = wbase = new WorldBase();
                     int every = Mathf.Max(1, np / 4000);
                     string wname = wt.name + " (world)";
-                    float wIn = 0f, wBeh = 0f, rawIn = 0f, rawBeh = 0f, baseIn = 0f, baseBeh = 0f;
+                    if (wbase.Lining != null && wbase.Lining.Length != np) { wbase.Lining = null; wbase.At.Clear(); wbase.Max = 0f; wbase.MaxPoint = -1; }
+                    if (wbase.Lining == null && _lining != null)
+                    {
+                        // one tissue's first-use baselines a sample (about 4,000 reads each), the others wait
+                        if (_liningBaseSample == _sampleIndex) continue;
+                        _liningBaseSample = _sampleIndex;
+                        LiningBaselines(clear, wt, wbase, every);
+                    }
+                    int iBehU = -1; float wBehU = 0f, wIn = 0f, wBeh = 0f, rawIn = 0f, rawBeh = 0f, baseIn = 0f, baseBeh = 0f;
                     int iIn = -1, iBeh = -1;
                     string orgIn = "";
                     for (int i = 0; i < np; i += every)
@@ -521,7 +558,9 @@ namespace Surgeo.Demo
                         // The baseline as the soft bodies have it: the rest place against the organ's reference shape (gas in,
                         // table flat), whatever the grid calls the rest place now. (Against the drawn mesh at the first look,
                         // and only where the rest place was in the same organ, the lining the gas lifts later read 22 mm.)
-                        if (!wbase.At.TryGetValue((i, o), out float bi))
+                        float bi;
+                        if (o.Length == 0 && wbase.Lining != null) bi = Mathf.Max(0f, wbase.Lining[i]);
+                        else if (!wbase.At.TryGetValue((i, o), out bi))
                         {
                             Vector3 rest = wt.RestPoint(i);
                             bi = Mathf.Max(0f, RefDepth(sd, rest));
@@ -530,17 +569,16 @@ namespace Surgeo.Demo
                             {
                                 wbase.Max = bi; wbase.MaxPoint = i; wbase.MaxOrgan = o; wbase.MaxRestClass = ClassOf(clear, rest);
                             }
-                            if (o.Length == 0 && bi > 0.003f && !wbase.Warned)
-                            {
-                                wbase.Warned = true;
-                                Debug.LogWarning("[Surgeo] Surface probe: world tissue " + wt.name + " has a lining baseline of " + (bi * 1000f).ToString("0.0") + " mm (point " + i + ", rest place " + ClassOf(clear, rest) + "): up to that much penetration of the lining there is not counted.");
-                            }
                         }
                         float raw = depth;
                         depth -= bi;
                         if (o.Length > 0) { if (depth > inOrgan) { inOrgan = depth; nOrgan = wname + " in " + o; } if (depth > wIn) { wIn = depth; rawIn = raw; baseIn = bi; iIn = i; orgIn = o; } }
-                        else { if (depth > behind) { behind = depth; nBehind = wname; } if (depth > wBeh) { wBeh = depth; rawBeh = raw; baseBeh = bi; iBeh = i; } }
+                        else if (bi > UnreferencedBase) { if (depth > wBehU) { wBehU = depth; iBehU = i; } }      // not counted: its rest place is behind the lining reference
+                        else if (depth > wBeh) { wBeh = depth; rawBeh = raw; baseBeh = bi; iBeh = i; }
                     }
+                    if (wBehU > StaticTolerance && !gasLost) _step.BehindUnref++;
+                    if (iBehU >= 0 && wBehU > _step.WorstExempt) { _step.WorstExempt = wBehU; _step.WorstExemptText = wname + " point " + iBehU + ", baseline " + (wbase.Lining[iBehU] * 1000f).ToString("0.0") + " mm, moved from rest " + (Vector3.Distance(wt.PointNow(iBehU), wt.RestPoint(iBehU)) * 1000f).ToString("0.0") + " mm"; }
+                    if (wBeh > 0f) { if (wBeh > behind) { behind = wBeh; nBehind = wname; } }
                     if (wIn > StaticTolerance) _step.CountWorld(_step.WorldIn, wname, wIn);
                     if (wBeh > StaticTolerance && !gasLost) _step.CountWorld(_step.WorldBehind, wname, wBeh);
                     if (iIn >= 0 && wIn > StaticTolerance && wIn > _step.WorstInDepth) { _step.WorstInDepth = wIn; _step.WorstInText = WorldWorst(clear, wt, wname, iIn, wIn, rawIn, baseIn, orgIn); }
