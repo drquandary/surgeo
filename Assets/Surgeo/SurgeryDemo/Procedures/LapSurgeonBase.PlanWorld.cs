@@ -840,6 +840,15 @@ namespace Surgeo.Demo
                     {
                         // 0 is also what GlueLeft says of a world not built, not in data mode or without this organ: passed only when it is built
                         if (!t.Ready) { PlanFail(x, "cannot tell whether it has a bed: the world is not built (" + s.Name + " not ready)"); break; }
+                        // a structure (or, for the main tissue, the case) that declares a Bed has one: no glue under it is a build that did not make it
+                        if (t is WorldTissue declared && declared.BedSet && declared.Bed != null && declared.Bed.Length > 0 && declared.Pieces() > 0)
+                        {
+                            // 0 now is also what is left once the glue has been released: only a build that glued nothing is a false pass
+                            if (DissectWorld.Instance == null || DissectWorld.Instance.GlueAtBuild(declared) == 0)
+                            { PlanFail(x, "declared bed not glued: " + s.Name + " declares " + string.Join(", ", declared.Bed) + " but the build glued it to none of it"); break; }
+                            Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: its glue (" + DissectWorld.Instance.GlueAtBuild(declared) + " blocks at the build) is already released; passed.");
+                            break;
+                        }
                         if (t.Pieces() > 0) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: no bed, nothing to release (no glue at all); passed."); break; }
                         if (WorldAllGone(t)) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " dissect_off: it has no pieces left in the world (bagged); nothing to release; passed."); break; }
                         PlanFail(x, "cannot tell whether it has a bed: " + s.Name + " has no pieces in this world build (not live)");

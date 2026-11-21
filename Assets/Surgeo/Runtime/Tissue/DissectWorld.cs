@@ -264,6 +264,10 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>A bed entry or a static organ's name for matching: underscores as spaces, a trailing star off.</summary>
+        int[] _glueAtBuild = new int[0];
+        /// <summary>The glue blocks a data tissue had when the world was built (0 for a tissue it does not know): what tells "never glued" from "released since".</summary>
+        public int GlueAtBuild(WorldTissue t) { int o = LiveOrgan(t); return o >= 0 && o < _glueAtBuild.Length ? _glueAtBuild[o] : 0; }
+
         static string BedName(string name) => (name ?? "").Replace('_', ' ').Trim().TrimEnd('*').Trim();
 
         /// <summary>
@@ -974,7 +978,16 @@ namespace Surgeo.Runtime
                 WorldTissue bt = _organs[oi].Data;
                 if (bt == null) continue;
                 bool thinKind = bt.Kind == "tube" || bt.Kind == "sheet", given = bt.Bed != null && bt.Bed.Length > 0;
-                if (!thinKind && !given) continue;
+                if (!thinKind && !given)
+                {
+                    // a data organ that is not the main tissue and declares no Bed glues to nothing (it only collides): J1's principle for organs
+                    if (bt.BedSet && !bt.Main && !_organs[oi].Fine && bt.Kind == "organ")
+                    {
+                        coarseBed[oi] = new bool[_organs.Count]; anyCoarseBed = true;
+                        Debug.Log("[Surgeo] Dissect world: '" + _organs[oi].Name + "' is not the main tissue and declares no Bed: no glue (it only collides).");
+                    }
+                    continue;
+                }
                 if (!bt.BedSet)
                 {
                     if (!staleBedWarned) { Debug.LogWarning("[Surgeo] Dissect world: the scene predates per-structure Bed (WorldTissue.BedSet is false); tubes and sheets keep gluing to everything they touch. Rebuild the scene."); staleBedWarned = true; }
@@ -995,6 +1008,7 @@ namespace Surgeo.Runtime
             }
             var leftOut = new Dictionary<long, HashSet<int>>();     // (data organ, static organ) -> the blocks they only touch in
             int bridgeBlocks = 0, staticBridgeBlocks = 0;
+            _glueAtBuild = new int[B];
 
             // ---- one lattice for all of them
             Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
@@ -1671,10 +1685,10 @@ namespace Surgeo.Runtime
                         if (glueOf.TryGetValue(key, out HashSet<int> gset)) to.Add(_organs[si].Name + " " + gset.Count + " blocks");
                         if (leftOut.TryGetValue(key, out HashSet<int> lset)) out0.Add(_organs[si].Name + " " + lset.Count + " blocks");
                     }
-                    if (coarseBed[oi] != null)
+                    if (coarseBed[oi] != null && _organs[oi].Data.Bed != null && _organs[oi].Data.Bed.Length > 0)
                     {
                         // an explicit Bed (an organ's): the glue blocks of each part it names, and an error for one that gives none
-                        var perPart = new List<string>();
+                        var perPart = new List<string>(); int declaredGlue = 0; var zeroParts = new List<string>();
                         foreach (string pat in _organs[oi].Data.Bed)
                         {
                             var blocksOf = new HashSet<int>(); bool inWorld = false;
@@ -1685,10 +1699,21 @@ namespace Surgeo.Runtime
                                 if (glueOf.TryGetValue(((long)oi << 20) | (long)si, out HashSet<int> pb)) blocksOf.UnionWith(pb);
                             }
                             perPart.Add(pat + " " + blocksOf.Count);
+                            declaredGlue += blocksOf.Count;
+                            if (blocksOf.Count == 0) zeroParts.Add(pat + (inWorld ? " (in the world, not touching)" : " (not in the world)"));
                             if (blocksOf.Count == 0)
                                 Debug.LogError("[Surgeo] Dissect world: '" + _organs[oi].Name + "' lists " + pat + " in its Bed but is glued to it by 0 blocks: " + (inWorld ? "it is in the world but does not touch the tissue (or its class-1 blocks hold no free slot)." : "no static organ of the world is named so (add it to -surgeo-dissect-world-organs: a Bed part must be class 1)."));
                         }
                         Debug.Log("[Surgeo] Dissect world: '" + _organs[oi].Name + "' has an explicit Bed; glue blocks per part: " + string.Join(", ", perPart) + ".");
+                        // a declared Bed with no glue at all is a false pass for the release and the bag (nothing to let go, nothing to tear): the
+                        // build fails (parts of a long list, the liver's other segments, may lie off the organ: those are only logged above)
+                        if (declaredGlue == 0)
+                            Surgeo.Runtime.SurgeoPlayerAutomation.FailFast("[Surgeo] Dissect world: '" + _organs[oi].Name + "' declares a Bed but is glued to none of it (0 blocks): " + string.Join("; ", zeroParts) + ". A Bed part must be a mesh of the scene's OrganGive and in -surgeo-dissect-world-organs.");
+                    }
+                    {
+                        int built = 0;
+                        for (int si = B; si < _organs.Count; si++) if (glueOf.TryGetValue(((long)oi << 20) | (long)si, out HashSet<int> gb0)) built += gb0.Count;
+                        _glueAtBuild[oi] = built;
                     }
                     if (_organs[oi].Data.Narrow)
                     {

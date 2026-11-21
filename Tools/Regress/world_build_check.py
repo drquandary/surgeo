@@ -1037,6 +1037,9 @@ class World:
             thin = d["kind"] in ("tube", "sheet")
             given = len(d["bed"]) > 0
             if not thin and not given:
+                # a data organ that is not the main tissue and declares no Bed glues to nothing (it only collides)
+                if d["bed_set"] and not d.get("main") and not self.organs[oi].fine and d["kind"] == "organ":
+                    self.coarse_bed[oi] = np.zeros(self.NO, bool)
                 continue
             if not d["bed_set"]:
                 continue
@@ -2860,15 +2863,23 @@ def run_checks(res, opts):
             tot = sum(g["blocks"] for g in res["glue"] if g["tissue"] == organs[oi].name)
             if tot == 0:
                 fails.append("narrow sheet '%s' floats: no pins and no glue to its far part (its Bed)" % d["tissue"])
+    res["bed_zero"] = []
     for oi in range(B):
         d = organs[oi].data
         if d is None or organs[oi].fine or not d["bed"] or not d.get("bed_set", True):
             continue
+        parts = []
         for pat in d["bed"]:
             blocks = sum(g["blocks"] for g in res["glue"] if g["tissue"] == organs[oi].name and bed_matches(g["static"], pat))
             inworld = any(bed_matches(organs[si].name, pat) for si in range(B, len(organs)))
-            if blocks == 0:
-                fails.append("'%s' lists %s in its Bed but is glued to it by 0 blocks: %s" % (d["tissue"], pat, "it is in the world but does not touch the tissue" if inworld else "no static organ of the world is named so (add it to -organs)"))
+            parts.append((pat, blocks, inworld))
+        why = lambda inworld: "it is in the world but does not touch the tissue" if inworld else "no static organ of the world is named so (add it to -organs; a Bed part must be a mesh of the scene's OrganGive)"
+        if sum(b for _, b, _ in parts) == 0:
+            # a declared bed with no glue at all: nothing to release, nothing for the bag to tear (a false pass)
+            fails.append("'%s' declares a Bed (%s) but is glued to none of it: %s" % (d["tissue"], ", ".join(p for p, _, _ in parts), "; ".join("%s: %s" % (p, why(w)) for p, _, w in parts)))
+        else:
+            # some parts of a declared list (the liver's other segments) may lie off the organ: reported, not a failure
+            res["bed_zero"] += ["'%s' Bed part %s: 0 glue blocks (%s)" % (d["tissue"], p, why(w)) for p, b, w in parts if b == 0]
     for t, f in res["fused"].items():
         if getattr(opts, "fused_fails", False) and f.get("checked") and f["fused_points"] > 0:
             fails.append("sheet '%s' is fused: %d points far apart along the surface lie %.2f mm apart in space" % (t, f["fused_points"], f["closest_mm"]))
@@ -2928,6 +2939,8 @@ def report(res, scene_name, args_src, notes, fails, opts):
             a = g["arc_share"]
             s = "; fine particles at share %.2f..%.2f from the line start, %.2f..%.2f from its end" % (a[0], a[1], 1 - a[1], 1 - a[0])
         L.append("  %-26s -> %-34s %4d blocks%s" % (g["tissue"], g["static"], g["blocks"], s))
+    for z in res.get("bed_zero", []):
+        L.append("  note: " + z)
     if res["left_out"]:
         L.append("  left out (touching, not in the Bed): " + ", ".join("%s->%s %d" % (x["tissue"], x["static"], x["blocks"]) for x in res["left_out"]))
     b = res["bridges"]
@@ -3311,7 +3324,14 @@ def selftest():
         elif not bed:
             check("no Bed: glued to everything it touches in class 1", gs == {"FJ1 STAT a", "FJ3 STAT b"}, str(gs))
         else:
-            check("Bed FJ9 (not in the world): fails naming it", any("FJ9" in x and "0 blocks" in x for x in fails), "; ".join(fails))
+            check("Bed FJ1 + FJ9: FJ9 is a note, not a failure", not fails and any("FJ9" in z for z in res["bed_zero"]), "; ".join(fails))
+    nm = _tissue("other", "organ", *_box([0.010, 0.0, 0.0], [0.030, 0.020, 0.020], 0.004), fine=False)
+    mn = _tissue("organ", "organ", *_box([0.0, 0.040, 0.0], [0.020, 0.060, 0.020], 0.004), main=True, fine=False)
+    res, fails = run([mn, nm], [sa, sb])
+    check("a non-main organ with no Bed glues to nothing", not [x for x in res["glue"] if x["tissue"] == "other"], str(res["glue"]))
+    org = _tissue("organ", "organ", *_box([0.010, 0.0, 0.0], [0.030, 0.020, 0.020], 0.004), main=True, fine=False, bed=["FJ9"])
+    res, fails = run([org], [sa, sb])
+    check("a Bed that gives no glue at all fails naming the part", any("FJ9" in x and "none of it" in x for x in fails), "; ".join(fails))
     print("selftest %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

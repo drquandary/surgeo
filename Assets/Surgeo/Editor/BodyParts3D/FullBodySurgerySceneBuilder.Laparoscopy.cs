@@ -205,6 +205,8 @@ namespace Surgeo.Editor.BodyParts3D
             public abstract string Instructions { get; }
             /// <summary>BodyParts3D ids the case makes itself (soft bodies or replacements): not placed as static parts.</summary>
             public virtual IEnumerable<string> NotStatic => Array.Empty<string>();
+            /// <summary>Part ids the dissect world needs as static organs although LapIsOrgan says no: the Bed parts a data case declares (clean mode only; none for the old cases, whose scenes stay as built).</summary>
+            public virtual IEnumerable<string> WorldBedParts => Array.Empty<string>();
             public virtual Pneumoperitoneum Dome => LapDome();
             /// <summary>How the organs slide when the table is tilted for the operation.</summary>
             public abstract OrganSlide Tilt { get; }
@@ -784,6 +786,20 @@ namespace Surgeo.Editor.BodyParts3D
                 give.Organs.Add(f);
                 StaticEditorFlags flags = GameObjectUtility.GetStaticEditorFlags(f.gameObject);
                 GameObjectUtility.SetStaticEditorFlags(f.gameObject, flags & ~StaticEditorFlags.BatchingStatic);
+            }
+            // A data case's Bed parts the dissect world glues the tissue to (the kidney and psoas under the adrenal) are static organs of the
+            // world though LapIsOrgan does not take them: in OrganGive.Organs (the world's list) but not in the scope clearance
+            {
+                var bedParts = new HashSet<string>(c.WorldBedParts ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+                if (bedParts.Count > 0)
+                    foreach (var (part, go) in staticParts)
+                    {
+                        MeshFilter bf = go != null ? go.GetComponent<MeshFilter>() : null;
+                        if (bf == null || !bedParts.Contains(part.Id) || give.Organs.Contains(bf)) continue;
+                        give.Organs.Add(bf);
+                        GameObjectUtility.SetStaticEditorFlags(bf.gameObject, GameObjectUtility.GetStaticEditorFlags(bf.gameObject) & ~StaticEditorFlags.BatchingStatic);
+                        Debug.Log("Surgeo: data case: Bed part " + part.Id + " " + part.Name + " is a static organ of the dissect world (OrganGive only: not in the scope clearance).");
+                    }
             }
             // The lining gives way too where a shaft dips under it, and the wall's parts behind it near the cavity move
             // with it (they lie behind the lining; its dent would show them otherwise).

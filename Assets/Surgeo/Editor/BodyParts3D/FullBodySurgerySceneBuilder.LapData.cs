@@ -143,6 +143,9 @@ namespace Surgeo.Editor.BodyParts3D
             public override string Instructions => string.IsNullOrEmpty(_f.Instructions) ? _f.Title + " (made from data). P plays the operation, Backspace resets." : _f.Instructions;
 
             public override IEnumerable<string> NotStatic => _f.Structures.Where(s => s.Builder != "sheet").SelectMany(s => s.Parts);
+            /// <summary>Clean mode: the case's Bed and every structure's, as part ids (names resolve to nothing here and are left to the world's args).</summary>
+            public override IEnumerable<string> WorldBedParts => !WorldClean ? Array.Empty<string>()
+                : (_f.Bed ?? Array.Empty<string>()).Concat(_f.Structures.SelectMany(s => s.Bed ?? Array.Empty<string>())).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().ToArray();
 
             public override OrganSlide Tilt
             {

@@ -11,7 +11,7 @@
   {"Name": "Left lower port 12 mm", "Skin": [0.045, 0.905], "DiameterMm": 12},
   {"Name": "Left lateral port 5 mm", "Skin": [0.100, 0.910], "DiameterMm": 5}
  ],
- "Bed": ["FJ3145", "FJ1431M", "FJ3478"],
+ "Bed": ["FJ3145", "FJ1431M"],
  "Structures": [
   {"Name": "adrenal_gland", "Builder": "organ", "Parts": ["FJ3129"], "Compliance": 0.04},
   {"Name": "spleen", "Builder": "organ", "Parts": ["FJ2561"], "Compliance": 0.05},
