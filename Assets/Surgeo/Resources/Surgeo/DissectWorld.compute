@@ -764,7 +764,7 @@ float3 ToLocal(float3 x) { return float3(dot(_ToLocal0.xyz, x) + _ToLocal0.w, do
 float3 NormalToLocal(float3 n) { return float3(dot(_Normal0.xyz, n), dot(_Normal1.xyz, n), dot(_Normal2.xyz, n)); }
 
 static uint g_Col = 0xBF4080FFu;
-int _FillSolid;       // -surgeo-world-fill-solid 1: an inside splat grows with its local stretch (capped 3x), its rest normal is the stored one
+int _FillSolid;       // -surgeo-world-fill-solid 1: an inside splat grows with its local stretch (capped 2x), its rest normal is the stored one
 int _HollowProbe;     // -surgeo-hollow-probe 1: a skin splat seen from its inside is turned to the eye and drawn pure green (alpha 1/255 marks it for the shader)
 void WriteVertex(uint v, float3 p, float3 n, float2 uv0, float2 uv1, float2 uv2, float2 uv3)
 {
@@ -840,7 +840,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float3 restN = n;
     if (inside)
     {
-        if (_FillSolid != 0) half *= clamp(max(length(F.c0), max(length(F.c1), length(F.c2))), 1.0, 3.0);
+        if (_FillSolid != 0) half *= clamp(max(length(F.c0), max(length(F.c1), length(F.c2))), 1.0, 2.0);
         float3 e = _Eye.xyz - x; float le = length(e);
         n = le > 1e-6 ? e / le : float3(0, 1, 0);
         skinN = MulM(F, skinN); float ls = length(skinN);

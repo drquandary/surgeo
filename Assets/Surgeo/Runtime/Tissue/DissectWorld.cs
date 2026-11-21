@@ -707,8 +707,8 @@ namespace Surgeo.Runtime
         /// <summary>Probe: true skips the step (no solver, skin or readback dispatches); the particles stay where they are.</summary>
         public static bool ProbeSkipStep;
         /// <summary>Probe: true hides the splat draw objects (no splat draw calls); the step still skins them.</summary>
-        static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
         public static bool ProbeHideDraw;
+        static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
         /// <summary>Probe: the steps taken so far, and whether the build failed (read only).</summary>
         public int ProbeSteps => _step;
         public bool ProbeFailed => _failed;
@@ -2165,7 +2165,7 @@ namespace Surgeo.Runtime
                     int beyond = OwnerAt(o.SplatAt[s] + o.SplatN[s] * h);
                     int far = OwnerAt(o.SplatAt[s] + o.SplatN[s] * (2f * h));
                     bool drop = (here >= 1 && here <= B) || (beyond > B && beyond != oi + 1 && _organs[beyond - 1].Class == o.Class && far > B && _organs[far - 1].Class == o.Class);
-                    if (drop && contactSkin) { contactKept++; drop = false; }
+                    if (drop && contactSkin && !(here >= 1 && here <= B)) { contactKept++; drop = false; }
                     if (drop) { culledInside++; continue; }
                     o.SplatAt[keep] = o.SplatAt[s]; o.SplatN[keep] = o.SplatN[s]; o.SplatSub[keep] = o.SplatSub[s]; keep++;
                 }
