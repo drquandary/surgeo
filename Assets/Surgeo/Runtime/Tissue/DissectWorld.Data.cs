@@ -571,9 +571,12 @@ namespace Surgeo.Runtime
         /// back through the body (A7). Splats are marked dirty; the points' upload is flagged. Returns the points re-sided;
         /// splats gets the splats re-sided.
         /// </summary>
+        int _resPtsStay, _resPtsBag, _resSplStay, _resSplBag;     // what the last DataResideRiders moved, by the side it moved to
+
         int DataResideRiders(out int splats)
         {
             int points = 0; splats = 0;
+            _resPtsStay = _resPtsBag = _resSplStay = _resSplBag = 0;
             for (int bi = 0; bi < _bodies.Count; bi++)
             {
                 BodyRef br = _bodies[bi]; int ownOrgan = bi;
@@ -600,7 +603,7 @@ namespace Surgeo.Runtime
                     }
                     for (int q = 0; q < 8; q++) _embWA[8 * p + q] /= sum;
                     SetPointFromWeights(p);
-                    points++;
+                    points++; if (toBag) _resPtsBag++; else _resPtsStay++;
                 }
             }
             if (points > 0) _embDirty = true;
@@ -625,9 +628,50 @@ namespace Surgeo.Runtime
                         if ((_info[a] & Loose) == 0 && _bagged[a] != toBag) { if (q < 4) sp.W0[q] = 0f; else sp.W1[q - 4] = 0f; } else sum += wq;
                     }
                     sp.W0 /= sum; sp.W1 /= sum;
-                    _splatsA[i] = sp; _dirtySplats.Add(i); splats++;
+                    _splatsA[i] = sp; _dirtySplats.Add(i); splats++; if (toBag) _resSplBag++; else _resSplStay++;
                 }
             return points;
+        }
+
+        /// <summary>Riders (points of data tissues, splats) that still ride on both bagged and staying particles (loose ones on neither side).</summary>
+        void CountRidersBoth(out int points, out int splats)
+        {
+            points = 0; splats = 0;
+            foreach (BodyRef br in _bodies)
+            {
+                if (br.Data == null) continue;
+                for (int lp = 0; lp < br.Count; lp++)
+                {
+                    int p = br.First + lp; bool b1 = false, b2 = false;
+                    for (int q = 0; q < 8; q++)
+                    {
+                        int a = _embNA[8 * p + q]; if (a < 0 || _embWA[8 * p + q] <= 0f || (_info[a] & Loose) != 0) continue;
+                        if (_bagged[a]) b1 = true; else b2 = true;
+                    }
+                    if (b1 && b2) points++;
+                }
+            }
+            if (_splatsA == null) return;
+            for (int i = 0; i < _splatsA.Length; i++)
+            {
+                WSplat sp = _splatsA[i]; bool b1 = false, b2 = false;
+                for (int q = 0; q < 8; q++)
+                {
+                    int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4];
+                    if (a < 0 || a >= _nodes || wq <= 0f || (_info[a] & Loose) != 0) continue;
+                    if (_bagged[a]) b1 = true; else b2 = true;
+                }
+                if (b1 && b2) splats++;
+            }
+        }
+
+        /// <summary>The bag's one re-siding of riders, after the last pass that can change which particles are bagged, with its log.</summary>
+        void DataResideRidersAtBag()
+        {
+            int pts = DataResideRiders(out int spl);
+            CountRidersBoth(out int bothP, out int bothS);
+            Debug.Log("[Surgeo] Dissect world: riders re-sided after the last bag pass: " + pts + " points (" + _resPtsStay + " moved to stay, " + _resPtsBag + " to the specimen), both sides left " + bothP +
+                      "; splats " + spl + " (" + _resSplStay + " to stay, " + _resSplBag + " to the specimen), both sides left " + bothS + ".");
         }
 
         /// <summary>

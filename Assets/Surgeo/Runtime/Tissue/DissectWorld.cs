@@ -4009,10 +4009,9 @@ namespace Surgeo.Runtime
             long t0 = Stopwatch.GetTimestamp();
             if (_dataMode)
             {
-                // Option C: nothing pinned and no piece held by a pinned particle goes out, then each rider rides on one side only
-                // (before the blocks are parted and the points that went out are worked out below).
+                // Option C: nothing pinned and no piece held by a pinned particle goes out. The riders go to one side after the last
+                // pass that can bag more particles (below), in one place.
                 int freed = DataBagStays(out int pinnedOut, out int heldPieces);
-                int ridersResided = DataResideRiders(out int splatsResided);
                 // the glue still holding the specimen to what stays, counted now: the parting below lets go of it
                 _glueLeftAtBag = CountGlueLeft(); _bagTorn = 0; _bagJoins = 0; _bagTornBy.Clear();
                 if (_bagTarget >= 0 && _bagTarget < _organNodes.Length && _organNodes[_bagTarget] != null)
@@ -4021,8 +4020,8 @@ namespace Surgeo.Runtime
                     foreach (int a in _organNodes[_bagTarget]) if (_bagged[a]) inBag++;
                     if (inBag == 0) Debug.LogWarning("[Surgeo] Dissect world: the specimen is kept whole: none of '" + _organs[_bagTarget].Name + "' is in the bag (a piece of it is held by a pinned particle or by glue still on); nothing goes out.");
                 }
-                if (freed > 0 || ridersResided > 0 || splatsResided > 0)
-                    Debug.Log("[Surgeo] Dissect world: the specimen kept " + freed + " particles of " + heldPieces + " pieces held by the patient (" + pinnedOut + " pinned) out of the bag; " + ridersResided + " points and " + splatsResided + " splats that rode on both sides now ride on one.");
+                if (freed > 0)
+                    Debug.Log("[Surgeo] Dissect world: the specimen kept " + freed + " particles of " + heldPieces + " pieces held by the patient (" + pinnedOut + " pinned) out of the bag.");
             }
             // The particles no old particle rides on (the old bodies have fewer particles than the world has of them) go with
             // their side: with most of the settled particles of their own tissue in their blocks, which a cut has parted from
@@ -4104,6 +4103,7 @@ namespace Surgeo.Runtime
                     if (changed == 0) break;
                 }
             }
+            if (_dataMode) DataResideRidersAtBag();      // the one place the data tissues' points and splats are given a side
             // Each old particle rides only on the world's particles of its own side: one that stays lets go of the bagged
             // ones it rode on and a packed one of those that stay (one with none left rides as its nearest neighbour of its
             // side does). Riding on both, 4 particles of the stumps went out with the bag and lay 84 to 206 mm from their
