@@ -1,0 +1,3 @@
+clean
+Bed 'FJ3145': its bounding box is
+cannot be glued to it

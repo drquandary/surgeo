@@ -50,6 +50,11 @@ namespace Surgeo.Editor.BodyParts3D
             const float SeamShift = 0.0015f;
             /// <summary>The world's coarse lattice spacing (m) the builder assumes (-surgeo-dissect-world 2 mm).</summary>
             const float WorldCoarseH = 0.002f;
+            /// <summary>
+            /// The least width (m) across a sheet for a seam and the pins to have room: the seam's place off the tissue (the join reach + 0.5 mm) and, on the
+            /// pinned side of it, the pin drop (setIn: the pin reach + 2 fine spacings). One function for the trim, the per-column check and the log.
+            /// </summary>
+            static float SheetMinFreeWidth(float setIn) => WorldTissue.SheetJoinReach(FineH) + 0.0005f + setIn;
 
             /// <summary>
             /// Clean mode: the world's main tissue as the old path chose its main organ, the target when it is an organ,
@@ -300,6 +305,58 @@ namespace Surgeo.Editor.BodyParts3D
                 return keep.ToArray();
             }
 
+            /// <summary>
+            /// The tissues a sheet's grid lies wholly on: those with grid points within 1.5 mm of their mesh (or inside a closed organ) whose marked set reaches the
+            /// sheet's edge with no free side (the same test BuildSheetClean's seam makes), each with the first and last marked column.
+            /// </summary>
+            List<(string, int, int)> FarEdgeTissues(Vec3[] grid, int rows, int cols, DataStructureSpec s)
+            {
+                var found = new List<(string, int, int)>();
+                Vector3 gLo = Vector3.one * float.MaxValue, gHi = -gLo;
+                foreach (Vec3 gv in grid) { Vector3 gp = CoreConvert.ToVector3(gv); gLo = Vector3.Min(gLo, gp); gHi = Vector3.Max(gHi, gp); }
+                var gridBox = new Bounds((gLo + gHi) * 0.5f, gHi - gLo);
+                foreach (var kv in _rest)
+                {
+                    string other = kv.Key;
+                    if (other == s.Name || !_world.ContainsKey(other) || kv.Value == null || kv.Value.VertexCount == 0) continue;
+                    var tp = new Vector3[kv.Value.VertexCount];
+                    for (int i = 0; i < tp.Length; i++) tp[i] = CoreConvert.ToVector3(kv.Value.Positions[i]);
+                    var near = new TriGrid(tp, kv.Value.Triangles, 0.0015f, gridBox);
+                    bool isOrgan = _f.Structures.Any(st => st.Name == other && st.Builder == "organ");
+                    int marked = 0, minR = rows, maxR = -1, minC = cols, maxC = -1; double sumR = 0, sumC = 0;
+                    for (int g = 0; g < grid.Length; g++)
+                    {
+                        Vector3 gp = CoreConvert.ToVector3(grid[g]);
+                        if (!(near.Nearest(gp) <= 0.0015f || (isOrgan && InsideMesh(gp, tp, kv.Value.Triangles)))) continue;
+                        marked++; int r = g / cols, c = g % cols;
+                        minR = Mathf.Min(minR, r); maxR = Mathf.Max(maxR, r); minC = Mathf.Min(minC, c); maxC = Mathf.Max(maxC, c); sumR += r; sumC += c;
+                    }
+                    if (marked == 0) continue;
+                    bool byCol = (maxC - minC + 1) / (float)cols <= (maxR - minR + 1) / (float)rows;
+                    bool high = byCol ? sumC / marked > (cols - 1) * 0.5 : sumR / marked > (rows - 1) * 0.5;
+                    int m = byCol ? cols : rows;
+                    int edgeB = byCol ? (high ? minC - 1 : maxC + 1) : (high ? minR - 1 : maxR + 1);
+                    if (edgeB < 0 || edgeB >= m) found.Add((other, minC, maxC));
+                }
+                return found;
+            }
+
+            /// <summary>A sheet's SheetLines from the case's anatomy.json (the number of lines the plan takes across it; 2 when not found).</summary>
+            int SheetLinesOf(DataStructureSpec s)
+            {
+                try
+                {
+                    string ap = Path.Combine(_folder, "anatomy.json");
+                    if (File.Exists(ap))
+                    {
+                        var mm = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(ap), "\"Name\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(s.Name) + "\"[^}]*?\"SheetLines\"\\s*:\\s*(\\d+)");
+                        if (mm.Success) return Mathf.Clamp(int.Parse(mm.Groups[1].Value), 1, 6);
+                    }
+                }
+                catch (Exception) { }
+                return 2;
+            }
+
             /// <summary>WorldTissue.LineFrames for a tube's line: per point [along (tangent), across, normal], the perpendicular pair carried along the line without twist (a tube has no across).</summary>
             static Vector3[] TubeFrames(Vector3[] line)
             {
@@ -315,6 +372,83 @@ namespace Surgeo.Editor.BodyParts3D
                     f[3 * i] = a; f[3 * i + 1] = Vector3.Cross(a, n); f[3 * i + 2] = n;
                 }
                 return f;
+            }
+
+            /// <summary>
+            /// SheetStations (LapData.cs) with the stations chosen for continuity. There each station took the band vertex of least gap within a step of it along the
+            /// axis, whichever side of the band that was: on the gastrosplenic ligament the stations wandered across the spleen (206 mm of path for 92 mm end to end,
+            /// the slab doubling back on itself: 191319 fused points). Here the picks are a shortest path over the stations (Viterbi): each pick costs its gap squared
+            /// (mm) and each step its sideways move from the axis squared (mm), so the line follows the band's ridge. Offline on the ligament: 106 mm of path, 0 fused
+            /// points, the mean gap 3.35 -> 3.9 mm.
+            /// </summary>
+            bool SheetStationsClean(LapContext x, DataStructureSpec s, out BodyPartEntry far, out Vector3[] nearPts, out Vector3[] farPts, out float leastGap, out float run)
+            {
+                nearPts = farPts = null; leastGap = run = 0f;
+                far = s.Parts.Length > 0 ? StandInFor(x, s.Parts[0], "sheet '" + s.Name + "' part") : null;
+                if (far?.Mesh == null || !_rest.TryGetValue(s.Of ?? "", out MeshData near)) { Debug.LogError("Surgeo: data case: sheet '" + s.Name + "' needs a built structure Of ('" + s.Of + "') and a part (" + string.Join(",", s.Parts) + ")."); return false; }
+                Vector3[] a = near.Positions.Select(CoreConvert.ToVector3).ToArray();
+                Vector3[] b = CoreConvert.ToMeshData(far.Mesh, far.Id).Positions.Select(CoreConvert.ToVector3).ToArray();
+                var gap = new float[a.Length];
+                var other = new int[a.Length];
+                float least = float.MaxValue;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    float best = float.MaxValue; int bi = 0;
+                    for (int j = 0; j < b.Length; j++) { float d = (a[i] - b[j]).sqrMagnitude; if (d < best) { best = d; bi = j; } }
+                    gap[i] = Mathf.Sqrt(best); other[i] = bi;
+                    least = Mathf.Min(least, gap[i]);
+                }
+                var band = Enumerable.Range(0, a.Length).Where(i => gap[i] <= least + s.BandMm * 1e-3f).ToList();
+                if (band.Count < 4) { Debug.LogError("Surgeo: data case: sheet '" + s.Name + "': " + band.Count + " points of " + s.Of + " near " + far.Name + "."); return false; }
+                Vector3 mean = Vector3.zero;
+                foreach (int i in band) mean += a[i];
+                mean /= band.Count;
+                Vector3 axis = MainAxis(band.Select(i => a[i] - mean).ToList());
+                float t0 = band.Min(i => Vector3.Dot(a[i] - mean, axis)), t1 = band.Max(i => Vector3.Dot(a[i] - mean, axis));
+                int along = Mathf.Clamp(Mathf.RoundToInt((t1 - t0) / 0.003f), 4, 48);
+                float step = (t1 - t0) / along;
+                // the candidates of each station: the band's vertices within a step of it along the axis (else the nearest one)
+                var cand = new int[along + 1][];
+                for (int k = 0; k <= along; k++)
+                {
+                    float tk = t0 + step * k;
+                    var c = band.Where(i => Mathf.Abs(Vector3.Dot(a[i] - mean, axis) - tk) <= step).ToArray();
+                    cand[k] = c.Length > 0 ? c : new[] { band.OrderBy(i => Mathf.Abs(Vector3.Dot(a[i] - mean, axis) - tk)).First() };
+                }
+                var cost = new float[along + 1][]; var back = new int[along + 1][];
+                cost[0] = cand[0].Select(i => gap[i] * 1000f).Select(g => g * g).ToArray();
+                for (int k = 1; k <= along; k++)
+                {
+                    cost[k] = new float[cand[k].Length]; back[k] = new int[cand[k].Length];
+                    for (int j = 0; j < cand[k].Length; j++)
+                    {
+                        float bestC = float.MaxValue; int bestI = 0;
+                        for (int i = 0; i < cand[k - 1].Length; i++)
+                        {
+                            Vector3 dv = (a[cand[k][j]] - a[cand[k - 1][i]]) * 1000f;
+                            float along2 = Vector3.Dot(dv, axis);
+                            float lat2 = Mathf.Max(0f, dv.sqrMagnitude - along2 * along2);
+                            float c2 = cost[k - 1][i] + lat2;
+                            if (c2 < bestC) { bestC = c2; bestI = i; }
+                        }
+                        float g = gap[cand[k][j]] * 1000f;
+                        cost[k][j] = bestC + g * g; back[k][j] = bestI;
+                    }
+                }
+                int pickAt = 0;
+                for (int j = 1; j < cost[along].Length; j++) if (cost[along][j] < cost[along][pickAt]) pickAt = j;
+                nearPts = new Vector3[along + 1];
+                farPts = new Vector3[along + 1];
+                for (int k = along; k >= 0; k--)
+                {
+                    int pick = cand[k][pickAt];
+                    nearPts[k] = a[pick];
+                    farPts[k] = b[other[pick]];
+                    if (k > 0) pickAt = back[k][pickAt];
+                }
+                leastGap = least;
+                run = t1 - t0;
+                return true;
             }
 
             /// <summary>The point at arc length at (m) along a polyline (its last point past its end).</summary>
@@ -346,8 +480,16 @@ namespace Surgeo.Editor.BodyParts3D
             /// </summary>
             void BuildSheetClean(LapContext x, DataStructureSpec s)
             {
-                if (!SheetStations(x, s, out BodyPartEntry far, out Vector3[] nearPts, out Vector3[] farPts, out float least, out float run)) return;
+                if (!SheetStationsClean(x, s, out BodyPartEntry far, out Vector3[] nearPts, out Vector3[] farPts, out float least, out float run)) return;
                 int along = nearPts.Length - 1;
+                {
+                    // the stations must run one way: the path along each curve against its chord (the gastrosplenic ligament's zig-zag was 2.2 x)
+                    float PathRatio(Vector3[] q) { float L = 0f; for (int i = 1; i < q.Length; i++) L += Vector3.Distance(q[i - 1], q[i]); float cd = Vector3.Distance(q[0], q[q.Length - 1]); return cd > 1e-6f ? L / cd : 1f; }
+                    float rn = PathRatio(nearPts), rf = PathRatio(farPts);
+                    string oneWay = "Surgeo: data case: clean sheet '" + s.Name + "': stations run " + (along + 1) + " points; path along / chord " + rn.ToString("0.00") + " (near) and " + rf.ToString("0.00") + " (far).";
+                    if (rn > 1.3f || rf > 1.3f) Debug.LogError(oneWay + " More than 1.3: the stations zig-zag and the slab folds along its length.");
+                    else Debug.Log(oneWay);
+                }
                 Vector3 cavity = Vector3.back;      // anterior (catalog frame: z posterior)
                 float width = s.WidthMm * 1e-3f;
                 Vector3 Near(float kf) { int k = Mathf.Min(along - 1, (int)kf); return Vector3.Lerp(nearPts[k], nearPts[k + 1], kf - k); }
@@ -410,9 +552,58 @@ namespace Surgeo.Editor.BodyParts3D
                 var grid = new Vec3[rows * cols];
                 for (int r = 0; r < rows; r++)
                     for (int c = 0; c < cols; c++) grid[r * cols + c] = CoreConvert.ToVec3(At(ks[c], (float)r / across));
+                // S3 (d): a sheet narrower than the minimum free width (a join zone, a cut and a pin zone do not fit across it) is NARROW: no pins, its far side
+                // glued to the far organ (its Bed), divided there by releasing that glue along a line. Otherwise a normal sheet: columns too narrow are trimmed.
+                const float sheetPinRadius = 0.002f;
+                float setIn = Mathf.Max(sheetPinRadius + FineH, 3f * FineH) + FineH + SeamShift + 2f * FineH;      // pin reach + 2 fine spacings (= the pin drop)
+                float minFree = SheetMinFreeWidth(setIn);
+                bool narrow;
+                {
+                    var wcol = new float[cols]; int under = 0;
+                    for (int c = 0; c < cols; c++) { for (int r = 1; r < rows; r++) wcol[c] += Vec3.Distance(grid[r * cols + c], grid[(r - 1) * cols + c]); if (wcol[c] < minFree) under++; }
+                    narrow = (cols - under) < 0.9f * cols;
+                    bool overridden = false;      // narrow by the numbers but kept normal (no static far part): then nothing is trimmed
+                    if (narrow)
+                    {
+                        // glue needs a static organ to hold the far side: the far part itself, or an explicit Bed of statics; else the sheet stays normal (pins + cut)
+                        bool farStatic = x.StaticParts != null && x.StaticParts.Any(sp => sp.Item1 != null && sp.Item1.Mesh != null && LapIsOrgan(sp.Item1) && !IsThin(sp.Item1) && (string.Equals(sp.Item1.Id, far.Id, StringComparison.OrdinalIgnoreCase) || (s.Bed ?? Array.Empty<string>()).Any(bn => string.Equals(sp.Item1.Id, bn, StringComparison.OrdinalIgnoreCase) || string.Equals(sp.Item1.Name, bn, StringComparison.OrdinalIgnoreCase))));
+                        if (!farStatic)
+                        {
+                            Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': narrow but no static far part ('" + far.Name + "' is not a static organ the world holds, and the structure has no Bed of statics): kept as a normal sheet (pins + cut, the pin guard off its procedure lines).");
+                            narrow = false; overridden = true;
+                        }
+                    }
+                    string widths = "width across " + (wcol.Min() * 1000f).ToString("0.0") + " to " + (wcol.Max() * 1000f).ToString("0.0") + " mm, " + (cols - under) + " of " + cols + " columns reach the minimum free width " + (minFree * 1000f).ToString("0.0") + " mm (seam off the tissue + pin drop)";
+                    if (narrow) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': NARROW: " + widths + " (under 90%): no pins; its far side is glued to its far part (Bed) and divided by releasing that glue along the lines.");
+                    else if (overridden) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': " + widths + "; kept whole (narrow decision overridden: nothing trimmed).");
+                    else if (under > 0)
+                    {
+                        int lo = 0, hi = cols - 1;
+                        while (lo < hi && wcol[lo] < minFree) lo++;
+                        while (hi > lo && wcol[hi] < minFree) hi--;
+                        int trimmed = cols - (hi - lo + 1);
+                        if (trimmed > cols * 0.2f)
+                        {
+                            Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': " + trimmed + " of " + cols + " end columns are under the minimum free width: more than 20% would go, so none are trimmed.");
+                            lo = 0; hi = cols - 1; trimmed = 0;
+                        }
+                        Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': normal sheet: " + widths + "; " + trimmed + " end columns trimmed, " + (under - trimmed) + " interior columns stay narrower.");
+                        if (trimmed > 0)
+                        {
+                            ks = ks.GetRange(lo, hi - lo + 1); cols = ks.Count;
+                            grid = new Vec3[rows * cols];
+                            for (int r = 0; r < rows; r++)
+                                for (int c = 0; c < cols; c++) grid[r * cols + c] = CoreConvert.ToVec3(At(ks[c], (float)r / across));
+                        }
+                    }
+                    else Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': normal sheet: " + widths + ".");
+                }
                 MeshData slab = Slab(grid, rows, cols, thick, WorldSpacing, Pretty(s.Name) + "Slab");
                 int overBy = OverusedByPlace(slab);
-                int fused = FusedPoints(grid, rows, cols, 2f * apart, apart, out float fusedD);
+                // a Narrow sheet is held by glue and divided by releasing it, not by a cut: its fused points (limbs closer than thickness + 1 mm at the cleft) are not tested
+                int fused = 0; float fusedD = 0f;
+                if (!narrow) fused = FusedPoints(grid, rows, cols, 2f * apart, apart, out fusedD);
+                else Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': narrow sheet: the fused-points test is skipped (held by glue, divided by releasing it).");
                 Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': fused points " + fused + (fused > 0 ? " (closest " + (fusedD * 1000f).ToString("0.00") + " mm)" : "") + "; edges overused by place " + overBy + " (coincident stations, zero-area triangles: information only).");
                 if (fused > 0) Debug.LogError("Surgeo: data case: clean sheet '" + s.Name + "': the slab folds onto itself: fused points " + fused + " (closest " + (fusedD * 1000f).ToString("0.00") + " mm; far apart along the surface, nearer in space than thickness + 1 mm = " + (apart * 1000f).ToString("0.0") + " mm) (" + shape + "); the lattice would fuse them and no cut could part the sheet. Check the gap and WidthMm.");
                 string look = string.IsNullOrEmpty(s.Look) ? "Fat" : s.Look;
@@ -423,6 +614,8 @@ namespace Surgeo.Editor.BodyParts3D
                 Matrix4x4 l2w = t.transform.localToWorldMatrix;
                 t.Pinned = ks.Select(kf => l2w.MultiplyPoint3x4(Far(kf))).ToArray();
                 t.PinRadius = 0.002f;
+                t.Narrow = narrow;
+                if (narrow) t.Pinned = new Vector3[0];     // a narrow sheet has no pins: the world's glue (its Bed, the far part) holds it
                 // the slab's mid-surface rows (one per row of the grid, from Of's side to the part's): the plan's lines across it, each along the sheet
                 // at one place across, 6 mm apart and 2 mm past both ends; the plan picks the rows nearest its k/(n+1) shares across (n = SheetLines)
                 var rowLines = new List<Vector3[]>();
@@ -447,6 +640,7 @@ namespace Surgeo.Editor.BodyParts3D
                     }
                 }
                 t.LineFrames = frames.ToArray();
+                t.LineKinds = rowLines.Select(l => narrow ? "glue" : "free").ToArray();
                 t.LinesFlat = rowLines.SelectMany(l => l).ToArray();
                 t.LineCounts = rowLines.Select(l => l.Length).ToArray();
                 t.Line = rowLines[rows / 2];     // its centre line: the middle row
@@ -455,7 +649,7 @@ namespace Surgeo.Editor.BodyParts3D
                 // onto the free side, across the rows when the set lies at an end of the run, along them when at an edge, and
                 // 1.5 mm past the rim at both ends (the plan's divide runs on 2.5 mm more: 4 mm in all), points 1.2 mm apart. One line per tissue touched.
                 {
-                    var seamNames = new List<string>(); var seamLines = new List<Vector3[]>(); var touches = new List<string>();
+                    var seamNames = new List<string>(); var seamKinds = new List<string>(); var seamLines = new List<Vector3[]>(); var touches = new List<string>();
                     var onMkSide = new bool[cols];      // a pin on the marked tissue's side of the target's seam (never kept by the fallback)
                     var dropPin = new bool[cols];       // a far-edge pin (one per column of the grid) on the specimen's side of a seam, or near enough to hold across it
                     var pinSeamD = new float[cols]; for (int c = 0; c < cols; c++) pinSeamD[c] = float.MaxValue;   // each pin's distance to the nearest seam of the target
@@ -473,6 +667,22 @@ namespace Surgeo.Editor.BodyParts3D
                     Vector3 gLo = Vector3.one * float.MaxValue, gHi = -gLo;
                     foreach (Vec3 gv in grid) { Vector3 gp = CoreConvert.ToVector3(gv); gLo = Vector3.Min(gLo, gp); gHi = Vector3.Max(gHi, gp); }
                     var gridBox = new Bounds((gLo + gHi) * 0.5f, gHi - gLo);
+                    // S4: a tube's far end belongs to the tissue it ends in (EndAt): the grid points within the join reach of the tube's last stretch (its glue reach from the
+                    // end, 3 mm at least, and the way it runs into the tissue) are marked for that tissue and not for the tube, so the end tissue's seam encloses the tube's end
+                    var endStretch = new Dictionary<string, bool[]>(); var endTissueOf = new Dictionary<string, string>();
+                    {
+                        Matrix4x4 w2l = l2w.inverse; float joinR = WorldTissue.SheetJoinReach(FineH);
+                        foreach (DataStructureSpec ts in _f.Structures)
+                        {
+                            if (ts.Builder != "tube" || string.IsNullOrEmpty(ts.EndAt) || !_world.ContainsKey(ts.EndAt) || !_world.TryGetValue(ts.Name, out WorldTissue tw) || tw == null || tw.Line == null || tw.Line.Length < 2) continue;
+                            float stretch = Mathf.Max(tw.GlueReach, 0.003f), walked = 0f;      // the tube's glue reach from its end (3 mm at least)
+                            var seg = new List<Vector3> { w2l.MultiplyPoint3x4(tw.Line[tw.Line.Length - 1]) };
+                            for (int i = tw.Line.Length - 2; i >= 0 && walked < stretch; i--) { walked += Vector3.Distance(tw.Line[i], tw.Line[i + 1]); seg.Add(w2l.MultiplyPoint3x4(tw.Line[i])); }
+                            Vector3[] segA = seg.ToArray(); var msk = new bool[rows * cols]; int cntE = 0;
+                            for (int g = 0; g < msk.Length; g++) if (PointToLine(CoreConvert.ToVector3(grid[g]), segA) <= joinR) { msk[g] = true; cntE++; }
+                            if (cntE > 0) { endStretch[ts.Name] = msk; endTissueOf[ts.Name] = ts.EndAt; Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': the end of tube '" + ts.Name + "' (its last " + (walked * 1000f).ToString("0.0") + " mm, " + cntE + " grid points within the join reach) is marked for '" + ts.EndAt + "', not for the tube."); }
+                        }
+                    }
                     foreach (var kv in _rest)
                     {
                         string other = kv.Key;
@@ -488,20 +698,62 @@ namespace Surgeo.Editor.BodyParts3D
                             Vector3 gp = CoreConvert.ToVector3(grid[g]);
                             if (near.Nearest(gp) <= 0.0015f || (isOrgan && InsideMesh(gp, tp, kv.Value.Triangles))) { mark[g] = true; marked++; }
                         }
+                        var markOrig = (bool[])mark.Clone();       // the seam's orientation and extent come from the tissue's own marks; the end stretch only moves where it walks out from
+                        if (endStretch.TryGetValue(other, out bool[] esk))
+                        {
+                            int left = 0; for (int g = 0; g < mark.Length; g++) if (mark[g] && !esk[g]) left++;
+                            if (left > 0) { for (int g = 0; g < mark.Length; g++) if (esk[g] && mark[g]) { mark[g] = false; marked--; } }
+                            else Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': all of '" + other + "' marks lie in its end stretch: kept for it as well (its seam is divided by the procedure).");
+                        }
+                        foreach (var kvE in endStretch) if (endTissueOf[kvE.Key] == other) for (int g = 0; g < mark.Length; g++) if (kvE.Value[g] && !mark[g]) { mark[g] = true; marked++; }
                         if (marked == 0) { Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "' (nothing within 1.5 mm)."); continue; }
                         touches.Add(other);
+                        if (narrow)
+                        {
+                            // glue seam: along the far (glued) edge over the columns where the sheet lies on this tissue; releasing the glue there parts the sheet from the far organ
+                            int gMinC = cols, gMaxC = -1;
+                            for (int g = 0; g < mark.Length; g++) if (mark[g]) { gMinC = Mathf.Min(gMinC, g % cols); gMaxC = Mathf.Max(gMaxC, g % cols); }
+                            var gl = new List<Vector3>();
+                            for (int c = gMinC; c <= gMaxC; c++) gl.Add(CoreConvert.ToVector3(grid[(rows - 1) * cols + c]));
+                            Vector3[] glW = LineWorld(gl, l2w, 0.0012f, 0.0015f);
+                            float glLen = 0f; for (int i = 1; i < glW.Length; i++) glLen += Vector3.Distance(glW[i - 1], glW[i]);
+                            seamNames.Add("seam_" + other); seamLines.Add(glW); seamKinds.Add("join");     // a data tissue: dividing releases the sheet's J2 joins to it (not glue)
+                            Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': join seam (kind join: releases the joins) with '" + other + "': " + marked + " grid points marked, along the far edge over columns " + gMinC + "-" + gMaxC + ", line " + (glLen * 1000f).ToString("0") + " mm, " + glW.Length + " points.");
+                            continue;
+                        }
                         int minR = rows, maxR = -1, minC = cols, maxC = -1; double sumR = 0, sumC = 0;
-                        for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) if (mark[r * cols + c]) { minR = Mathf.Min(minR, r); maxR = Mathf.Max(maxR, r); minC = Mathf.Min(minC, c); maxC = Mathf.Max(maxC, c); sumR += r; sumC += c; }
+                        for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) if (markOrig[r * cols + c]) { minR = Mathf.Min(minR, r); maxR = Mathf.Max(maxR, r); minC = Mathf.Min(minC, c); maxC = Mathf.Max(maxC, c); sumR += r; sumC += c; }
                         bool byCol = (maxC - minC + 1) / (float)cols <= (maxR - minR + 1) / (float)rows;     // the narrower extent is the one the seam crosses
                         // the side the marked set lies on, and per line of the other axis its boundary
-                        bool high = byCol ? sumC / marked > (cols - 1) * 0.5 : sumR / marked > (rows - 1) * 0.5;
+                        int markedOrig = markOrig.Count(b => b);
+                        bool high = byCol ? sumC / markedOrig > (cols - 1) * 0.5 : sumR / markedOrig > (rows - 1) * 0.5;
                         int n = byCol ? rows : cols, m = byCol ? cols : rows;
                         // distance to the tissue (within the seam's offset; none further) of every grid point; "near" = marked, inside it, or within that offset
                         var dseam = new float[rows * cols]; var isNear = new bool[rows * cols];
                         int nGrid = grid.Length;     // the slab's first nGrid vertices are its one face, the next nGrid the other, grid point for grid point
                         for (int g = 0; g < dseam.Length; g++) { dseam[g] = Mathf.Min(nearSeam.Nearest(CoreConvert.ToVector3(slab.Positions[g])), nearSeam.Nearest(CoreConvert.ToVector3(slab.Positions[nGrid + g]))); isNear[g] = mark[g] || dseam[g] < seamD; }
                         int edgeB = byCol ? (high ? minC - 1 : maxC + 1) : (high ? minR - 1 : maxR + 1);
-                        if (edgeB < 0 || edgeB >= m) { Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': no seam with '" + other + "': " + marked + " grid points marked but no free side (the set reaches the sheet's edge). Meaning: the sheet lies wholly on '" + other + "' along its edge: no seam line; it is attached there (its Bed) and nothing on that side is free to part. Fix, if the case means to divide it from '" + other + "': leave '" + other + "' out of the sheet's Bed and give the sheet a free margin along that edge (a wider WidthMm, or a different Of / Parts)."); continue; }
+                        if (edgeB < 0 || edgeB >= m) 
+                        {
+                            Debug.LogError("Surgeo: data case: clean sheet '" + s.Name + "': no free side on '" + other + "': " + marked + " grid points marked and the set reaches the sheet's edge; the sheet lies wholly on '" + other + "' and has no free band to cut. A far-edge seam is built as a fallback; widen the gap (a tent) or change the case.");
+                            // no free side: the seam runs along the far (pinned) edge over the marked columns, set in from the pins by setIn; the pins beyond it stay, none are dropped
+                            var feLine = new List<Vector3>(); int noRoom = 0, feStay = 0; var rowAt = new int[cols];
+                            for (int c = minC; c <= maxC; c++)
+                            {
+                                float arcIn = 0f; int rr = rows - 1;
+                                while (rr > 0 && arcIn < setIn) { arcIn += Vec3.Distance(grid[rr * cols + c], grid[(rr - 1) * cols + c]); rr--; }
+                                if (arcIn < setIn) noRoom++;
+                                rowAt[c] = rr; feLine.Add(CoreConvert.ToVector3(grid[rr * cols + c]));
+                            }
+                            // the staying side is the pinned remainder (rows beyond the seam): joined points there must be 0
+                            for (int c = minC; c <= maxC; c++) for (int r = rowAt[c] + 1; r < rows; r++) if (dseam[r * cols + c] <= joinReach) feStay++;
+                            Vector3[] feWorld = LineWorld(feLine, l2w, 0.0012f, 0.0015f);
+                            float feLen = 0f; for (int i = 1; i < feWorld.Length; i++) feLen += Vector3.Distance(feWorld[i - 1], feWorld[i]);
+                            seamNames.Add("seam_" + other); seamLines.Add(feWorld); seamKinds.Add("far-edge");
+                            string fe = "Surgeo: data case: clean sheet '" + s.Name + "': far-edge seam with '" + other + "': " + marked + " grid points marked and no free side; the seam runs along the far (pinned) edge over columns " + minC + "-" + maxC + ", set in " + (setIn * 1000f).ToString("0.0") + " mm from the pins, line " + (feLen * 1000f).ToString("0") + " mm, " + feWorld.Length + " points; " + feStay + " grid points within the join reach (" + (joinReach * 1000f).ToString("0.0") + " mm) of '" + other + "' lie on the staying (pinned) side; " + noRoom + " columns without room; the pins beyond it stay.";
+                            if (feStay > 0 || noRoom > 0) Debug.LogError(fe + " They would stay joined to it after the cut."); else Debug.Log(fe);
+                            continue;
+                        }
                         var seam = new List<Vector3>(); var bs = new int[n]; var seamAt = new bool[n]; int offEdge = 0; int step = high ? -1 : 1;
                         for (int k = 0; k < n; k++)
                         {
@@ -541,6 +793,10 @@ namespace Surgeo.Editor.BodyParts3D
                                 if ((high ? q < bs[k] : q > bs[k]) && dseam[byCol ? k * cols + q : q * cols + k] <= joinReach) stay++;
                         string chk = "Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "': " + stay + " grid points within the join reach (" + (joinReach * 1000f).ToString("0.0") + " mm) of '" + other + "' lie on the staying side; seam at least " + (seamOff * 1000f).ToString("0.0") + " mm off it.";
                         if (stay > 0) Debug.LogError(chk + " They would stay joined to it after the cut."); else Debug.Log(chk);
+                        // the free lines each seam leaves: grid lines between the seam and the sheet's far side of the marked tissue
+                        int freeMin = int.MaxValue; for (int k = 0; k < n; k++) freeMin = Mathf.Min(freeMin, high ? bs[k] : m - 1 - bs[k]);
+                        string freeTxt = "Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "' leaves " + freeMin + " free lines at the least.";
+                        if (freeMin <= 2) Debug.LogError(freeTxt + " Too few to cut and hold on the free side."); else if (freeMin == 3) Debug.LogWarning(freeTxt); else Debug.Log(freeTxt);
                         // the hold the world would keep: the grid points whose face particles come within the join reach, and the coarse blocks (2 mm cells) they fall in
                         var joinCells = new HashSet<(int, int, int)>(); int joinPts = 0;
                         for (int g = 0; g < dseam.Length; g++)
@@ -553,7 +809,7 @@ namespace Surgeo.Editor.BodyParts3D
                         if (joinCells.Count < 4) Debug.LogWarning(hold + " Fewer than 4 blocks: the sheet may hold too little to stay attached to it."); else Debug.Log(hold);
                         Vector3[] line = LineWorld(seam, l2w, 0.0012f, 0.0015f);
                         float len = 0f; for (int i = 1; i < line.Length; i++) len += Vector3.Distance(line[i - 1], line[i]);
-                        seamNames.Add("seam_" + other); seamLines.Add(line);
+                        seamNames.Add("seam_" + other); seamLines.Add(line); seamKinds.Add("free-side");
                         // a sheet is pinned only where it runs on into tissue that stays: for the seam to the target (the specimen) the far-edge pins
                         // on the marked tissue's side of it (within the marked set's span), and those near enough to hold across it, are dropped
                         if (other == _f.Target)
@@ -561,13 +817,13 @@ namespace Surgeo.Editor.BodyParts3D
                             var pds = new float[cols]; float nearestPin = float.MaxValue;
                             for (int c = 0; c < cols; c++) { pds[c] = PointToLine(t.Pinned[c], line); if (!byCol && c >= minC && c <= maxC) nearestPin = Mathf.Min(nearestPin, pds[c]); }     // only an along-run seam, only the pins in the marked span (a seam across the rows ends on its own pin)
                             // a seam within the pins' reach of the far edge: the sheet is too narrow there to separate a strip from the pins; none dropped
-                            bool narrow = nearestPin < pinReach;
-                            if (narrow) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': the seam with '" + other + "' lies " + (nearestPin * 1000f).ToString("0.0") + " mm from the far edge (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm): too narrow to part a strip there; no far-edge pins dropped for it.");
+                            bool seamNarrow = nearestPin < pinReach;
+                            if (seamNarrow) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': the seam with '" + other + "' lies " + (nearestPin * 1000f).ToString("0.0") + " mm from the far edge (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm): too narrow to part a strip there; no far-edge pins dropped for it.");
                             int span = Mathf.CeilToInt(pinDrop / WorldSpacing);       // the reach drop applies only within the marked span (and this margin)
                             for (int c = 0; c < cols; c++)
                             {
                                 pinSeamD[c] = Mathf.Min(pinSeamD[c], pds[c]);
-                                if (narrow) continue;
+                                if (seamNarrow) continue;
                                 bool onMarked = byCol ? (high ? c > bs[rows - 1] : c < bs[rows - 1]) : (c >= minC && c <= maxC && (high ? rows - 1 > bs[c] : rows - 1 < bs[c]));
                                 bool inSpan = byCol ? (c >= minC - span && c <= maxC + span) : (c >= minC - span && c <= maxC + span);
                                 if (onMarked) onMkSide[c] = true;
@@ -577,6 +833,32 @@ namespace Surgeo.Editor.BodyParts3D
                         Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': seam with '" + other + "': " + marked + " grid points marked, line " + (len * 1000f).ToString("0") + " mm, " + line.Length + " points (" + (byCol ? "across the rows, on the " + (high ? "lower" : "higher") + "-index side of the marked set along the run" : "along the run, on the " + (high ? "lower" : "higher") + "-index side of the marked set across it") + ").");
                     }
                     t.Touches = touches.ToArray();
+                    // pins stay off every cut line: the rows the plan takes for line_1..line_n (n = the anatomy's SheetLines), none within the pin drop of one
+                    var lineNear = new bool[cols];
+                    {
+                        int nLines = 6;
+                        var named = new List<int>();      // the lines the procedure divides this sheet along (a divide_sheet step naming the sheet and "line_k")
+                        try
+                        {
+                            string pf2 = Path.Combine(_folder, "procedure.json");
+                            if (File.Exists(pf2))
+                                foreach (System.Text.RegularExpressions.Match om in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(pf2), "\\{[^{}]*\\}"))
+                                {
+                                    if (!om.Value.Contains("\"" + s.Name + "\"")) continue;
+                                    var lm = System.Text.RegularExpressions.Regex.Match(om.Value, "\"line_(\\d+)\"");
+                                    if (lm.Success) named.Add(int.Parse(lm.Groups[1].Value));
+                                }
+                        }
+                        catch (Exception) { }
+                        int onLines = 0;
+                        if (t.Pinned.Length == cols)
+                            foreach (int k in named.Distinct().Where(q => q >= 1 && q <= nLines))
+                            {
+                                Vector3[] cutLine = rowLines[Mathf.Clamp(Mathf.RoundToInt(k / (SheetLinesOf(s) + 1f) * (rows - 1)), 0, rows - 1)];
+                                for (int c = 0; c < cols; c++) if (!lineNear[c] && PointToLine(t.Pinned[c], cutLine) < pinDrop) { lineNear[c] = true; dropPin[c] = true; onLines++; }
+                            }
+                        if (onLines > 0) Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': " + onLines + " far-edge pins lie within the pin drop (" + (pinDrop * 1000f).ToString("0.0") + " mm) of a cut line (the procedure's lines " + string.Join(",", named.Distinct()) + ") and are dropped.");
+                    }
                     int dropped = 0; foreach (bool d in dropPin) if (d) dropped++;
                     int pinsBefore = t.Pinned.Length; string pinNote = "";
                     if (dropped > 0 && t.Pinned.Length == cols)
@@ -584,7 +866,7 @@ namespace Surgeo.Editor.BodyParts3D
                         if (dropped == cols)
                         {
                             // never every pin: keep the three farthest from the seam, on the staying side only (the marked tissue's side is the specimen's: pinned there it holds the strip)
-                            var order = Enumerable.Range(0, cols).Where(c => !onMkSide[c]).OrderByDescending(c => pinSeamD[c]).Take(3).ToArray();
+                            var order = Enumerable.Range(0, cols).Where(c => !onMkSide[c] && !lineNear[c]).OrderByDescending(c => pinSeamD[c]).Take(3).ToArray();
                             foreach (int c in order) dropPin[c] = false;
                             dropped = cols - order.Length;
                             Debug.LogWarning("Surgeo: data case: clean sheet '" + s.Name + "': every far-edge pin lay on the seam's wrong side or within reach of it; the " + order.Length + " farthest on the staying side are kept" + (order.Length == 0 ? " (none: the sheet is pinned nowhere)" : "") + ".");
@@ -593,10 +875,96 @@ namespace Surgeo.Editor.BodyParts3D
                         pinNote = nearestKept < float.MaxValue ? "; the nearest kept pin is " + (nearestKept * 1000f).ToString("0.0") + " mm from the seam (pin reach " + (pinReach * 1000f).ToString("0.0") + " mm, dropped within " + (pinDrop * 1000f).ToString("0.0") + " mm)" : "";
                         t.Pinned = t.Pinned.Where((pp, i) => !dropPin[i]).ToArray();
                     }
-                    Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': touches " + (touches.Count == 0 ? "nothing" : string.Join(", ", touches)) + "; far-edge pins dropped " + dropped + ", kept " + t.Pinned.Length + " of " + pinsBefore + pinNote + (t.Pinned.Length == 0 ? " (WARNING: the sheet is pinned nowhere)" : "") + ".");
+                    Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': touches " + (touches.Count == 0 ? "nothing" : string.Join(", ", touches)) + "; far-edge pins dropped " + dropped + ", kept " + t.Pinned.Length + " of " + pinsBefore + pinNote + (t.Pinned.Length == 0 ? (narrow ? " (narrow sheet: no pins, glued to its Bed)" : " (WARNING: the sheet is pinned nowhere)") : "") + ".");
+                    // S4: no seam ends inside the sheet: each runs the sheet's whole extent (rim to rim, the rim plus 1.5 mm); here each pair's closest approach, so that two seams
+                    // are seen to cross or meet (a corner left open between them would show as a gap)
+                    for (int i0 = 0; i0 < seamLines.Count; i0++)
+                        for (int j0 = i0 + 1; j0 < seamLines.Count; j0++)
+                        {
+                            float md = float.MaxValue; foreach (Vector3 q0 in seamLines[i0]) md = Mathf.Min(md, PointToLine(q0, seamLines[j0]));
+                            foreach (Vector3 q0 in seamLines[j0]) md = Mathf.Min(md, PointToLine(q0, seamLines[i0]));
+                            string pm = "Surgeo: data case: clean sheet '" + s.Name + "': " + seamNames[i0] + " and " + seamNames[j0] + " closest approach " + (md * 1000f).ToString("0.00") + " mm" + (md <= 0.0012f ? " (they meet: no open corner)" : " (an open corner of that width between their ends)") + ".";
+                            if (md > 0.0012f) Debug.LogWarning(pm); else Debug.Log(pm);
+                        }
                     t.SeamNames = seamNames.ToArray();
+                    t.SeamKinds = seamKinds.ToArray();
                     t.SeamFlat = seamLines.SelectMany(l => l).ToArray();
                     t.SeamCounts = seamLines.Select(l => l.Length).ToArray();
+                }
+                if (narrow)
+                {
+                    // the glue each cut line has: grid points of the line (the rows the plan takes) whose slab faces lie within the bed reach of the far part; 0 on a line = a floating sheet
+                    int nLn = 2;
+                    try
+                    {
+                        string ap2 = Path.Combine(_folder, "anatomy.json");
+                        if (File.Exists(ap2))
+                        {
+                            var mm2 = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(ap2), "\"Name\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(s.Name) + "\"[^}]*?\"SheetLines\"\\s*:\\s*(\\d+)");
+                            if (mm2.Success) nLn = Mathf.Clamp(int.Parse(mm2.Groups[1].Value), 1, 6);
+                        }
+                    }
+                    catch (Exception) { }
+                    Vector3 bLo = Vector3.one * float.MaxValue, bHi = -bLo;
+                    foreach (Vec3 gv in grid) { Vector3 gq = CoreConvert.ToVector3(gv); bLo = Vector3.Min(bLo, gq); bHi = Vector3.Max(bHi, gq); }
+                    var nBox = new Bounds((bLo + bHi) * 0.5f, bHi - bLo);
+                    var fv = far.Mesh.vertices;
+                    var farGrid = new TriGrid(fv, far.Mesh.triangles, BedReach, nBox);
+                    int nG = grid.Length;
+                    int GluePoints(int r)
+                    {
+                        int hit = 0;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            int g = r * cols + c;
+                            if (farGrid.Nearest(CoreConvert.ToVector3(slab.Positions[g])) <= BedReach || farGrid.Nearest(CoreConvert.ToVector3(slab.Positions[nG + g])) <= BedReach || farGrid.Nearest(CoreConvert.ToVector3(grid[g])) <= BedReach) hit++;
+                        }
+                        return hit;
+                    }
+                    var perLine = new List<string>(); bool floating = false;
+                    for (int k = 1; k <= nLn; k++)
+                    {
+                        int rr = Mathf.Clamp(Mathf.RoundToInt(k / (nLn + 1f) * (rows - 1)), 0, rows - 1); int gp = GluePoints(rr);
+                        perLine.Add("line_" + k + " (row " + rr + "): " + gp + " of " + cols + " columns within " + (BedReach * 1000f).ToString("0") + " mm of '" + far.Name + "'");
+                        if (gp == 0) floating = true;
+                    }
+                    string glueMsg = "Surgeo: data case: clean sheet '" + s.Name + "': glue to its far part '" + far.Name + "' per cut line: " + string.Join("; ", perLine) + ".";
+                    if (floating) Debug.LogError(glueMsg + " A line with no glue: the sheet floats there, releasing glue along it divides nothing."); else Debug.Log(glueMsg);
+                    // glue to any static organ other than the far part / the Bed: the world glues a sheet particle in a coarse block that holds a Bed-organ particle, so count the
+                    // coarse blocks of the sheet within a coarse spacing of each other static organ's surface; more than ~4 would stay held to it
+                    {
+                        var wrong = new List<string>(); var sheetCells = new Dictionary<(int, int, int), List<Vector3>>();
+                        for (int g = 0; g < nG; g++)
+                            foreach (Vec3 jp in new[] { grid[g], slab.Positions[g], slab.Positions[nG + g] })
+                            {
+                                var ck = (Mathf.FloorToInt(jp.x / WorldCoarseH), Mathf.FloorToInt(jp.y / WorldCoarseH), Mathf.FloorToInt(jp.z / WorldCoarseH));
+                                if (!sheetCells.TryGetValue(ck, out List<Vector3> cl)) { cl = new List<Vector3>(); sheetCells[ck] = cl; }
+                                cl.Add(CoreConvert.ToVector3(jp));
+                            }
+                        var expl = s.Bed ?? Array.Empty<string>();
+                        var nBox2 = new Bounds(nBox.center, nBox.size + Vector3.one * (2f * WorldCoarseH));
+                        if (x.StaticParts != null)
+                            foreach (var sp in x.StaticParts)
+                            {
+                                BodyPartEntry op = sp.Item1;
+                                if (op == null || op.Mesh == null || !LapIsOrgan(op) || IsThin(op) || string.Equals(op.Id, far.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (expl.Any(bn => string.Equals(op.Id, bn, StringComparison.OrdinalIgnoreCase) || string.Equals(op.Name, bn, StringComparison.OrdinalIgnoreCase))) continue;
+                                if (!op.Mesh.bounds.Intersects(nBox2)) continue;
+                                var og = new TriGrid(op.Mesh.vertices, op.Mesh.triangles, WorldCoarseH, nBox);
+                                int blocks = 0;
+                                foreach (var kvc in sheetCells) { foreach (Vector3 q in kvc.Value) if (og.Nearest(q) <= WorldCoarseH) { blocks++; break; } }
+                                if (blocks > 0) wrong.Add(op.Name + " " + blocks);
+                                if (blocks > 4) Debug.LogError("Surgeo: data case: narrow sheet '" + s.Name + "' would be glued to '" + op.Name + "' (about " + blocks + " coarse blocks, more than 4): it is not its far part, so the sheet would stay held to it after the glue to '" + far.Name + "' is released.");
+                            }
+                        Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': glue to static organs other than its far part '" + far.Name + "' (coarse blocks): " + (wrong.Count == 0 ? "none" : string.Join(", ", wrong)) + ".");
+                    }
+                    if (_rest.TryGetValue(s.Of ?? "", out MeshData ofRest))
+                    {
+                        var ofV = ofRest.Positions.Select(CoreConvert.ToVector3).ToArray();
+                        var ofGrid = new TriGrid(ofV, ofRest.Triangles, WorldTissue.SheetJoinReach(FineH), nBox);
+                        int ofJoin = 0; for (int g = 0; g < nG; g++) if (ofGrid.Nearest(CoreConvert.ToVector3(slab.Positions[g])) <= WorldTissue.SheetJoinReach(FineH) || ofGrid.Nearest(CoreConvert.ToVector3(slab.Positions[nG + g])) <= WorldTissue.SheetJoinReach(FineH)) ofJoin++;
+                        Debug.Log("Surgeo: data case: clean sheet '" + s.Name + "': joins to '" + s.Of + "': " + ofJoin + " grid points within the join reach (" + (WorldTissue.SheetJoinReach(FineH) * 1000f).ToString("0.0") + " mm).");
+                    }
                 }
                 _thin[s.Name] = thick;
                 x.SoftRest.Add(slab);
@@ -1027,16 +1395,18 @@ namespace Surgeo.Editor.BodyParts3D
                 // tissue glues to the organs of the bed, so a colon that only touches the spleen must not become one. A
                 // declared part is looked up among the static organs (a CT patient's by its name).
                 // the static parts a Bed entry names (the case's, or a structure's)
+                // a Bed entry resolves against ALL the static parts (thin ones too: the renal vein is a Bed part though it is no candidate for the world's organs)
+                var bedPool = x.StaticParts.Select(sp => sp.Item1).Where(q => q != null && q.Mesh != null).ToList();
                 List<BodyPartEntry> FindBedParts(string entry, string role)
                 {
-                    var res = candidates.Select(c => c.part).Where(q => string.Equals(q.Id, entry, StringComparison.OrdinalIgnoreCase) || string.Equals(q.Name, entry, StringComparison.OrdinalIgnoreCase)).ToList();
+                    var res = bedPool.Where(q => string.Equals(q.Id, entry, StringComparison.OrdinalIgnoreCase) || string.Equals(q.Name, entry, StringComparison.OrdinalIgnoreCase)).ToList();
                     bool entryIsId = entry.Length > 2 && entry.StartsWith("FJ", StringComparison.OrdinalIgnoreCase) && char.IsDigit(entry[2]);
-                    if (res.Count == 0 && !entryIsId) res = candidates.Select(c => c.part).Where(q => (q.Name ?? "").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                    if (res.Count == 0 && !entryIsId) res = bedPool.Where(q => (q.Name ?? "").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
                     if (res.Count == 0 && entryIsId && IsPatient(x) && x.Catalog.Find(entry) == null)
                     {
                         // an atlas id the patient's catalog dropped: its CT stand-in, if a multi-part rule took it (the liver's segments)
                         BodyPartEntry ctPart = StandInFor(x, entry, role);
-                        if (ctPart != null) res = candidates.Select(cd => cd.part).Where(q => q.Id == ctPart.Id).ToList();
+                        if (ctPart != null) res = bedPool.Where(q => q.Id == ctPart.Id).ToList();
                     }
                     return res;
                 }
@@ -1056,6 +1426,7 @@ namespace Surgeo.Editor.BodyParts3D
                 if (bed.Any(b => b.part.Look == "Liver"))
                     foreach (BodyPartEntry lp in near0.Where(q => q.Look == "Liver" && bed.All(b => b.part.Id != q.Id)).ToList())
                         bed.Add((lp, BoundsGap(all, lp.Mesh.bounds)));
+                var caseBedParts = bed.Select(b2 => b2.part).ToList();       // the case's top-level Bed, resolved: written to the main tissue's WorldTissue.Bed
                 // ---- each tissue's own bed (WorldTissue.Bed): what the structure lists, and for a tube or sheet its own EndAt, Of and
                 // far part when those are static parts (not structures of the case). A tube or sheet is glued to these alone; an
                 // organ with none keeps the case's bed above.
@@ -1087,6 +1458,23 @@ namespace Surgeo.Editor.BodyParts3D
                     // atlas parts by their FJ id (the world compares it exactly); a CT part by its name up to "(CT"
                     wt.Bed = tBed.Select(b => IsCtPart(b) || string.IsNullOrEmpty(b.Id) ? WorldPattern(WorldName(b)).TrimEnd('*') : b.Id).Distinct().ToArray();
                     wt.BedSet = true;
+                    if (wt.Main && caseBedParts.Count > 0)
+                    {
+                        // the main organ's explicit Bed: the case's own list (the world then glues it to those parts only)
+                        wt.Bed = wt.Bed.Concat(caseBedParts.Select(b3 => IsCtPart(b3) || string.IsNullOrEmpty(b3.Id) ? WorldPattern(WorldName(b3)).TrimEnd('*') : b3.Id)).Distinct().ToArray();
+                        log.Append("main tissue '" + st.Name + "': Bed set from the case: " + string.Join(", ", caseBedParts.Select(b3 => b3.Id + " " + b3.Name)) + "\n");
+                    }
+                    // every resolved Bed part goes into -organs (class 1, so the world's glue stage takes it)
+                    var addedBed = new List<string>(); var notAdded = new List<string>();
+                    foreach (BodyPartEntry q in tBed.Concat(wt.Main ? caseBedParts : new List<BodyPartEntry>()).Distinct())
+                    {
+                        if (IsThin(q)) log.Append("Bed part " + q.Id + " " + q.Name + " is thin: added to the world for its Bed; may give few glue blocks\n");
+                        if (st.Builder != "organ") { notAdded.Add(q.Id + " " + q.Name); continue; }      // a sheet or tube is glued by its own rule (J3 / its end), not through -organs
+                        if (bed.All(b4 => b4.part.Id != q.Id)) { bed.Add((q, -1f)); addedBed.Add(q.Id + " " + q.Name); }
+                    }
+                    if (notAdded.Count > 0) log.Append("Bed of '" + st.Name + "' (" + st.Builder + "): glued by its own rule, not added to -organs: " + string.Join(", ", notAdded) + (char)92 + "n");
+                    if (addedBed.Count > 0) log.Append("added for its Bed: '" + st.Name + "': " + string.Join(", ", addedBed) + "\n");
+                    if (wt.Narrow && wt.Bed.Length == 0) Debug.LogError("Surgeo: data case: narrow sheet '" + st.Name + "' has no Bed: its far part is not a static organ the world holds, so nothing glues it (its pins are gone).");
                     // the structures it is joined to (the world joins two data tissues only where one names the other): a tube's EndAt, a sheet's Of and its seams' tissues
                     var joinedTo = new List<string>();
                     if (st.Builder == "tube" && !string.IsNullOrEmpty(st.EndAt) && _world.ContainsKey(st.EndAt)) joinedTo.Add(st.EndAt);

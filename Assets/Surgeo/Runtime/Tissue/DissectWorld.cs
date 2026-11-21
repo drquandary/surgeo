@@ -963,9 +963,12 @@ namespace Surgeo.Runtime
             if (_organs.Count < B + 1) { Debug.LogWarning("[Surgeo] Dissect world: no static organ matched (" + string.Join(";", OrganParts()) + "); off."); _failed = true; _failWhy = "no static organ matched (" + string.Join(";", OrganParts()) + ")"; Release(); return; }
 
             // ---- each data tissue's bed (WorldTissue.Bed): the static organs it is attached to. A fine one (a tube, a sheet) is
-            // taken into a static organ's blocks (glued) only for those; an organ keeps the case's bed unless it lists its own
-            // (not applied here: logged). null = no restriction (today's behaviour).
+            // taken into a static organ's blocks (glued) only for those; an organ (or any tissue on the world's coarse lattice) that
+            // lists a Bed is glued to those parts only, and to nothing else it touches (coarseBed: the block split below keeps its
+            // particles out of the blocks of the other static parts; the parts must be class 1, so the builder adds every Bed part to
+            // -organs). null = no restriction (today's behaviour: everything it touches in class 1).
             var bedOk = new bool[_organs.Count][]; var bedReach = new float[_organs.Count]; bool staleBedWarned = false;
+            var coarseBed = new bool[_organs.Count][]; bool anyCoarseBed = false;
             for (int oi = 0; oi < B; oi++)
             {
                 WorldTissue bt = _organs[oi].Data;
@@ -977,17 +980,17 @@ namespace Surgeo.Runtime
                     if (!staleBedWarned) { Debug.LogWarning("[Surgeo] Dissect world: the scene predates per-structure Bed (WorldTissue.BedSet is false); tubes and sheets keep gluing to everything they touch. Rebuild the scene."); staleBedWarned = true; }
                     continue;
                 }
-                if (!_organs[oi].Fine)
-                {
-                    if (given) Debug.LogWarning("[Surgeo] Dissect world: '" + bt.name + "' lists a Bed but is not on the fine lattice; the world glues it as the case's bed does.");
-                    continue;
-                }
                 var okBed = new bool[_organs.Count];
                 if (given)
                     for (int si = B; si < _organs.Count; si++)
                     {
                         foreach (string pat in bt.Bed) if (BedMatches(_organs[si].Name, pat)) { okBed[si] = true; break; }
                     }
+                if (!_organs[oi].Fine)
+                {
+                    if (given) { coarseBed[oi] = okBed; anyCoarseBed = true; }
+                    continue;
+                }
                 bedOk[oi] = okBed; bedReach[oi] = Mathf.Max(0f, bt.GlueReach);
             }
             var leftOut = new Dictionary<long, HashSet<int>>();     // (data organ, static organ) -> the blocks they only touch in
@@ -1191,24 +1194,51 @@ namespace Surgeo.Runtime
             // A block holds one body's particles only: where two bodies meet in one (the stomach against the liver), each
             // gets its own block there, so they are not welded and only collide. The gall bladder and the liver are one
             // body here (class 1): their shared blocks are the glue, split below when the bed is released.
-            var tmp64 = new int[64];
+            var tmp64 = new int[64]; var keyTmp = new int[64];
+            // a block's grouping key of each particle: its class; but a coarse tissue with an explicit Bed whose block holds a static particle of a
+            // part it does not list gets a key of its own there (it shares that block with no such part; the statics keep their keys and
+            // stay welded to each other, and a bridge below keeps the tissue glued to the Bed parts of the block). first: the key the block
+            // keeps (the first particle that is not set apart)
+            int BlockKeys()
+            {
+                int firstKey = -1, firstAny = -1;
+                for (int q = 0; q < 64; q++) keyTmp[q] = tmp64[q] >= 0 ? (_info[tmp64[q]] >> 10) & 63 : -1;
+                if (anyCoarseBed)
+                    for (int q = 0; q < 64; q++)
+                    {
+                        int a = tmp64[q]; if (a < 0 || (_info[a] & 255) != 1) continue;
+                        int ob = (_info[a] >> 16) & 0xFFF; if (ob >= B || coarseBed[ob] == null) continue;
+                        for (int w = 0; w < 64; w++)
+                        {
+                            // only statics of the tissue's own class share its region; other classes and the lining are in
+                            // their own regions already (splitting on them would cut the tissue out of r and its data joins)
+                            int a2 = tmp64[w]; if (a2 < 0 || (_info[a2] & 255) == 1 || ((_info[a2] >> 10) & 63) != ((_info[a] >> 10) & 63)) continue;
+                            if (!coarseBed[ob][(_info[a2] >> 16) & 0xFFF]) { keyTmp[q] |= (1 + ob) << 6; break; }
+                        }
+                    }
+                for (int q = 0; q < 64; q++)
+                {
+                    if (keyTmp[q] < 0) continue;
+                    if (firstAny < 0) firstAny = keyTmp[q];
+                    if (firstKey < 0 && keyTmp[q] < 64) firstKey = keyTmp[q];
+                }
+                return firstKey >= 0 ? firstKey : firstAny;
+            }
             var multi = new List<int>();
             int splitBlocks = 0;
             for (int r = 0; r < whole; r++)
             {
                 Use(blockFine[r] ? _fine : _coarse);
                 Vector3Int b = blockOrigin[r];
-                int first = -1; bool many = false;
+                bool many = false;
                 for (int q = 0; q < 64; q++)
                 {
                     int i = b.x + (q & 3), j = b.y + ((q >> 2) & 3), k = b.z + (q >> 4);
-                    int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
-                    tmp64[q] = a;
-                    if (a < 0) continue;
-                    int cl = (_info[a] >> 10) & 63;
-                    if (first < 0) first = cl; else if (cl != first) many = true;
+                    tmp64[q] = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
                 }
-                for (int q = 0; q < 64; q++) regNodes.Add(tmp64[q] >= 0 && ((_info[tmp64[q]] >> 10) & 63) == first ? tmp64[q] : -1);
+                int first = BlockKeys();
+                for (int q = 0; q < 64; q++) if (keyTmp[q] >= 0 && keyTmp[q] != first) many = true;
+                for (int q = 0; q < 64; q++) regNodes.Add(tmp64[q] >= 0 && keyTmp[q] == first ? tmp64[q] : -1);
                 regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
                 if (many) multi.Add(r);
             }
@@ -1216,26 +1246,24 @@ namespace Surgeo.Runtime
             {
                 Use(blockFine[r] ? _fine : _coarse);
                 Vector3Int b = blockOrigin[r];
-                int first = -1;
                 for (int q = 0; q < 64; q++)
                 {
                     int i = b.x + (q & 3), j = b.y + ((q >> 2) & 3), k = b.z + (q >> 4);
-                    int a = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
-                    tmp64[q] = a;
-                    if (a >= 0 && first < 0) first = (_info[a] >> 10) & 63;
+                    tmp64[q] = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
                 }
+                int first = BlockKeys();
                 var seen = new List<int> { first };
                 for (int q = 0; q < 64; q++)
                 {
                     if (tmp64[q] < 0) continue;
-                    int cl = (_info[tmp64[q]] >> 10) & 63;
+                    int cl = keyTmp[q];
                     if (seen.Contains(cl)) continue;
                     seen.Add(cl);
                     int id = regOn.Count;
                     for (int q2 = 0; q2 < 64; q2++)
                     {
                         int a2 = tmp64[q2];
-                        bool mine = a2 >= 0 && ((_info[a2] >> 10) & 63) == cl;
+                        bool mine = a2 >= 0 && keyTmp[q2] == cl;
                         regNodes.Add(mine ? a2 : -1);
                         if (mine) for (int sl = 0; sl < NR; sl++) if (nodeReg[NR * a2 + sl] == r) nodeReg[NR * a2 + sl] = id;
                     }
@@ -1375,6 +1403,42 @@ namespace Surgeo.Runtime
                     pairShare[sk] = pairShare.TryGetValue(sk, out Vector2 old) ? new Vector2(Mathf.Min(old.x, sh), Mathf.Max(old.y, sh)) : new Vector2(sh, sh);
                 }
             }
+            // a coarse tissue with an explicit Bed that BlockKeys set apart from the static parts it does not list: a region of its particles
+            // and the Bed parts' of the block, so it stays glued to those
+            int coarseBedBridges = 0;
+            if (anyCoarseBed)
+            {
+                var cbData = new Dictionary<int, List<int>>(); var cbStat = new List<int>(); var cbSampled = new List<int>();
+                foreach (int r in multi)
+                {
+                    if (blockFine[r]) continue;
+                    Vector3Int b = blockOrigin[r];
+                    for (int q = 0; q < 64; q++)
+                    {
+                        int i = b.x + (q & 3), j = b.y + ((q >> 2) & 3), k = b.z + (q >> 4);
+                        tmp64[q] = i >= 0 && j >= 0 && k >= 0 && i < _nx && j < _ny && k < _nz ? _nodeAt[Idx(i, j, k)] : -1;
+                    }
+                    BlockKeys();
+                    cbData.Clear();
+                    for (int q = 0; q < 64; q++)
+                        if (tmp64[q] >= 0 && keyTmp[q] >= 64 && (_info[tmp64[q]] & 255) == 1)
+                        {
+                            int ob = (_info[tmp64[q]] >> 16) & 0xFFF;
+                            if (!cbData.TryGetValue(ob, out List<int> dl)) { dl = new List<int>(); cbData[ob] = dl; }
+                            dl.Add(tmp64[q]);
+                        }
+                    foreach (var kv in cbData)
+                    {
+                        cbStat.Clear();
+                        for (int q = 0; q < 64; q++)
+                        {
+                            int a = tmp64[q];
+                            if (a >= 0 && (_info[a] & 255) != 1 && keyTmp[q] < 64 && coarseBed[kv.Key][(_info[a] >> 16) & 0xFFF] && ((_info[a] >> 10) & 63) == (_info[kv.Value[0]] >> 10 & 63)) cbStat.Add(a);
+                        }
+                        if (cbStat.Count > 0 && MakeBridge(kv.Value, cbStat, cbSampled)) coarseBedBridges++;
+                    }
+                }
+            }
             // the fine lattice's blocks that hold two data tissues: kept whole where the pair is declared and near, else split
             // into one block per group of tissues that are joined (the tube against the sheet that is not its own)
             int fineSplit = 0;
@@ -1434,13 +1498,17 @@ namespace Surgeo.Runtime
             if (_fine != null)
             {
                 Lat f = _fine;
+                bool anyNarrow = false;
+                for (int oi = 0; oi < B; oi++) if (_organs[oi].Fine && _organs[oi].Data != null && _organs[oi].Data.Narrow && bedOk[oi] != null) anyNarrow = true;
                 var inCube = new List<int>(); var heldBack = new List<int>(); var statHere = new List<int>(); var statNodes = new List<int>(); var dataNodesHere = new List<int>(); var dataOrgs = new List<int>(); var heldOrgs = new List<int>(); var heldStat = new List<bool>(); var heldMask = new List<int>(); var sampledNodes = new List<int>();
                 for (int r = 0; r < whole; r++)
                 {
                     if (blockFine[r]) continue;
                     int free = 0, cls = -1;
                     for (int q = 0; q < 64; q++) { int a = regNodes[r * 64 + q]; if (a < 0) free++; else if (cls < 0) cls = (_info[a] >> 10) & 63; }
-                    if (cls != 1 || free == 0) continue;
+                    // J3: a Narrow sheet (no pins: held by glue to its far part, its Bed) is taken into the blocks of that organ
+                    // whatever the organ's class; every other tissue only into class 1's
+                    if (free == 0 || (cls != 1 && (!anyNarrow || cls < 0))) continue;
                     Vector3Int b = blockOrigin[r];
                     Vector3 lo3 = _coarse.Origin + new Vector3(b.x, b.y, b.z) * h - Vector3.one * (0.25f * h), hi3 = lo3 + Vector3.one * (3.5f * h);
                     int i0 = Mathf.Max(0, Mathf.CeilToInt((lo3.x - f.Origin.x) / f.H)), i1 = Mathf.Min(f.Nx - 1, Mathf.FloorToInt((hi3.x - f.Origin.x) / f.H));
@@ -1464,6 +1532,12 @@ namespace Surgeo.Runtime
                         // a fine tissue lying on a static organ of this block that is not in its Bed only collides with it
                         bool[] okBed = bedOk[dOrg];
                         bool pass = true;
+                        if (cls != 1)
+                        {
+                            // a block of another class: only a Narrow sheet whose Bed holds a static organ here, within its reach
+                            WorldTissue nt = dOrg < B ? _organs[dOrg].Data : null;
+                            if (nt == null || !nt.Narrow || okBed == null) continue;
+                        }
                         if (okBed != null && statHere.Count > 0)
                         {
                             pass = false; foreach (int so in statHere) if (okBed[so]) { pass = true; break; }
@@ -1486,6 +1560,7 @@ namespace Surgeo.Runtime
                             if (JoinOk(a, dOrg, e, dataNodesHere)) mask |= 1 << ei;
                             else { dataBad = true; RecordPair(dOrg, e, r, false, -1); }
                         }
+                        if (cls != 1 && !pass) continue;
                         if (pass && !dataBad) inCube.Add(a); else { heldBack.Add(a); heldStat.Add(pass); heldMask.Add(mask); }
                     }
                     if (heldBack.Count > 0)
@@ -1596,6 +1671,32 @@ namespace Surgeo.Runtime
                         if (glueOf.TryGetValue(key, out HashSet<int> gset)) to.Add(_organs[si].Name + " " + gset.Count + " blocks");
                         if (leftOut.TryGetValue(key, out HashSet<int> lset)) out0.Add(_organs[si].Name + " " + lset.Count + " blocks");
                     }
+                    if (coarseBed[oi] != null)
+                    {
+                        // an explicit Bed (an organ's): the glue blocks of each part it names, and an error for one that gives none
+                        var perPart = new List<string>();
+                        foreach (string pat in _organs[oi].Data.Bed)
+                        {
+                            var blocksOf = new HashSet<int>(); bool inWorld = false;
+                            for (int si = B; si < _organs.Count; si++)
+                            {
+                                if (!BedMatches(_organs[si].Name, pat)) continue;
+                                inWorld = true;
+                                if (glueOf.TryGetValue(((long)oi << 20) | (long)si, out HashSet<int> pb)) blocksOf.UnionWith(pb);
+                            }
+                            perPart.Add(pat + " " + blocksOf.Count);
+                            if (blocksOf.Count == 0)
+                                Debug.LogError("[Surgeo] Dissect world: '" + _organs[oi].Name + "' lists " + pat + " in its Bed but is glued to it by 0 blocks: " + (inWorld ? "it is in the world but does not touch the tissue (or its class-1 blocks hold no free slot)." : "no static organ of the world is named so (add it to -surgeo-dissect-world-organs: a Bed part must be class 1)."));
+                        }
+                        Debug.Log("[Surgeo] Dissect world: '" + _organs[oi].Name + "' has an explicit Bed; glue blocks per part: " + string.Join(", ", perPart) + ".");
+                    }
+                    if (_organs[oi].Data.Narrow)
+                    {
+                        int narrowTotal = 0;
+                        for (int si = B; si < _organs.Count; si++)
+                            if (glueOf.TryGetValue(((long)oi << 20) | (long)si, out HashSet<int> ng)) { narrowTotal += ng.Count; Debug.Log("[Surgeo] Dissect world: narrow sheet '" + _organs[oi].Name + "' glued to " + _organs[si].Name + " (class " + _organs[si].Class + ") by " + ng.Count + " blocks."); }
+                        if (narrowTotal == 0) Debug.LogWarning("[Surgeo] Dissect world: narrow sheet '" + _organs[oi].Name + "' is glued to nothing (no pins, no glue to its far part): it is held by nothing.");
+                    }
                     Debug.Log("[Surgeo] Dissect world: glue: '" + _organs[oi].Name + "' " + (to.Count == 0 ? "to none" : "to " + string.Join(", ", to)) + (out0.Count > 0 ? "; left out (touching, not attached): " + string.Join(", ", out0) : "") + (bedOk[oi] != null ? " (Bed: " + (_organs[oi].Data.Bed != null && _organs[oi].Data.Bed.Length > 0 ? string.Join(", ", _organs[oi].Data.Bed) : "none") + ")" : "") + ".");
                 }
                 if (j2On)
@@ -1613,6 +1714,7 @@ namespace Surgeo.Runtime
                     Debug.Log("[Surgeo] Dissect world: joins: " + fineSplit + " fine-lattice blocks split between tissues that are not joined here.");
                 }
                 else Debug.Log("[Surgeo] Dissect world: joins: the scene predates BedSet; data tissues join wherever they touch (as before).");
+                if (coarseBedBridges > 0) Debug.Log("[Surgeo] Dissect world: " + coarseBedBridges + " blocks keep a tissue with an explicit Bed glued to its Bed parts where it also touches parts it does not list.");
                 if (staticBridgeBlocks > 0) Debug.Log("[Surgeo] Dissect world: " + staticBridgeBlocks + " blocks keep a tissue glued to its Bed organ where it failed a data join (a region of the Bed organ's particles and the tissue's, without the data organ).");
                 if (bridgeBlocks > 0) Debug.Log("[Surgeo] Dissect world: " + bridgeBlocks + " blocks keep a held-back tissue joined to the data tissues of a block that also holds a static organ (the duct to the gall bladder), without that organ.");
             }

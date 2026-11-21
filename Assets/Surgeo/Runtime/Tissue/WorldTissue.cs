@@ -46,6 +46,12 @@ namespace Surgeo.Runtime
         public string[] Touches = new string[0];
         [Tooltip("Optional, from the builder: a sheet's seam lines (world, at rest), one per tissue it touches, named seam_<structure>, serialized flat as the lines are: SeamFlat holds every line's points, SeamCounts their numbers, SeamNames the names. Each runs along the boundary of where the sheet lies on that tissue, 1 to 2 mm on the free side.")]
         public string[] SeamNames = new string[0];
+        [Tooltip("Optional, from the builder: per seam (as SeamNames), how it was placed: free-side (on the free side of where the sheet lies on that tissue) or far-edge (the sheet lies wholly on the tissue: the seam runs along the far, pinned edge, set in from the pins).")]
+        public string[] SeamKinds = new string[0];
+        [Tooltip("From the builder: a sheet too narrow for a join zone, a cut and a pin zone (under 90% of its columns reach the minimum free width). It has no pins; its far side is glued to its far part (Bed); dividing it releases that glue along a line. All its seams and lines are kind glue.")]
+        public bool Narrow;
+        [Tooltip("Optional, from the builder: how each line of AllLines() divides, one entry per line in LinesFlat / LineCounts order: glue (a Narrow sheet: release the glue along it) or free (cut the sheet along it).")]
+        public string[] LineKinds = new string[0];
         public Vector3[] SeamFlat = new Vector3[0];
         public int[] SeamCounts = new int[0];
 
@@ -151,6 +157,13 @@ namespace Surgeo.Runtime
         public void TakeOut() { if (W != null) W.SpecimenOut(); }
         public int ReleaseBed(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius) : 0;
         public int GlueLeft() => W != null ? W.GlueLeft(this) : 0;
+        public int GlueLeftAlong(Vector3 restA, Vector3 restB, float radius) => W != null ? W.GlueLeftAlong(this, restA, restB, radius) : 0;
+        public int GlueLeftAlong(Vector3[] restLine, float radius) => W != null ? W.GlueLeftAlong(this, restLine, radius) : 0;
+        public int ReleaseBedOwn(Vector3 restA, Vector3 restB, float radius) => W != null ? W.ReleaseGlueAlong(this, restA, restB, radius, true) : 0;
+        public int GlueLeftOwn() => W != null ? W.GlueLeftOwn(this) : 0;
+        public int JoinsLeft(ITissue other) => W != null && other is WorldTissue o ? W.JoinsLeftAll(this, o) : 0;
+        public int JoinsLeft(ITissue other, Vector3[] restLine, float radius) => W != null && other is WorldTissue o ? W.JoinsLeftAlong(this, o, restLine, radius) : 0;
+        public int ReleaseJoins(ITissue other, Vector3[] restLine, float radius, out int slivers) { slivers = 0; return W != null && other is WorldTissue o ? W.ReleaseJoinsAlong(this, o, restLine, radius, out slivers) : 0; }
         public int SpecimenGlue(bool hasStump, Vector3 stumpRest, out int specimenPieces) { specimenPieces = 0; return W != null ? W.SpecimenGlue(this, hasStump, stumpRest, out specimenPieces) : 0; }
         public int BagTears(List<KeyValuePair<string, int>> perTissue, out int joins) { joins = 0; perTissue?.Clear(); return W != null ? W.BagTears(this, perTissue, out joins) : 0; }
     }

@@ -289,6 +289,102 @@ namespace Surgeo.Demo
             }
         }
 
+        /// <summary>The kind of a narrow sheet's line: "glue" (released from its far organ), "join" (a seam to a data tissue: its joins to it released), or null (a free sheet's line: cut).</summary>
+        static string WorldLineKind(PlanStructure s, string name)
+        {
+            if (!(s.World is WorldTissue wt) || name == null) return null;
+            if (name.StartsWith("seam_"))
+            {
+                int i = wt.SeamNames == null ? -1 : System.Array.IndexOf(wt.SeamNames, name);
+                string k = i >= 0 && wt.SeamKinds != null && i < wt.SeamKinds.Length ? wt.SeamKinds[i] : null;
+                return k == "glue" || k == "join" ? k : null;
+            }
+            return wt.Narrow ? "glue" : null;
+        }
+
+        /// <summary>
+        /// Dividing a narrow sheet along a glue line: the tool strokes along the line (about 6 mm each), the glue under each stroke
+        /// lets go (ReleaseBed, within the sheet's extent from the line plus 1 mm), and no blade goes through. Through when no glue
+        /// is left along the whole line and at least one join was let go; else the step fails with the count left. A "join" line (a seam to a data
+        /// tissue) lets go of the sheet's joins to that tissue instead (the sheet stays glued to its far organ). Glue shared with another data tissue is
+        /// that tissue's to release. After a sheet's last glue line none of its own glue may be left anywhere.
+        /// </summary>
+        IEnumerator WorldDivideGlue(ProcedureAction x, PlanStructure s, LapInstrument tool, Vector3[] pts, bool keep, string kind)
+        {
+            ITissue t = s.World;
+            bool joins = kind == "join";
+            ITissue other = null;
+            if (joins)
+            {
+                other = PlanFindOf(x.Line.Substring(5))?.World;
+                if (other == null) { PlanFail(x, "seam '" + x.Line + "' names no world tissue"); yield break; }
+            }
+            var rest = new Vector3[pts.Length];
+            for (int k = 0; k < pts.Length; k++) rest[k] = W(pts[k]);
+            // each point's extent of the sheet from the line there (at rest), plus 1 mm: the release radius
+            float radius = 0f;
+            for (int k = 0; k < pts.Length; k += Mathf.Max(1, pts.Length / 8))
+            {
+                Vector3 dir = (rest[Mathf.Min(k + 1, rest.Length - 1)] - rest[Mathf.Max(k - 1, 0)]).normalized;
+                if (dir.sqrMagnitude < 0.5f) continue;
+                radius = Mathf.Max(radius, WorldHalfWidth(t, rest[k], dir, 0.003f));
+            }
+            radius += 0.001f;
+            int before = joins ? t.JoinsLeft(other, rest, radius) : t.GlueLeftAlong(rest, radius);
+            Trocar port = PlanPort(tool, WorldNow(s, pts[0], 0.004f), 0.003f);
+            if (port == null) { PlanFail(x, "no port"); yield break; }
+            yield return PlanPortIn(port);
+            if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
+            bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
+            _planTool = tool;
+            int broke = 0, strokes = 0, slivers = 0;
+            int from = 0;
+            while (from + 1 < pts.Length)
+            {
+                int to = from + 1; float len = 0f;
+                while (to < pts.Length - 1 && len < 0.006f) { len += (rest[to] - rest[to - 1]).magnitude; to++; }
+                Vector3 a = WorldNow(s, pts[from], 0.004f), b = WorldNow(s, pts[to], 0.004f);
+                Scope((a + b) * 0.5f, 0.055f);
+                yield return MoveTip(tool, port, a, 0.6f);
+                if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
+                yield return Tween(0.5f, u => { Through(tool, port, Vector3.Lerp(a, b, u), 0f); if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position; });
+                if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
+                if (joins) { var sub = new Vector3[to - from + 1]; System.Array.Copy(rest, from, sub, 0, sub.Length); broke += t.ReleaseJoins(other, sub, radius, out int sl); slivers += sl; }
+                else for (int k = from; k < to; k++) broke += t.ReleaseBedOwn(rest[k], rest[k + 1], radius);
+                strokes++; from = to;
+            }
+            int left = joins ? t.JoinsLeft(other, rest, radius) : t.GlueLeftAlong(rest, radius);
+            bool through = left == 0 && broke > 0;
+            // the sheet is never cut, so it is one piece: the bag keeps it while any glue of its own is on. After its last glue line none may be left
+            int ownLeft = 0, joinsAll = 0;
+            if (through && !joins)
+            {
+                bool later = false;
+                for (int i = _planFlat.IndexOf(x) + 1; i > 0 && i < _planFlat.Count; i++)
+                    if (_planFlat[i].Verb == "divide_sheet" && _planFlat[i].Structure == s.Name && WorldLineKind(s, _planFlat[i].Line) == "glue") { later = true; break; }
+                if (!later) ownLeft = t.GlueLeftOwn();
+            }
+            // after the last join line to a tissue none of the sheet's joins to it may be left anywhere (those outside the line's reach would tear at the bag)
+            if (through && joins)
+            {
+                bool later = false;
+                for (int i = _planFlat.IndexOf(x) + 1; i > 0 && i < _planFlat.Count; i++)
+                    if (_planFlat[i].Verb == "divide_sheet" && _planFlat[i].Structure == s.Name && _planFlat[i].Line == x.Line) { later = true; break; }
+                if (!later) { joinsAll = t.JoinsLeft(other); Debug.Log("[Surgeo] Plan (world): " + s.Name + " after its last '" + x.Line + "': " + joinsAll + " joins to " + x.Line.Substring(5) + " left over the whole sheet."); }
+            }
+            Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "' (" + (joins ? "join line to " + x.Line.Substring(5) : "glue line") + ", " + strokes + " strokes, radius " + (radius * 1000f).ToString("0.0") + " mm): " + (joins ? "joins" : "glue") + " before " + before + ", let go " + broke + ", left " + left + (joins ? ", slivers " + slivers : "") + (ownLeft > 0 ? "; its own glue still on elsewhere " + ownLeft : "") + (joinsAll > 0 ? "; joins elsewhere on the sheet " + joinsAll : "") + (through && ownLeft == 0 && joinsAll == 0 ? ": through." : ": not through."));
+            if (!keep) yield return Withdraw(tool, 1.6f);
+            _planTool = null;
+            if (through && ownLeft == 0 && joinsAll == 0)
+            {
+                _planDivided.Add(s.Name);
+                _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(true, (joins ? "joins released along '" : "glue released along '") + x.Line + "': " + broke + " blocks");
+            }
+            else if (through && joinsAll > 0) PlanFail(x, "joins to " + x.Line.Substring(5) + " still on elsewhere on " + s.Name + " after its last '" + x.Line + "': " + joinsAll);
+            else if (through) PlanFail(x, "glue still on elsewhere on " + s.Name + " after its last glue line: " + ownLeft + " joins of its own");
+            else PlanFail(x, (joins ? "joins not released along '" : "glue not released along '") + x.Line + "': " + left + " left of " + before + " (" + broke + " let go)");
+        }
+
         /// <summary>True when the tissue has points and every one went with the bagged specimen.</summary>
         static bool WorldAllGone(ITissue t)
         {
@@ -585,6 +681,9 @@ namespace Surgeo.Demo
                         }
                         PlanFail(x, "no line '" + x.Line + "'"); break;
                     }
+                    // a narrow sheet is glued to its far organ, not pinned: dividing it is letting that glue go along the line (no blade quads)
+                    string lineKind = WorldLineKind(s, x.Line);
+                    if (lineKind != null) { yield return WorldDivideGlue(x, s, tool, pts, keep, lineKind); break; }
                     Trocar port = PlanPort(tool, WorldNow(s, pts[0], 0.004f), 0.003f);
                     if (port == null) { PlanFail(x, "no port"); break; }
                     yield return PlanPortIn(port);

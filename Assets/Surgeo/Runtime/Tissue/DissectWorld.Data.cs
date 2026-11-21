@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
+using Unity.Mathematics;
 
 namespace Surgeo.Runtime
 {
@@ -838,7 +839,7 @@ namespace Surgeo.Runtime
         /// within radius of the segment (world, at rest) break into their parts, as the bed's bands do for an old body. A
         /// block shared with another data tissue lets go of that one too. Returns the blocks broken.
         /// </summary>
-        public int ReleaseGlueAlong(WorldTissue tissue, Vector3 restA, Vector3 restB, float radius)
+        public int ReleaseGlueAlong(WorldTissue tissue, Vector3 restA, Vector3 restB, float radius, bool exclusive = false)
         {
             int organ = LiveOrgan(tissue);
             if (!_built || !_dataMode || organ < 0 || _regBand == null || _regOn == null) return 0;
@@ -846,24 +847,216 @@ namespace Surgeo.Runtime
             Vector3 ab = restB - restA;
             foreach (int r in _crossRegs)
             {
-                if (_regBand[r] < 0 || _regOn[r] == 0) continue;
-                Vector3 c = Vector3.zero; int cnt = 0;
-                for (int q = 0; q < 64; q++)
-                {
-                    int a = _regNodesA[r * 64 + q];
-                    if (a >= 0 && ((_info[a] >> 16) & 0xFFF) == organ) { c += _rest[a]; cnt++; }
-                }
-                if (cnt == 0) continue;
-                c /= cnt;
-                float u = Mathf.Clamp01(Vector3.Dot(c - restA, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
-                if ((restA + ab * u - c).sqrMagnitude > r2) continue;
+                if (!GlueBlockAlong(r, organ, restA, ab, r2, exclusive)) continue;
                 _regOn[r] = 0; broke++;
                 for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * r + part]; if (alt >= 0) _regOn[alt] = 1; }
             }
             if (broke > 0) { _gRegOn.SetData(_regOn); _glueBroken += broke; }
             return broke;
         }
+
+        /// <summary>A glue block still on that holds the tissue's particles and whose centre (of those particles, at rest) lies within sqrt(r2) of the segment from restA along ab.</summary>
+        bool GlueBlockAlong(int r, int organ, Vector3 restA, Vector3 ab, float r2, bool exclusive = false)
+        {
+            if (_regBand[r] < 0 || _regOn[r] == 0) return false;
+            Vector3 c = Vector3.zero; int cnt = 0;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q];
+                if (a < 0) continue;
+                if (((_info[a] >> 16) & 0xFFF) == organ) { c += _rest[a]; cnt++; }
+                else if (exclusive && IsDataParticle(a)) return false;      // glue shared with another data tissue is that tissue's to release (its dissect_off)
+            }
+            if (cnt == 0) return false;
+            c /= cnt;
+            float u = Mathf.Clamp01(Vector3.Dot(c - restA, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+            return (restA + ab * u - c).sqrMagnitude <= r2;
+        }
+
+        /// <summary>The glue blocks still on within radius of the segment (the set ReleaseBedOwn would let go there: blocks with no other data tissue's particles); nothing changes.</summary>
+        public int GlueLeftAlong(WorldTissue tissue, Vector3 restA, Vector3 restB, float radius)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regBand == null || _regOn == null) return 0;
+            int left = 0; float r2 = radius * radius; Vector3 ab = restB - restA;
+            foreach (int r in _crossRegs) if (GlueBlockAlong(r, organ, restA, ab, r2, true)) left++;
+            return left;
+        }
+
+        /// <summary>As the segment's, over a polyline (rest, world): each block counted once.</summary>
+        public int GlueLeftAlong(WorldTissue tissue, Vector3[] restLine, float radius)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regBand == null || _regOn == null || restLine == null || restLine.Length == 0) return 0;
+            int left = 0; float r2 = radius * radius;
+            foreach (int r in _crossRegs)
+                for (int k = 0; k < Mathf.Max(1, restLine.Length - 1); k++)
+                {
+                    Vector3 b = restLine.Length > 1 ? restLine[k + 1] : restLine[0];
+                    if (GlueBlockAlong(r, organ, restLine[k], b - restLine[k], r2, true)) { left++; break; }
+                }
+            return left;
+        }
         int _glueBroken;
+
+        // ---- the joins of a sheet to another data tissue (a narrow sheet's seam of kind "join")
+
+        /// <summary>A block still on that holds particles of both tissues (the sheet's, not loose, and the other's) whose centre of the sheet's particles at rest lies within sqrt(r2) of the segment.</summary>
+        bool JoinBlockAlong(int r, int organ, int other, Vector3 restA, Vector3 ab, float r2)
+        {
+            if (_regOn[r] == 0) return false;
+            Vector3 c = Vector3.zero; int cnt = 0; bool hasOther = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q]; if (a < 0) continue;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                if (ob == organ) { if ((_info[a] & Loose) == 0) { c += _rest[a]; cnt++; } }
+                else if (ob == other) hasOther = true;
+            }
+            if (cnt == 0 || !hasOther) return false;
+            c /= cnt;
+            float u = Mathf.Clamp01(Vector3.Dot(c - restA, ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+            return (restA + ab * u - c).sqrMagnitude <= r2;
+        }
+
+        /// <summary>The block that holds the sheet's particles now in place of region r: r itself while on; when r is off (its glue let go) its data part (alt 0) if on; else -1.</summary>
+        int JoinEffective(int r)
+        {
+            if (_regOn[r] != 0) return r;
+            int alt = _regAltA[2 * r];
+            return alt >= 0 && _regOn[alt] != 0 ? alt : -1;
+        }
+
+        /// <summary>A block e (on) that holds particles of both tissues, the sheet's not loose.</summary>
+        bool JoinBoth(int e, int organ, int other)
+        {
+            bool s = false, o = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[e * 64 + q]; if (a < 0) continue;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                if (ob == organ) { if ((_info[a] & Loose) == 0) s = true; } else if (ob == other) o = true;
+            }
+            return s && o;
+        }
+
+        /// <summary>All the sheet's joins to the other tissue still on, over the whole sheet (blocks holding both, each once; an off block counts by its data part).</summary>
+        public int JoinsLeftAll(WorldTissue sheet, WorldTissue other)
+        {
+            int organ = LiveOrgan(sheet), oo = LiveOrgan(other);
+            if (!_built || !_dataMode || organ < 0 || oo < 0 || _organNodes[organ] == null || _regOn == null) return 0;
+            int left = 0;
+            foreach (int r in SheetBlocks(organ)) { int e = JoinEffective(r); if (e >= 0 && JoinBoth(e, organ, oo)) left++; }
+            return left;
+        }
+
+        /// <summary>The blocks that hold the sheet's particles (each once): where its joins to others can be.</summary>
+        List<int> SheetBlocks(int organ)
+        {
+            var seen = new HashSet<int>(); var list = new List<int>();
+            foreach (int a in _organNodes[organ])
+            {
+                if ((_info[a] & Loose) != 0) continue;
+                for (int sl = 0; sl < NR; sl++) { int r = _nodeRegA[NR * a + sl]; if (r >= 0 && seen.Add(r)) list.Add(r); }
+            }
+            return list;
+        }
+
+        /// <summary>Takes the organ's particles out of region reg (their slot in it too), refits the block and marks it dirty (as the cut does).</summary>
+        void TakeSheetOut(int reg, int organ, List<int> touched)
+        {
+            bool any = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[reg * 64 + q];
+                if (a < 0 || ((_info[a] >> 16) & 0xFFF) != organ) continue;
+                _regNodesA[reg * 64 + q] = -1; touched.Add(a); any = true;
+                for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == reg) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+            }
+            if (!any) return;
+            Vector3 mean = Vector3.zero; int left = 0;
+            for (int q = 0; q < 64; q++) { int a = _regNodesA[reg * 64 + q]; if (a >= 0) { mean += _rest[a]; left++; } }
+            if (left > 0) mean /= left;
+            float3x3 aqq = float3x3.zero;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[reg * 64 + q]; if (a < 0) continue;
+                float3 d = _rest[a] - mean;
+                aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+            }
+            _regRestMeanA[reg] = mean; _regMassA[reg] = Mathf.Max(1, left); _regInvAqqA[reg] = PseudoInverse(aqq);
+            _dirtyRegions.Add(reg);
+        }
+
+        /// <summary>The joins of the sheet to the other tissue still on along a polyline (rest, world): blocks holding both, each once. Nothing changes.</summary>
+        public int JoinsLeftAlong(WorldTissue sheet, WorldTissue other, Vector3[] restLine, float radius)
+        {
+            int organ = LiveOrgan(sheet), oo = LiveOrgan(other);
+            if (!_built || !_dataMode || organ < 0 || oo < 0 || _organNodes[organ] == null || restLine == null || restLine.Length == 0 || _regOn == null) return 0;
+            int left = 0; float r2 = radius * radius;
+            foreach (int r in SheetBlocks(organ))
+            {
+                int e = JoinEffective(r); if (e < 0) continue;
+                for (int k = 0; k < Mathf.Max(1, restLine.Length - 1); k++)
+                {
+                    Vector3 b = restLine.Length > 1 ? restLine[k + 1] : restLine[0];
+                    if (JoinBlockAlong(e, organ, oo, restLine[k], b - restLine[k], r2)) { left++; break; }
+                }
+            }
+            return left;
+        }
+
+        /// <summary>
+        /// Lets go of the sheet's joins to the other data tissue along a polyline (rest, world): in each block that holds both and whose centre
+        /// of the sheet's particles lies within radius of it, the sheet's particles leave the block (as a cut's sweep takes a tissue's particles
+        /// out of a block), the block is refitted and flushed. A sheet particle left in no block is a sliver taken away (loose, as after a cut);
+        /// slivers gets their number. The sheet's other blocks (its glue to its far organ) stay. Returns the blocks let go.
+        /// </summary>
+        public int ReleaseJoinsAlong(WorldTissue sheet, WorldTissue other, Vector3[] restLine, float radius, out int slivers)
+        {
+            slivers = 0;
+            int organ = LiveOrgan(sheet), oo = LiveOrgan(other);
+            if (!_built || !_dataMode || organ < 0 || oo < 0 || _organNodes[organ] == null || restLine == null || restLine.Length < 2 || _regOn == null) return 0;
+            float r2 = radius * radius; int broke = 0;
+            var touched = new List<int>();
+            foreach (int r in SheetBlocks(organ))
+            {
+                int e = JoinEffective(r); if (e < 0) continue;
+                bool hit = false;
+                for (int k = 0; k + 1 < restLine.Length && !hit; k++) hit = JoinBlockAlong(e, organ, oo, restLine[k], restLine[k + 1] - restLine[k], r2);
+                if (!hit) continue;
+                // the cut takes a tissue out of a block's alt parts too: dissect_off turns the block off and an alt on later, which would bring the join back
+                TakeSheetOut(r, organ, touched);
+                for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * r + part]; if (alt >= 0) TakeSheetOut(alt, organ, touched); }
+                broke++;
+            }
+            if (broke == 0) return 0;
+            foreach (int a in touched)
+            {
+                if ((_info[a] & Loose) != 0) continue;
+                bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) { _info[a] |= Loose; _dirtyInfo.Add(a); _cutLoose++; slivers++; }
+            }
+            if (_sweeps.Count == 0 && !_cutReading) FlushCut();        // else the cut path flushes these dirty lists with its own
+            return broke;
+        }
+
+        /// <summary>The glue blocks still on that hold only this data tissue's particles and static organs' (not another data tissue's: that one releases those).</summary>
+        public int GlueLeftOwn(WorldTissue tissue)
+        {
+            int organ = LiveOrgan(tissue);
+            if (!_built || !_dataMode || organ < 0 || _regOn == null) return 0;
+            int left = 0;
+            foreach (int r in _crossRegs)
+            {
+                if (_regOn[r] == 0 || !BlockHolds(r, organ)) continue;
+                bool shared = false;
+                for (int q = 0; q < 64 && !shared; q++) { int a = _regNodesA[r * 64 + q]; if (a >= 0 && ((_info[a] >> 16) & 0xFFF) != organ && IsDataParticle(a)) shared = true; }
+                if (!shared) left++;
+            }
+            return left;
+        }
 
         /// <summary>The glue blocks still on that hold a data tissue's particles (what ReleaseGlueAlong has not yet let go).</summary>
         public int GlueLeft(WorldTissue tissue)

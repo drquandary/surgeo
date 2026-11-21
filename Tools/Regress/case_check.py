@@ -176,6 +176,20 @@ def type_pass(obj, cls, fields, where, rep):
 # ---------------------------------------------------------------- the catalog (bounding boxes, mm)
 
 CAT_NAMES = {}
+BED_TOUCH_MM = 3.0      # the builder's BedReach: a Bed part's surface within this of the tissue's
+
+
+def parts_box(cat, pids):
+    """The union box (mm) of catalog parts, or None when none is in the catalog."""
+    boxes = [cat[str(p).lower()] for p in (pids or []) if cat is not None and str(p).lower() in cat]
+    if not boxes:
+        return None
+    return ([min(b[0][i] for b in boxes) for i in range(3)], [max(b[1][i] for b in boxes) for i in range(3)])
+
+
+def box_gap_mm(a, b):
+    """The distance between two boxes (0 when they overlap)."""
+    return math.sqrt(sum(max(0.0, a[0][i] - b[1][i], b[0][i] - a[1][i]) ** 2 for i in range(3)))
 
 
 def load_catalog():
@@ -472,6 +486,14 @@ def check(case_dir, clean, patient=None):
         for n in set(c_names):
             if c_names.count(n) > 1:
                 rep.e("case.json: structure '%s' is declared %d times" % (n, c_names.count(n)))
+        # a Bed part whose bounding box does not reach the tissue's cannot be glued to it: the case's Bed against the target's parts
+        tgt = c_by.get(case.get("Target", "")) if isinstance(case.get("Target", ""), str) else None
+        if tgt is not None:
+            tbox = parts_box(cat, tgt.get("Parts"))
+            for bid in (case.get("Bed") or []):
+                bbox = parts_box(cat, [bid]) if re.match(r"FJ\d", str(bid), re.I) else None
+                if tbox and bbox and box_gap_mm(tbox, bbox) > BED_TOUCH_MM:
+                    rep.e("case.json Bed '%s': its bounding box is %.0f mm from the target '%s' (more than %.0f mm): it cannot be glued to it" % (bid, box_gap_mm(tbox, bbox), tgt.get("Name"), BED_TOUCH_MM))
         for bid in (case.get("Bed") or []):
             if patient_gone is not None and re.match(r"FJ\d", str(bid), re.I):
                 why = patient_problem(patient_gone, bid, standin=True)
@@ -504,6 +526,12 @@ def check(case_dir, clean, patient=None):
                     rep.e("%s: part '%s' on patient %s: %s" % (where, pid, patient, why))
             if b == "organ" and not s.get("Parts"):
                 rep.e("%s: an organ with no Parts" % where)
+            sbox = parts_box(cat, s.get("Parts"))
+            for bid in (s.get("Bed") or []):
+                if sbox and re.match(r"FJ\d", str(bid), re.I):
+                    bbox = parts_box(cat, [bid])
+                    if bbox and box_gap_mm(sbox, bbox) > BED_TOUCH_MM:
+                        rep.e("%s: Bed '%s': its bounding box is %.0f mm from the structure's (more than %.0f mm): it cannot be glued to it" % (where, bid, box_gap_mm(sbox, bbox), BED_TOUCH_MM))
             for bid in (s.get("Bed") or []):
                 # as the C# finds a Bed entry: an atlas id, a part's name, or (not an id) a word its name contains
                 bs = str(bid)

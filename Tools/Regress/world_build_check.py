@@ -281,6 +281,7 @@ def load_unity_scene(path, project, raw=False):
             line=vec_list(f.get("Line", [])), touches=list(f.get("Touches", [])),
             seam_names=list(f.get("SeamNames", [])), seam_flat=vec_list(f.get("SeamFlat", [])),
             seam_counts=int_list(f.get("SeamCounts", [])), line_counts=int_list(f.get("LineCounts", [])),
+            seam_kinds=list(f.get("SeamKinds", [])), narrow=num("Narrow") > 0, line_kinds=list(f.get("LineKinds", [])),
             V=V, T=T))
     statics = []
     for i in give_ids:
@@ -521,6 +522,17 @@ def derive_tissue_fields(tissues, statics, case, project, notes):
                     tbed.append(q)
         if any(looks.get(q.split(" ")[0]) == "Liver" or "Hepatovenous" in q or "Caudate" in q for q in tbed):
             for q in liver_statics:
+                if q not in tbed:
+                    tbed.append(q)
+        if t.get("main") and (case or {}).get("Bed"):
+            # the main organ's explicit Bed: the case's own list (resolved, exactly as listed), as the builder should write it
+            cb = []
+            for nm in case["Bed"]:
+                for q in find_bed(nm):
+                    if q not in cb:
+                        cb.append(q)
+            # no liver rule here: the world takes the list as given (a segment within reach that the case does not name is not its bed)
+            for q in cb:
                 if q not in tbed:
                     tbed.append(q)
         t["bed"] = [q.split(" ")[0] for q in tbed]
@@ -1003,6 +1015,7 @@ class World:
         self.fine_split = 0
         self.mixed_blocks = self.mixed_nodes = 0
         self.bed_ok = [None] * self.NO
+        self.coarse_bed = [None] * self.NO       # a coarse tissue's explicit Bed: glued to those parts only, whatever their class
         self.bed_reach = np.zeros(self.NO)
         self._bed_setup()
         self._fine_blocks(res)
@@ -1025,13 +1038,15 @@ class World:
                 continue
             if not d["bed_set"]:
                 continue
-            if not self.organs[oi].fine:
-                continue
             ok = np.zeros(self.NO, bool)
             if given:
                 for si in range(B, self.NO):
                     if any(bed_matches(self.organs[si].name, e) for e in d["bed"]):
                         ok[si] = True
+            if not self.organs[oi].fine:
+                if given:
+                    self.coarse_bed[oi] = ok
+                continue
             self.bed_ok[oi] = ok
             self.bed_reach[oi] = max(0.0, d["glue_reach"])
 
@@ -1238,7 +1253,10 @@ class World:
                 sorg = sorted(set(int(x) - 1 for x in row if x > B))
                 key = tuple(int(x) for x in chunk[r])
                 for d in dorg:
+                    cb = self.coarse_bed[d]
                     for so in sorg:
+                        if cb is not None and not cb[so]:
+                            continue        # a coarse tissue with an explicit Bed shares no block with a part it does not list
                         self.glue.setdefault((d, so), set()).add(key)
 
     # ------------------------------------------------------------ mixed blocks
@@ -1268,7 +1286,9 @@ class World:
         firstcls = np.where(nz.any(1), cl[np.arange(len(bs)), firstcol], -1)
         reg = nz & (cl == firstcls[:, None])
         free = 64 - reg.sum(1)
-        keep = (firstcls == 1) & (free > 0)
+        # J3: a Narrow sheet is taken into the blocks of its Bed whatever their class (DissectWorld.cs, the mixed stage)
+        any_narrow = any(self.organs[oi].fine and self.data[oi].get("narrow") and self.bed_ok[oi] is not None for oi in range(self.B))
+        keep = ((firstcls == 1) | ((firstcls > 1) & any_narrow)) & (free > 0)
         # C# block order: a block first appears with the lowest node (by linear cell index) of its cube, at that node's q
         lin = I + self.dims[0] * (J + self.dims[1] * K)
         linm = np.where(nz, lin, np.iinfo(np.int64).max)
@@ -1348,6 +1368,13 @@ class World:
                             continue
                         dd = ((fpos[sel][:, None, :] - spos[bed_nodes][None, :, :]) ** 2).sum(2)
                         passed[np.flatnonzero(sel)[~(dd <= lim).any(1)]] = False
+            skip_node = np.zeros(m, bool)
+            if int(firstcls[r]) != 1:
+                # another class: only a Narrow sheet with a Bed, and only where it passed its Bed (the rest is neither joined nor held back)
+                for o in np.unique(forg):
+                    if o >= self.B or not self.data[o].get("narrow") or bed_ok[o] is None:
+                        skip_node[forg == o] = True
+                skip_node |= ~passed
             stat_ok = passed.copy()
             # J2: a join with a data tissue of this block it is not declared to, or not near the junction of
             databad = np.zeros(m, bool)
@@ -1363,8 +1390,8 @@ class World:
                     if not ok.all():
                         databad[np.flatnonzero(sel)[~ok]] = True
                         self.record_pair(int(o), e, blk, False)
-            in_cube = passed & ~databad
-            held = np.flatnonzero(~in_cube)
+            in_cube = passed & ~databad & ~skip_node
+            held = np.flatnonzero(~in_cube & ~skip_node)
             if len(held):
                 for hx in held:
                     if stat_ok[hx]:
@@ -1534,6 +1561,8 @@ class World:
             joins.append(rec)
         for rec, k in zip(joins, keys):
             rec["sheet_free_side_joined"] = self._free_side_joined(k)
+            rec["seam_kind"] = self._seam_kind(k)
+            rec["sheet_narrow"] = any(self.data[q]["kind"] == "sheet" and self.data[q].get("narrow") for q in k)
         res["joins"] = joins
         res["bridges"] = dict(held_back=self.bridge_blocks, static=self.static_bridge_blocks, mixed_blocks=self.mixed_blocks,
                               mixed_nodes=self.mixed_nodes, fine_blocks_split=self.fine_split, j2on=self.j2on, explicit_joins=self.explicit)
@@ -1553,6 +1582,25 @@ class World:
         res["undeclared_joins"] = sorted(set(bad_undecl))
         res["joins_outside_junction"] = [dict(a=a, b=b, at=[float(x) for x in p]) for a, b, p in bad_out[:20]]
         res["joins_outside_junction_n"] = len(bad_out)
+
+    def _seam_kind(self, key):
+        """For a pair with a sheet: how the sheet's seam with the other tissue was placed (the builder's SeamKinds: "free-side", or
+        "far-edge" for a sheet lying wholly on the tissue, the seam along the far pinned edge); "none" when the sheet has no such seam
+        (the bag must tear its whole contact); None when the pair has no sheet."""
+        out = None
+        for d, e in (key, key[::-1]):
+            td = self.data[d]
+            if td["kind"] != "sheet":
+                continue
+            want = "seam_" + self.data[e]["tissue"]
+            names = td["seam_names"]
+            kinds = td.get("seam_kinds") or []
+            if want in names:
+                i = names.index(want)
+                out = kinds[i] if i < len(kinds) else "free-side"
+            else:
+                out = "none"
+        return out
 
     def _free_side_joined(self, key):
         """For a pair with a sheet: the sheet's joined particles (kept join nodes) on the free side of the sheet's seam with the other
@@ -1842,6 +1890,21 @@ def run_checks(res, opts):
     for j in (res["joins"] if getattr(opts, "free_side_fails", False) else []):
         if j.get("sheet_free_side_joined"):
             fails.append("%d joined particles of the sheet in '%s' + '%s' lie on the free side of its seam (the strip would stay held)" % (j["sheet_free_side_joined"], j["a"], j["b"]))
+    for oi in range(B):
+        d = organs[oi].data
+        if d is not None and d["kind"] == "sheet" and d.get("narrow") and len(d["pinned"]) == 0:
+            tot = sum(g["blocks"] for g in res["glue"] if g["tissue"] == organs[oi].name)
+            if tot == 0:
+                fails.append("narrow sheet '%s' floats: no pins and no glue to its far part (its Bed)" % d["tissue"])
+    for oi in range(B):
+        d = organs[oi].data
+        if d is None or organs[oi].fine or not d["bed"] or not d.get("bed_set", True):
+            continue
+        for pat in d["bed"]:
+            blocks = sum(g["blocks"] for g in res["glue"] if g["tissue"] == organs[oi].name and bed_matches(g["static"], pat))
+            inworld = any(bed_matches(organs[si].name, pat) for si in range(B, len(organs)))
+            if blocks == 0:
+                fails.append("'%s' lists %s in its Bed but is glued to it by 0 blocks: %s" % (d["tissue"], pat, "it is in the world but does not touch the tissue" if inworld else "no static organ of the world is named so (add it to -organs)"))
     for t, f in res["fused"].items():
         if getattr(opts, "fused_fails", False) and f.get("checked") and f["fused_points"] > 0:
             fails.append("sheet '%s' is fused: %d points far apart along the surface lie %.2f mm apart in space" % (t, f["fused_points"], f["closest_mm"]))
@@ -1890,7 +1953,8 @@ def report(res, scene_name, args_src, notes, fails, opts):
         sh = "; ".join("%s at %.2f..%.2f (from its end %.2f..%.2f)" % (k, v[0], v[1], 1 - v[1], 1 - v[0]) for k, v in j["shares"].items())
         fs = j.get("sheet_free_side_joined")
         L.append("  %s + %s: %d kept, %d dropped (%s)%s%s" % (j["a"], j["b"], j["kept"], j["dropped"], "declared" if j["declared"] else "NOT declared", ("; " + sh) if sh else "",
-                 ("; sheet particles joined on the free side of its seam: %d" % fs) if fs is not None else ""))
+                 (("; sheet seam: %s%s" % (j["seam_kind"], (" (NARROW sheet: no pins, glued to its Bed%s)" % ("; dividing its seam releases these %d kept joins" % j["kept"] if j["seam_kind"] == "join" else "")) if j.get("sheet_narrow") else "")) if j.get("seam_kind") else "") +
+                 (("; sheet particles joined on the free side of its seam: %d" % fs) if fs is not None else "")))
     L.append("glue (blocks that hold a data tissue and a static organ):")
     if not res["glue"]:
         L.append("  none")
@@ -2008,6 +2072,14 @@ def check_scene(target, opts):
         notes.append("the scene predates Kind/Bed/BedSet/JoinedTo/GlueReach (%s): derived as the builder writes them from case.json (--as-scene reads the scene as saved)" % ", ".join(stale))
     elif stale:
         notes.append("--as-scene: BedSet is false for %s; the world glues them to everything they touch and joins wherever tissues touch" % ", ".join(stale))
+    if getattr(opts, "main_bed", False) and (case or {}).get("Bed"):
+        # a scene built before the builder wrote the case's Bed into the main tissue: set it as the builder now does (the list as given, no liver rule)
+        for t in scene["tissues"]:
+            if t["main"]:
+                ids = [x for x in case["Bed"]]
+                t["bed"] = list(dict.fromkeys(list(t["bed"]) + ids))
+                t["bed_set"] = True
+                notes.append("--main-bed: the main tissue '%s' gets the case's Bed %s as its explicit Bed" % (t["tissue"], ", ".join(ids)))
     res = build_world(scene, args, case, opts, notes)
     if not opts.divide:
         opts.divide = procedure_divides(case_key)
@@ -2081,7 +2153,7 @@ def _box(lo, hi, step):
 def _tissue(name, kind, V, T, **kw):
     d = dict(name=name, tissue=name, main=False, fine=kind in ("tube", "sheet"), kind=kind, bed=[], bed_set=True, glue_reach=0.0,
              joined_to=[], pinned=np.zeros((0, 3)), pin_radius=0.003, line=np.zeros((0, 3)), touches=[], seam_names=[],
-             seam_flat=np.zeros((0, 3)), seam_counts=[], line_counts=[], V=V, T=T)
+             seam_flat=np.zeros((0, 3)), seam_counts=[], line_counts=[], seam_kinds=[], narrow=False, line_kinds=[], V=V, T=T)
     d.update(kw)
     return d
 
@@ -2103,8 +2175,8 @@ def selftest():
         as_scene = False
         fused_fails = True
 
-    def run(tissues, statics, divide=()):
-        args = Args(merge_flags(parse_flags("-surgeo-dissect-world 2 -surgeo-dissect-world-fine 4 -surgeo-dissect-world-organs STAT -surgeo-dissect-world-more none".split())))
+    def run(tissues, statics, divide=(), more="none"):
+        args = Args(merge_flags(parse_flags(("-surgeo-dissect-world 2 -surgeo-dissect-world-fine 4 -surgeo-dissect-world-organs STAT -surgeo-dissect-world-more " + more).split())))
         sc = dict(tissues=tissues, statics=[dict(name=n, loader=(lambda v=v: v)) for n, v in statics])
         res = build_world(sc, args, None, O, [])
         O.divide = list(divide)
@@ -2189,6 +2261,40 @@ def selftest():
     bv, bt = _box([0.001, 0.001, 0.001], [0.011, 0.011, 0.011], 0.002)
     votes, lo = voxelize(to_cells(bv, np.array([0, 0, 0], np.float32), 0.001), bt, [20, 20, 20])
     check("a 10 mm box on a 1 mm lattice fills 10^3 to 11^3 cells", 1000 <= int((votes >= 2).sum()) <= 1331, str(int((votes >= 2).sum())))
+
+    # ---- F: a Narrow sheet glued to its far part of another class (J3)
+    print("selftest F: a Narrow sheet on a class-2 organ")
+    stom = ("FJ2 STOMACH organ", _box([0.0, 0.0, 0.0], [0.014, 0.012, 0.014], 0.004))
+    sv, st_ = _box([0.002, 0.0105, 0.002], [0.012, 0.0125, 0.012], 0.002)
+    main = _tissue("organ", "organ", *_box([0.0, 0.040, 0.0], [0.020, 0.060, 0.020], 0.004), main=True, fine=False)
+    for narrow, bed in ((True, ["FJ2"]), (False, ["FJ2"]), (True, [])):
+        sheet = _tissue("sheet", "sheet", sv, st_, narrow=narrow, bed=bed)
+        res, fails = run([main, sheet], [stat, stom], more="STOMACH*")
+        g = [x for x in res["glue"] if x["tissue"] == "sheet" and "STOMACH" in x["static"]]
+        tag = "narrow=%s Bed=%s" % (narrow, bed)
+        if narrow and bed:
+            check(tag + ": glued to the class-2 organ", bool(g) and g[0]["blocks"] > 0, str([(x["static"], x["blocks"]) for x in g]))
+            check(tag + ": nothing to fail", not fails, "; ".join(fails))
+        elif not narrow:
+            check(tag + ": a class-2 organ gets no glue", not g)
+        else:
+            check(tag + ": no glue, and it floats", not g and any("floats" in x for x in fails), "; ".join(fails))
+
+    # ---- G: an organ's explicit Bed is glued to those parts only
+    print("selftest G: an organ with an explicit Bed beside two class-1 parts")
+    sa = ("FJ1 STAT a", _box([0.0, 0.0, 0.0], [0.010, 0.020, 0.020], 0.004))
+    sb = ("FJ3 STAT b", _box([0.030, 0.0, 0.0], [0.040, 0.020, 0.020], 0.004))
+    for bed in (["FJ1"], [], ["FJ1", "FJ9"]):
+        org = _tissue("organ", "organ", *_box([0.010, 0.0, 0.0], [0.030, 0.020, 0.020], 0.004), main=True, fine=False, bed=bed)
+        res, fails = run([org], [sa, sb])
+        gs = {x["static"] for x in res["glue"] if x["tissue"] == "organ"}
+        if bed == ["FJ1"]:
+            check("Bed FJ1: glued to FJ1 only", gs == {"FJ1 STAT a"}, str(gs))
+            check("Bed FJ1: nothing to fail", not fails, "; ".join(fails))
+        elif not bed:
+            check("no Bed: glued to everything it touches in class 1", gs == {"FJ1 STAT a", "FJ3 STAT b"}, str(gs))
+        else:
+            check("Bed FJ9 (not in the world): fails naming it", any("FJ9" in x and "0 blocks" in x for x in fails), "; ".join(fails))
     print("selftest %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 
@@ -2205,6 +2311,7 @@ def main():
     ap.add_argument("--ignore-lock", action="store_true", help="check although a pc_busy lock names the project (reads only; assets still must not be newer than the scene)")
     ap.add_argument("--free-side-fails", action="store_true", help="joined sheet particles on the free side of its seam are a failure (default: reported; the side rule is mine, see the report)")
     ap.add_argument("--no-lining", action="store_true", help="leave the wall's lining out of the coarse lattice (the offline experiments did)")
+    ap.add_argument("--main-bed", dest="main_bed", action="store_true", help="give the main tissue the case's Bed as its explicit Bed (for a scene built before the builder wrote it)")
     ap.add_argument("--selftest", action="store_true")
     # validation hooks: they replay the offline experiments' simplifications (their lattice origin and frame, the main body's vertex
     # cells only where free, no slot limit on a bridge's fixed particles); see the notes at the top of the report of the appendectomy

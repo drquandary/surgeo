@@ -73,6 +73,28 @@ namespace Surgeo.Runtime
         /// none or the world is not built.</summary>
         int GlueLeft();
 
+        /// <summary>The glue blocks still on within radius of the segment between two rest points (world) that ReleaseBedOwn would let go (not those shared with another data tissue). Nothing changes.</summary>
+        int GlueLeftAlong(Vector3 restA, Vector3 restB, float radius);
+
+        /// <summary>As the segment's, over a polyline of rest points: each block counted once.</summary>
+        int GlueLeftAlong(Vector3[] restLine, float radius);
+
+        /// <summary>As ReleaseBed, but the glue shared with another data tissue stays (that tissue releases it).</summary>
+        int ReleaseBedOwn(Vector3 restA, Vector3 restB, float radius);
+
+        /// <summary>The glue blocks still on that hold only this tissue's particles and static organs' (not another data tissue's).</summary>
+        int GlueLeftOwn();
+
+        /// <summary>The joins to another data tissue still on along a polyline of rest points (world): blocks holding both, each once.</summary>
+        int JoinsLeft(ITissue other, Vector3[] restLine, float radius);
+
+        /// <summary>All its joins to another data tissue still on, over the whole tissue (not only along a line).</summary>
+        int JoinsLeft(ITissue other);
+
+        /// <summary>Lets go of its joins to another data tissue along a polyline of rest points (world): its particles leave those blocks (the cut's way);
+        /// slivers left in no block are taken away and counted. Returns the blocks let go.</summary>
+        int ReleaseJoins(ITissue other, Vector3[] restLine, float radius, out int slivers);
+
         /// <summary>The glue still on under its specimen: its pieces minus the stump (a piece holding a pinned particle, or,
         /// with hasStump, the particle nearest stumpRest: world, at rest). specimenPieces is how many pieces are left
         /// (0: no specimen). Without a stump it is GlueLeft over its unpinned pieces.</summary>
