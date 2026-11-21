@@ -937,7 +937,7 @@ namespace Surgeo.Runtime
                 bedOk[oi] = okBed; bedReach[oi] = Mathf.Max(0f, bt.GlueReach);
             }
             var leftOut = new Dictionary<long, HashSet<int>>();     // (data organ, static organ) -> the blocks they only touch in
-            int bridgeBlocks = 0;
+            int bridgeBlocks = 0, staticBridgeBlocks = 0;
 
             // ---- one lattice for all of them
             Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
@@ -1197,7 +1197,7 @@ namespace Surgeo.Runtime
             bool j2On = _dataMode && B > 0;
             for (int oi = 0; oi < B && j2On; oi++) if (_organs[oi].Data == null || !_organs[oi].Data.BedSet) j2On = false;
             var tubeLine = new Vector3[B][]; var lineArc = new float[B][]; var tubeEnd = new Vector3[B]; var hasEnd = new bool[B];
-            var endReach = new float[B]; var endD = new float[B][]; var touchOf = new HashSet<int>[B];
+            var endReach = new float[B]; var endD = new float[B][]; var touchOf = new HashSet<int>[B]; var joinedOf = new HashSet<int>[B]; bool explicitJoins = false;
             var pairKept = new Dictionary<long, HashSet<int>>(); var pairDropped = new Dictionary<long, HashSet<int>>();
             var pairShare = new Dictionary<long, Vector2>();
             float sheetReach = 0.0025f + 0.5f * h;
@@ -1208,7 +1208,8 @@ namespace Surgeo.Runtime
                 for (int oi = 0; oi < B; oi++)
                 {
                     WorldTissue jt = _organs[oi].Data;
-                    touchOf[oi] = new HashSet<int>();
+                    touchOf[oi] = new HashSet<int>(); joinedOf[oi] = new HashSet<int>();
+                    if (jt.JoinedTo != null) foreach (string jn in jt.JoinedTo) if (byTissue.TryGetValue(jn, out int ji) && ji != oi) { joinedOf[oi].Add(ji); explicitJoins = true; }
                     if (jt.Touches != null) foreach (string tn in jt.Touches) if (byTissue.TryGetValue(tn, out int ti)) touchOf[oi].Add(ti);
                     if (jt.Kind == "tube" && jt.Line != null && jt.Line.Length >= 2)
                     {
@@ -1221,6 +1222,8 @@ namespace Surgeo.Runtime
                         endD[oi] = new float[B]; for (int e = 0; e < B; e++) endD[oi][e] = float.MaxValue;
                     }
                 }
+                if (!explicitJoins) Debug.Log("[Surgeo] Dissect world: no data tissue names the one it is joined to (WorldTissue.JoinedTo); the junctions are inferred from where a tube ends and what a sheet touches.");
+                else for (int oi = 0; oi < B; oi++) if (_organs[oi].Data.Kind == "tube" || _organs[oi].Data.Kind == "sheet") Debug.Log("[Surgeo] Dissect world: '" + _organs[oi].Name + "' is joined to " + (joinedOf[oi].Count == 0 ? "none" : string.Join(", ", System.Linq.Enumerable.Select(joinedOf[oi], x0 => _organs[x0].Name))) + " (JoinedTo).");
                 for (int a = 0; a < n; a++)
                 {
                     if ((_info[a] & 255) != 1) continue;
@@ -1234,14 +1237,27 @@ namespace Surgeo.Runtime
             bool Declared(int d, int e)
             {
                 if (!j2On || d == e) return true;
+                if (explicitJoins) return joinedOf[d].Contains(e) || joinedOf[e].Contains(d) || (OrganKind(d) && OrganKind(e));
                 if (DeclEnd(d, e) || DeclEnd(e, d) || touchOf[d].Contains(e) || touchOf[e].Contains(d)) return true;
                 return OrganKind(d) && OrganKind(e);
             }
-            // a particle a of tissue d may join tissue e's block (nodes: the block's particles)
+            // a particle a of tissue d may join tissue e's block (nodes: the block's particles): the pair is declared and a lies near the junction
             bool JoinOk(int a, int d, int e, List<int> nodes)
             {
                 if (!j2On || d == e || d >= B || e >= B) return true;
                 Vector3 pt = _rest[a];
+                if (explicitJoins)
+                {
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int x0 = side == 0 ? d : e, y0 = side == 0 ? e : d;      // x0 names y0
+                        if (!joinedOf[x0].Contains(y0)) continue;
+                        if (hasEnd[x0]) { if ((pt - tubeEnd[x0]).sqrMagnitude <= endReach[x0] * endReach[x0]) return true; continue; }
+                        float lim0 = sheetReach * sheetReach;
+                        foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && (pt - _rest[n2]).sqrMagnitude <= lim0) return true;
+                    }
+                    return OrganKind(d) && OrganKind(e);
+                }
                 if (DeclEnd(d, e) && (pt - tubeEnd[d]).sqrMagnitude <= endReach[d] * endReach[d]) return true;
                 if (DeclEnd(e, d) && (pt - tubeEnd[e]).sqrMagnitude <= endReach[e] * endReach[e]) return true;
                 if (touchOf[d].Contains(e) || touchOf[e].Contains(d))
@@ -1250,6 +1266,28 @@ namespace Surgeo.Runtime
                     foreach (int n2 in nodes) if (((_info[n2] >> 16) & 0xFFF) == e && (pt - _rest[n2]).sqrMagnitude <= lim) return true;
                 }
                 return OrganKind(d) && OrganKind(e);
+            }
+            int FreeSlot(int x0) { for (int sl = 8; sl < NR; sl++) if (nodeReg[NR * x0 + sl] < 0) return sl; return -1; }
+            // one more region of fixedNodes (up to 48) and an even sample of extra (up to 16); false when either side is empty
+            bool MakeBridge(List<int> fixedNodes, List<int> extra, List<int> sampled)
+            {
+                var bn = new List<int>(64); var bs = new List<int>(64);
+                foreach (int x0 in fixedNodes) { if (bn.Count >= 48) break; int sl0 = FreeSlot(x0); if (sl0 < 0) continue; bn.Add(x0); bs.Add(sl0); }
+                if (bn.Count == 0 || extra.Count == 0) return false;
+                int bcap = Mathf.Min(64 - bn.Count, 16); if (bcap <= 0) return false;
+                int every = (extra.Count + bcap - 1) / bcap, got = 0; sampled.Clear();
+                for (int s0 = 0; s0 < extra.Count && bn.Count < 64; s0 += every)
+                {
+                    int x0 = extra[s0], sl0 = FreeSlot(x0);
+                    if (sl0 < 0) continue;
+                    bn.Add(x0); bs.Add(sl0); sampled.Add(x0); got++;
+                }
+                if (got == 0) return false;
+                int bid = regOn.Count;
+                for (int q = 0; q < 64; q++) regNodes.Add(q < bn.Count ? bn[q] : -1);
+                for (int q = 0; q < bn.Count; q++) nodeReg[NR * bn[q] + bs[q]] = bid;
+                regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
+                return true;
             }
             float ShareAlong(int d, Vector3 pt)
             {
@@ -1329,7 +1367,7 @@ namespace Surgeo.Runtime
             if (_fine != null)
             {
                 Lat f = _fine;
-                var inCube = new List<int>(); var heldBack = new List<int>(); var statHere = new List<int>(); var statNodes = new List<int>(); var dataNodesHere = new List<int>(); var dataOrgs = new List<int>(); var heldOrgs = new List<int>();
+                var inCube = new List<int>(); var heldBack = new List<int>(); var statHere = new List<int>(); var statNodes = new List<int>(); var dataNodesHere = new List<int>(); var dataOrgs = new List<int>(); var heldOrgs = new List<int>(); var heldStat = new List<bool>(); var heldMask = new List<int>(); var sampledNodes = new List<int>();
                 for (int r = 0; r < whole; r++)
                 {
                     if (blockFine[r]) continue;
@@ -1350,7 +1388,7 @@ namespace Surgeo.Runtime
                         if ((_info[a] & 255) == 1) { dataHere++; dataNodesHere.Add(a); int dob = (_info[a] >> 16) & 0xFFF; if (!dataOrgs.Contains(dob)) dataOrgs.Add(dob); }
                         else { int so = (_info[a] >> 16) & 0xFFF; if (!statHere.Contains(so)) statHere.Add(so); statNodes.Add(a); }
                     }
-                    inCube.Clear(); heldBack.Clear();
+                    inCube.Clear(); heldBack.Clear(); heldStat.Clear(); heldMask.Clear();
                     for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
                     {
                         int a = f.NodeAt[i + f.Nx * (j + f.Ny * k)];
@@ -1371,22 +1409,24 @@ namespace Surgeo.Runtime
                                 foreach (int sn in statNodes) if (okBed[(_info[sn] >> 16) & 0xFFF] && (_rest[a] - _rest[sn]).sqrMagnitude <= lim) { pass = true; break; }
                             }
                         }
-                        // J2: nor does it join a data tissue of this block it is not declared to, or not near the junction of
-                        bool dataBad = false;
-                        if (j2On && dOrg < B)
-                            foreach (int e in dataOrgs)
-                            {
-                                if (e == dOrg) continue;
-                                if (JoinOk(a, dOrg, e, dataNodesHere)) { if (pass) RecordPair(dOrg, e, r, true, a); }
-                                else { dataBad = true; RecordPair(dOrg, e, r, false, -1); }
-                            }
-                        if (pass && !dataBad) inCube.Add(a); else heldBack.Add(a);
+                        // J2: nor does it join a data tissue of this block it is not declared to, or not near the junction of; the
+                        // ones it passes are in its mask (by index in dataOrgs)
+                        bool dataBad = false; int mask = 0;
+                        for (int ei = 0; ei < dataOrgs.Count; ei++)
+                        {
+                            int e = dataOrgs[ei];
+                            if (e == dOrg) { mask |= 1 << ei; continue; }
+                            if (JoinOk(a, dOrg, e, dataNodesHere)) mask |= 1 << ei;
+                            else { dataBad = true; RecordPair(dOrg, e, r, false, -1); }
+                        }
+                        if (pass && !dataBad) inCube.Add(a); else { heldBack.Add(a); heldStat.Add(pass); heldMask.Add(mask); }
                     }
                     if (heldBack.Count > 0)
                     {
-                        foreach (int a in heldBack)
+                        for (int hx = 0; hx < heldBack.Count; hx++)
                         {
-                            int dOrgan = (_info[a] >> 16) & 0xFFF;
+                            if (heldStat[hx]) continue;
+                            int dOrgan = (_info[heldBack[hx]] >> 16) & 0xFFF;
                             foreach (int so in statHere)
                             {
                                 if (bedOk[dOrgan] == null || (bedOk[dOrgan][so] && bedReach[dOrgan] <= 0f)) continue;
@@ -1395,51 +1435,31 @@ namespace Surgeo.Runtime
                                 lb.Add(r);
                             }
                         }
-                        // the data tissues of the block that the held-back tissue is declared to (the gall bladder for the duct) still hold
-                        // it, as when no static organ lies there: a region of their particles and its, without the static organ's
-                        if (dataHere > 0)
+                        heldOrgs.Clear();
+                        foreach (int a in heldBack) { int d0 = (_info[a] >> 16) & 0xFFF; if (!heldOrgs.Contains(d0)) heldOrgs.Add(d0); }
+                        foreach (int d0 in heldOrgs)
                         {
-                            heldOrgs.Clear();
-                            foreach (int a in heldBack) { int d0 = (_info[a] >> 16) & 0xFFF; if (!heldOrgs.Contains(d0)) heldOrgs.Add(d0); }
-                            foreach (int d0 in heldOrgs)
+                            // (1) the data tissues of the block the held-back tissue passed its join test for (the gall bladder for the
+                            // duct) still hold the nodes that passed, without the static organ: a region of their particles and the nodes'
+                            for (int ei = 0; ei < dataOrgs.Count; ei++)
                             {
-                                var bnodes = new List<int>(64); var bslots = new List<int>(64); var jorgs = new List<int>();
-                                foreach (int dn in dataNodesHere)
-                                {
-                                    int e = (_info[dn] >> 16) & 0xFFF;
-                                    if (e == d0 || bnodes.Count >= 48 || !Declared(d0, e)) continue;
-                                    int bsl = -1;
-                                    for (int sl = 8; sl < NR; sl++) if (nodeReg[NR * dn + sl] < 0) { bsl = sl; break; }
-                                    if (bsl < 0) continue;
-                                    bnodes.Add(dn); bslots.Add(bsl); if (!jorgs.Contains(e)) jorgs.Add(e);
-                                }
-                                int dataIn = bnodes.Count;
-                                var mine0 = new List<int>();
-                                foreach (int a in heldBack)
-                                {
-                                    if (((_info[a] >> 16) & 0xFFF) != d0) continue;
-                                    foreach (int e in jorgs) if (JoinOk(a, d0, e, dataNodesHere)) { mine0.Add(a); break; }
-                                }
-                                int bcap = Mathf.Min(64 - dataIn, 16), bevery = bcap > 0 && mine0.Count > 0 ? (mine0.Count + bcap - 1) / bcap : 0, kept = 0;
-                                if (bevery > 0 && dataIn > 0)
-                                {
-                                    for (int s = 0; s < mine0.Count && bnodes.Count < 64; s += bevery)
-                                    {
-                                        int a = mine0[s], slot = -1;
-                                        for (int sl = 8; sl < NR; sl++) if (nodeReg[NR * a + sl] < 0) { slot = sl; break; }
-                                        if (slot < 0) continue;
-                                        bnodes.Add(a); bslots.Add(slot); kept++;
-                                        foreach (int e in jorgs) RecordPair(d0, e, r, true, a);
-                                    }
-                                    if (kept > 0)
-                                    {
-                                        int bid = regOn.Count;
-                                        for (int q = 0; q < 64; q++) regNodes.Add(q < bnodes.Count ? bnodes[q] : -1);
-                                        for (int q = 0; q < bnodes.Count; q++) nodeReg[NR * bnodes[q] + bslots[q]] = bid;
-                                        regAlt.Add(-1); regAlt.Add(-1); regOn.Add(1);
-                                        bridgeBlocks++;
-                                    }
-                                }
+                                int e = dataOrgs[ei]; if (e == d0) continue;
+                                var eNodes = new List<int>(); var passed = new List<int>();
+                                foreach (int dn in dataNodesHere) if (((_info[dn] >> 16) & 0xFFF) == e) eNodes.Add(dn);
+                                for (int hx = 0; hx < heldBack.Count; hx++)
+                                    if (((_info[heldBack[hx]] >> 16) & 0xFFF) == d0 && (heldMask[hx] & (1 << ei)) != 0) passed.Add(heldBack[hx]);
+                                if (passed.Count == 0 || eNodes.Count == 0) continue;
+                                if (MakeBridge(eNodes, passed, sampledNodes)) { bridgeBlocks++; foreach (int sa in sampledNodes) RecordPair(d0, e, r, true, sa); }
+                            }
+                            // (2) the nodes that passed their Bed but failed a data join keep their static glue: a region of the Bed
+                            // organs' particles and the nodes', without the data organ
+                            var okNodes = new List<int>();
+                            for (int hx = 0; hx < heldBack.Count; hx++) if (heldStat[hx] && ((_info[heldBack[hx]] >> 16) & 0xFFF) == d0) okNodes.Add(heldBack[hx]);
+                            if (okNodes.Count > 0 && statNodes.Count > 0)
+                            {
+                                var bedNodes = new List<int>();
+                                foreach (int sn in statNodes) if (bedOk[d0] == null || bedOk[d0][(_info[sn] >> 16) & 0xFFF]) bedNodes.Add(sn);
+                                if (MakeBridge(bedNodes, okNodes, sampledNodes)) staticBridgeBlocks++;
                             }
                         }
                     }
@@ -1453,6 +1473,7 @@ namespace Surgeo.Runtime
                         while (q0 < 64 && regNodes[r * 64 + q0] >= 0) q0++;
                         if (q0 >= 64) break;
                         regNodes[r * 64 + q0] = a; nodeReg[NR * a + slot] = r; mixedNodes++; any = true;
+                        { int d1 = (_info[a] >> 16) & 0xFFF; foreach (int e1 in dataOrgs) if (e1 != d1) RecordPair(d1, e1, r, true, a); }
                     }
                     if (any) mixedBlocks++;
                 }
@@ -1525,6 +1546,7 @@ namespace Surgeo.Runtime
                     Debug.Log("[Surgeo] Dissect world: joins: " + fineSplit + " fine-lattice blocks split between tissues that are not joined here.");
                 }
                 else Debug.Log("[Surgeo] Dissect world: joins: the scene predates BedSet; data tissues join wherever they touch (as before).");
+                if (staticBridgeBlocks > 0) Debug.Log("[Surgeo] Dissect world: " + staticBridgeBlocks + " blocks keep a tissue glued to its Bed organ where it failed a data join (a region of the Bed organ's particles and the tissue's, without the data organ).");
                 if (bridgeBlocks > 0) Debug.Log("[Surgeo] Dissect world: " + bridgeBlocks + " blocks keep a held-back tissue joined to the data tissues of a block that also holds a static organ (the duct to the gall bladder), without that organ.");
             }
             foreach (int r in crossOf)

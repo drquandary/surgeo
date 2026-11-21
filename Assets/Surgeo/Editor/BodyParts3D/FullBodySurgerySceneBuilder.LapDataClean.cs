@@ -1024,9 +1024,22 @@ namespace Surgeo.Editor.BodyParts3D
                     // atlas parts by their FJ id (the world compares it exactly); a CT part by its name up to "(CT"
                     wt.Bed = tBed.Select(b => IsCtPart(b) || string.IsNullOrEmpty(b.Id) ? WorldPattern(WorldName(b)).TrimEnd('*') : b.Id).Distinct().ToArray();
                     wt.BedSet = true;
+                    // the structures it is joined to (the world joins two data tissues only where one names the other): a tube's EndAt, a sheet's Of and its seams' tissues
+                    var joinedTo = new List<string>();
+                    if (st.Builder == "tube" && !string.IsNullOrEmpty(st.EndAt) && _world.ContainsKey(st.EndAt)) joinedTo.Add(st.EndAt);
+                    if (st.Builder == "sheet")
+                    {
+                        if (!string.IsNullOrEmpty(st.Of) && _world.ContainsKey(st.Of)) joinedTo.Add(st.Of);
+                        foreach (string sn in wt.SeamNames ?? Array.Empty<string>())
+                        {
+                            string other = sn.StartsWith("seam_", StringComparison.Ordinal) ? sn.Substring(5) : sn;
+                            if (_world.ContainsKey(other) && !joinedTo.Contains(other)) joinedTo.Add(other);
+                        }
+                    }
+                    wt.JoinedTo = joinedTo.ToArray();
                     // a Root-free tube attached only at its EndAt (the appendix): glued there, not along its length
                     wt.GlueReach = st.Builder == "tube" && string.Equals(st.Root, "free", StringComparison.OrdinalIgnoreCase) && explicitBed.Count == 0 && wt.Bed.Length > 0 ? WorldInto + 0.001f : 0f;
-                    log.Append("tissue bed of '" + st.Name + "' (" + st.Builder + "): " + (st.Builder == "organ" && wt.Bed.Length == 0 ? "the case's bed" : wt.Bed.Length == 0 ? "none (it only collides with the organs it lies on)" : string.Join(", ", tBed.Select(b => b.Name)) + (wt.GlueReach > 0f ? ", within " + (wt.GlueReach * 1000f).ToString("0") + " mm of it" : "")) + "\n");
+                    log.Append("tissue bed of '" + st.Name + "' (" + st.Builder + "): " + (st.Builder == "organ" && wt.Bed.Length == 0 ? "the case's bed" : wt.Bed.Length == 0 ? "none (it only collides with the organs it lies on)" : string.Join(", ", tBed.Select(b => b.Name)) + (wt.GlueReach > 0f ? ", within " + (wt.GlueReach * 1000f).ToString("0") + " mm of it" : "")) + (wt.JoinedTo.Length > 0 ? "; joined to " + string.Join(", ", wt.JoinedTo) : "") + "\n");
                 }
                 var bedIds = new HashSet<string>(bed.Select(b => b.part.Id));
                 // -organs matches by substring and does not read a star (OrganParts), so a CT part is its name up to the tag

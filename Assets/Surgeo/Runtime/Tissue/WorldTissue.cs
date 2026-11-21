@@ -32,6 +32,8 @@ namespace Surgeo.Runtime
         public bool BedSet;
         [Tooltip("When above 0 (m): a tube attached only at its end is glued to its Bed organ only where it lies within this of the organ's particles (the appendix's base, not its length).")]
         public float GlueReach;
+        [Tooltip("From the builder: the structures (TissueName) this tissue is joined to: a tube's EndAt, a sheet's Of and the tissues of its seams. Two data tissues share blocks only where one names the other (and only near the junction); when no tissue names any, the world infers it from where a tube ends and what a sheet touches.")]
+        public string[] JoinedTo = new string[0];
 
         [Tooltip("Optional, from the builder: the structure's centre line (world, at rest). When set, the plan uses it in place of the line it fits from the points (a folded slab or a tortuous tube has bin means off the tissue).")]
         public Vector3[] Line = new Vector3[0];
