@@ -57,6 +57,15 @@ EXTRA = NR - 8
 FOFF = 1 << 40              # a fine node's id is FOFF + its cell's linear index; a coarse node's its cell's
 MIN_PIECE = 50              # a tube's pieces under this many particles are not counted
 
+# The sheet join reach, ONE place: WorldTissue.SheetJoinReach(fineH) = 1.5 mm + fineH / 2. A sheet's particle joins a tissue where it
+# lies within it of the tissue's rest-mesh SURFACE (point to triangle; DissectWorld.cs SurfaceGrid, JoinOk).
+SHEET_JOIN_BASE = 0.0015
+
+
+def sheet_join_reach(fine_h):
+    return SHEET_JOIN_BASE + 0.5 * fine_h
+
+
 # builder constants (FullBodySurgerySceneBuilder.LapDataClean.cs)
 WORLD_INTO = 0.002          # :46
 FINE_H = 0.0005             # :48
@@ -951,7 +960,9 @@ class World:
         self.j2on, self.explicit, self.joined, self.touch = j2on, explicit, joined, touch
         self.has_end, self.tube_end, self.end_reach = has_end, tube_end, end_reach
         self.tube_line, self.line_arc = tube_line, line_arc
-        self.sheet_reach = 0.0025 + 0.5 * self.h
+        self.sheet_reach = sheet_join_reach(self.hf)
+        self._surf = {}
+        self._memo = {}
         self.data = data
         # all data particles' positions and organs (coarse and fine) for the end distances and the pieces
         cown = self.owner
@@ -1045,6 +1056,7 @@ class World:
             return np.ones(n, bool)
         sr2 = self.sheet_reach ** 2
         near_e = None
+        is_sheet = lambda x: self.data[x]["kind"] == "sheet"
 
         def near_nodes():
             nonlocal near_e
@@ -1060,19 +1072,33 @@ class World:
         def near_end(x):
             return ((pts - self.tube_end[x]) ** 2).sum(1) <= self.end_reach[x] ** 2
 
+        def sheet_test(sheet_is_d):
+            """A sheet's join (JoinOk): d is the sheet: its particle against e's surface; e is the sheet: the sheet's particles of the
+            block against d's surface."""
+            if sheet_is_d:
+                return self.near_surface(e, pts)
+            m = norg == e
+            hit = bool(m.any() and self.near_surface(d, npos[m]).any())
+            return np.full(n, hit)
+
         ok = np.zeros(n, bool)
         if self.explicit:
             for x0, y0 in ((d, e), (e, d)):
                 if y0 not in self.joined[x0]:
                     continue
-                ok |= near_end(x0) if self.has_end[x0] else near_nodes()
+                ok |= near_end(x0) if self.has_end[x0] else sheet_test(x0 == d)
         else:
             if self.decl_end(d, e):
                 ok |= near_end(d)
             if self.decl_end(e, d):
                 ok |= near_end(e)
             if e in self.touch[d] or d in self.touch[e]:
-                ok |= near_nodes()
+                if is_sheet(d) and not is_sheet(e):
+                    ok |= sheet_test(True)
+                elif is_sheet(e) and not is_sheet(d):
+                    ok |= sheet_test(False)
+                else:
+                    ok |= near_nodes()
         if self.organ_kind(d) and self.organ_kind(e):
             ok[:] = True
         return ok
@@ -1506,6 +1532,8 @@ class World:
                 if (x, y) in self.pair_share:
                     rec["shares"][organs[x].name] = list(self.pair_share[(x, y)])
             joins.append(rec)
+        for rec, k in zip(joins, keys):
+            rec["sheet_free_side_joined"] = self._free_side_joined(k)
         res["joins"] = joins
         res["bridges"] = dict(held_back=self.bridge_blocks, static=self.static_bridge_blocks, mixed_blocks=self.mixed_blocks,
                               mixed_nodes=self.mixed_nodes, fine_blocks_split=self.fine_split, j2on=self.j2on, explicit_joins=self.explicit)
@@ -1525,6 +1553,50 @@ class World:
         res["undeclared_joins"] = sorted(set(bad_undecl))
         res["joins_outside_junction"] = [dict(a=a, b=b, at=[float(x) for x in p]) for a, b, p in bad_out[:20]]
         res["joins_outside_junction_n"] = len(bad_out)
+
+    def _free_side_joined(self, key):
+        """For a pair with a sheet: the sheet's joined particles (kept join nodes) on the free side of the sheet's seam with the other
+        tissue, i.e. away from that tissue (the strip the cut frees must not stay held to it). Must be 0. None when no sheet or seam."""
+        out = None
+        for d, e in (key, key[::-1]):
+            td = self.data[d]
+            if td["kind"] != "sheet":
+                continue
+            names = td["seam_names"]
+            want = "seam_" + self.data[e]["tissue"]
+            if want not in names:
+                continue
+            i0 = sum(td["seam_counts"][:names.index(want)])
+            seam = td["seam_flat"][i0:i0 + td["seam_counts"][names.index(want)]]
+            if len(seam) < 2:
+                continue
+            org = self.organs[e]
+            pos = self.f_pos[self.f_org == e] if org.fine and self.fowner is not None else self.cd_pos[self.cd_org == e]
+            if len(pos) == 0:
+                continue
+            pos = pos[::max(1, len(pos) // 20000)]
+            tang = np.gradient(seam, axis=0)
+            tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-12)
+            toward = np.zeros_like(seam)
+            for s0 in range(0, len(seam), 64):
+                dd = ((seam[s0:s0 + 64, None, :] - pos[None, :, :]) ** 2).sum(2)
+                v = pos[dd.argmin(1)] - seam[s0:s0 + 64]
+                v -= (v * tang[s0:s0 + 64]).sum(1, keepdims=True) * tang[s0:s0 + 64]
+                toward[s0:s0 + 64] = v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
+            seen = set()
+            n_free = 0
+            for dd_, ee_, p in self.kept_nodes:
+                if dd_ != d or ee_ != e:
+                    continue
+                kk = tuple(np.round(p, 6))
+                if kk in seen:
+                    continue
+                seen.add(kk)
+                j = int(np.argmin(((seam - p) ** 2).sum(1)))
+                if float(((p - seam[j]) * toward[j]).sum()) < -0.5 * self.hf:
+                    n_free += 1
+            out = (out or 0) + n_free
+        return out
 
     def _declared_independent(self, d, e):
         if self.organ_kind(d) and self.organ_kind(e):
@@ -1546,9 +1618,44 @@ class World:
             if self.has_end[x]:
                 if float(((p - self.tube_end[x]) ** 2).sum()) <= self.end_reach[x] ** 2:
                     return True
-            elif self._near_tissue(e, p, self.sheet_reach):
+            elif x == d and self.near_surface(e, p[None, :])[0]:
+                return True
+            elif x == e and self._near_tissue(e, p, self.sheet_reach + 2 * self.h):
                 return True
         return False
+
+    def near_surface(self, e, pts):
+        """Each point's distance to tissue e's rest-mesh surface <= the sheet join reach (SurfaceGrid.Within): a hash grid of triangles."""
+        if e not in self._surf:
+            V, T = self.organs[e].V.astype(np.float64), self.organs[e].T
+            r = self.sheet_reach
+            cell = max(0.004, 2 * r)
+            A, B_, C = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+            lo = np.floor((np.minimum(A, np.minimum(B_, C)) - r) / cell).astype(np.int64)
+            hi = np.floor((np.maximum(A, np.maximum(B_, C)) + r) / cell).astype(np.int64)
+            grid = {}
+            for i in range(len(T)):
+                for x in range(lo[i, 0], hi[i, 0] + 1):
+                    for y in range(lo[i, 1], hi[i, 1] + 1):
+                        for z in range(lo[i, 2], hi[i, 2] + 1):
+                            grid.setdefault((x, y, z), []).append(i)
+            self._surf[e] = (A, B_, C, cell, {k: np.array(v) for k, v in grid.items()})
+        A, B_, C, cell, grid = self._surf[e]
+        pts = np.asarray(pts, np.float64)
+        out = np.zeros(len(pts), bool)
+        keys = np.floor(pts / cell).astype(np.int64)
+        memo = self._memo.setdefault(e, {})
+        for i in range(len(pts)):
+            mk = pts[i].tobytes()
+            if mk in memo:
+                out[i] = memo[mk]
+                continue
+            tr = grid.get((int(keys[i, 0]), int(keys[i, 1]), int(keys[i, 2])))
+            if tr is not None:
+                q = closest_on_tri(np.repeat(pts[i:i + 1], len(tr), 0), A[tr], B_[tr], C[tr])
+                out[i] = float(((q - pts[i]) ** 2).sum(1).min()) <= self.sheet_reach ** 2
+            memo[mk] = bool(out[i])
+        return out
 
     def _near_tissue(self, e, p, r):
         """Whether a particle of tissue e lies within r (m) of the point p (a window of the lattice e lives on)."""
@@ -1645,36 +1752,75 @@ class World:
 
 
 def fused_points(P, rows, cols, thick):
-    """FusedPoints (LapDataClean.cs) on a sheet's mid-surface grid (rows x cols points, row major), as BuildSheetClean calls it
-    : points more than 2 x thickness apart along the surface (the arc lengths down a column and along a row) that lie nearer
-    in space than thickness + 1 mm. Returns (the number of such pairs, the closest such distance in m or None)."""
-    apart_along, apart_in = 2.0 * thick, thick + 0.001
-    Pg = P.reshape(rows, cols, 3)
-    arc_row = np.zeros((rows, cols))
-    arc_col = np.zeros((rows, cols))
-    arc_row[:, 1:] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=1), axis=2), axis=1)
-    arc_col[1:, :] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=0), axis=2), axis=0)
-    ra = np.repeat(np.arange(rows), cols)
-    ca = np.tile(np.arange(cols), rows)
+    """FusedPoints (LapDataClean.cs, T2a): pairs of grid points nearer in space than thickness + 1 mm yet more than 2 x (thickness +
+    1 mm) apart along the surface, the surface distance being the shortest path over the grid's points with both diagonals of every
+    cell. Returns (the number of such pairs, the closest such distance in m or None)."""
+    import heapq
+    import time as _t
+    t_end = _t.time() + 12.0      # a time budget: a badly fused sheet has thousands of pairs; the count is then a lower bound
+    apart_in = thick + 0.001
+    apart_along = 2.0 * apart_in
     n = len(P)
     Pc = P - P.mean(0)
     sq = (Pc * Pc).sum(1)
-    count, closest = 0, None
+    pairs_a, pairs_b = [], []
     for s0 in range(0, n, 1024):
         s1 = min(n, s0 + 1024)
         d2 = sq[s0:s1, None] + sq[None, :] - 2.0 * (Pc[s0:s1] @ Pc.T)
         ia, ib = np.nonzero(d2 < apart_in * apart_in)
         ia = ia + s0
         keep = ib > ia
-        ia, ib = ia[keep], ib[keep]
-        if len(ia) == 0:
-            continue
-        dv = arc_col[ra[ia], ca[ia]] - arc_col[ra[ib], ca[ia]]
-        dh = arc_row[ra[ib], ca[ia]] - arc_row[ra[ib], ca[ib]]
-        far = np.sqrt(dv * dv + dh * dh) > apart_along
-        if far.any():
-            count += int(far.sum())
-            dd = float(np.sqrt(np.maximum(0.0, ((P[ia[far]] - P[ib[far]]) ** 2).sum(1))).min())
+        pairs_a.append(ia[keep])
+        pairs_b.append(ib[keep])
+    ia = np.concatenate(pairs_a) if pairs_a else np.zeros(0, int)
+    ib = np.concatenate(pairs_b) if pairs_b else np.zeros(0, int)
+    if len(ia) == 0:
+        return 0, None
+    # a path along rows and columns only is a valid path, so a pair already near along it is not fused (cheap prune)
+    Pg = P.reshape(rows, cols, 3)
+    arc_row = np.zeros((rows, cols))
+    arc_col = np.zeros((rows, cols))
+    arc_row[:, 1:] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=1), axis=2), axis=1)
+    arc_col[1:, :] = np.cumsum(np.linalg.norm(np.diff(Pg, axis=0), axis=2), axis=0)
+    ra, ca = ia // cols, ia % cols
+    rb, cb = ib // cols, ib % cols
+    lpath = np.sqrt((arc_col[ra, ca] - arc_col[rb, ca]) ** 2 + (arc_row[rb, ca] - arc_row[rb, cb]) ** 2)
+    cand = lpath > apart_along
+    ia, ib = ia[cand], ib[cand]
+    if len(ia) == 0:
+        return 0, None
+    nbr = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+    count, closest = 0, None
+    order = np.argsort(ia, kind="stable")
+    ia, ib = ia[order], ib[order]
+    starts = np.flatnonzero(np.r_[True, ia[1:] != ia[:-1]])
+    ends = np.r_[starts[1:], len(ia)]
+    for s, e in zip(starts, ends):
+        if _t.time() > t_end and count > 0:
+            break
+        a = int(ia[s])
+        want = set(int(x) for x in ib[s:e])
+        dist = {a: 0.0}
+        heap = [(0.0, a)]
+        reached = set()
+        while heap:
+            d, u = heapq.heappop(heap)
+            if d > dist.get(u, 1e9):
+                continue
+            if u in want:
+                reached.add(u)
+            ur, uc = divmod(u, cols)
+            for dr, dc in nbr:
+                vr, vc = ur + dr, uc + dc
+                if 0 <= vr < rows and 0 <= vc < cols:
+                    v = vr * cols + vc
+                    nd = d + float(np.linalg.norm(P[v] - P[u]))
+                    if nd <= apart_along and nd < dist.get(v, 1e9):
+                        dist[v] = nd
+                        heapq.heappush(heap, (nd, v))
+        for bnode in want - reached:
+            count += 1
+            dd = float(np.linalg.norm(P[a] - P[bnode]))
             closest = dd if closest is None else min(closest, dd)
     return count, closest
 
@@ -1693,6 +1839,9 @@ def run_checks(res, opts):
     if res["joins_outside_junction_n"]:
         j = res["joins_outside_junction"][0]
         fails.append("%d join nodes outside their declared junction, e.g. '%s' against '%s' at %s" % (res["joins_outside_junction_n"], j["a"], j["b"], [round(x, 4) for x in j["at"]]))
+    for j in (res["joins"] if getattr(opts, "free_side_fails", False) else []):
+        if j.get("sheet_free_side_joined"):
+            fails.append("%d joined particles of the sheet in '%s' + '%s' lie on the free side of its seam (the strip would stay held)" % (j["sheet_free_side_joined"], j["a"], j["b"]))
     for t, f in res["fused"].items():
         if getattr(opts, "fused_fails", False) and f.get("checked") and f["fused_points"] > 0:
             fails.append("sheet '%s' is fused: %d points far apart along the surface lie %.2f mm apart in space" % (t, f["fused_points"], f["closest_mm"]))
@@ -1737,9 +1886,11 @@ def report(res, scene_name, args_src, notes, fails, opts):
     L.append("joins between data tissues (blocks kept / dropped as contact only; share = arc from the tube's first line point, as the world logs it):")
     if not res["joins"]:
         L.append("  none")
-    for j in res["joins"]:
+    for j in res.get("joins", []):
         sh = "; ".join("%s at %.2f..%.2f (from its end %.2f..%.2f)" % (k, v[0], v[1], 1 - v[1], 1 - v[0]) for k, v in j["shares"].items())
-        L.append("  %s + %s: %d kept, %d dropped (%s)%s" % (j["a"], j["b"], j["kept"], j["dropped"], "declared" if j["declared"] else "NOT declared", ("; " + sh) if sh else ""))
+        fs = j.get("sheet_free_side_joined")
+        L.append("  %s + %s: %d kept, %d dropped (%s)%s%s" % (j["a"], j["b"], j["kept"], j["dropped"], "declared" if j["declared"] else "NOT declared", ("; " + sh) if sh else "",
+                 ("; sheet particles joined on the free side of its seam: %d" % fs) if fs is not None else ""))
     L.append("glue (blocks that hold a data tissue and a static organ):")
     if not res["glue"]:
         L.append("  none")
@@ -2022,6 +2173,8 @@ def selftest():
     nf, cf = fused_points(flat, rows, cols, thick)
     nd, cd = fused_points(fold, rows, cols, thick)
     check("a flat grid has no fused points", nf == 0, str(nf))
+    shear = np.array([[0.001 * c + 0.0015 * r, 0.001 * r, 0.0] for r in range(rows) for c in range(cols)])
+    check("a sheared flat grid has none (the diagonals shorten the path)", fused_points(shear, rows, cols, thick)[0] == 0)
     check("a grid folded onto itself does", nd > 0 and cd < 0.0035, "%d, closest %.2f mm" % (nd, (cd or 0) * 1e3))
     n = rows * cols
     nrm = np.tile([0, 0, 1.0], (n, 1))
@@ -2050,6 +2203,7 @@ def main():
     ap.add_argument("--as-scene", action="store_true", help="use the scene's WorldTissue fields as saved (do not derive Bed/JoinedTo/Kind)")
     ap.add_argument("--fused-fails", action="store_true", help="a fused sheet is a failure (default: reported only)")
     ap.add_argument("--ignore-lock", action="store_true", help="check although a pc_busy lock names the project (reads only; assets still must not be newer than the scene)")
+    ap.add_argument("--free-side-fails", action="store_true", help="joined sheet particles on the free side of its seam are a failure (default: reported; the side rule is mine, see the report)")
     ap.add_argument("--no-lining", action="store_true", help="leave the wall's lining out of the coarse lattice (the offline experiments did)")
     ap.add_argument("--selftest", action="store_true")
     # validation hooks: they replay the offline experiments' simplifications (their lattice origin and frame, the main body's vertex
