@@ -484,6 +484,9 @@ namespace Surgeo.Runtime
             public string Name;
             public Transform T;
             public MeshRenderer Renderer;
+            public bool RtSaved;
+            public UnityEngine.Experimental.Rendering.RayTracingMode RtOld;
+            public ShadowCastingMode RtShadowOld;
             public MeshFilter Filter;
             public SoftBodyObject Body;
             /// <summary>A tissue made from data (option C): no old body; its rest mesh's vertices ride as its points.</summary>
@@ -748,6 +751,7 @@ namespace Surgeo.Runtime
                 if (o.Draw != null) Destroy(o.Draw);
                 if (o.Mesh != null) Destroy(o.Mesh);
                 if (o.Renderer != null) o.Renderer.forceRenderingOff = false;
+                if (o.Renderer != null && o.RtSaved) { o.Renderer.rayTracingMode = o.RtOld; o.Renderer.shadowCastingMode = o.RtShadowOld; o.RtSaved = false; }
             }
             _organs.Clear();
             foreach (BodyRef br in _bodies) if (br.Body != null) br.Body.ExternallyStepped = false;
@@ -2374,7 +2378,9 @@ namespace Surgeo.Runtime
             CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
+            _rtCleanOrig = _rtCleanSplat = 0;
             foreach (Organ o in _organs) if (!(o.Body != null && OldSkin(o.Name))) BuildDraw(o);
+            if (RtClean) Debug.Log("[Surgeo] rt-clean: " + _rtCleanOrig + " original renderers and " + _rtCleanSplat + " splat renderers taken out of ray tracing");
 
             foreach (BodyRef br in _bodies) if (br.Body != null) br.Body.ExternallyStepped = true;
             foreach (BodyRef br in _bodies) if (br.Data != null) br.Data.Built = true;
@@ -2856,6 +2862,19 @@ namespace Surgeo.Runtime
             }
         }
 
+        // -surgeo-world-rt-clean 1: the hidden originals and the splat draws leave the ray-tracing structure (no ghost shadows)
+        static readonly bool RtClean = SurgeoCommandLine.RawValue("-surgeo-world-rt-clean") == "1";
+        int _rtCleanOrig, _rtCleanSplat;
+
+        void RtCleanOriginal(Organ o)
+        {
+            if (!RtClean || o.Renderer == null || o.RtSaved) return;
+            o.RtSaved = true; o.RtOld = o.Renderer.rayTracingMode; o.RtShadowOld = o.Renderer.shadowCastingMode;
+            o.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
+            o.Renderer.shadowCastingMode = ShadowCastingMode.Off;
+            _rtCleanOrig++;
+        }
+
         void BuildDraw(Organ o)
         {
             if (o.SplatCount == 0) return;
@@ -2865,6 +2884,7 @@ namespace Surgeo.Runtime
             var mf = o.Draw.AddComponent<MeshFilter>();
             var mr = o.Draw.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = ShadowCastingMode.Off;
+            if (RtClean) { mr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off; _rtCleanSplat++; }
             Material[] src = o.Renderer != null ? o.Renderer.sharedMaterials : new Material[0];
             var mats = new Material[o.SubCount];
             for (int i = 0; i < o.SubCount; i++) mats[i] = DissectSplatRenderer.SplatMaterial(src.Length > i ? src[i] : (src.Length > 0 ? src[src.Length - 1] : null));
@@ -2901,6 +2921,7 @@ namespace Surgeo.Runtime
             mf.sharedMesh = o.Mesh;
             o.Vb = o.Mesh.GetVertexBuffer(0);
             if (o.Renderer != null) o.Renderer.forceRenderingOff = true;
+            RtCleanOriginal(o);
         }
 
         // ------------------------------------------------------------------ the fields of what is not in the world
@@ -4168,6 +4189,7 @@ namespace Surgeo.Runtime
                 bool shown = o.Renderer == null || (o.Renderer.enabled && o.Renderer.gameObject.activeInHierarchy);
                 if (o.Draw.activeSelf != (shown && !ProbeHideDraw)) o.Draw.SetActive(shown && !ProbeHideDraw);
                 if (o.Renderer != null && !o.Renderer.forceRenderingOff) o.Renderer.forceRenderingOff = true;
+                RtCleanOriginal(o);
                 if (!shown) continue;
                 Matrix4x4 m = o.ToLocal, nm = m.inverse.transpose;
                 cmd.SetComputeVectorParam(cs, "_ToLocal0", m.GetRow(0)); cmd.SetComputeVectorParam(cs, "_ToLocal1", m.GetRow(1)); cmd.SetComputeVectorParam(cs, "_ToLocal2", m.GetRow(2));

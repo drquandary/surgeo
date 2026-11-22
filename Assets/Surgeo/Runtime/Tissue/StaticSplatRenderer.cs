@@ -38,6 +38,9 @@ namespace Surgeo.Runtime
         public bool Inward;
         static Camera s_Eye;
         // -surgeo-hollow-probe 1 (default off): skin splats seen from their inside are drawn flat magenta (SkinStatic)
+        static readonly bool s_RtClean = SurgeoCommandLine.RawValue("-surgeo-world-rt-clean") == "1";
+        private bool _rtSaved;
+        private UnityEngine.Experimental.Rendering.RayTracingMode _rtOld;
         static readonly bool s_HollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") is "1" or "2";
         public int SmoothPasses = 3;
 
@@ -378,6 +381,7 @@ namespace Surgeo.Runtime
             // Splats do not cast shadows: a surface of overlapping flat disks shadows itself (acne, the organs drew dark in
             // run sp4). The organ's own mesh casts them instead, from a shadows only copy of its renderer.
             mr.shadowCastingMode = ShadowCastingMode.Off;
+            if (s_RtClean) mr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
             mr.receiveShadows = _renderer.receiveShadows;
             if (_renderer.shadowCastingMode != ShadowCastingMode.Off && !Inward)
             {
@@ -435,6 +439,13 @@ namespace Surgeo.Runtime
             _cs.SetBuffer(_kStatic, "_SrcTris", _tris);
             _cs.SetBuffer(_kStatic, "_Vertices", _vb);
             _renderer.forceRenderingOff = true;
+            if (s_RtClean && !_rtSaved)
+            {
+                // the hidden original leaves the ray-tracing structure; the shadows only proxy (if any) keeps casting
+                _rtSaved = true; _rtOld = _renderer.rayTracingMode;
+                _renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
+                Debug.Log("[Surgeo] rt-clean: static splats '" + name + "': original renderer and splat renderer taken out of ray tracing");
+            }
         }
 
         /// <summary>The drawn mesh (OrganGive swaps its work copy in and out): its vertex buffer, readable by the compute shader.</summary>
@@ -508,6 +519,7 @@ namespace Surgeo.Runtime
             if (_shadowObject != null) Destroy(_shadowObject);
             if (_mesh != null) Destroy(_mesh);
             if (_renderer != null) _renderer.forceRenderingOff = false;
+            if (_renderer != null && _rtSaved) _renderer.rayTracingMode = _rtOld;
             if (_active) { s_Total -= _count; s_Organs--; s_All.Remove(this); }
         }
     }
