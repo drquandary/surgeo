@@ -27,6 +27,8 @@
 #pragma kernel NodeF
 #pragma kernel SkinWorld
 #pragma kernel SkinLevelSet
+#pragma kernel PaperRedistance
+#pragma kernel PaperRedistNormal
 #pragma kernel GridFill
 #pragma kernel ScanBlocks
 #pragma kernel ScanAdd
@@ -1057,6 +1059,74 @@ void SkinLevelSet(uint3 id : SV_DispatchThreadID)
     WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
     WriteVertex(4 * quad + 2, x + u + v, nw, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);
     WriteVertex(4 * quad + 3, x - u + v, nw, float2(-1, 1), float2(r3.z, rn.z), r3.xy, rn.xy);
+}
+
+// ---------------------------------------------------------------- the paper's level-set re-initialisation
+// image_redist_3d_cs.glsl ITERATE_DIST_MODE (:100-177) and COMPUTE_GRAD_MODE (:36-98), run by ComputeDist.h redistance (:81-113).
+// The image is a flat float buffer, x fastest. One call of PaperRedistance is one iteration (the C# driver ping-pongs
+// _RdIn / _RdOut); PaperRedistNormal is the central-difference gradient of the result (inside positive, so it points inward).
+StructuredBuffer<float> _RdIn;
+RWStructuredBuffer<float> _RdOut;
+RWStructuredBuffer<float4> _RdGrad;
+int4 _RdDims;
+
+float RdLoad(int3 c) { c = clamp(c, 0, _RdDims.xyz - 1); return _RdIn[c.x + _RdDims.x * (c.y + _RdDims.y * c.z)]; }
+
+[numthreads(8, 8, 8)]
+void PaperRedistance(uint3 id : SV_DispatchThreadID)
+{
+    int3 coord = (int3)id;
+    int3 sz = _RdDims.xyz;
+    if (any(coord >= sz)) return;
+    const float dx = 1.0;
+    const float dt = 0.2 * dx;
+    float d_ijk = RdLoad(coord);
+    float d_x_f = RdLoad(coord + int3(1, 0, 0)), d_x_b = RdLoad(coord + int3(-1, 0, 0));
+    float d_y_f = RdLoad(coord + int3(0, 1, 0)), d_y_b = RdLoad(coord + int3(0, -1, 0));
+    float d_z_f = RdLoad(coord + int3(0, 0, 1)), d_z_b = RdLoad(coord + int3(0, 0, -1));
+    // upwind scheme
+    float D_x_plus = coord.x < sz.x - 1 ? (d_x_f - d_ijk) / dx : (d_ijk - d_x_b) / dx;
+    float D_x_minus = coord.x > 0 ? (d_ijk - d_x_b) / dx : (d_x_f - d_ijk) / dx;
+    float D_y_plus = coord.y < sz.y - 1 ? (d_y_f - d_ijk) / dx : (d_ijk - d_y_b) / dx;
+    float D_y_minus = coord.y > 0 ? (d_ijk - d_y_b) / dx : (d_y_f - d_ijk) / dx;
+    float D_z_plus = coord.z < sz.z - 1 ? (d_z_f - d_ijk) / dx : (d_ijk - d_z_b) / dx;
+    float D_z_minus = coord.z > 0 ? (d_ijk - d_z_b) / dx : (d_z_f - d_ijk) / dx;
+    float grad_mag_sq;
+    if (d_ijk > 0.0)
+    {
+        float a = max(D_x_minus, 0.0), b = min(D_x_plus, 0.0), c = max(D_y_minus, 0.0), d = min(D_y_plus, 0.0), e = max(D_z_minus, 0.0), f = min(D_z_plus, 0.0);
+        grad_mag_sq = max(a * a, b * b) + max(c * c, d * d) + max(e * e, f * f);
+    }
+    else
+    {
+        float a = max(D_x_plus, 0.0), b = min(D_x_minus, 0.0), c = max(D_y_plus, 0.0), d = min(D_y_minus, 0.0), e = max(D_z_plus, 0.0), f = min(D_z_minus, 0.0);
+        grad_mag_sq = max(a * a, b * b) + max(c * c, d * d) + max(e * e, f * f);
+    }
+    float grad_mag = sqrt(grad_mag_sq);
+    float sg = d_ijk / sqrt(d_ijk * d_ijk + grad_mag_sq * dx * dx);
+    if (sign(sg) != sign(d_ijk)) sg = -sg;
+    // w_smooth is 0 in the paper (:157-159), so the Laplacian term is left out
+    float new_dist = d_ijk + dt * sg * (1.0 - grad_mag);
+    _RdOut[coord.x + sz.x * (coord.y + sz.y * coord.z)] = new_dist;
+}
+
+[numthreads(8, 8, 8)]
+void PaperRedistNormal(uint3 id : SV_DispatchThreadID)
+{
+    int3 coord = (int3)id;
+    int3 sz = _RdDims.xyz;
+    if (any(coord >= sz)) return;
+    float I = RdLoad(coord);
+    float Ibx = RdLoad(coord - int3(1, 0, 0)), Ifx = RdLoad(coord + int3(1, 0, 0));
+    float Iby = RdLoad(coord - int3(0, 1, 0)), Ify = RdLoad(coord + int3(0, 1, 0));
+    float Ibz = RdLoad(coord - int3(0, 0, 1)), Ifz = RdLoad(coord + int3(0, 0, 1));
+    float3 grad;
+    grad.x = coord.x == 0 ? Ifx - I : (coord.x == sz.x - 1 ? I - Ibx : 0.5 * (Ifx - Ibx));      // forward, backward, central
+    grad.y = coord.y == 0 ? Ify - I : (coord.y == sz.y - 1 ? I - Iby : 0.5 * (Ify - Iby));
+    grad.z = coord.z == 0 ? Ifz - I : (coord.z == sz.z - 1 ? I - Ibz : 0.5 * (Ifz - Ibz));
+    float l = length(grad);
+    grad = l > 0 ? grad / l : float3(0, 0, 0);      // the paper normalises and zeroes an inf or NaN result (:90-93)
+    _RdGrad[coord.x + sz.x * (coord.y + sz.y * coord.z)] = float4(grad, 0);
 }
 
 // ---------------------------------------------------------------- the paper's prefix sum (list_range_prefix_sum_cs)
