@@ -4431,9 +4431,32 @@ namespace Surgeo.Runtime
                     _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 2f), He = new float4(he.x, he.y, he.z, 0f), Rot = new float4(q.x, q.y, q.z, q.w) };
                 }
             }
+            if (TipColliders)
+            {
+                // the working ends (jaws, hook, tip) push the organs round them; he.w = 1 as for the sight's room: the tissues
+                // operated on (group 1) are not pushed, so grasp, clip and cut reach their tissue
+                int tips = 0;
+                foreach (LapInstrument li in LapInstrument.All)
+                {
+                    if (li == null || !li.isActiveAndEnabled || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
+                    if (!box.Contains(q1) && !box.Contains(q0)) continue;
+                    if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
+                    _shapes[n++] = new GpuShape { A = new float4(q0.x, q0.y, q0.z, 1f), B = new float4(q1.x, q1.y, q1.z, qr), He = new float4(0f, 0f, 0f, 1f), Rot = new float4(0, 0, 0, 1) };
+                    tips++;
+                }
+                if (tips > _tipShapesMax)
+                {
+                    _tipShapesMax = tips;
+                    Debug.Log("[Surgeo] lap-tip-colliders: " + tips + " instrument tip shapes in the world now (the most so far; tissue operated on is not pushed).");
+                }
+            }
             if (_gShapes.count < _shapes.Length) { _gShapes.Release(); _gShapes = new ComputeBuffer(_shapes.Length, 96); }
             return n;
         }
+
+        // -surgeo-lap-tip-colliders 1
+        static readonly bool TipColliders = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1";
+        int _tipShapesMax;
 
         /// <summary>The bed's bands released so far break the blocks the body shares with the other organs there: each organ's part goes on alone.</summary>
         void BedRelease()

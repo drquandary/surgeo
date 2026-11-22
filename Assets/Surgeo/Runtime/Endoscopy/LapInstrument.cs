@@ -35,6 +35,30 @@ namespace Surgeo.Runtime
 
         void Awake() => CacheRest();
 
+        /// <summary>The enabled instruments (for the particle world's tip shapes).</summary>
+        public static readonly System.Collections.Generic.List<LapInstrument> All = new System.Collections.Generic.List<LapInstrument>();
+        void OnEnable() { if (!All.Contains(this)) All.Add(this); }
+        void OnDisable() { All.Remove(this); }
+
+        /// <summary>
+        /// "-surgeo-lap-tip-colliders 1": the working end (jaws, hook, tip) as a capsule for the particle world, from the jaws' hinge to
+        /// the end of the jaws. False while the instrument holds or burns (it must reach its tissue) or is a scope.
+        /// </summary>
+        public bool TipCapsule(out Vector3 p0, out Vector3 p1, out float radius)
+        {
+            p0 = p1 = Vector3.zero; radius = 0f;
+            if (Tool == LapTool.Scope || Holding || Active || Tip == null) return false;
+            float work = JawA != null && JawA.parent != null && JawA.parent != transform ? JawA.parent.localPosition.z
+                       : Tool == LapTool.Hook ? Tip.localPosition.z - 0.009f
+                       : Tip.localPosition.z - 0.004f;
+            Vector3 axis = transform.forward;
+            p0 = transform.TransformPoint(new Vector3(0f, 0f, work));
+            p1 = Tip.position + axis * Mathf.Max(0.002f, JawReach());
+            if (Vector3.Dot(p1 - p0, axis) < 0.002f) p1 = p0 + axis * 0.002f;
+            radius = ShaftRadius * 1.3f + 0.0005f;
+            return true;
+        }
+
         void CacheRest()
         {
             if (_haveRest) return;
