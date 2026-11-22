@@ -484,6 +484,9 @@ namespace Surgeo.Runtime
             public string Name;
             public Transform T;
             public MeshRenderer Renderer;
+            public bool RtSaved;
+            public UnityEngine.Experimental.Rendering.RayTracingMode RtOld;
+            public ShadowCastingMode RtShadowOld;
             public MeshFilter Filter;
             public SoftBodyObject Body;
             /// <summary>A tissue made from data (option C): no old body; its rest mesh's vertices ride as its points.</summary>
@@ -748,6 +751,7 @@ namespace Surgeo.Runtime
                 if (o.Draw != null) Destroy(o.Draw);
                 if (o.Mesh != null) Destroy(o.Mesh);
                 if (o.Renderer != null) o.Renderer.forceRenderingOff = false;
+                if (o.Renderer != null && o.RtSaved) { o.Renderer.rayTracingMode = o.RtOld; o.Renderer.shadowCastingMode = o.RtShadowOld; o.RtSaved = false; }
             }
             _organs.Clear();
             foreach (BodyRef br in _bodies) if (br.Body != null) br.Body.ExternallyStepped = false;
@@ -2374,7 +2378,9 @@ namespace Surgeo.Runtime
             CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
+            _rtCleanOrig = _rtCleanSplat = 0;
             foreach (Organ o in _organs) if (!(o.Body != null && OldSkin(o.Name))) BuildDraw(o);
+            if (RtClean) Debug.Log("[Surgeo] rt-clean: " + _rtCleanOrig + " original renderers and " + _rtCleanSplat + " splat renderers taken out of ray tracing");
 
             foreach (BodyRef br in _bodies) if (br.Body != null) br.Body.ExternallyStepped = true;
             foreach (BodyRef br in _bodies) if (br.Data != null) br.Data.Built = true;
@@ -2856,6 +2862,19 @@ namespace Surgeo.Runtime
             }
         }
 
+        // -surgeo-world-rt-clean 1: the hidden originals and the splat draws leave the ray-tracing structure (no ghost shadows)
+        static readonly bool RtClean = SurgeoCommandLine.RawValue("-surgeo-world-rt-clean") == "1";
+        int _rtCleanOrig, _rtCleanSplat;
+
+        void RtCleanOriginal(Organ o)
+        {
+            if (!RtClean || o.Renderer == null || o.RtSaved) return;
+            o.RtSaved = true; o.RtOld = o.Renderer.rayTracingMode; o.RtShadowOld = o.Renderer.shadowCastingMode;
+            o.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
+            o.Renderer.shadowCastingMode = ShadowCastingMode.Off;
+            _rtCleanOrig++;
+        }
+
         void BuildDraw(Organ o)
         {
             if (o.SplatCount == 0) return;
@@ -2865,6 +2884,7 @@ namespace Surgeo.Runtime
             var mf = o.Draw.AddComponent<MeshFilter>();
             var mr = o.Draw.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = ShadowCastingMode.Off;
+            if (RtClean) { mr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off; _rtCleanSplat++; }
             Material[] src = o.Renderer != null ? o.Renderer.sharedMaterials : new Material[0];
             var mats = new Material[o.SubCount];
             for (int i = 0; i < o.SubCount; i++) mats[i] = DissectSplatRenderer.SplatMaterial(src.Length > i ? src[i] : (src.Length > 0 ? src[src.Length - 1] : null));
@@ -2901,6 +2921,7 @@ namespace Surgeo.Runtime
             mf.sharedMesh = o.Mesh;
             o.Vb = o.Mesh.GetVertexBuffer(0);
             if (o.Renderer != null) o.Renderer.forceRenderingOff = true;
+            RtCleanOriginal(o);
         }
 
         // ------------------------------------------------------------------ the fields of what is not in the world
@@ -4168,6 +4189,7 @@ namespace Surgeo.Runtime
                 bool shown = o.Renderer == null || (o.Renderer.enabled && o.Renderer.gameObject.activeInHierarchy);
                 if (o.Draw.activeSelf != (shown && !ProbeHideDraw)) o.Draw.SetActive(shown && !ProbeHideDraw);
                 if (o.Renderer != null && !o.Renderer.forceRenderingOff) o.Renderer.forceRenderingOff = true;
+                RtCleanOriginal(o);
                 if (!shown) continue;
                 Matrix4x4 m = o.ToLocal, nm = m.inverse.transpose;
                 cmd.SetComputeVectorParam(cs, "_ToLocal0", m.GetRow(0)); cmd.SetComputeVectorParam(cs, "_ToLocal1", m.GetRow(1)); cmd.SetComputeVectorParam(cs, "_ToLocal2", m.GetRow(2));
@@ -4409,9 +4431,32 @@ namespace Surgeo.Runtime
                     _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 2f), He = new float4(he.x, he.y, he.z, 0f), Rot = new float4(q.x, q.y, q.z, q.w) };
                 }
             }
+            if (TipColliders)
+            {
+                // the working ends (jaws, hook, tip) push the organs round them; he.w = 1 as for the sight's room: the tissues
+                // operated on (group 1) are not pushed, so grasp, clip and cut reach their tissue
+                int tips = 0;
+                foreach (LapInstrument li in LapInstrument.All)
+                {
+                    if (li == null || !li.isActiveAndEnabled || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
+                    if (!box.Contains(q1) && !box.Contains(q0)) continue;
+                    if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
+                    _shapes[n++] = new GpuShape { A = new float4(q0.x, q0.y, q0.z, 1f), B = new float4(q1.x, q1.y, q1.z, qr), He = new float4(0f, 0f, 0f, 1f), Rot = new float4(0, 0, 0, 1) };
+                    tips++;
+                }
+                if (tips > _tipShapesMax)
+                {
+                    _tipShapesMax = tips;
+                    Debug.Log("[Surgeo] lap-tip-colliders: " + tips + " instrument tip shapes in the world now (the most so far; tissue operated on is not pushed).");
+                }
+            }
             if (_gShapes.count < _shapes.Length) { _gShapes.Release(); _gShapes = new ComputeBuffer(_shapes.Length, 96); }
             return n;
         }
+
+        // -surgeo-lap-tip-colliders 1
+        static readonly bool TipColliders = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1";
+        int _tipShapesMax;
 
         /// <summary>The bed's bands released so far break the blocks the body shares with the other organs there: each organ's part goes on alone.</summary>
         void BedRelease()
