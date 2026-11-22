@@ -116,7 +116,7 @@ namespace Surgeo.Runtime
         bool LevelSetDispatch(CommandBuffer cmd, ComputeShader cs, Organ o)
         {
             if (_kLs < 0 || !_ls.TryGetValue(o, out LsOrgan lo)) return false;
-            cmd.SetComputeIntParam(cs, "_LsBase", lo.Base);
+            cmd.SetComputeIntParam(cs, "_LsBase", lo.Base); cmd.SetComputeIntParam(cs, "_LsN", _lsN);
             cmd.SetComputeBufferParam(cs, _kLs, "_Vertices", o.Vb);
             cmd.DispatchCompute(cs, _kLs, (o.SplatCount + 63) / 64, 1, 1);
             return true;

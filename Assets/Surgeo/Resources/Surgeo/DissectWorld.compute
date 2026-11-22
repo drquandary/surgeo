@@ -985,6 +985,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
 // (the inverse transpose, up to scale).
 StructuredBuffer<float4> _SplatLs;
 int _LsBase;
+int _LsN;      // level-set splats per particle side
 
 // Where a splat goes: the one place a blended affine (the paper's) can replace. restP is the pushed rest place.
 bool LsWhere(WSplat r, float3 restP, out float3 x, out M3 F, out bool torn)
@@ -1013,7 +1014,7 @@ bool LsWhere(WSplat r, float3 restP, out float3 x, out M3 F, out bool torn)
     if (ws <= 0 || any(isnan(x))) return false;
     x /= ws;
     F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
-    if (tears && spread > 1.5 * spacing) torn = true;
+    if (_PaperF == 0 && tears && spread > 1.5 * spacing) torn = true;      // the paper hides nothing by stretch: cuts change the distance
     return true;
 }
 
@@ -1047,7 +1048,7 @@ void SkinLevelSet(uint3 id : SV_DispatchThreadID)
     float3 nw = cross(ft, fb);
     float ln = length(nw);
     nw = ln > 1e-12 ? nw / ln : n;
-    float half0 = 0.35 * rad;
+    float half0 = 0.35 * rad * 8.0 / max(_LsN, 1);      // the paper's 0.35 radius is for 8 sub-splats per side (xpbd_3d_quad_splat_ms.glsl:208-212, 264)
     float3 u = ft * half0, v = fb * half0;
     float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
     float3 th = t * half0, bh = bt * half0;
