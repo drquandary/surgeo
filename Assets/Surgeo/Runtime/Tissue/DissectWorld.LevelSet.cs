@@ -240,7 +240,10 @@ namespace Surgeo.Runtime
             }
             _splatEdits++;
             if (alloc > 0 && fo.Mesh != null)
+            {
                 fo.Mesh.SetSubMesh(0, new UnityEngine.Rendering.SubMeshDescriptor(0, 6 * (lo.Band + fo.SpareUsed)), MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+                fo.Vb?.Dispose(); fo.Vb = fo.Mesh.GetVertexBuffer(0);      // review: SetSubMesh at run time may replace the mesh's GPU buffer
+            }
             if (_lsCutLogs++ < 40 || _lsCutLogs % 20 == 0)
                 Debug.Log("[Surgeo] levelset cut: " + fo.Name + ": " + touched + " particles touched, " + hit + " splats took the cut distance, " + alloc + " spares allocated, pool left " + (fo.SpareCount - fo.SpareUsed) + " of " + fo.SpareCount + ".");
             return true;
