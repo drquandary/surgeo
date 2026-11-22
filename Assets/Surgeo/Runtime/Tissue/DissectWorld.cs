@@ -2280,6 +2280,7 @@ namespace Surgeo.Runtime
                 while (sub < o.SubCount) _subStarts[o][++sub] = o.SplatCount;
             }
 
+            ScanShadowProxies(true);
             if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
@@ -2467,6 +2468,30 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The 8 lattice particles round a point that belong to group (1: the body; else: any other) and their weights (summing to 1); the nearest within two cells when none of the 8 does.</summary>
+        // The shadows only copies of an organ's own mesh (the "(shadow)" objects StaticSplatRenderer, CtSplatOrgan and
+        // SoftBodySplatRenderer make as children of the organ's renderer) keep casting the original surface's shadow over the
+        // organ's inside: everything under it is always in shadow. Always counted (once at the build, logged); with
+        // -surgeo-world-no-proxy-shadow 1 they are switched off, and looked for again every 120 frames (they may be made after the build).
+        static readonly bool s_NoProxyShadow = Arg("-surgeo-world-no-proxy-shadow", 0f) > 0.5f;
+        void ScanShadowProxies(bool force)
+        {
+            int proxies = 0, proxiesOff = 0; var proxyOrgans = new System.Text.StringBuilder();
+            foreach (Organ po in _organs)
+            {
+                if (po.Renderer == null) continue;
+                int here = 0;
+                foreach (MeshRenderer pr in po.Renderer.GetComponentsInChildren<MeshRenderer>(true))
+                {
+                    if (pr == po.Renderer || pr.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly) continue;
+                    here++;
+                    if (s_NoProxyShadow) { pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; proxiesOff++; }
+                }
+                if (here > 0) { proxies += here; if (proxyOrgans.Length < 600) proxyOrgans.Append(po.Name).Append(' '); }
+            }
+            if (force || proxiesOff > 0)
+                Debug.Log("[Surgeo] Dissect world: shadows only proxies on the world's organs: " + proxies + (s_NoProxyShadow ? " (switched off: " + proxiesOff + ")" : " (left on)") + (proxies > 0 ? ": " + proxyOrgans : "") + ".");
+        }
+
         bool Bind(Vector3 p, int group, int[] nodes, float[] weights, int at, int cls = 1, bool fine = false, int organ = -1, float wide = 0f)
         {
             Lat L = fine && _fine != null ? _fine : _coarse;
@@ -4036,6 +4061,7 @@ namespace Surgeo.Runtime
             int hollowLevel = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") == "2" ? 2 : (SurgeoCommandLine.RawValue("-surgeo-hollow-probe") == "1" ? 1 : 0);
             bool hollowProbe = hollowLevel > 0;
             Shader.SetGlobalFloat("_SurgeoHollowProbe", hollowProbe ? 1f : 0f);
+            if (s_NoProxyShadow && (Time.frameCount % 120) == 7) ScanShadowProxies(false);
             foreach (Organ o in _organs)
             {
                 if (o.Draw == null) continue;
