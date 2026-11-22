@@ -26,6 +26,7 @@
 #pragma kernel Output
 #pragma kernel NodeF
 #pragma kernel SkinWorld
+#pragma kernel SkinLevelSet
 #pragma kernel GridFill
 #pragma kernel ScanBlocks
 #pragma kernel ScanAdd
@@ -867,6 +868,86 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float3 rn = NormalToLocal((inside && _FillSolid != 0) ? restN : n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
     float3 th = t * half0, bh = bt * half0;
     float3 r0 = ToLocal(r.rest - th - bh), r1 = ToLocal(r.rest + th - bh), r2 = ToLocal(r.rest + th + bh), r3 = ToLocal(r.rest - th + bh);
+    WriteVertex(4 * quad + 0, x - u - v, nw, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
+    WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
+    WriteVertex(4 * quad + 2, x + u + v, nw, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);
+    WriteVertex(4 * quad + 3, x - u + v, nw, float2(-1, 1), float2(r3.z, rn.z), r3.xy, rn.xy);
+}
+
+// ---------------------------------------------------------------- level-set splats (-surgeo-world-levelset N)
+// The paper's surface (xpbd_3d_quad_splat_ms.glsl 200-282): a splat carries its signed distance to the organ's surface, in
+// particle spacings and positive inside (_SplatLs.x), and the particle radius (.y, half the spacing). Drawn only where
+// 0 <= d < 0.5; pushed towards the zero level by 0.85 d radius along its rest normal (outward); a quad of half size
+// 0.35 radius in the rest tangent plane with its corners through F, no stretch cap; the normal through F's cofactor
+// (the inverse transpose, up to scale).
+StructuredBuffer<float4> _SplatLs;
+int _LsBase;
+
+// Where a splat goes: the one place a blended affine (the paper's) can replace. restP is the pushed rest place.
+bool LsWhere(WSplat r, float3 restP, out float3 x, out M3 F, out bool torn)
+{
+    x = 0; torn = false;
+    float3 f0 = 0, f1 = 0, f2 = 0; float ws = 0;
+    float3 p0 = 0; bool first = true; float spread = 0, spacing = 1; bool tears = false;
+    int nn[8] = { r.n0.x, r.n0.y, r.n0.z, r.n0.w, r.n1.x, r.n1.y, r.n1.z, r.n1.w };
+    float wn[8] = { r.w0.x, r.w0.y, r.w0.z, r.w0.w, r.w1.x, r.w1.y, r.w1.z, r.w1.w };
+    for (int q = 0; q < 8; q++)
+    {
+        int k = nn[q];
+        if (k < 0) continue;
+        if ((_Info[k] & 0x40000000) != 0) continue;      // a sliver cut loose: not drawn
+        float w = wn[q];
+        if (w <= 0) continue;
+        M3 fk = _NodeFRead[k];
+        float3 pk = _X[k] + MulM(fk, restP - _Rest[k]);
+        x += w * pk;
+        f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
+        if (first) { p0 = pk; first = false; spacing = 2.0 * RadiusOf(k); tears = Group(k) == 1; }
+        else spread = max(spread, length(pk - p0));
+    }
+    F = Identity();
+    if (ws <= 0 || any(isnan(x))) return false;
+    x /= ws;
+    F.c0 = f0 / ws; F.c1 = f1 / ws; F.c2 = f2 / ws;
+    if (tears && spread > 1.5 * spacing) torn = true;
+    return true;
+}
+
+[numthreads(64, 1, 1)]
+void SkinLevelSet(uint3 id : SV_DispatchThreadID)
+{
+    int s = (int)id.x;
+    if (s >= _SplatCount) return;
+    WSplat r = _Splats[_SplatFirst + s];
+    float4 ls = _SplatLs[_LsBase + s];
+    g_Col = _UseCol != 0 ? _SplatCol[_SplatFirst + s] : 0xBF4080FFu;
+    uint quad = (uint)s;
+    float d = ls.x, rad = ls.y;
+    float3 n = r.n;
+    if (!(d >= 0.0 && d < 0.5))
+    {
+        for (uint k0 = 0; k0 < 4; k0++) WriteVertex(4 * quad + k0, r.rest, float3(0, 1, 0), 0, 0, 0, 0);      // zero area
+        return;
+    }
+    float3 restP = r.rest + 0.85 * d * rad * n;
+    float3 x; M3 F; bool torn;
+    if (!LsWhere(r, restP, x, F, torn) || torn)
+    {
+        for (uint k1 = 0; k1 < 4; k1++) WriteVertex(4 * quad + k1, torn ? x : r.rest, float3(0, 1, 0), 0, 0, 0, 0);
+        return;
+    }
+    float3 a = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
+    float3 t = normalize(cross(n, a));
+    float3 bt = cross(n, t);
+    float3 ft = MulM(F, t), fb = MulM(F, bt);
+    float3 nw = cross(ft, fb);
+    float ln = length(nw);
+    nw = ln > 1e-12 ? nw / ln : n;
+    float half0 = 0.35 * rad;
+    float3 u = ft * half0, v = fb * half0;
+    float3 rn = NormalToLocal(n); float lr = length(rn); rn = lr > 1e-20 ? rn / lr : float3(0, 1, 0);
+    float3 th = t * half0, bh = bt * half0;
+    float3 r0 = ToLocal(restP - th - bh), r1 = ToLocal(restP + th - bh), r2 = ToLocal(restP + th + bh), r3 = ToLocal(restP - th + bh);
     WriteVertex(4 * quad + 0, x - u - v, nw, float2(-1, -1), float2(r0.z, rn.z), r0.xy, rn.xy);
     WriteVertex(4 * quad + 1, x + u - v, nw, float2(1, -1), float2(r1.z, rn.z), r1.xy, rn.xy);
     WriteVertex(4 * quad + 2, x + u + v, nw, float2(1, 1), float2(r2.z, rn.z), r2.xy, rn.xy);

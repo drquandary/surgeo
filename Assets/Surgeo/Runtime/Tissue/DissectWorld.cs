@@ -741,6 +741,7 @@ namespace Surgeo.Runtime
             R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
+            LevelSetRelease();
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
             {
@@ -2148,16 +2149,17 @@ namespace Surgeo.Runtime
             // ---- the splats: each organ's surface shell, carried by the lattice particles of its own group
             int culledInside = 0, bedSplats = 0, contactKept = 0;
             bool contactSkin = Arg("-surgeo-world-contact-skin", 0f) > 0.5f;      // keep the static skin splats that are dropped for lying in the body's cells or against the same Class
+            LevelSetBegin();
             for (int bi = 0; bi < B; bi++)
             {
-                BakeShell(_organs[bi], _bodySplatMm * 1e-3f, Arg("-surgeo-body-splat-band", 1.6f), 4);
+                if (!LevelSetPrepare(_organs[bi], bi)) BakeShell(_organs[bi], _bodySplatMm * 1e-3f, Arg("-surgeo-body-splat-band", 1.6f), 4);
                 _organs[bi].Half = Arg("-surgeo-body-splat-size", 1.15f) * _bodySplatMm * 1e-3f;
             }
             for (int oi = B; oi < _organs.Count; oi++)
             {
                 Organ o = _organs[oi];
                 if (o.Lining) continue;
-                BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
+                if (!LevelSetPrepare(o, oi)) BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
                 o.Half = Arg("-surgeo-static-splat-size", 1.0f) * _splatMm * 1e-3f;
                 // a splat inside the body's cells, or on a face that lies against another part of the same organ, is not drawn
                 int keep = 0;
@@ -2210,6 +2212,7 @@ namespace Surgeo.Runtime
                 }
             foreach (Organ o in _organs)
             {
+                if (LevelSetEmit(o, splats)) { oIndex++; continue; }
                 // by submesh, so each is one range of the index buffer
                 var order = new List<int>(o.SplatAt.Count);
                 for (int sm = 0; sm < o.SubCount; sm++) for (int s = 0; s < o.SplatAt.Count; s++) if (o.SplatSub[s] == sm) order.Add(s);
@@ -2371,6 +2374,7 @@ namespace Surgeo.Runtime
             }
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
+            LevelSetUpload();
             CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.DissectWorld", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
@@ -4086,6 +4090,7 @@ namespace Surgeo.Runtime
             B(_kNodeF, "_NodeReg", _gNodeReg); B(_kNodeF, "_RegF", _gRegF); B(_kNodeF, "_RegOn", _gRegOn); B(_kNodeF, "_RegAlt", _gRegAlt); B(_kNodeF, "_Info", _gInfo); B(_kNodeF, "_NodeF", _gNodeF);
             B(_kSkin, "_Splats", _gSplats); B(_kSkin, "_Info", _gInfo); B(_kSkin, "_X", _gX); B(_kSkin, "_Rest", _gRest); B(_kSkin, "_NodeFRead", _gNodeF);
             CtBind(cmd, cs);
+            LevelSetBind(cmd, cs);
 
             int nodeGroups = (nodes + 63) / 64, pointGroups = (P + 63) / 64, gridGroups = (gridCells + fineCells + 1 + 63) / 64;   // + 1: the paper's grid's start one past the last cell
             int clearX = Mathf.Min(gridGroups, 32768), clearY = (gridGroups + clearX - 1) / clearX;
@@ -4185,8 +4190,11 @@ namespace Surgeo.Runtime
                 cmd.SetComputeIntParam(cs, "_OffUV1", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord1));
                 cmd.SetComputeIntParam(cs, "_OffUV2", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord2));
                 cmd.SetComputeIntParam(cs, "_OffUV3", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord3));
+                if (!LevelSetDispatch(cmd, cs, o))
+                {
                 cmd.SetComputeBufferParam(cs, _kSkin, "_Vertices", o.Vb);
                 cmd.DispatchCompute(cs, _kSkin, (o.SplatCount + 63) / 64, 1, 1);
+                }
             }
             cmd.EndSample(s_Sampler);
             Graphics.ExecuteCommandBuffer(cmd);
