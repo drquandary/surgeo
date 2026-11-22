@@ -313,7 +313,45 @@ namespace Surgeo.Runtime
             foreach (string p in list) if (string.Equals(bare, p, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
-        static bool FineStatic(string name) => VesselsOn && InList(s_ThinVessels, name);
+        static bool FineStatic(string name) => (VesselsOn && InList(s_ThinVessels, name)) || AddFine(name);
+
+        // -surgeo-world-add "A+B:coarse+C": static organs (any part of whose name, case blind, _ for a space, matches) that join the
+        // world as organs of their own (one body each, after the -more bodies). Thin ones (artery, vein, duct, mesentery, mesocolon,
+        // mesoappendix, omentum) go on the fine lattice unless ":coarse"; ":fine" forces it. Needed because RawValue reads the first
+        // occurrence of a flag, so a second -surgeo-dissect-world-more appended after a case's own flags would be ignored.
+        static string[] s_AddNames; static int[] s_AddFine;     // -1 coarse, 0 by name, 1 fine
+        static void AddParse()
+        {
+            if (s_AddNames != null) return;
+            var names = new List<string>(); var fine = new List<int>();
+            string s = SurgeoCommandLine.RawValue("-surgeo-world-add");
+            if (!string.IsNullOrEmpty(s) && !s.StartsWith("-"))
+                foreach (string e0 in s.Replace(';', '+').Split('+'))
+                {
+                    string e = e0.Replace('_', ' ').Trim(); int f = 0;
+                    if (e.EndsWith(":fine", StringComparison.OrdinalIgnoreCase)) { f = 1; e = e.Substring(0, e.Length - 5).Trim(); }
+                    else if (e.EndsWith(":coarse", StringComparison.OrdinalIgnoreCase)) { f = -1; e = e.Substring(0, e.Length - 7).Trim(); }
+                    if (e.Length > 0) { names.Add(e); fine.Add(f); }
+                }
+            s_AddNames = names.ToArray(); s_AddFine = fine.ToArray();
+        }
+        static int AddIndex(string name)
+        {
+            AddParse();
+            if (s_AddNames.Length == 0 || string.IsNullOrEmpty(name)) return -1;
+            string n = name.Replace('_', ' ');
+            for (int i = 0; i < s_AddNames.Length; i++) if (n.IndexOf(s_AddNames[i], StringComparison.OrdinalIgnoreCase) >= 0) return i;
+            return -1;
+        }
+        static bool AddFine(string name)
+        {
+            int i = AddIndex(name);
+            if (i < 0 || s_AddFine[i] < 0) return false;
+            if (s_AddFine[i] > 0) return true;
+            foreach (string k in new[] { "artery", "vein", "duct", "mesentery", "mesocolon", "mesoappendix", "omentum" })
+                if (name.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
 
         /// <summary>The body a static part belongs to: 1 the liver (the gall bladder is glued to it), 2 and up the others, 0 not in the world.</summary>
         static int ClassOf(string name)
@@ -327,6 +365,8 @@ namespace Surgeo.Runtime
                     if (part.EndsWith("*")) { if (bare.IndexOf(part.TrimEnd('*').Trim(), StringComparison.OrdinalIgnoreCase) >= 0) return c + 2; }
                     else if (string.Equals(bare, part, StringComparison.OrdinalIgnoreCase)) return c + 2;
                 }
+            int ai = AddIndex(name);
+            if (ai >= 0 && more.Length + 2 + ai <= 63) return more.Length + 2 + ai;
             return 0;
         }
 
@@ -2417,6 +2457,17 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Dissect world: vessels of the hilum " + (VesselsOn ? "in the liver's body" : "not in the world") + "; lining " + (liningOrgan != null ? liningNodes + " particles that go with the wall" : "a field only") + "; " + finePinned + " fine particles of thin vessels held (no particle of the liver's body near).");
             if (_fine != null) Debug.Log("[Surgeo] Dissect world: fine lattice for the thin tissues: " + (n - nc) + " particles " + (_fine.H * 1e3f).ToString("0.###") + " mm apart on " + _fine.Nx + " x " + _fine.Ny + " x " + _fine.Nz + " (the world's: " + nc + "), their grid " + _fgx + " x " + _fgy + " x " + _fgz + "; " + mixedBlocks + " blocks of the organs they lie on took in " + mixedNodes + " of them.");
             foreach (Organ o in _organs) Debug.Log("[Surgeo] Dissect world: organ '" + o.Name + "' (body " + o.Class + "): " + o.Nodes + " particles, " + o.SplatCount + " splats.");
+            if (s_AddNames != null && s_AddNames.Length > 0)
+            {
+                int addedNodes = 0, addedOrgans = 0;
+                foreach (Organ o in _organs)
+                    if (o.Group == 2 && AddIndex(o.Name) >= 0)
+                    {
+                        addedOrgans++; addedNodes += o.Nodes;
+                        Debug.Log("[Surgeo] world-add: '" + o.Name + "' moved into the particle world (body " + o.Class + (o.Fine ? ", fine lattice" : ", world lattice") + "): " + o.Nodes + " particles.");
+                    }
+                Debug.Log("[Surgeo] world-add: " + addedOrgans + " of " + s_AddNames.Length + " entries matched, " + addedNodes + " particles added; world total " + n + " particles.");
+            }
             if (rimNodes.Count > 0 || _pinOwners.Count > 0) Debug.Log("[Surgeo] Dissect world: rims pinned on the wall:" + rimHow + " " + _pinOwners.Count + " old pin owners left out of the solver.");
             Debug.Log("[Surgeo] Dissect world: bodies " + maxClass + " (1 the liver with the gall bladder glued on); " + unionFilled + " particles filled in from a body taken whole; " + splitBlocks + " blocks made where two bodies meet (each its own, not welded); " + driven + " particles of " + _driveBlends.Length + " blends slide with the table (pull ceiling " + (_pullMax * 1e3f).ToString("0.00") + " mm a substep); anchors: " + pinHow + ".");
             // G2: stamped last (after the warmup), in real time: Time.unscaledTime is frozen for the frame and a clean build takes 17-50 s.
