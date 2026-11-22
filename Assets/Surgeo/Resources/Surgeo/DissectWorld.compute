@@ -1003,6 +1003,7 @@ bool LsWhere(WSplat r, float3 restP, out float3 x, out M3 F, out bool torn)
         if (w <= 0) continue;
         M3 fk = _NodeFRead[k];
         float3 pk = _X[k] + MulM(fk, restP - _Rest[k]);
+        if (_PaperF != 0) pk = PaperSkinPos(k, restP, fk);      // the paper's affine (F r + t), as SkinWorld
         x += w * pk;
         f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
         if (first) { p0 = pk; first = false; spacing = 2.0 * RadiusOf(k); tears = Group(k) == 1; }

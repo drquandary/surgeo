@@ -107,7 +107,7 @@ namespace Surgeo.Runtime
             if (_kLs < 0 || _gSplatLs == null) return;
             cmd.SetComputeBufferParam(cs, _kLs, "_Splats", _gSplats); cmd.SetComputeBufferParam(cs, _kLs, "_SplatLs", _gSplatLs);
             cmd.SetComputeBufferParam(cs, _kLs, "_Info", _gInfo); cmd.SetComputeBufferParam(cs, _kLs, "_X", _gX);
-            cmd.SetComputeBufferParam(cs, _kLs, "_Rest", _gRest); cmd.SetComputeBufferParam(cs, _kLs, "_NodeFRead", _gNodeF);
+            cmd.SetComputeBufferParam(cs, _kLs, "_Rest", _gRest); cmd.SetComputeBufferParam(cs, _kLs, "_NodeFRead", _gNodeF); cmd.SetComputeBufferParam(cs, _kLs, "_NodeAffRead", _gNodeAff);
             if (_gSplatCol != null) cmd.SetComputeBufferParam(cs, _kLs, "_SplatCol", _gSplatCol);
         }
 

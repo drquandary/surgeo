@@ -713,7 +713,7 @@ namespace Surgeo.Runtime
         public static bool ProbeHideDraw;
         static readonly bool s_ContactSkin = Arg("-surgeo-world-contact-skin", 0f) > 0.5f;      // a kept contact splat is carried by its own organ's particles
         static readonly bool s_FillNormalEye = Arg("-surgeo-world-fill-normal-eye", 0f) > 0.5f;      // fill splats lit with the eye facing normal
-        static readonly bool s_PaperF = Arg("-surgeo-world-paper-f", 0f) > 0.5f;      // splats carried by the paper's per particle affine (F, t): thin tissue stretches, no 2x cap, no tear hiding
+        static readonly bool s_PaperF = Arg("-surgeo-world-paper-f", 0f) > 0.5f || Arg("-surgeo-world-levelset", 0f) > 0.5f;      // the level-set surface always uses the paper's affine      // splats carried by the paper's per particle affine (F, t): thin tissue stretches, no 2x cap, no tear hiding
         ComputeBuffer _gNodeAff, _gPaperStat;      // the affines (4 float3 a particle; one dummy element when the switch is off), the NaN / singular counts
         UnityEngine.Rendering.AsyncGPUReadbackRequest _paperReq; bool _paperReqOn, _paperLogged;
         static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
