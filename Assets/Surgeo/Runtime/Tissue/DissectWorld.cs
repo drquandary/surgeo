@@ -2282,6 +2282,7 @@ namespace Surgeo.Runtime
 
             ScanShadowProxies(true);
             LogShadowCasters("at the build");
+            AtlasShadowsOff();
             if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
@@ -2475,6 +2476,28 @@ namespace Surgeo.Runtime
         // -surgeo-world-no-proxy-shadow 1 they are switched off, and looked for again every 120 frames (they may be made after the build).
         static readonly bool s_NoProxyShadow = Arg("-surgeo-world-no-proxy-shadow", 0f) > 0.5f;
         int _diagSteps;
+        /// <summary>-surgeo-world-atlas-shadows-off 1 (default off): the plain meshes (the patient atlas's organs and the rest) that cast shadows and lie within 2 cm of a world organ stop casting; instruments and the scope are left.</summary>
+        void AtlasShadowsOff()
+        {
+            if (Arg("-surgeo-world-atlas-shadows-off", 0f) < 0.5f) return;
+            var boxes = new List<Bounds>();
+            foreach (Organ po in _organs) if (po.Renderer != null) { Bounds b = po.Renderer.bounds; b.Expand(0.04f); boxes.Add(b); }
+            Endoscope scope = UnityEngine.Object.FindFirstObjectByType<Endoscope>();
+            Camera cam = scope != null && scope.Camera != null ? scope.Camera : Camera.main;
+            int off = 0, visible = 0, skippedInstr = 0;
+            foreach (MeshRenderer r in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+            {
+                if (r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.On || !r.enabled || r.forceRenderingOff) continue;
+                bool near = false; Bounds rb = r.bounds;
+                foreach (Bounds b in boxes) if (b.Intersects(rb)) { near = true; break; }
+                if (!near) continue;
+                if (r.GetComponentInParent<LapInstrument>() != null || r.GetComponentInParent<Endoscope>() != null) { skippedInstr++; continue; }
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                off++;
+                if (cam != null && (cam.cullingMask & (1 << r.gameObject.layer)) != 0) visible++;
+            }
+            Debug.Log("[Surgeo] Dissect world: atlas shadows off: " + off + " renderers no longer cast shadows (" + visible + " of them on a layer the scope camera draws; " + skippedInstr + " instrument or scope renderers left).");
+        }
         /// <summary>Diagnostic only (no behaviour change): every renderer that casts shadows, is on, and lies within 2 cm of a world organ's bounds; and every light with shadows.</summary>
         void LogShadowCasters(string when)
         {

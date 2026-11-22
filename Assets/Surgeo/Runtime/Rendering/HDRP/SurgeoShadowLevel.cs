@@ -47,6 +47,27 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Lights with shadows at scene start: " + n + lt);
         }
 
+        /// <summary>-surgeo-shadow-scope-only 1 (default off): every light that is not the scope's own (the lamp, or under the scope or its camera) loses its shadows.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void ScopeOnlyAtSceneStart()
+        {
+            if (SurgeoCommandLine.Value("-surgeo-shadow-scope-only") != "1") return;
+            if (Object.FindFirstObjectByType<WorldTissue>() == null) { Debug.Log("[Surgeo] Shadow scope only: not a clean scene (no world tissue); nothing changed."); return; }
+            var scope = Object.FindFirstObjectByType<Endoscope>();
+            var scopeLights = new HashSet<Light>();
+            if (scope != null)
+            {
+                if (scope.Lamp != null) scopeLights.Add(scope.Lamp);
+                foreach (Light l in scope.GetComponentsInChildren<Light>(true)) scopeLights.Add(l);
+                Camera cam = scope.Camera != null ? scope.Camera : scope.GetComponentInChildren<Camera>(true);
+                if (cam != null) foreach (Light l in cam.GetComponentsInChildren<Light>(true)) scopeLights.Add(l);
+            }
+            var names = new System.Text.StringBuilder(); int n = 0;
+            foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+                if (!scopeLights.Contains(l) && l.shadows != LightShadows.None) { l.shadows = LightShadows.None; n++; names.Append(l.name).Append(' '); }
+            Debug.Log("[Surgeo] Shadow scope only: " + n + " lights without shadows (" + names + "); the scope's own " + scopeLights.Count + " keep theirs" + (scope == null ? " (no scope found: every light lost its shadows)" : "") + ".");
+        }
+
         /// <summary>-surgeo-contact-shadows-off 1 (default off): contact shadows off through a temporary global volume, light shadows left alone.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void ContactShadowsOffAtSceneStart()
