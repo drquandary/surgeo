@@ -82,12 +82,17 @@ namespace Surgeo.Runtime
             {
                 // a cut tissue: a map from each particle's sub-cells to its splats, and a pool of spares after them for the particles a cut reaches
                 lo.Cuttable = true; lo.Map = new Dictionary<long, int>(); lo.Dmin = new Dictionary<long, float>();
-                int nodes = 0;
-                for (int q = 0; q < _info.Length; q++) if (((_info[q] >> 16) & 0xFFF) == organIndex) nodes++;
-                lo.Pool = Mathf.Clamp(lo.N * lo.N * lo.N * nodes, 4096, 300000);
             }
             long kept = LevelSetBake(o, tris, organIndex, lo);
             if (kept < 0) return false;      // the grid was too large: warned in LevelSetBake
+            if (lo.Cuttable)
+            {
+                // the spares: what a cut can reach is the band's particles and their neighbours, N^3 splats each
+                var bandNodes = new HashSet<long>();
+                long n3 = (long)lo.N * lo.N * lo.N;
+                foreach (long key in lo.Map.Keys) bandNodes.Add(key / n3);
+                lo.Pool = (int)Math.Min(300000L, Math.Max(4096L, 2L * n3 * bandNodes.Count));
+            }
             if (kept == 0) { Debug.LogWarning("[Surgeo] levelset: " + o.Name + " kept no splats (an open mesh, or no particles of its own): old surface kept."); return false; }
             if (_lsTotal + lo.S.Count > _lsBudget)
             {
@@ -117,7 +122,7 @@ namespace Surgeo.Runtime
             splats.AddRange(lo.S); _lsAll.AddRange(lo.L);
             o.SplatCount = lo.S.Count;
             var starts = new int[o.SubCount + 1];
-            for (int sm = 1; sm <= o.SubCount; sm++) starts[sm] = o.SplatCount;
+            for (int sm = 1; sm <= o.SubCount; sm++) starts[sm] = lo.Band;      // only the band is drawn until a cut takes spares (LevelSetCut)
             _subStarts[o] = starts;
             return true;
         }
@@ -234,6 +239,8 @@ namespace Surgeo.Runtime
                 }
             }
             _splatEdits++;
+            if (alloc > 0 && fo.Mesh != null)
+                fo.Mesh.SetSubMesh(0, new UnityEngine.Rendering.SubMeshDescriptor(0, 6 * (lo.Band + fo.SpareUsed)), MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
             if (_lsCutLogs++ < 40 || _lsCutLogs % 20 == 0)
                 Debug.Log("[Surgeo] levelset cut: " + fo.Name + ": " + touched + " particles touched, " + hit + " splats took the cut distance, " + alloc + " spares allocated, pool left " + (fo.SpareCount - fo.SpareUsed) + " of " + fo.SpareCount + ".");
             return true;
@@ -254,7 +261,8 @@ namespace Surgeo.Runtime
             if (_kLs < 0 || !_ls.TryGetValue(o, out LsOrgan lo)) return false;
             cmd.SetComputeIntParam(cs, "_LsBase", lo.Base); cmd.SetComputeIntParam(cs, "_LsN", lo.N);
             cmd.SetComputeBufferParam(cs, _kLs, "_Vertices", o.Vb);
-            cmd.DispatchCompute(cs, _kLs, (o.SplatCount + 63) / 64, 1, 1);
+            int used = lo.Band + (lo.Cuttable ? o.SpareUsed : 0);      // the unused spares are neither written nor drawn
+            cmd.DispatchCompute(cs, _kLs, (used + 63) / 64, 1, 1);
             return true;
         }
 
@@ -338,9 +346,8 @@ namespace Surgeo.Runtime
                     }
                 }
             }
-            // The occupancy (the paper's label volume cut into particle cells): a sub-voxel is inside when the mesh's votes say so AND its
-            // lattice cell holds one of this organ's particles. Where a neighbour owns the cell (the CT meshes overlap) it is outside, so
-            // the surface follows the ownership boundary and no hole opens there.
+            // The label image (dissectible_image_builder_cs.glsl 689-703): +1 where this organ is, -1 elsewhere. A sub-voxel is this organ when the
+            // mesh's votes say so and its lattice cell is not another world organ's (the CT meshes overlap; a cell no one owns stays inside).
             int[][] cellOf = new int[3][];
             for (int a = 0; a < 3; a++)
             {
@@ -356,7 +363,7 @@ namespace Surgeo.Runtime
                 inMesh++;
                 int li = cellOf[0][i], lj = cellOf[1][j], lk = cellOf[2][k];
                 int na2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
-                if (na2 >= 0 && ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else { occ[c] = 2; excluded++; }      // 2: in the mesh, not in this organ cells
+                if (na2 < 0 || ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else { occ[c] = 2; excluded++; }      // 2: in the mesh, another organ cell; a cell no one owns stays inside
             }
             votes = null;      // occ: 0 outside the mesh (parity failed), 1 inside and owned, 2 inside the mesh but another organ cell (or no one)
             // Distance to the occupancy's boundary (image_redist_3d_cs.glsl: +1 inside, -1 outside, the level set re-initialised to a
@@ -384,15 +391,20 @@ namespace Surgeo.Runtime
                     }
                 }
             }
-            // signed, in metres, positive inside; voxels past the window stay "far"
+            // The paper's distance: the label image re-initialised by the upwind level-set PDE (image_redist_3d_cs.glsl 100-177), normals by
+            // central difference (COMPUTE_GRAD_MODE), in DissectWorld.Redist.cs. The window above is kept as the mask of where it has
+            // reached (the PDE spreads about a voxel every five iterations); the exact distance is not used beyond that.
             const float far = 1e9f;
+            var phi0 = new float[cells];
+            for (long c = 0; c < cells; c++) phi0[c] = occ[c] == 1 ? 1f : -1f;
+            PaperRedistance(_cs, phi0, nx, ny, nz, Mathf.CeilToInt(5f * (R + 2)), out float[] pdeD, out Vector3[] pdeN);
+            phi0 = null;
             for (long c = 0; c < cells; c++)
             {
                 float d2 = dist[c];
-                if (d2 >= float.MaxValue) { dist[c] = occ[c] == 1 ? far : -far; continue; }
-                float d = Mathf.Sqrt(d2) * s;
-                dist[c] = occ[c] == 1 ? d : -d;
+                dist[c] = d2 >= float.MaxValue ? (occ[c] == 1 ? far : -far) : pdeD[c] * s;      // voxels to metres, positive inside
             }
+            pdeD = null;
             _lsExcluded += excluded;
             Func<int, int, int, int> ownerAt = (ci, cj, ck) =>
             {
@@ -400,75 +412,6 @@ namespace Surgeo.Runtime
                 int a2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
                 return a2 >= 0 ? (_info[a2] >> 16) & 0xFFF : -1;
             };
-            // Pit walls the paper way (xpbd_3d_lsm_delaminate_regions_cs.glsl 175-180: dist = min(dist, -clusterDist)): where another
-            // world organ owns cells inside this organ mesh, its smooth mesh distance carves the wall instead of the blocky cell
-            // boundary. Ownership still decides the particles; the neighbour distance (positive in its own cells, negative out of
-            // them) is taken only in a window of R voxels round the cells it owns here.
-            var byOwner = new Dictionary<int, List<int>>();
-            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
-            {
-                int c = i + nx * j + nxy * k;
-                if (occ[c] != 2) continue;
-                int ow = ownerAt(i, j, k);
-                if (ow < 0 || ow == organIndex || ow >= _organs.Count || _organs[ow].Lining) continue;
-                if (!byOwner.TryGetValue(ow, out List<int> bl0)) byOwner[ow] = bl0 = new List<int>();
-                bl0.Add(c);
-            }
-            if (byOwner.Count > 0)
-            {
-                var stamp = new int[cells]; int stampNo = 0; long carved = 0;
-                const int Cb = 8;
-                float bandC = band / s, bandC2 = bandC * bandC;
-                foreach (var kv in byOwner)
-                {
-                    Organ nbO = _organs[kv.Key];
-                    int[] nt = nbO.Tris != null && nbO.Tris.Length > 0 ? nbO.Tris : nbO.AllTris;
-                    if (nbO.V == null || nt == null || nt.Length < 3) continue;
-                    stampNo++;
-                    var nv = new Vector3[nbO.V.Length];
-                    for (int q = 0; q < nv.Length; q++) nv[q] = (nbO.V[q] - O) / s;
-                    int bx = (nx + Cb - 1) / Cb, by = (ny + Cb - 1) / Cb, bz = (nz + Cb - 1) / Cb;
-                    var bins = new List<int>[bx * by * bz];
-                    for (int t = 0; t + 2 < nt.Length; t += 3)
-                    {
-                        Vector3 A = nv[nt[t]], B = nv[nt[t + 1]], C = nv[nt[t + 2]];
-                        Vector3 tlo = Vector3.Min(A, Vector3.Min(B, C)) - Vector3.one * bandC, thi = Vector3.Max(A, Vector3.Max(B, C)) + Vector3.one * bandC;
-                        if (thi.x < 0 || thi.y < 0 || thi.z < 0 || tlo.x >= nx || tlo.y >= ny || tlo.z >= nz) continue;
-                        int x0 = Mathf.Max(0, Mathf.FloorToInt(tlo.x)) / Cb, x1 = Mathf.Min(nx - 1, Mathf.FloorToInt(thi.x)) / Cb;
-                        int y0 = Mathf.Max(0, Mathf.FloorToInt(tlo.y)) / Cb, y1 = Mathf.Min(ny - 1, Mathf.FloorToInt(thi.y)) / Cb;
-                        int z0 = Mathf.Max(0, Mathf.FloorToInt(tlo.z)) / Cb, z1 = Mathf.Min(nz - 1, Mathf.FloorToInt(thi.z)) / Cb;
-                        for (int zz = z0; zz <= z1; zz++) for (int yy = y0; yy <= y1; yy++) for (int xx = x0; xx <= x1; xx++)
-                            (bins[xx + bx * (yy + by * zz)] ??= new List<int>()).Add(t);
-                    }
-                    foreach (int ec in kv.Value)
-                    {
-                        int ei = ec % nx, ej = (ec / nx) % ny, ek = ec / nxy;
-                        for (int zz = Mathf.Max(0, ek - R); zz <= Mathf.Min(nz - 1, ek + R); zz++)
-                        for (int yy = Mathf.Max(0, ej - R); yy <= Mathf.Min(ny - 1, ej + R); yy++)
-                        for (int xx = Mathf.Max(0, ei - R); xx <= Mathf.Min(nx - 1, ei + R); xx++)
-                        {
-                            int cc2 = xx + nx * yy + nxy * zz;
-                            if (stamp[cc2] == stampNo) continue;
-                            stamp[cc2] = stampNo;
-                            List<int> bl = bins[xx / Cb + bx * (yy / Cb + by * (zz / Cb))];
-                            if (bl == null) continue;
-                            var pt = new Vector3(xx, yy, zz);
-                            float best = float.MaxValue;
-                            foreach (int t in bl)
-                            {
-                                float d2 = (ClosestOnTriangle(pt, nv[nt[t]], nv[nt[t + 1]], nv[nt[t + 2]]) - pt).sqrMagnitude;
-                                if (d2 < best) best = d2;
-                            }
-                            if (best > bandC2) continue;
-                            float nd = Mathf.Max(Mathf.Sqrt(best) * s, 0.5f * s);
-                            if (ownerAt(xx, yy, zz) != kv.Key) nd = -nd;      // positive in the neighbour own cells
-                            if (-nd < dist[cc2]) { dist[cc2] = -nd; carved++; }
-                        }
-                    }
-                }
-                _lsCarved += carved;
-            }
-            float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
             // the candidates: the N^3 sub-cell centres of each lattice cell; kept by rest distance, bound to the particles
             var nb8 = new int[8]; var w8 = new float[8];
             float dMin = inLo * h, dMax = inHi * h;
@@ -485,12 +428,8 @@ namespace Surgeo.Runtime
                     lo.Dmin[(long)node0 * N * N * N + sub0] = Mathf.Clamp(d / h, -1000f, 1000f);
                 }
                 if (d < dMin || d > dMax) continue;
-                // outward normal: minus the gradient of the (inside positive) distance
-                var g = new Vector3(Sd(i + 1, j, k) - Sd(i - 1, j, k), Sd(i, j + 1, k) - Sd(i, j - 1, k), Sd(i, j, k + 1) - Sd(i, j, k - 1));
-                if (Mathf.Abs(g.x) > 1e8f || Mathf.Abs(g.y) > 1e8f || Mathf.Abs(g.z) > 1e8f) continue;      // a neighbour past the band
-                float gl = g.magnitude;
-                if (gl < 1e-6f) continue;
-                Vector3 n = -g / gl;
+                Vector3 n = pdeN[i + nx * j + nxy * k];      // outward, unit, by central difference of the redistanced field
+                if (n.sqrMagnitude < 0.25f) continue;
                 Vector3 at = O + new Vector3(i, j, k) * s;
                 if (!Bind(at, o.Group, nb8, w8, 0, o.Class, o.Fine, organIndex, 0f))
                 {
@@ -523,7 +462,7 @@ namespace Surgeo.Runtime
                 if (_lsTotal + count > _lsBudget) { _lsUnbound += unbound; return count; }      // over the budget: no need to go on
             }
             _lsUnbound += unbound;
-            occ = null;
+            occ = null; pdeN = null;
             return count;
         }
     }
