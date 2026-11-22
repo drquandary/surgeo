@@ -47,25 +47,46 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] Lights with shadows at scene start: " + n + lt);
         }
 
-        /// <summary>-surgeo-shadow-scope-only 1 (default off): every light that is not the scope's own (the lamp, or under the scope or its camera) loses its shadows.</summary>
+        /// <summary>The scope's own lights: ApplyLevel1's test (its lamp, any light under the scope, any under its camera).</summary>
+        static HashSet<Light> ScopeLights(out Endoscope scope)
+        {
+            scope = Object.FindFirstObjectByType<Endoscope>();
+            var set = new HashSet<Light>();
+            if (scope != null)
+            {
+                if (scope.Lamp != null) set.Add(scope.Lamp);
+                foreach (Light l in scope.GetComponentsInChildren<Light>(true)) set.Add(l);
+                Camera cam = scope.Camera != null ? scope.Camera : scope.GetComponentInChildren<Camera>(true);
+                if (cam != null) foreach (Light l in cam.GetComponentsInChildren<Light>(true)) set.Add(l);
+            }
+            return set;
+        }
+
+        static string LightPath(Light l)
+        {
+            string path = l.name; Transform t = l.transform.parent; int depth = 0;
+            while (t != null && depth++ < 8) { path = t.name + "/" + path; t = t.parent; }
+            return path;
+        }
+
+        /// <summary>-surgeo-shadow-scope-only 1 (default off): every light that is not the scope's own loses its shadows; -surgeo-scope-light-only 1 (default off): every light that is not the scope's own is disabled. Each light is logged with its path and whether it was judged the scope's.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void ScopeOnlyAtSceneStart()
         {
-            if (SurgeoCommandLine.Value("-surgeo-shadow-scope-only") != "1") return;
-            if (Object.FindFirstObjectByType<WorldTissue>() == null) { Debug.Log("[Surgeo] Shadow scope only: not a clean scene (no world tissue); nothing changed."); return; }
-            var scope = Object.FindFirstObjectByType<Endoscope>();
-            var scopeLights = new HashSet<Light>();
-            if (scope != null)
-            {
-                if (scope.Lamp != null) scopeLights.Add(scope.Lamp);
-                foreach (Light l in scope.GetComponentsInChildren<Light>(true)) scopeLights.Add(l);
-                Camera cam = scope.Camera != null ? scope.Camera : scope.GetComponentInChildren<Camera>(true);
-                if (cam != null) foreach (Light l in cam.GetComponentsInChildren<Light>(true)) scopeLights.Add(l);
-            }
-            var names = new System.Text.StringBuilder(); int n = 0;
+            bool noShadow = SurgeoCommandLine.Value("-surgeo-shadow-scope-only") == "1", noLight = SurgeoCommandLine.Value("-surgeo-scope-light-only") == "1";
+            if (!noShadow && !noLight) return;
+            if (Object.FindFirstObjectByType<WorldTissue>() == null) { Debug.Log("[Surgeo] Scope lights only: not a clean scene (no world tissue); nothing changed."); return; }
+            HashSet<Light> own = ScopeLights(out Endoscope scope);
+            var sb = new System.Text.StringBuilder(); int changed = 0;
             foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
-                if (!scopeLights.Contains(l) && l.shadows != LightShadows.None) { l.shadows = LightShadows.None; n++; names.Append(l.name).Append(' '); }
-            Debug.Log("[Surgeo] Shadow scope only: " + n + " lights without shadows (" + names + "); the scope's own " + scopeLights.Count + " keep theirs" + (scope == null ? " (no scope found: every light lost its shadows)" : "") + ".");
+            {
+                bool isScope = own.Contains(l);
+                sb.Append("\n    ").Append(LightPath(l)).Append("  [").Append(l.type).Append(", shadows ").Append(l.shadows).Append(", enabled ").Append(l.enabled).Append(", active ").Append(l.gameObject.activeInHierarchy).Append(isScope ? ", the scope's own" : ", not the scope's").Append("]");
+                if (isScope) continue;
+                if (noLight && l.enabled) { l.enabled = false; changed++; }
+                else if (noShadow && l.shadows != LightShadows.None) { l.shadows = LightShadows.None; changed++; }
+            }
+            Debug.Log("[Surgeo] Scope lights only (" + (noLight ? "other lights disabled" : "other lights without shadows") + "): " + changed + " lights changed; the scope's own: " + own.Count + (scope == null ? " (NO SCOPE FOUND: nothing is judged the scope's)" : "") + sb);
         }
 
         /// <summary>-surgeo-contact-shadows-off 1 (default off): contact shadows off through a temporary global volume, light shadows left alone.</summary>
