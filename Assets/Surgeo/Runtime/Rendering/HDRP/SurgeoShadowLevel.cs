@@ -30,6 +30,23 @@ namespace Surgeo.Runtime
             Apply(level);
         }
 
+        /// <summary>Diagnostic only (always, whatever the level; nothing changes): each light with shadows on, with its HDRP contact and screen-space shadow settings.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void LogLightsAtSceneStart()
+        {
+            var lt = new System.Text.StringBuilder(); int n = 0;
+            foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+            {
+                if (l.shadows == LightShadows.None || !l.isActiveAndEnabled) continue;
+                n++;
+                var hd = l.GetComponent<HDAdditionalLightData>();
+                lt.Append("\n    ").Append(l.name).Append("  [").Append(l.type).Append(", ").Append(l.shadows);
+                if (hd != null) lt.Append(", contact shadows ").Append(hd.useContactShadow.useOverride ? (hd.useContactShadow.@override ? "on" : "off") : "quality level").Append(", screen-space shadows ").Append(hd.useScreenSpaceShadows ? "on" : "off");
+                lt.Append("]");
+            }
+            Debug.Log("[Surgeo] Lights with shadows at scene start: " + n + lt);
+        }
+
         /// <summary>-surgeo-contact-shadows-off 1 (default off): contact shadows off through a temporary global volume, light shadows left alone.</summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void ContactShadowsOffAtSceneStart()

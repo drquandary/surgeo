@@ -2505,9 +2505,7 @@ namespace Surgeo.Runtime
             {
                 if (l.shadows == LightShadows.None || !l.isActiveAndEnabled) continue;
                 nl++;
-                var hd = l.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>();
                 lt.Append("\n    ").Append(l.name).Append("  [").Append(l.type).Append(", ").Append(l.shadows);
-                if (hd != null) lt.Append(", contact shadows ").Append(hd.useContactShadow.useOverride ? (hd.useContactShadow.@override ? "on" : "off") : "quality level").Append(", screen-space shadows ").Append(hd.useScreenSpaceShadows ? "on" : "off");
                 lt.Append("]");
             }
             Debug.Log("[Surgeo] Dissect world: lights with shadows " + when + ": " + nl + lt);
