@@ -156,7 +156,7 @@ namespace Surgeo.Runtime
             var seen = new HashSet<MeshFilter>();
             var linings = new HashSet<MeshFilter>();
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
-                foreach (MeshFilter f in g.Organs) if (f != null && !DissectWorld.ClaimsStatic(f.name) && seen.Add(f)) targets.Add(f);   // the dissect world draws its own organs
+                foreach (MeshFilter f in g.Organs) if (f != null && (!DissectWorld.ClaimsStatic(f.name) || DissectWorld.AddClipped(f.name, out _)) && seen.Add(f)) targets.Add(f);   // the dissect world draws its own organs
             // the wall's lining too (it was the last thing left drawn as a mesh): its splats ride its triangles, so they go with the gas and the dents
             if (SurgeoCommandLine.RawValue("-surgeo-static-splat-lining") != "0")
                 foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && seen.Add(g.Lining)) { targets.Add(g.Lining); linings.Add(g.Lining); }
@@ -280,6 +280,14 @@ namespace Surgeo.Runtime
                 }
             }
 
+            // -surgeo-world-add "Name:rMM": the world takes the triangles within MM mm of the main tissue; no splats of this skin there
+            bool clip = DissectWorld.AddClipped(name, out float clipR);
+            bool[] inWorld = null; int clipped = 0;
+            if (clip)
+            {
+                inWorld = new bool[nt];
+                for (int t = 0; t < nt; t++) inWorld[t] = DissectWorld.AddInside(transform.TransformPoint((v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f), clipR);
+            }
             // keep the shell, put each splat on the zero level, bind it to the original triangle
             var bySub = new List<StaticSplat>[subCount];
             for (int sm = 0; sm < subCount; sm++) bySub[sm] = new List<StaticSplat>();
@@ -287,6 +295,7 @@ namespace Surgeo.Runtime
             for (int s = 0; s < n; s++)
             {
                 int t = gt[s]; Vector3 w = gu[s];
+                if (inWorld != null && inWorld[t]) { clipped++; continue; }
                 int a = wt[3 * t], b = wt[3 * t + 1], c = wt[3 * t + 2];
                 Vector3 q = sp[a] * w.x + sp[b] * w.y + sp[c] * w.z;
                 Vector3 nq = (wn[a] * w.x + wn[b] * w.y + wn[c] * w.z).normalized;
@@ -299,6 +308,7 @@ namespace Surgeo.Runtime
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = w.y, V = w.z, Sub = triSub[t], Off = centre - baseP, N = nq, Rest = centre });
             }
             int count = 0; foreach (var l in bySub) count += l.Count;
+            if (clip) Debug.Log("Surgeo: static splats '" + name + "': " + clipped + " splats left out inside " + (clipR * 1e3f).ToString("0") + " mm of the main tissue (the world draws that part); " + count + " kept.");
             if (count == 0) return false;
             if (s_Total + count > s_Budget) { Debug.LogWarning("Surgeo: static splats: '" + name + "' would need " + count + " splats, over the budget (" + s_Budget + "); left as a mesh."); return false; }
             _count = count; s_Total += count; s_Organs++;

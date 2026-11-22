@@ -320,29 +320,74 @@ namespace Surgeo.Runtime
         // mesoappendix, omentum) go on the fine lattice unless ":coarse"; ":fine" forces it. Needed because RawValue reads the first
         // occurrence of a flag, so a second -surgeo-dissect-world-more appended after a case's own flags would be ignored.
         static string[] s_AddNames; static int[] s_AddFine;     // -1 coarse, 0 by name, 1 fine
+        static float[] s_AddRadius;                            // m; 0 = the whole organ
         static void AddParse()
         {
             if (s_AddNames != null) return;
-            var names = new List<string>(); var fine = new List<int>();
+            var names = new List<string>(); var fine = new List<int>(); var rad = new List<float>();
             string s = SurgeoCommandLine.RawValue("-surgeo-world-add");
             if (!string.IsNullOrEmpty(s) && !s.StartsWith("-"))
                 foreach (string e0 in s.Replace(';', '+').Split('+'))
                 {
-                    string e = e0.Replace('_', ' ').Trim(); int f = 0;
-                    if (e.EndsWith(":fine", StringComparison.OrdinalIgnoreCase)) { f = 1; e = e.Substring(0, e.Length - 5).Trim(); }
-                    else if (e.EndsWith(":coarse", StringComparison.OrdinalIgnoreCase)) { f = -1; e = e.Substring(0, e.Length - 7).Trim(); }
-                    if (e.Length > 0) { names.Add(e); fine.Add(f); }
+                    // "Name[:fine|:coarse][:rMM]": rMM clips the organ to the part within MM millimetres of the main tissue
+                    string[] tok = e0.Replace('_', ' ').Split(':');
+                    string e = tok[0].Trim(); int f = 0; float r = 0f;
+                    for (int ti = 1; ti < tok.Length; ti++)
+                    {
+                        string tk = tok[ti].Trim();
+                        if (string.Equals(tk, "fine", StringComparison.OrdinalIgnoreCase)) f = 1;
+                        else if (string.Equals(tk, "coarse", StringComparison.OrdinalIgnoreCase)) f = -1;
+                        else if (tk.Length > 1 && (tk[0] == 'r' || tk[0] == 'R') && float.TryParse(tk.Substring(1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float mm) && mm > 0f) r = mm * 1e-3f;
+                    }
+                    if (e.Length > 0) { names.Add(e); fine.Add(f); rad.Add(r); }
                 }
-            s_AddNames = names.ToArray(); s_AddFine = fine.ToArray();
+            s_AddNames = names.ToArray(); s_AddFine = fine.ToArray(); s_AddRadius = rad.ToArray();
         }
         static int AddIndex(string name)
         {
             AddParse();
             if (s_AddNames.Length == 0 || string.IsNullOrEmpty(name)) return -1;
             string n = name.Replace('_', ' ');
-            for (int i = 0; i < s_AddNames.Length; i++) if (n.IndexOf(s_AddNames[i], StringComparison.OrdinalIgnoreCase) >= 0) return i;
+            int sp = n.IndexOf(' ');
+            string lead = sp > 0 ? n.Substring(0, sp) : n;
+            for (int i = 0; i < s_AddNames.Length; i++)
+            {
+                string e = s_AddNames[i];
+                // an atlas id ("FJ1853") names exactly that part, not every name that contains the digits
+                if (e.Length > 2 && (e[0] == 'F' || e[0] == 'f') && (e[1] == 'J' || e[1] == 'j') && char.IsDigit(e[2]) && e.IndexOf(' ') < 0)
+                { if (string.Equals(lead, e, StringComparison.OrdinalIgnoreCase)) return i; continue; }
+                if (n.IndexOf(e, StringComparison.OrdinalIgnoreCase) >= 0) return i;
+            }
             return -1;
         }
+
+        static Bounds s_AddMain; static bool s_AddMainKnown;
+        /// <summary>True, with the clip radius (m), when the -surgeo-world-add entry that takes this organ clips it to a radius round the
+        /// main tissue. False when it is taken whole, or when no main tissue is known (the world then takes the whole organ).</summary>
+        public static bool AddClipped(string name, out float radius)
+        {
+            radius = 0f;
+            if (!On) return false;
+            int i = AddIndex(name);
+            if (i < 0 || s_AddRadius[i] <= 0f) return false;
+            if (!s_AddMainKnown)
+            {
+                bool any = false; Bounds b = new Bounds();
+                foreach (WorldTissue t in WorldTissue.All)
+                {
+                    if (t == null || !t.Main) continue;
+                    Renderer r = t.GetComponent<Renderer>();
+                    if (r == null) continue;
+                    if (!any) { b = r.bounds; any = true; } else b.Encapsulate(r.bounds);
+                }
+                if (!any) return false;
+                s_AddMain = b; s_AddMainKnown = true;
+            }
+            radius = s_AddRadius[i];
+            return true;
+        }
+        /// <summary>Whether a world space point lies within the clip radius of the main tissue's box (one test for the world's part and the static skin's rest).</summary>
+        public static bool AddInside(Vector3 worldPoint, float radius) => s_AddMain.SqrDistance(worldPoint) <= radius * radius;
         static bool AddFine(string name)
         {
             int i = AddIndex(name);
@@ -986,6 +1031,25 @@ namespace Surgeo.Runtime
                 }
                 o.Tris = tl.ToArray(); o.TriSub = ts.ToArray(); o.SubCount = Mathf.Max(1, m.subMeshCount);
                 o.ToLocal = f.transform.worldToLocalMatrix;
+                if (AddClipped(f.name, out float clipR))
+                {
+                    // -surgeo-world-add "Name:rMM": the world takes only the triangles within MM mm of the main tissue (compacted); the static skin keeps the rest
+                    var nvIdx = new Dictionary<int, int>(); var nv = new List<Vector3>(); var nt = new List<int>(); var nts = new List<int>();
+                    for (int t3 = 0; t3 + 2 < o.Tris.Length; t3 += 3)
+                    {
+                        Vector3 cen = (o.V[o.Tris[t3]] + o.V[o.Tris[t3 + 1]] + o.V[o.Tris[t3 + 2]]) / 3f;
+                        if (!AddInside(cen, clipR)) continue;
+                        for (int k3 = 0; k3 < 3; k3++)
+                        {
+                            int vi = o.Tris[t3 + k3];
+                            if (!nvIdx.TryGetValue(vi, out int ni)) { ni = nv.Count; nvIdx[vi] = ni; nv.Add(o.V[vi]); }
+                            nt.Add(ni);
+                        }
+                        nts.Add(o.TriSub[t3 / 3]);
+                    }
+                    Debug.Log("[Surgeo] world-add: '" + f.name + "' clipped to " + (clipR * 1e3f).ToString("0") + " mm of the main tissue: " + nts.Count + " of " + o.TriSub.Length + " triangles, " + nv.Count + " of " + o.V.Length + " vertices go in the world.");
+                    o.V = nv.ToArray(); o.Tris = nt.ToArray(); o.TriSub = nts.ToArray();
+                }
                 if (o.Tris.Length > 0) _organs.Add(o);
             }
             // ---- the wall's lining as particles (-surgeo-dissect-world-lining): a shell of particles on it, in the field's
@@ -1081,6 +1145,7 @@ namespace Surgeo.Runtime
                         Debug.LogWarning("[Surgeo] world-add: '" + ao.Name + "' would grow the fine lattice box to " + ac + " cells (limit 20000000): put on the world lattice instead.");
                     }
                     else { alo = nlo; ahi = nhi; }
+                    Debug.Log("[Surgeo] world-add: '" + ao.Name + "': " + ao.V.Length + " vertices, fine box now " + ac + " cells" + (ao.Fine ? "" : " (over the limit: world lattice)") + ".");
                 }
             }
 
