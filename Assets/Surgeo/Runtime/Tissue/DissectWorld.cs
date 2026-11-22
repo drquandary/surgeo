@@ -2283,6 +2283,7 @@ namespace Surgeo.Runtime
             ScanShadowProxies(true);
             LogShadowCasters("at the build");
             AtlasShadowsOff();
+            ShadowsOnlyNearWorld("at the build");
             if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
@@ -2476,6 +2477,42 @@ namespace Surgeo.Runtime
         // -surgeo-world-no-proxy-shadow 1 they are switched off, and looked for again every 120 frames (they may be made after the build).
         static readonly bool s_NoProxyShadow = Arg("-surgeo-world-no-proxy-shadow", 0f) > 0.5f;
         int _diagSteps;
+        static readonly bool s_ShadowProxiesOff = Arg("-surgeo-shadow-proxies-off", 0f) > 0.5f;      // every shadows only renderer (but the instruments' and the scope's) stops casting
+        static string[] Words(string s)
+        {
+            var w = new List<string>();
+            foreach (string t in System.Text.RegularExpressions.Regex.Split(s.ToLowerInvariant(), "[^a-z]+"))
+                if (t.Length >= 4 && t != "mesh" && t != "patient" && t != "bodyparts" && t != "shadow" && t != "splat" && t != "splats" && t != "static" && t != "organ") w.Add(t);
+            return w.ToArray();
+        }
+        /// <summary>Always logs (when != null; no behaviour change) every shadows only renderer within 2 cm of a world organ (200 lines, full paths, marked where its name shares a word with a world organ's);
+        /// with -surgeo-shadow-proxies-off 1 sets every enabled shadows only renderer (not under LapInstrument or Endoscope) to Off and logs the count.</summary>
+        void ShadowsOnlyNearWorld(string when)
+        {
+            var boxes = new List<Bounds>(); var organWords = new HashSet<string>();
+            foreach (Organ po in _organs) if (po.Renderer != null) { Bounds b = po.Renderer.bounds; b.Expand(0.04f); boxes.Add(b); foreach (string w in Words(po.Name)) organWords.Add(w); }
+            int near = 0, shown = 0, off = 0, same = 0; var sb = new System.Text.StringBuilder();
+            foreach (MeshRenderer r in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly) continue;
+                bool instr = r.GetComponentInParent<LapInstrument>() != null || r.GetComponentInParent<Endoscope>() != null;
+                if (s_ShadowProxiesOff && r.enabled && !instr) { r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; off++; }
+                if (when == null) continue;
+                bool nr = false; Bounds rb = r.bounds;
+                foreach (Bounds b in boxes) if (b.Intersects(rb)) { nr = true; break; }
+                if (!nr) continue;
+                near++;
+                string path = r.name; Transform tp = r.transform.parent;
+                while (tp != null) { path = tp.name + "/" + path; tp = tp.parent; }
+                bool share = false; foreach (string w in Words(path)) if (organWords.Contains(w)) { share = true; break; }
+                if (share) same++;
+                if (shown < 200) { shown++; sb.Append("\n    ").Append(path).Append(r.enabled ? "" : " (disabled)").Append(instr ? " (instrument or scope)" : "").Append(share ? "  <-- shares a word with a world organ" : ""); }
+            }
+            if (when != null)
+                Debug.Log("[Surgeo] Dissect world: shadows only renderers near a world organ " + when + ": " + near + " (" + same + " share a word with a world organ's name" + (near > shown ? "; first " + shown : "") + ")" + (s_ShadowProxiesOff ? "; shadows-proxies-off set " + off + " to Off" : "") + sb);
+            else if (off > 0)
+                Debug.Log("[Surgeo] Dissect world: shadows-proxies-off: " + off + " more shadows only renderers set to Off.");
+        }
         /// <summary>-surgeo-world-atlas-shadows-off 1 (default off): the plain meshes (the patient atlas's organs and the rest) that cast shadows and lie within 2 cm of a world organ stop casting; instruments and the scope are left.</summary>
         void AtlasShadowsOff()
         {
@@ -4123,7 +4160,8 @@ namespace Surgeo.Runtime
             bool hollowProbe = hollowLevel > 0;
             Shader.SetGlobalFloat("_SurgeoHollowProbe", hollowProbe ? 1f : 0f);
             if (s_NoProxyShadow && (Time.frameCount % 120) == 7) ScanShadowProxies(false);
-            if (++_diagSteps == 10) LogShadowCasters("at step 10");
+            if (++_diagSteps == 10) { LogShadowCasters("at step 10"); ShadowsOnlyNearWorld("at step 10"); }
+            if (s_ShadowProxiesOff && (Time.frameCount % 120) == 11) ShadowsOnlyNearWorld(null);
             foreach (Organ o in _organs)
             {
                 if (o.Draw == null) continue;
