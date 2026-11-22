@@ -397,7 +397,7 @@ namespace Surgeo.Runtime
             const float far = 1e9f;
             var phi0 = new float[cells];
             for (long c = 0; c < cells; c++) phi0[c] = occ[c] == 1 ? 1f : -1f;
-            PaperRedistance(_cs, phi0, nx, ny, nz, Mathf.CeilToInt(5f * (R + 2)), out float[] pdeD, out Vector3[] pdeN);
+            PaperRedistance(_cs, phi0, nx, ny, nz, 0, out float[] pdeD, out Vector3[] pdeN);      // 0: the paper's iteration count, the largest image side (ComputeDist.h:81-113)
             phi0 = null;
             for (long c = 0; c < cells; c++)
             {
