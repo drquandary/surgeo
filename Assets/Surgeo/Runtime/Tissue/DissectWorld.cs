@@ -1061,6 +1061,29 @@ namespace Surgeo.Runtime
             int bridgeBlocks = 0, staticBridgeBlocks = 0;
             _glueAtBuild = new int[B];
 
+            // ---- -surgeo-world-add: an added organ that would grow the fine lattice's box past the limit goes on the coarse lattice
+            if (_fineDiv > 0 && s_AddNames != null && s_AddNames.Length > 0)
+            {
+                float hfa = _h / _fineDiv;
+                Vector3 alo = Vector3.positiveInfinity, ahi = Vector3.negativeInfinity;
+                for (int bi = 0; bi < _organs.Count; bi++) if (_organs[bi].Fine && !(_organs[bi].Group == 2 && AddIndex(_organs[bi].Name) >= 0)) foreach (Vector3 p in _organs[bi].V) { alo = Vector3.Min(alo, p); ahi = Vector3.Max(ahi, p); }
+                for (int bi = 0; bi < _organs.Count; bi++)
+                {
+                    Organ ao = _organs[bi];
+                    if (!ao.Fine || ao.Group != 2 || AddIndex(ao.Name) < 0) continue;
+                    Vector3 nlo = alo, nhi = ahi;
+                    foreach (Vector3 p in ao.V) { nlo = Vector3.Min(nlo, p); nhi = Vector3.Max(nhi, p); }
+                    Vector3 ext = nhi - nlo;
+                    long ac = (long)(Mathf.CeilToInt(ext.x / hfa) + 10) * (Mathf.CeilToInt(ext.y / hfa) + 10) * (Mathf.CeilToInt(ext.z / hfa) + 10);
+                    if (ac > 20_000_000)
+                    {
+                        ao.Fine = false;
+                        Debug.LogWarning("[Surgeo] world-add: '" + ao.Name + "' would grow the fine lattice box to " + ac + " cells (limit 20000000): put on the world lattice instead.");
+                    }
+                    else { alo = nlo; ahi = nhi; }
+                }
+            }
+
             // ---- one lattice for all of them
             Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
             foreach (Organ o in _organs) if (!o.Lining) foreach (Vector3 p in o.V) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
@@ -1166,6 +1189,7 @@ namespace Surgeo.Runtime
                     var fl = new Lat { H = hf, Origin = flo - Vector3.one * (3f * hf) };
                     fl.Nx = Mathf.CeilToInt((fhi.x - fl.Origin.x) / hf) + 4; fl.Ny = Mathf.CeilToInt((fhi.y - fl.Origin.y) / hf) + 4; fl.Nz = Mathf.CeilToInt((fhi.z - fl.Origin.z) / hf) + 4;
                     long fcells = (long)fl.Nx * fl.Ny * fl.Nz;
+                    Debug.Log("[Surgeo] Dissect world: fine lattice box " + fl.Nx + " x " + fl.Ny + " x " + fl.Nz + " = " + fcells + " cells (" + (hf * 1e3f).ToString("0.###") + " mm).");
                     if (fcells > 40_000_000) throw new InvalidOperationException("the fine lattice would have " + fcells + " cells; lower -surgeo-dissect-world-fine");
                     fl.Owner = new int[fcells]; fl.NodeAt = new int[fcells];
                     Use(fl);
@@ -2031,6 +2055,7 @@ namespace Surgeo.Runtime
                 for (int a = nc; a < n; a++)
                 {
                     if ((_info[a] & 255) == 1) continue;
+                    if (s_AddNames != null && s_AddNames.Length > 0) { int fo = (_info[a] >> 16) & 0xFFF; if (fo < _organs.Count && _organs[fo].Group == 2 && AddIndex(_organs[fo].Name) >= 0) continue; }
                     Vector3 g = (_rest[a] - _coarse.Origin) / h;
                     int ci = Mathf.RoundToInt(g.x), cj = Mathf.RoundToInt(g.y), ck = Mathf.RoundToInt(g.z);
                     bool near = false;
