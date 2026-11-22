@@ -2877,11 +2877,11 @@ namespace Surgeo.Runtime
 
         void RtCleanOriginal(Organ o)
         {
-            if (!RtClean || o.Renderer == null || o.RtSaved) return;
-            o.RtSaved = true; o.RtOld = o.Renderer.rayTracingMode; o.RtShadowOld = o.Renderer.shadowCastingMode;
+            if (!RtClean || o.Renderer == null) return;
+            if (!o.RtSaved) { o.RtSaved = true; o.RtOld = o.Renderer.rayTracingMode; o.RtShadowOld = o.Renderer.shadowCastingMode; _rtCleanOrig++; }
+            // set every call: MarkSoftBodies and OrganGive can put the original back into ray tracing
             o.Renderer.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
             o.Renderer.shadowCastingMode = ShadowCastingMode.Off;
-            _rtCleanOrig++;
         }
 
         void BuildDraw(Organ o)
@@ -4114,7 +4114,7 @@ namespace Surgeo.Runtime
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
             B(_kNodeF, "_NodeReg", _gNodeReg); B(_kNodeF, "_RegF", _gRegF); B(_kNodeF, "_RegOn", _gRegOn); B(_kNodeF, "_RegAlt", _gRegAlt); B(_kNodeF, "_Info", _gInfo); B(_kNodeF, "_NodeF", _gNodeF);
-            B(_kNodeF, "_Rest", _gRest); B(_kNodeF, "_RegRestMean", _gRegRestMean); B(_kNodeF, "_RegXMean", _gRegXMean); B(_kNodeF, "_NodeAff", _gNodeAff); B(_kNodeF, "_PaperStat", _gPaperStat);
+            B(_kNodeF, "_Rest", _gRest); B(_kNodeF, "_RegRestMean", _gRegRestMean); B(_kNodeF, "_RegXMean", _gRegXMean); B(_kNodeF, "_NodeAff", _gNodeAff); B(_kNodeF, "_PaperStat", _gPaperStat); B(_kNodeF, "_X", _gX);
             B(_kSkin, "_NodeAffRead", _gNodeAff);
             B(_kSkin, "_Splats", _gSplats); B(_kSkin, "_Info", _gInfo); B(_kSkin, "_X", _gX); B(_kSkin, "_Rest", _gRest); B(_kSkin, "_NodeFRead", _gNodeF);
             CtBind(cmd, cs);

@@ -917,7 +917,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     // its particles no longer agree where it is (they have come apart: torn tissue): not drawn, where it was drawn as a
     // spike or a streak between them (run dw14)
     bool torn = false;
-    if (_PaperF == 0 && tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
+    if (tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
     {
         if (_HollowProbe >= 2) torn = true;      // probe level 2: drawn flat blue instead of hidden
         else {
