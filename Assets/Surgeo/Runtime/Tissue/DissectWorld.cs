@@ -3336,7 +3336,8 @@ namespace Surgeo.Runtime
             // it alone (their rest places through its deformation, read back with the positions).
             _cutMs[1] += Ms(tc); tc = Stopwatch.GetTimestamp();
             Organ fo = _organs[w.Organ];
-            if (fo.SpareCount > 0 && _fCut != null && nl > 1e-12f)
+            bool lsCut = LevelSetCut(fo, w.Organ, x, c, nAvg, w, cutNodes, nl);      // a level-set tissue: the cut changes the distance, no bared faces, no kerf
+            if (!lsCut && fo.SpareCount > 0 && _fCut != null && nl > 1e-12f)
             {
                 Vector3 t1 = Vector3.Cross(nAvg, Mathf.Abs(nAvg.x) < 0.9f ? Vector3.right : Vector3.up).normalized, t2 = Vector3.Cross(nAvg, t1);
                 foreach (int a in cutNodes)
@@ -3405,7 +3406,7 @@ namespace Surgeo.Runtime
                 WSplat sp = _splatsA[i];
                 Vector3 pos = Vector3.zero;
                 for (int q = 0; q < 8; q++) { int a = q < 4 ? sp.N0[q] : sp.N1[q - 4]; float wq = q < 4 ? sp.W0[q] : sp.W1[q - 4]; if (a >= 0 && wq > 0f) pos += wq * x[a]; }
-                if (_kerf > 0f && !(planeTest && OneSide(pos - nAvg * _kerf, pos + nAvg * _kerf)) && Crosses(pos - nAvg * _kerf, pos + nAvg * _kerf, in w))
+                if (_kerf > 0f && !lsCut && !(planeTest && OneSide(pos - nAvg * _kerf, pos + nAvg * _kerf)) && Crosses(pos - nAvg * _kerf, pos + nAvg * _kerf, in w))
                 {
                     sp.N0 = new int4(-1, -1, -1, -1); sp.N1 = new int4(-1, -1, -1, -1); sp.W0 = 0f; sp.W1 = 0f;
                     _splatsA[i] = sp; _splatNode0[i] = -1; _dirtySplats.Add(i); _cutKerf++;
@@ -3744,6 +3745,7 @@ namespace Surgeo.Runtime
             Runs(_dirtyNodes, (f, c) => _gNodeReg.SetData(_nodeRegA, f * NR, f * NR, c * NR));
             Runs(_dirtySplats, (f, c) => { _gSplats.SetData(_splatsA, f, f, c); CtFlush(f, c); });
             Runs(_dirtyInfo, (f, c) => _gInfo.SetData(_info, f, f, c));
+            LevelSetFlush();
             _dirtyRegions.Clear(); _dirtyNodes.Clear(); _dirtySplats.Clear(); _dirtyInfo.Clear(); _looseChecked = 0;
         }
 

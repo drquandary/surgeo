@@ -20,7 +20,12 @@ namespace Surgeo.Runtime
     // SkinLevelSet (the compute shader) writes the quads. Off unless the switch is given.
     public sealed partial class DissectWorld
     {
-        sealed class LsOrgan { public List<WSplat> S = new List<WSplat>(); public List<Vector4> L = new List<Vector4>(); public int Base; }
+        sealed class LsOrgan
+        {
+            public List<WSplat> S = new List<WSplat>(); public List<Vector4> L = new List<Vector4>(); public int Base;
+            public bool Cuttable; public int Band, Pool; public float Rad;      // a cut tissue: its band splats, the spare pool after them
+            public Dictionary<long, int> Map;                                  // particle * N^3 + sub-cell -> splat (local index in the organ range)
+        }
 
         int _lsN;
         string[] _lsNames;
@@ -30,11 +35,15 @@ namespace Surgeo.Runtime
         ComputeBuffer _gSplatLs;
         int _kLs = -1;
         long _lsUnbound, _lsExcluded, _lsCarved;
+        bool _lsCutOn;
+        int _lsCutLogs;
+        readonly HashSet<int> _lsDirty = new HashSet<int>();
         readonly Dictionary<string, long> _lsWho = new Dictionary<string, long>();
 
         void LevelSetBegin()
         {
             _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0; _lsExcluded = 0; _lsCarved = 0; _lsWho.Clear();
+            _lsCutOn = Arg("-surgeo-world-levelset-cut", 0f) > 0.5f;
             _lsN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset", 0f)), 0, 8);
             _lsBudget = (long)Arg("-surgeo-world-levelset-max", 3000000f);
             _lsNames = null;
@@ -60,11 +69,19 @@ namespace Surgeo.Runtime
         bool LevelSetPrepare(Organ o, int organIndex)
         {
             if (_lsN <= 0 || _lsNames == null || o.Lining || !LevelSetNamed(o)) return false;
-            if (o.IsTissue) { Debug.LogWarning("[Surgeo] levelset: " + o.Name + " is a cut tissue (cuts are not built for level-set splats): old surface kept."); return false; }
+            if (o.IsTissue && !_lsCutOn) { Debug.LogWarning("[Surgeo] levelset: " + o.Name + " is a cut tissue and -surgeo-world-levelset-cut is off: old surface kept."); return false; }
             int[] tris = o.Tris != null && o.Tris.Length > 0 ? o.Tris : o.AllTris;
             if (o.V == null || o.V.Length == 0 || tris == null || tris.Length < 3) return false;
             var watch = Stopwatch.StartNew();
             var lo = new LsOrgan();
+            if (o.IsTissue)
+            {
+                // a cut tissue: a map from each particle's sub-cells to its splats, and a pool of spares after them for the particles a cut reaches
+                lo.Cuttable = true; lo.Map = new Dictionary<long, int>();
+                int nodes = 0;
+                for (int q = 0; q < _info.Length; q++) if (((_info[q] >> 16) & 0xFFF) == organIndex) nodes++;
+                lo.Pool = Mathf.Clamp(_lsN * _lsN * _lsN * nodes, 4096, 300000);
+            }
             long kept = LevelSetBake(o, tris, organIndex, lo);
             if (kept < 0) return false;
             if (_lsTotal + lo.S.Count > _lsBudget)
@@ -73,8 +90,9 @@ namespace Surgeo.Runtime
                 return false;
             }
             _lsTotal += lo.S.Count;
+            lo.Band = lo.S.Count;
             _ls[o] = lo;
-            Debug.Log("[Surgeo] levelset: " + o.Name + ": " + lo.S.Count + " splats (" + (lo.S.Count * 352L / 1048576f).ToString("0") + " MB) in " + watch.ElapsedMilliseconds + " ms.");
+            Debug.Log("[Surgeo] levelset: " + o.Name + ": " + lo.S.Count + " splats (" + (lo.S.Count * 352L / 1048576f).ToString("0") + " MB) in " + watch.ElapsedMilliseconds + " ms" + (lo.Cuttable ? "; cut tissue: pool of " + lo.Pool + " spare splats (" + (lo.Pool * 352L / 1048576f).ToString("0") + " MB)" : "") + ".");
             return true;
         }
 
@@ -84,6 +102,13 @@ namespace Surgeo.Runtime
             if (!_ls.TryGetValue(o, out LsOrgan lo)) return false;
             o.SplatFirst = splats.Count;
             lo.Base = _lsAll.Count;
+            if (lo.Cuttable)
+            {
+                // the spares: hidden (distance below zero) until a cut gives one a place
+                o.SpareFirst = o.SplatFirst + lo.S.Count; o.SpareCount = lo.Pool; o.SpareUsed = 0; o.SpareWarned = false;
+                var empty = new WSplat { Rest = o.V[0], N = Vector3.up, N0 = new int4(-1, -1, -1, -1), N1 = new int4(-1, -1, -1, -1) };
+                for (int e = 0; e < lo.Pool; e++) { lo.S.Add(empty); lo.L.Add(new Vector4(-1f, lo.Rad, 0f, 0f)); }
+            }
             splats.AddRange(lo.S); _lsAll.AddRange(lo.L);
             o.SplatCount = lo.S.Count;
             var starts = new int[o.SubCount + 1];
@@ -100,7 +125,7 @@ namespace Surgeo.Runtime
             if (_lsAll.Count > 0) _gSplatLs.SetData(_lsAll);
             _kLs = _cs.FindKernel("SkinLevelSet");
             var names = new System.Text.StringBuilder();
-            foreach (var kv in _ls) names.Append(names.Length > 0 ? "; " : "").Append(kv.Key.Name).Append(": ").Append(kv.Value.S.Count).Append(" splats (").Append((kv.Value.S.Count * 352L / 1048576f).ToString("0")).Append(" MB)");
+            foreach (var kv in _ls) names.Append(names.Length > 0 ? "; " : "").Append(kv.Key.Name).Append(": ").Append(kv.Value.Band > 0 ? kv.Value.Band : kv.Value.S.Count).Append(" splats (").Append(((kv.Value.Band > 0 ? kv.Value.Band : kv.Value.S.Count) * 352L / 1048576f).ToString("0")).Append(" MB)");
             Debug.Log("[Surgeo] levelset: N=" + _lsN + ", organs " + names + "; total " + _lsTotal + " splats (" + (_lsTotal * 352L / 1048576f).ToString("0") + " MB: 96 B splat, 16 B level set, 240 B vertices); " + _lsUnbound + " candidates unbound, " + _lsExcluded + " sub-voxels inside the mesh left out because a neighbour owns their cell (" + _lsCarved + " voxel distances carved by a neighbour mesh distance); unbound candidates by cell owner: " + WhoText() + "; skin and fill skipped.");
         }
 
@@ -110,6 +135,96 @@ namespace Surgeo.Runtime
             var sb = new System.Text.StringBuilder();
             foreach (var kv in _lsWho) sb.Append(sb.Length > 0 ? ", " : "").Append(kv.Key).Append(' ').Append(kv.Value);
             return sb.ToString();
+        }
+
+        /// <summary>The changed level-set entries to the GPU (with FlushCut's other uploads), in runs.</summary>
+        void LevelSetFlush()
+        {
+            if (_lsDirty.Count == 0 || _gSplatLs == null) { _lsDirty.Clear(); return; }
+            var idx = new List<int>(_lsDirty); idx.Sort();
+            int start = idx[0], len = 1;
+            for (int q = 1; q <= idx.Count; q++)
+            {
+                if (q < idx.Count && idx[q] == start + len) { len++; continue; }
+                _gSplatLs.SetData(_lsAll, start, start, len);
+                if (q < idx.Count) { start = idx[q]; len = 1; }
+            }
+            _lsDirty.Clear();
+        }
+
+        /// <summary>
+        /// A sweep through a level-set tissue (xpbd_3d_lsm_region_cut_cs.glsl 211-265, cut_splats; xpbd_3d_lsm_set_cut_dist_cs.glsl 323-348):
+        /// each particle near the cut's plane takes its N^3 splats (the stored ones, or spares from the pool for the deep ones, which
+        /// have rest distance beyond the drawn band) and each splat's distance becomes min(distance, cut distance), the cut distance
+        /// positive on the particle's own side of the cut (side A: cut_dist, side B: -cut_dist), in spacings, and its normal the cut's
+        /// where the cut wins by 0.25 spacings. Returns false for an organ that is not a level-set tissue (the old path runs).
+        /// </summary>
+        bool LevelSetCut(Organ fo, int organIndex, Vector3[] x, Vector3 c, Vector3 nAvg, Sweep w, List<int> cutNodes, float nl)
+        {
+            if (!_ls.TryGetValue(fo, out LsOrgan lo) || !lo.Cuttable) return false;
+            if (_fCut == null || nl <= 1e-12f || cutNodes == null) return true;
+            int N = _lsN, N3 = N * N * N, touched = 0, hit = 0, alloc = 0;
+            foreach (int a in cutNodes)
+            {
+                if (_nearStamp[a] != _stamp || ((_info[a] >> 16) & 0xFFF) != organIndex || (_info[a] & Loose) != 0) continue;
+                float spc = (_info[a] & FineBit) != 0 && _fine != null ? _fine.H : _h;
+                float dp = Vector3.Dot(x[a] - c, nAvg);
+                if (Mathf.Abs(dp) > 1.25f * spc) continue;
+                touched++;
+                float side = dp >= 0f ? 1f : -1f;
+                float3x3 F = _fCut[a];
+                float det = math.determinant(F);
+                if (!(math.abs(det) > 1e-3f) || !(math.abs(det) < 1e3f)) F = float3x3.identity;
+                Vector3 nw = -side * nAvg;      // the cut face of this side looks across the cut
+                float3 nr = math.normalizesafe(math.mul(math.transpose(F), (float3)nw), (float3)nw);
+                for (int sub = 0; sub < N3; sub++)
+                {
+                    long key = (long)a * N3 + sub;
+                    bool have = lo.Map.TryGetValue(key, out int li);
+                    Vector3 rest;
+                    if (have) rest = _splatsA[fo.SplatFirst + li].Rest;
+                    else
+                    {
+                        int ix = sub % N, iy = (sub / N) % N, iz = sub / (N * N);
+                        rest = _rest[a] + new Vector3((ix + 0.5f) / N - 0.5f, (iy + 0.5f) / N - 0.5f, (iz + 0.5f) / N - 0.5f) * spc;
+                    }
+                    Vector3 pos = x[a] + (Vector3)math.mul(F, (float3)(rest - _rest[a]));
+                    float dpl = Vector3.Dot(pos - c, nAvg);
+                    float cd = side * dpl / spc;      // positive on this particle's side
+                    if (have ? cd >= _lsAll[lo.Base + li].x : (cd < 0f || cd >= 0.55f)) continue;
+                    Vector3 foot = pos - nAvg * dpl;
+                    if (!Crosses(foot - nAvg * (0.5f * spc), foot + nAvg * (0.5f * spc), in w)) continue;      // within the cut quad
+                    if (!have)
+                    {
+                        if (fo.SpareUsed >= fo.SpareCount)
+                        {
+                            if (!fo.SpareWarned) { fo.SpareWarned = true; Debug.LogWarning("[Surgeo] levelset cut: " + fo.Name + " has used all " + fo.SpareCount + " spare splats; later cut faces are not drawn."); }
+                            continue;
+                        }
+                        li = fo.SpareFirst - fo.SplatFirst + fo.SpareUsed++;
+                        int gi = fo.SplatFirst + li;
+                        _splatsA[gi] = new WSplat { Rest = rest, N = nr, N0 = new int4(a, -1, -1, -1), N1 = new int4(-1, -1, -1, -1), W0 = new float4(1f, 0f, 0f, 0f) };
+                        _splatNode0[gi] = a; _dirtySplats.Add(gi);
+                        lo.Map[key] = li;
+                        _lsAll[lo.Base + li] = new Vector4(cd, lo.Rad, 0f, 0f);      // deep inside before the cut: min(deep, cut_dist) = cut_dist here
+                        _lsDirty.Add(lo.Base + li);
+                        alloc++;
+                        continue;
+                    }
+                    Vector4 e = _lsAll[lo.Base + li];
+                    if (cd < e.x - 0.25f)
+                    {
+                        WSplat sp = _splatsA[fo.SplatFirst + li]; sp.N = nr; _splatsA[fo.SplatFirst + li] = sp; _dirtySplats.Add(fo.SplatFirst + li);
+                    }
+                    e.x = Mathf.Min(e.x, cd);
+                    _lsAll[lo.Base + li] = e; _lsDirty.Add(lo.Base + li);
+                    hit++;
+                }
+            }
+            _splatEdits++;
+            if (_lsCutLogs++ < 40 || _lsCutLogs % 20 == 0)
+                Debug.Log("[Surgeo] levelset cut: " + fo.Name + ": " + touched + " particles touched, " + hit + " splats took the cut distance, " + alloc + " spares allocated, pool left " + (fo.SpareCount - fo.SpareUsed) + " of " + fo.SpareCount + ".");
+            return true;
         }
 
         void LevelSetBind(CommandBuffer cmd, ComputeShader cs)
@@ -372,6 +487,17 @@ namespace Surgeo.Runtime
                     W0 = new float4(w8[0], w8[1], w8[2], w8[3]), W1 = new float4(w8[4], w8[5], w8[6], w8[7])
                 });
                 lo.L.Add(new Vector4(d / h, 0.5f * h, 0f, 0f));
+                lo.Rad = 0.5f * h;
+                if (lo.Map != null && occ[i + nx * j + nxy * k] == 1)
+                {
+                    int ci = cellOf[0][i], cj = cellOf[1][j], ck = cellOf[2][k];
+                    int node = ci >= 0 && cj >= 0 && ck >= 0 && ci < L.Nx && cj < L.Ny && ck < L.Nz ? L.NodeAt[ci + L.Nx * (cj + L.Ny * ck)] : -1;
+                    if (node >= 0)
+                    {
+                        int sub = (m0[0] + i - ci * N) + N * ((m0[1] + j - cj * N) + N * (m0[2] + k - ck * N));
+                        lo.Map[(long)node * N * N * N + sub] = lo.S.Count - 1;
+                    }
+                }
                 count++;
                 if (_lsTotal + count > _lsBudget) { _lsUnbound += unbound; return count; }      // over the budget: no need to go on
             }
