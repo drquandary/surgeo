@@ -12,11 +12,12 @@ namespace Surgeo.Runtime
     // Level-set splats for the world's organs (-surgeo-world-levelset N, -surgeo-world-levelset-organs A+B, -surgeo-world-levelset-max M).
     // The paper draws an organ's surface from its particle volume: every splat has a signed distance to the surface (positive inside),
     // a gradient normal, and is drawn only near the zero level (xpbd_3d_quad_splat_ms.glsl 459-460), pushed onto it (259) as a quad
-    // of 0.35 particle radii (262-282). Here, for each chosen organ: a signed distance grid at (lattice spacing / N) from its own
-    // triangles (unsigned distance in a narrow band, the sign from ray parity along the three axes, two votes of three as Voxelize
-    // does), N^3 splats a lattice cell, those with rest distance in [-0.25, +0.75] spacings kept, each bound to the lattice
-    // particles by Bind. The organ then has no BakeShell skin and no fill, and no contact cull. SkinLevelSet (the compute
-    // shader) writes the quads. Off unless the switch is given.
+    // of 0.35 particle radii (262-282). Here, for each chosen organ: an occupancy at (lattice spacing / N) (inside the organ's mesh by
+    // two ray-parity votes of three, and in a lattice cell holding one of the organ's particles: the label volume cut into particle
+    // cells), its signed distance (the paper's image_redist_3d_cs: zero level half a voxel out), N^3 splats a lattice cell, those with
+    // distance in [-0.05, +0.55] spacings kept (dissectible_image_builder_cs.glsl 639-668: dist 0.25 sdf, normal minus the gradient),
+    // each bound to the lattice particles by Bind. The organ then has no BakeShell skin and no fill, and no contact cull.
+    // SkinLevelSet (the compute shader) writes the quads. Off unless the switch is given.
     public sealed partial class DissectWorld
     {
         sealed class LsOrgan { public List<WSplat> S = new List<WSplat>(); public List<Vector4> L = new List<Vector4>(); public int Base; }
@@ -28,11 +29,11 @@ namespace Surgeo.Runtime
         readonly List<Vector4> _lsAll = new List<Vector4>();
         ComputeBuffer _gSplatLs;
         int _kLs = -1;
-        long _lsUnbound;
+        long _lsUnbound, _lsExcluded;
 
         void LevelSetBegin()
         {
-            _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0;
+            _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0; _lsExcluded = 0;
             _lsN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset", 0f)), 0, 8);
             _lsBudget = (long)Arg("-surgeo-world-levelset-max", 3000000f);
             _lsNames = null;
@@ -99,7 +100,7 @@ namespace Surgeo.Runtime
             _kLs = _cs.FindKernel("SkinLevelSet");
             var names = new System.Text.StringBuilder();
             foreach (var kv in _ls) names.Append(names.Length > 0 ? "; " : "").Append(kv.Key.Name).Append(": ").Append(kv.Value.S.Count).Append(" splats (").Append((kv.Value.S.Count * 352L / 1048576f).ToString("0")).Append(" MB)");
-            Debug.Log("[Surgeo] levelset: N=" + _lsN + ", organs " + names + "; total " + _lsTotal + " splats (" + (_lsTotal * 352L / 1048576f).ToString("0") + " MB: 96 B splat, 16 B level set, 240 B vertices); " + _lsUnbound + " candidates unbound; skin and fill skipped.");
+            Debug.Log("[Surgeo] levelset: N=" + _lsN + ", organs " + names + "; total " + _lsTotal + " splats (" + (_lsTotal * 352L / 1048576f).ToString("0") + " MB: 96 B splat, 16 B level set, 240 B vertices); " + _lsUnbound + " candidates unbound, " + _lsExcluded + " sub-voxels inside the mesh left out because a neighbour owns their cell; skin and fill skipped.");
         }
 
         void LevelSetBind(CommandBuffer cmd, ComputeShader cs)
@@ -138,8 +139,9 @@ namespace Surgeo.Runtime
             Lat L = o.Fine && _fine != null ? _fine : _coarse;
             Vector3 _origin = L.Origin;
             float h = L.H, s = h / N;
-            const float inLo = -0.25f, inHi = 0.75f;
-            float band = (inHi * h) + 2.5f * s;
+            // kept: the distance the shader draws, [0, 0.5) spacings, and a small margin
+            const float inLo = -0.05f, inHi = 0.55f;
+            float band = (inHi * h) + 3f * s;
             Vector3 vmin = o.V[0], vmax = o.V[0];
             foreach (Vector3 v in o.V) { vmin = Vector3.Min(vmin, v); vmax = Vector3.Max(vmax, v); }
             float margin = band + h;
@@ -158,31 +160,6 @@ namespace Surgeo.Runtime
             // the triangles in sample units
             var vc = new Vector3[o.V.Length];
             for (int i = 0; i < vc.Length; i++) vc[i] = (o.V[i] - O) / s;
-            // unsigned distance (squared, sample units) in a band round the surface; a slab of z planes a task
-            float bandC = band / s;
-            var dist = new float[cells];
-            for (long i = 0; i < cells; i++) dist[i] = float.MaxValue;
-            int slab = 4, slabs = (nz + slab - 1) / slab;
-            Parallel.For(0, slabs, sl =>
-            {
-                int z0 = sl * slab, z1 = Mathf.Min(nz - 1, z0 + slab - 1);
-                for (int t = 0; t + 2 < tris.Length; t += 3)
-                {
-                    Vector3 A = vc[tris[t]], B = vc[tris[t + 1]], C = vc[tris[t + 2]];
-                    float zl = Mathf.Min(A.z, Mathf.Min(B.z, C.z)) - bandC, zh = Mathf.Max(A.z, Mathf.Max(B.z, C.z)) + bandC;
-                    int k0 = Mathf.Max(z0, Mathf.CeilToInt(zl)), k1 = Mathf.Min(z1, Mathf.FloorToInt(zh));
-                    if (k0 > k1) continue;
-                    int i0 = Mathf.Max(0, Mathf.CeilToInt(Mathf.Min(A.x, Mathf.Min(B.x, C.x)) - bandC)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(Mathf.Max(A.x, Mathf.Max(B.x, C.x)) + bandC));
-                    int j0 = Mathf.Max(0, Mathf.CeilToInt(Mathf.Min(A.y, Mathf.Min(B.y, C.y)) - bandC)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(Mathf.Max(A.y, Mathf.Max(B.y, C.y)) + bandC));
-                    for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
-                    {
-                        var p = new Vector3(i, j, k);
-                        float d2 = (ClosestOnTriangle(p, A, B, C) - p).sqrMagnitude;
-                        int c = i + nx * j + nxy * k;
-                        if (d2 < dist[c]) dist[c] = d2;
-                    }
-                }
-            });
             // the sign: ray parity along each axis, a point inside with two votes of three (the surface need not be closed)
             var votes = new byte[cells];
             int[] dims = { nx, ny, nz };
@@ -224,16 +201,63 @@ namespace Surgeo.Runtime
                     }
                 }
             }
-            // signed, in metres, positive inside; cells past the band stay "far"
+            // The occupancy (the paper's label volume cut into particle cells): a sub-voxel is inside when the mesh's votes say so AND its
+            // lattice cell holds one of this organ's particles. Where a neighbour owns the cell (the CT meshes overlap) it is outside, so
+            // the surface follows the ownership boundary and no hole opens there.
+            int[][] cellOf = new int[3][];
+            for (int a = 0; a < 3; a++)
+            {
+                cellOf[a] = new int[dim[a]];
+                for (int q = 0; q < dim[a]; q++) { int m = m0[a] + q; cellOf[a][q] = m >= 0 ? m / N : -((-m + N - 1) / N); }
+            }
+            var occ = new byte[cells];
+            long inMesh = 0, excluded = 0;
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                int c = i + nx * j + nxy * k;
+                if (votes[c] < 2) continue;
+                inMesh++;
+                int li = cellOf[0][i], lj = cellOf[1][j], lk = cellOf[2][k];
+                int na2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
+                if (na2 >= 0 && ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else excluded++;
+            }
+            votes = null;
+            // Distance to the occupancy's boundary (image_redist_3d_cs.glsl: +1 inside, -1 outside, the level set re-initialised to a
+            // distance, zero level half a voxel from a centre): here the exact fixed point, the distance from each voxel centre to the
+            // nearest face between an inside and an outside voxel, in a window of R voxels round every such face.
+            int R = Mathf.CeilToInt(band / s);
+            var dist = new float[cells];
+            for (long c = 0; c < cells; c++) dist[c] = float.MaxValue;
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                int c = i + nx * j + nxy * k;
+                for (int ax = 0; ax < 3; ax++)
+                {
+                    int i2 = i + (ax == 0 ? 1 : 0), j2 = j + (ax == 1 ? 1 : 0), k2 = k + (ax == 2 ? 1 : 0);
+                    if (i2 >= nx || j2 >= ny || k2 >= nz || occ[c] == occ[i2 + nx * j2 + nxy * k2]) continue;
+                    float mx = 0.5f * (i + i2), my = 0.5f * (j + j2), mz = 0.5f * (k + k2);
+                    int x0 = Mathf.Max(0, Mathf.CeilToInt(mx - R)), x1 = Mathf.Min(nx - 1, Mathf.FloorToInt(mx + R));
+                    int y0 = Mathf.Max(0, Mathf.CeilToInt(my - R)), y1 = Mathf.Min(ny - 1, Mathf.FloorToInt(my + R));
+                    int z0 = Mathf.Max(0, Mathf.CeilToInt(mz - R)), z1 = Mathf.Min(nz - 1, Mathf.FloorToInt(mz + R));
+                    for (int zz = z0; zz <= z1; zz++) for (int yy = y0; yy <= y1; yy++) for (int xx = x0; xx <= x1; xx++)
+                    {
+                        float dx = xx - mx, dy = yy - my, dz = zz - mz, d2 = dx * dx + dy * dy + dz * dz;
+                        int cc2 = xx + nx * yy + nxy * zz;
+                        if (d2 < dist[cc2]) dist[cc2] = d2;
+                    }
+                }
+            }
+            // signed, in metres, positive inside; voxels past the window stay "far"
             const float far = 1e9f;
             for (long c = 0; c < cells; c++)
             {
                 float d2 = dist[c];
                 if (d2 >= float.MaxValue) { dist[c] = far; continue; }
                 float d = Mathf.Sqrt(d2) * s;
-                dist[c] = votes[c] >= 2 ? d : -d;
+                dist[c] = occ[c] != 0 ? d : -d;
             }
-            votes = null;
+            occ = null;
+            _lsExcluded += excluded;
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
             // the candidates: the N^3 sub-cell centres of each lattice cell; kept by rest distance, bound to the particles
             var nb8 = new int[8]; var w8 = new float[8];
