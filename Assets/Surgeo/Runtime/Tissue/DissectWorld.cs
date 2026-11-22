@@ -713,6 +713,9 @@ namespace Surgeo.Runtime
         public static bool ProbeHideDraw;
         static readonly bool s_ContactSkin = Arg("-surgeo-world-contact-skin", 0f) > 0.5f;      // a kept contact splat is carried by its own organ's particles
         static readonly bool s_FillNormalEye = Arg("-surgeo-world-fill-normal-eye", 0f) > 0.5f;      // fill splats lit with the eye facing normal
+        static readonly bool s_PaperF = Arg("-surgeo-world-paper-f", 0f) > 0.5f;      // splats carried by the paper's per particle affine (F, t): thin tissue stretches, no 2x cap, no tear hiding
+        ComputeBuffer _gNodeAff, _gPaperStat;      // the affines (4 float3 a particle; one dummy element when the switch is off), the NaN / singular counts
+        UnityEngine.Rendering.AsyncGPUReadbackRequest _paperReq; bool _paperReqOn, _paperLogged;
         static readonly bool s_FillSolid = Arg("-surgeo-world-fill-solid", 0f) > 0.5f;      // fill splats grow with the stretch and keep the rest normal
         /// <summary>Probe: the steps taken so far, and whether the build failed (read only).</summary>
         public int ProbeSteps => _step;
@@ -738,7 +741,7 @@ namespace Surgeo.Runtime
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
-            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall); R(ref _gDriveD); R(ref _gDriveBase); _driveOnGpu = false;
             R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
@@ -2374,6 +2377,8 @@ namespace Surgeo.Runtime
                 _gClipQ.SetData(ident); _clips = 0; _clipReqs.Clear();
             }
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
+            _gNodeAff = new ComputeBuffer(s_PaperF ? Mathf.Max(1, 4 * n) : 1, 12); _gPaperStat = new ComputeBuffer(2, 4); _gPaperStat.SetData(new uint[2]);
+            if (s_PaperF) Debug.Log($"[Surgeo] paper-f: on, {n} particles, {_regions} regions ({(4L * n * 12) >> 20} MB of affines)");
             _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
             CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
@@ -4093,7 +4098,7 @@ namespace Surgeo.Runtime
             B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
             B(_kCollide, "_GridStart", _gGridStart); B(_kCollide, "_GridItems", _gGridItems);
             B(_kFill, "_X", _gX); B(_kFill, "_Info", _gInfo); B(_kFill, "_GridStart", _gGridStart); B(_kFill, "_GridFill", _gGridFill); B(_kFill, "_GridItems", _gGridItems);
-            cmd.SetComputeIntParam(cs, "_GridCompact", _gridCompact ? 1 : 0);
+            cmd.SetComputeIntParam(cs, "_GridCompact", _gridCompact ? 1 : 0); cmd.SetComputeIntParam(cs, "_PaperF", s_PaperF ? 1 : 0);
             foreach (int k in new[] { _kPredict, _kGoal, _kGather, _kShapes, _kCollide, _kVelocity, _kHoldPick, _kHoldDrop })   // the kernels that read Pinned
                 B(k, "_Held", _gHeld);
             B(_kPredict, "_HeldOff", _gHeldOff); B(_kPredict, "_HoldPose", _gHoldPose);
@@ -4105,6 +4110,8 @@ namespace Surgeo.Runtime
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);
             B(_kOutput, "_EmbN", _gEmbN); B(_kOutput, "_EmbW", _gEmbW); B(_kOutput, "_X", _gX); B(_kOutput, "_V", _gV); B(_kOutput, "_Kind", _gKind); B(_kOutput, "_Kin", _gKin); B(_kOutput, "_Out", _gOut); B(_kOutput, "_NodeFRead", _gNodeF); B(_kOutput, "_PtOff", _gPtOff);
             B(_kNodeF, "_NodeReg", _gNodeReg); B(_kNodeF, "_RegF", _gRegF); B(_kNodeF, "_RegOn", _gRegOn); B(_kNodeF, "_RegAlt", _gRegAlt); B(_kNodeF, "_Info", _gInfo); B(_kNodeF, "_NodeF", _gNodeF);
+            B(_kNodeF, "_Rest", _gRest); B(_kNodeF, "_RegRestMean", _gRegRestMean); B(_kNodeF, "_RegXMean", _gRegXMean); B(_kNodeF, "_NodeAff", _gNodeAff); B(_kNodeF, "_PaperStat", _gPaperStat);
+            B(_kSkin, "_NodeAffRead", _gNodeAff);
             B(_kSkin, "_Splats", _gSplats); B(_kSkin, "_Info", _gInfo); B(_kSkin, "_X", _gX); B(_kSkin, "_Rest", _gRest); B(_kSkin, "_NodeFRead", _gNodeF);
             CtBind(cmd, cs);
 
@@ -4166,6 +4173,15 @@ namespace Surgeo.Runtime
                 cmd.DispatchCompute(cs, _kVelocity, nodeGroups, 1, 1);
             }
             cmd.DispatchCompute(cs, _kNodeF, nodeGroups, 1, 1);
+            if (s_PaperF && !_paperLogged)
+            {
+                if (!_paperReqOn && _step >= 30) { _paperReq = AsyncGPUReadback.Request(_gPaperStat); _paperReqOn = true; }
+                else if (_paperReqOn && _paperReq.done)
+                {
+                    _paperLogged = true;
+                    if (!_paperReq.hasError) { var st = _paperReq.GetData<uint>(); Debug.Log($"[Surgeo] paper-f: at step {_step}, {st[0]} particles without a usable affine, {st[1]} nearly singular (counts of the steps since the start)."); }
+                }
+            }
             if (bodyOn && P > 0) cmd.DispatchCompute(cs, _kOutput, pointGroups, 1, 1);
 
             // the splats, from the particles as they are now

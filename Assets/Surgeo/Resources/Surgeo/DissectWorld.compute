@@ -110,6 +110,13 @@ float _HoldStep;                           // the most a held particle moves to 
 float _HoldSoft;                           // > 0: a held particle is not fixed; each iteration it goes this share of the way to its place in the jaws
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
+// -surgeo-world-paper-f 1: the paper's per particle affine (skinning_update: Fsplat, tsplat), 4 float3 a particle: the columns
+// of F, then t, so a rest place r goes to F r + t. Written by NodeF, read by SkinWorld. _PaperStat: particles left no region or
+// a NaN affine, particles whose blended F is all but singular.
+int _PaperF;
+RWStructuredBuffer<float3> _NodeAff;
+StructuredBuffer<float3> _NodeAffRead;
+RWStructuredBuffer<uint> _PaperStat;
 StructuredBuffer<WSplat> _Splats;
 StructuredBuffer<uint> _SplatCol;          // the CT patient's colour of each splat (DissectWorld.Ct.cs), used when _UseCol
 int _UseCol;
@@ -740,11 +747,87 @@ void Output(uint3 id : SV_DispatchThreadID)
 
 // ---------------------------------------------------------------- splats
 
+// A region matrix of a one layer sheet has no third direction (its rest moment is flat: F maps the rest normal to nothing,
+// rank 2). Its third column is made the unit normal of the two mapped in-plane directions, scaled by the mean in-plane
+// stretch, so that F can be inverted for the normals. F's adjugate has the rows b x c, c x a, a x b; for rank 2 it is
+// (the rest normal) x (the mapped normal), so the rest normal's components are the rows' parts along the mapped normal.
+M3 CompleteRank2(M3 f)
+{
+    float3 ra = cross(f.c1, f.c2), rb = cross(f.c2, f.c0), rc = cross(f.c0, f.c1);
+    float det = dot(f.c0, ra);
+    float fro2 = dot(f.c0, f.c0) + dot(f.c1, f.c1) + dot(f.c2, f.c2);
+    float sc = sqrt(fro2 / 3.0);
+    if (!(abs(det) < 0.02 * sc * sc * sc) || !(sc > 1e-9)) return f;
+    float3 nl = ra; float la = dot(ra, ra), lb = dot(rb, rb), lc = dot(rc, rc);
+    if (lb > la) { nl = rb; la = lb; }
+    if (lc > la) { nl = rc; la = lc; }
+    if (!(la > 1e-18)) return f;
+    nl *= rsqrt(la);
+    float3 nr = float3(dot(ra, nl), dot(rb, nl), dot(rc, nl));
+    float ln = length(nr);
+    if (!(ln > 1e-12)) return f;
+    nr /= ln;
+    float s = sqrt(0.5 * fro2);                  // the mean in-plane stretch (F's two singular values: fro2 = s1^2 + s2^2)
+    f.c0 += s * nr.x * nl; f.c1 += s * nr.y * nl; f.c2 += s * nr.z * nl;
+    return f;
+}
+
 [numthreads(64, 1, 1)]
 void NodeF(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
+    if (_PaperF != 0)
+    {
+        // The paper's blend: F = sum w F_j / sum w, t = sum w (xmean_j - F_j rmean_j) / sum w, the weight a Gaussian of the
+        // particle's rest distance to the block's centre, exp(-d^2 / (4 spc^2)), spc = 2 radius (the image builder). The
+        // weights are taken from the nearest centre (the shift cancels in the quotient; a particle far from every centre,
+        // as a fine one in a coarse block, would otherwise have all of them underflow).
+        float3 rest = _Rest[i];
+        float spc = 2.0 * RadiusOf(i), vr = 4.0 * spc * spc;
+        float d2[NR]; int rg[NR]; float dmin = 1e30;
+        for (int j = 0; j < NR; j++)
+        {
+            int reg = LiveRegion(i, j);
+            rg[j] = reg; d2[j] = 0;
+            if (reg < 0) continue;
+            float3 dr = rest - _RegRestMean[reg];
+            d2[j] = dot(dr, dr);
+            dmin = min(dmin, d2[j]);
+        }
+        M3 fs; fs.c0 = 0; fs.c1 = 0; fs.c2 = 0; float3 ts = 0; float wsum = 0;
+        for (int j2 = 0; j2 < NR; j2++)
+        {
+            int reg = rg[j2];
+            if (reg < 0) continue;
+            float w = exp(-(d2[j2] - dmin) / vr);
+            M3 f = CompleteRank2(_RegF[reg]);
+            fs.c0 += w * f.c0; fs.c1 += w * f.c1; fs.c2 += w * f.c2;
+            ts += w * (_RegXMean[reg] - MulM(f, _RegRestMean[reg]));
+            wsum += w;
+        }
+        M3 fo = Identity(); float3 tr = 0;
+        bool bad = !(wsum > 0);
+        if (!bad)
+        {
+            float iw = 1.0 / wsum;
+            fo.c0 = fs.c0 * iw; fo.c1 = fs.c1 * iw; fo.c2 = fs.c2 * iw; tr = ts * iw;
+            bad = any(isnan(fo.c0)) || any(isnan(fo.c1)) || any(isnan(fo.c2)) || any(isnan(tr));
+        }
+        if (bad)
+        {
+            // no block, or a NaN one: the particle carries its splats as it has moved
+            fo = Identity(); tr = _X[i] - rest;
+            if (any(isnan(tr))) tr = 0;
+            InterlockedAdd(_PaperStat[0], 1);
+        }
+        else
+        {
+            float sc = (length(fo.c0) + length(fo.c1) + length(fo.c2)) / 3.0;
+            if (abs(dot(fo.c0, cross(fo.c1, fo.c2))) < 1e-3 * sc * sc * sc) InterlockedAdd(_PaperStat[1], 1);
+        }
+        _NodeAff[4 * i] = fo.c0; _NodeAff[4 * i + 1] = fo.c1; _NodeAff[4 * i + 2] = fo.c2; _NodeAff[4 * i + 3] = tr;
+    }
     float3 c0 = 0, c1 = 0, c2 = 0; float ws = 0;
     for (int j = 0; j < NR; j++)
     {
@@ -757,6 +840,14 @@ void NodeF(uint3 id : SV_DispatchThreadID)
     if (ws > 0) { r.c0 = c0 / ws; r.c1 = c1 / ws; r.c2 = c2 / ws; }
     if (any(isnan(r.c0)) || any(isnan(r.c1)) || any(isnan(r.c2))) r = Identity();
     _NodeF[i] = r;
+}
+
+// -surgeo-world-paper-f 1: where particle k's affine takes the rest place `rest` (x = F rest + t); its F too. A splat's place is
+// the weighted sum of this over its corner particles (SkinWorld).
+float3 PaperSkinPos(int k, float3 rest, out M3 F)
+{
+    F.c0 = _NodeAffRead[4 * k]; F.c1 = _NodeAffRead[4 * k + 1]; F.c2 = _NodeAffRead[4 * k + 2];
+    return MulM(F, rest) + _NodeAffRead[4 * k + 3];
 }
 
 float4 _Eye;
@@ -807,8 +898,9 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
         M3 fk = _NodeFRead[k];
         // A particle of a thin tissue (one layer of them): its deformation is not known across the layer, and carried each
         // splat somewhere else (the ragged rim and loose dots of the yellow sheet, run dw53). It carries its splats as they are.
-        if (_ThinRigid != 0 && Fine(k)) fk = Identity();
+        if (_ThinRigid != 0 && _PaperF == 0 && Fine(k)) fk = Identity();
         float3 pk = _X[k] + MulM(fk, r.rest - _Rest[k]);
+        if (_PaperF != 0) pk = PaperSkinPos(k, r.rest, fk);      // the paper's affine: F r + t, thin tissue stretched like the rest
         x += w * pk;
         f0 += w * fk.c0; f1 += w * fk.c1; f2 += w * fk.c2; ws += w;
         if (first) { p0 = pk; first = false; spacing = 2.0 * RadiusOf(k); tears = Group(k) == 1; }
@@ -824,7 +916,7 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     // its particles no longer agree where it is (they have come apart: torn tissue): not drawn, where it was drawn as a
     // spike or a streak between them (run dw14)
     bool torn = false;
-    if (tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
+    if (_PaperF == 0 && tears && spread > (_ThinRigid != 0 ? 3.0 : 1.5) * spacing)      // only the tissues that are cut (run dw17: organs pressed together got holes)
     {
         if (_HollowProbe >= 2) torn = true;      // probe level 2: drawn flat blue instead of hidden
         else {
@@ -854,12 +946,23 @@ void SkinWorld(uint3 id : SV_DispatchThreadID)
     float3 bt = cross(n, t);
     float3 ft = MulM(F, t), fb = MulM(F, bt);
     float lt = length(ft), lb = length(fb);       // drawn no more than twice its size
-    if (lt > 2.0) ft *= 2.0 / lt;
-    if (lb > 2.0) fb *= 2.0 / lb;
+    if (_PaperF == 0)
+    {
+        if (lt > 2.0) ft *= 2.0 / lt;
+        if (lb > 2.0) fb *= 2.0 / lb;
+    }
     float3 nw = cross(ft, fb);
     float ln = length(nw);
     nw = ln > 1e-12 ? nw / ln : n;
     if (inside) nw = _FillNormalEye != 0 ? n : skinN;
+    if (_PaperF != 0 && !inside)
+    {
+        // the normal by the inverse transpose of F (its cofactor columns, signed by the determinant)
+        float3 cn = cross(F.c1, F.c2) * n.x + cross(F.c2, F.c0) * n.y + cross(F.c0, F.c1) * n.z;
+        if (dot(F.c0, cross(F.c1, F.c2)) < 0) cn = -cn;
+        float lcn = length(cn);
+        if (lcn > 1e-12 && !any(isnan(cn))) nw = cn / lcn;
+    }
     if (_Lift > 0) { float3 ln3 = inside ? skinN : nw; x += _Lift * ln3; }
     float3 u = ft * half, v = fb * half;
     if (_HollowProbe != 0 && !inside && dot(nw, _Eye.xyz - x) < 0) { v = -v; nw = -nw; g_Col = 0x0100FF00u; }
