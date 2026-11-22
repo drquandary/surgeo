@@ -30,6 +30,16 @@ namespace Surgeo.Runtime
             Apply(level);
         }
 
+        /// <summary>-surgeo-contact-shadows-off 1 (default off): contact shadows off through a temporary global volume, light shadows left alone.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void ContactShadowsOffAtSceneStart()
+        {
+            if (SurgeoCommandLine.Value("-surgeo-contact-shadows-off") != "1") return;
+            if (Object.FindFirstObjectByType<WorldTissue>() == null) { Debug.Log("[Surgeo] Contact shadows off: not a clean scene (no world tissue); nothing changed."); return; }
+            GlobalVolume(v => v.Add<ContactShadows>(false).enable.Override(false));
+            Debug.Log("[Surgeo] Contact shadows off (-surgeo-contact-shadows-off; temporary global volume, priority 1000).");
+        }
+
         /// <summary>Applies the level to the scene's lights and (through a temporary volume) the volume settings; returns what it switched (also logged).</summary>
         public static string Apply(int level)
         {

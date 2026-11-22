@@ -2281,6 +2281,7 @@ namespace Surgeo.Runtime
             }
 
             ScanShadowProxies(true);
+            LogShadowCasters("at the build");
             if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
             // ---- GPU
@@ -2473,6 +2474,45 @@ namespace Surgeo.Runtime
         // organ's inside: everything under it is always in shadow. Always counted (once at the build, logged); with
         // -surgeo-world-no-proxy-shadow 1 they are switched off, and looked for again every 120 frames (they may be made after the build).
         static readonly bool s_NoProxyShadow = Arg("-surgeo-world-no-proxy-shadow", 0f) > 0.5f;
+        int _diagSteps;
+        /// <summary>Diagnostic only (no behaviour change): every renderer that casts shadows, is on, and lies within 2 cm of a world organ's bounds; and every light with shadows.</summary>
+        void LogShadowCasters(string when)
+        {
+            
+            var boxes = new List<Bounds>();
+            foreach (Organ po in _organs) if (po.Renderer != null) { Bounds b = po.Renderer.bounds; b.Expand(0.04f); boxes.Add(b); }
+            if (boxes.Count == 0) { Debug.Log("[Surgeo] Dissect world: shadow casters " + when + ": no organ bounds."); return; }
+            int found = 0, shown = 0;
+            var sb = new System.Text.StringBuilder();
+            foreach (Renderer r in UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsSortMode.None))
+            {
+                if (r.shadowCastingMode == UnityEngine.Rendering.ShadowCastingMode.Off || !r.enabled || r.forceRenderingOff || !r.gameObject.activeInHierarchy) continue;
+                bool near = false; Bounds rb = r.bounds;
+                foreach (Bounds b in boxes) if (b.Intersects(rb)) { near = true; break; }
+                if (!near) continue;
+                found++;
+                if (shown < 40)
+                {
+                    shown++;
+                    string path = r.name; Transform tp = r.transform.parent; int depth = 0;
+                    while (tp != null && depth++ < 6) { path = tp.name + "/" + path; tp = tp.parent; }
+                    sb.Append("\n    ").Append(path).Append("  [").Append(r.shadowCastingMode).Append(", ").Append(r.GetType().Name).Append("]");
+                }
+            }
+            Debug.Log("[Surgeo] Dissect world: shadow casters " + when + " (renderers on, not force-off, within 2 cm of a world organ): " + found + (found > shown ? " (first " + shown + ")" : "") + sb);
+            var lt = new System.Text.StringBuilder(); int nl = 0;
+            foreach (Light l in UnityEngine.Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+            {
+                if (l.shadows == LightShadows.None || !l.isActiveAndEnabled) continue;
+                nl++;
+                var hd = l.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>();
+                lt.Append("\n    ").Append(l.name).Append("  [").Append(l.type).Append(", ").Append(l.shadows);
+                if (hd != null) lt.Append(", contact shadows ").Append(hd.useContactShadow.useOverride ? (hd.useContactShadow.@override ? "on" : "off") : "quality level").Append(", screen-space shadows ").Append(hd.useScreenSpaceShadows ? "on" : "off");
+                lt.Append("]");
+            }
+            Debug.Log("[Surgeo] Dissect world: lights with shadows " + when + ": " + nl + lt);
+        }
+
         void ScanShadowProxies(bool force)
         {
             int proxies = 0, proxiesOff = 0; var proxyOrgans = new System.Text.StringBuilder();
@@ -4062,6 +4102,7 @@ namespace Surgeo.Runtime
             bool hollowProbe = hollowLevel > 0;
             Shader.SetGlobalFloat("_SurgeoHollowProbe", hollowProbe ? 1f : 0f);
             if (s_NoProxyShadow && (Time.frameCount % 120) == 7) ScanShadowProxies(false);
+            if (++_diagSteps == 10) LogShadowCasters("at step 10");
             foreach (Organ o in _organs)
             {
                 if (o.Draw == null) continue;
