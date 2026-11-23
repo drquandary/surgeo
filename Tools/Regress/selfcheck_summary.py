@@ -19,6 +19,9 @@ LIMIT_MM = 1.0
 KV = re.compile(r"(\w+)=('[^']*'|\S+)")
 
 
+CONV = []      # the attacher's "converted on demand" lines of the last parse: (name, splats, ms)
+
+
 def _kv(line):
     return {k: v.strip("'") for k, v in KV.findall(line)}
 
@@ -26,6 +29,7 @@ def _kv(line):
 def parse(paths):
     rows = []
     bag_now = []
+    CONV.clear()
     for p in paths:
         try:
             f = open(p, encoding="utf-8", errors="replace")
@@ -41,6 +45,9 @@ def parse(paths):
                         d["verdict"] = "PASS" if m.group(2).endswith("PASS") else ("FAIL" if m.group(2).endswith("FAIL") else "INFO")
                         d["raw"] = m.group(2)
                         rows.append(d)
+                m = re.search(r"converted on demand: (.+?), (\d+) splats, (\d+) ms, step (\d+)", ln)
+                if m:
+                    CONV.append((m.group(1), int(m.group(2)), int(m.group(3))))
                 m = re.search(r"Plan \(world\): (\d+) particles of (.+?) and what is joined to it in the bag", ln)
                 if m:
                     bag_now.append((int(m.group(1)), m.group(2), "none bagged" in ln))
@@ -61,7 +68,7 @@ def summary_lines(paths):
         out.append("  no SELFCHECK lines in the player log (switch off, or the player never reached a step end)")
     # (a)
     cen = [r for r in rows if r["kind"] == "census"]
-    bad = [r for r in cen if r["verdict"] != "PASS"]
+    bad = [r for r in cen if r["verdict"] != "PASS"]      # the player already fails a census it could not trust (suspect, unavailable, self_test=none)
     names = {}
     for r in bad:
         m = re.search(r"\[(.*)\]", r["raw"])
@@ -70,6 +77,27 @@ def summary_lines(paths):
     out.append("  (a) organs in view not on the level-set path: %s  (%d of %d steps fail)" % ("PASS" if cen and not bad else "FAIL", len(bad), len(cen)))
     for n, c in sorted(names.items(), key=lambda t: -t[1])[:60]:
         out.append("        %3d steps  %s" % (c, n))
+    seen_steps = [r for r in cen if "seen_plain_mesh" in r]
+    if seen_steps:
+        def num(r, k):
+            try:
+                return float(r.get(k, "0"))
+            except ValueError:
+                return 0.0
+        tot_seen = sum(num(r, "seen_plain_mesh") for r in seen_steps)
+        conv = sum(num(r, "converted_on_demand") for r in seen_steps)
+        fr = [num(r, "converted_after_frames") for r in seen_steps if r.get("converted_after_frames", "n/a") != "n/a"]
+        info = sum(num(r, "frustum_only_plain") for r in seen_steps) / len(seen_steps)
+        out.append("      depth-tested census: %d plain-mesh sightings over %d steps, %d converted on demand%s; the old frustum-only count averaged %.0f meshes a step (info)"
+                   % (tot_seen, len(seen_steps), conv, " (mean %.0f frames from seen to converted)" % (sum(fr) / len(fr)) if fr else "", info))
+    if CONV:
+        out.append("      converted on demand (attacher log): %d meshes, %d splats, %.1f s in all" % (len(CONV), sum(c[1] for c in CONV), sum(c[2] for c in CONV) / 1000.0))
+    suspect = [r for r in cen if r.get("depth_test") == "suspect"]
+    if suspect:
+        out.append("      DEPTH TEST SUSPECT at %d steps: the self-test found neither pixel mapping putting known surfaces on the depth buffer (both under 10 %%); the seen counts cannot be trusted" % len(suspect))
+    unavailable = [r for r in cen if r.get("depth_test") == "unavailable"]
+    if unavailable:
+        out.append("      the depth test gave no answer at %d steps (the scope camera did not render, or the pass or compute is missing)" % len(unavailable))
     # (b)
     clips = {}
     for r in rows:

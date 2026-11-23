@@ -59,6 +59,7 @@ namespace Surgeo.Runtime
         void SelfCheckTick()
         {
             if (!SelfCheck || !_built) return;
+            CensusTick();
             if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
             {
@@ -206,6 +207,156 @@ namespace Surgeo.Runtime
             }
         }
 
+        // ---- census v2 (-surgeo-census-depth 1): organs SEEN on a plain mesh, by the depth test of CensusDepthPass
+        readonly Dictionary<MeshRenderer, int> _cdSeenStep = new Dictionary<MeshRenderer, int>();
+        readonly Queue<(string step, SortedSet<string> names, int frustumOnly, int frame)> _cdEnds = new Queue<(string, SortedSet<string>, int, int)>();
+        bool _cdEndWait;
+        int _cdLastFrame = -1000, _cdConvBase, _cdConvFramesBase;
+        Endoscope _cdScope;
+        readonly HashSet<MeshRenderer> _cdAsked = new HashSet<MeshRenderer>();      // meshes RequestConvert was called for, until they are seen converted
+
+        /// <summary>The plain tissue meshes in the scope's frustum that are drawn as meshes now (not the world's, not on the paper surface).</summary>
+        List<MeshRenderer> CensusCandidates(Camera cam)
+        {
+            var list = new List<MeshRenderer>();
+            Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
+            var skip = new HashSet<Renderer>();
+            foreach (Organ o in _organs) if (o.Renderer != null) skip.Add(o.Renderer);
+            foreach (StaticSplatRenderer ssr in UnityEngine.Object.FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None)) { var m = ssr.GetComponent<MeshRenderer>(); if (m != null) skip.Add(m); }
+            foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+            {
+                if (!mr.enabled || mr.forceRenderingOff || !mr.gameObject.activeInHierarchy || skip.Contains(mr)) continue;
+                if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false)) continue;
+                if (!GeometryUtility.TestPlanesAABB(planes, mr.bounds)) continue;
+                list.Add(mr);
+            }
+            return list;
+        }
+
+        /// <summary>Up to 512 points on surfaces that are certainly drawn: the meshes of the static level-set organs and the lining (front or back facing the lens), in the frustum.</summary>
+        Vector3[] CensusSelfTestPoints(Camera cam)
+        {
+            var pts = new List<Vector3>(512);
+            Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
+            Vector3 eye = cam.transform.position;
+            var rends = new List<MeshRenderer>();
+            foreach (StaticSplatRenderer ssr in UnityEngine.Object.FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None))
+            { var m = ssr.GetComponent<MeshRenderer>(); if (m != null && ssr.isActiveAndEnabled && GeometryUtility.TestPlanesAABB(planes, m.bounds)) rends.Add(m); }
+            rends.Sort((a, b) => (a.bounds.center - eye).sqrMagnitude.CompareTo((b.bounds.center - eye).sqrMagnitude));
+            foreach (MeshRenderer mr in rends)
+            {
+                var mf = mr.GetComponent<MeshFilter>();
+                if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+                Vector3[] v = mf.sharedMesh.vertices, nrm = mf.sharedMesh.normals;
+                if (nrm.Length != v.Length) continue;
+                int step = Mathf.Max(1, v.Length / 128);
+                Transform t = mr.transform;
+                for (int i = 0; i < v.Length && pts.Count < 512; i += step)
+                {
+                    Vector3 w = t.TransformPoint(v[i]);
+                    Vector3 to = (eye - w).normalized, n = t.TransformDirection(nrm[i]).normalized;
+                    if (Mathf.Abs(Vector3.Dot(n, to)) < 0.3f) continue;      // facing the lens (the lining normals may point either way)
+                    bool inside = true;
+                    foreach (Plane pl in planes) if (pl.GetDistanceToPoint(w) < 0f) { inside = false; break; }
+                    if (inside) pts.Add(w);
+                }
+                if (pts.Count >= 512) break;
+            }
+            return pts.ToArray();
+        }
+
+        bool CensusCamera(out Camera cam, out float mask)
+        {
+            cam = null; mask = 1.08f;
+            if (_cdScope == null) _cdScope = UnityEngine.Object.FindFirstObjectByType<Endoscope>();
+            if (_cdScope == null || !_cdScope.InScope || _cdScope.Camera == null || !_cdScope.Camera.isActiveAndEnabled) return false;
+            cam = _cdScope.Camera; mask = _cdScope.MaskDiameter;
+            return true;
+        }
+
+        void CensusMerge(Dictionary<MeshRenderer, int> seen)
+        {
+            foreach (var kv in seen)
+            {
+                if (kv.Key == null || kv.Value < CensusDepth.MinSamples) continue;
+                CensusDepth.NoteFirstSeen(kv.Key);
+                if (!_cdAsked.Contains(kv.Key)) { _cdAsked.Add(kv.Key); StaticSplatRenderer.RequestConvert(kv.Key); }      // on demand (-surgeo-static-levelset-ondemand 1; idempotent)
+                _cdSeenStep.TryGetValue(kv.Key, out int was);
+                if (kv.Value > was) _cdSeenStep[kv.Key] = kv.Value;
+            }
+        }
+
+        void CensusUnavailable((string step, SortedSet<string> names, int frustumOnly, int frame) end, string why)
+        {
+            Debug.Log("[Surgeo] SELFCHECK census step='" + end.step + "' depth_test=unavailable (" + why + ") frustum_only_plain=" + end.frustumOnly + " not_levelset=" + end.names.Count + " FAIL");
+        }
+
+        /// <summary>Every 30 frames, and when a step's end is waiting: one depth test (nothing on the frames between). Any request in flight times out after 240 frames.</summary>
+        void CensusTick()
+        {
+            if (!CensusDepth.On) return;
+            if (CensusDepth.Busy && Time.frameCount - CensusDepth.RequestFrame > 240) CensusDepth.Drop();      // its fail callback says so; Busy cannot stick
+            if (_cdEnds.Count > 0 && !_cdEndWait && Time.frameCount - _cdEnds.Peek().frame > 480)
+                CensusUnavailable(_cdEnds.Dequeue(), "no depth test was issued: the scope camera was not in view");
+            if (CensusDepth.Busy || !CensusCamera(out Camera cam, out float mask)) return;
+            if (CensusDepth.Broken)
+            {
+                while (_cdEnds.Count > 0) CensusUnavailable(_cdEnds.Dequeue(), "the depth dispatch did not run");
+                return;
+            }
+            if (!CensusDepth.SelfTestDone)
+            {
+                // the first census of the run: which pixel row mapping puts surfaces that are certainly drawn on the depth buffer surface
+                Vector3[] stp = CensusSelfTestPoints(cam);
+                if (stp.Length >= CensusDepth.SelfTestMin)
+                {
+                    CensusDepth.RequestSelfTest(cam, mask, stp, (fa, fb, use) =>
+                        Debug.Log("[Surgeo] census self-test: on the visible surface as projected " + (fa * 100f).ToString("0.0") + " %, row flipped " + (fb * 100f).ToString("0.0") + " %, using " + (CensusDepth.Suspect ? "neither: the depth test looks broken (both under 10 %)" : (use == 1 ? "flipped" : "as projected")) + "."),
+                        () => Debug.LogWarning("[Surgeo] census self-test: no answer (dispatch skipped or timed out)."));
+                    return;
+                }
+                // fewer than 32 known surfaces in view: tried again at the next census; the lines say self_test=none meanwhile
+            }
+            if (_cdEnds.Count > 0 && !_cdEndWait)
+            {
+                _cdEndWait = true;
+                var end = _cdEnds.Peek();
+                bool ok = CensusDepth.Request(cam, mask, CensusCandidates(cam),
+                    seen => { CensusMerge(seen); _cdEnds.Dequeue(); _cdEndWait = false; CensusFinish(end.step, end.names, end.frustumOnly); },
+                    () => { _cdEnds.Dequeue(); _cdEndWait = false; CensusUnavailable(end, CensusDepth.Broken ? "the depth dispatch did not run" : "no answer in 240 frames"); });
+                if (!ok) _cdEndWait = false;
+                _cdLastFrame = Time.frameCount;
+                return;
+            }
+            if (_cdEnds.Count == 0 && Time.frameCount - _cdLastFrame >= 30)
+            {
+                _cdLastFrame = Time.frameCount;
+                CensusDepth.Request(cam, mask, CensusCandidates(cam), seen => CensusMerge(seen));
+            }
+        }
+
+        void CensusFinish(string step, SortedSet<string> baseNames, int frustumOnly)
+        {
+            // those asked for that are no longer plain meshes have been converted (the attacher's log line has the splats and time)
+            _cdAsked.RemoveWhere(m => { if (m != null && StaticSplatRenderer.IsPlainTissueMesh(m, StaticSplatRenderer.EveryOn, false) && !m.forceRenderingOff) return false; CensusDepth.NoteConverted(m); return true; });
+            var all = new SortedSet<string>(baseNames);
+            int seenPlain = 0;
+            var sb = new System.Text.StringBuilder();
+            foreach (string n in baseNames) sb.Append(sb.Length > 0 ? " | " : "").Append(n);
+            foreach (var kv in _cdSeenStep)
+            {
+                if (kv.Key == null || !StaticSplatRenderer.IsPlainTissueMesh(kv.Key, StaticSplatRenderer.EveryOn, false) || kv.Key.forceRenderingOff) continue;      // converted since
+                seenPlain++; all.Add("seen-plain-mesh:" + kv.Key.name);
+                sb.Append(sb.Length > 0 ? " | " : "").Append("seen-plain-mesh:").Append(kv.Key.name).Append(" (").Append(kv.Value).Append(" of ").Append(CensusDepth.SamplesPerMesh).Append(" samples)");
+            }
+            bool available = CensusDepth.SelfTestDone && !CensusDepth.Suspect && !CensusDepth.Broken;
+            int conv = CensusDepth.ConvertedCount - _cdConvBase, convFrames = CensusDepth.ConvertedFramesSum - _cdConvFramesBase;
+            _cdConvBase = CensusDepth.ConvertedCount; _cdConvFramesBase = CensusDepth.ConvertedFramesSum;
+            _cdSeenStep.Clear();
+            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " self_test=" + (CensusDepth.Suspect ? "suspect" : (CensusDepth.SelfTestDone ? "ok" : "none")) + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
+                      " converted_after_frames=" + (conv > 0 ? (convFrames / (float)conv).ToString("0.0") : "n/a") + (all.Count > 0 ? " [" + sb + "]" : "") + " " + (all.Count == 0 && available ? "PASS" : "FAIL"));      // fail safe: a depth test not shown to work cannot pass
+        }
+
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
         public void SelfCheckReport(string step, Camera cam)
         {
@@ -213,6 +364,7 @@ namespace Surgeo.Runtime
             string head = "[Surgeo] SELFCHECK ";
             // (a) organs in view not drawn the paper's way
             var names = new SortedSet<string>();
+            int frustumOnly = 0;      // plain meshes in the frustum, range and cavity (the old test, no occlusion): info in depth mode
             if (cam != null)
             {
                 Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
@@ -264,12 +416,21 @@ namespace Surgeo.Runtime
                 {
                     if (mr.forceRenderingOff || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
                     if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false)) continue;
-                    if (InView(mr)) names.Add("oldmesh:" + mr.name);
+                    if (InView(mr)) { if (CensusDepth.On) frustumOnly++; else names.Add("oldmesh:" + mr.name); }      // depth mode: the old count is info only
                 }
             }
+            if (CensusDepth.On && cam != null)
+            {
+                // census v2: the plain meshes the scope SEES are known only when the depth test comes back, a few frames on: the line is written then
+                _cdEnds.Enqueue((step, new SortedSet<string>(names), frustumOnly, Time.frameCount));      // queued: a line is never lost to the next step's
+                CensusTick();
+            }
+            else
+            {
             var sbn = new System.Text.StringBuilder();
             foreach (string n in names) sbn.Append(sbn.Length > 0 ? " | " : "").Append(n);
             Debug.Log(head + "census step='" + step + "' not_levelset=" + names.Count + (names.Count > 0 ? " [" + sbn + "]" : "") + (cam == null ? " (no scope camera)" : "") + " " + (names.Count == 0 && cam != null ? "PASS" : "FAIL"));
+            }
             // (b) clips
             Vector3[] x = _posVersion > 0 ? _posX[_posVersion & 1] : null; int[] og = _posVersion > 0 ? _posOrgan[_posVersion & 1] : null;
             foreach (ScClip c in _scClips)

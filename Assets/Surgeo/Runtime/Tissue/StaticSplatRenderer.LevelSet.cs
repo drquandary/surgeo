@@ -34,6 +34,79 @@ namespace Surgeo.Runtime
         // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
         static readonly bool s_Every = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-every") == "1";
         internal static bool EveryOn => s_Every;
+        // NOTE on -surgeo-static-levelset-every (kept, default off, unused): its selection failed in the GPU run. The lining is an open shell, so a ray from the
+        // operative region escapes through its gaps and a rib or a gluteus counts as inside; and the 'near a world tissue' test found 0 (either the data
+        // tissues' vertices were not there at attach, or the hash is wrong). The on-demand path below replaces it: only what the scope sees is baked.
+
+        // -surgeo-static-levelset-ondemand 1: a plain tissue mesh that the census v2 sees in the scope view is put on the paper's surface then (at most 1 a frame: the bake is synchronous).
+        static readonly bool s_OnDemand = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-ondemand") == "1";
+        internal static bool OnDemandOn => s_OnDemand;
+        static readonly Queue<MeshRenderer> s_Queue = new Queue<MeshRenderer>();
+        static readonly HashSet<MeshRenderer> s_Queued = new HashSet<MeshRenderer>();
+
+        /// <summary>Asks for an organ to be converted soon (queued; no work when the switch is off, or the organ is already queued, static or drawn by the world).</summary>
+        public static void RequestConvert(MeshRenderer mr)
+        {
+            if (!s_OnDemand || mr == null || s_Queued.Contains(mr)) return;
+            s_Queued.Add(mr); s_Queue.Enqueue(mr);
+        }
+
+        /// <summary>Converts the queued organs, at most 1 a frame (called once a frame by the attacher).</summary>
+        private static void DrainOnDemand()
+        {
+            if (!s_OnDemand || s_Queue.Count == 0) return;
+            for (int i = 0; i < 1 && s_Queue.Count > 0; i++)
+            {
+                MeshRenderer mr = s_Queue.Dequeue();
+                ConvertNow(mr);
+            }
+        }
+
+        static float NativeMB() => UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() / 1048576f;
+        static float ReservedMB() => UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() / 1048576f;
+
+        /// <summary>
+        /// Puts one plain tissue mesh on the paper's static level set now (the Build path, the pooled buffers, the cap, the thin rule and the logs of the
+        /// attach pass, around a single organ). Idempotent: nothing happens for an organ that is already static, a CT organ, a data tissue or a world organ.
+        /// Returns true when the organ was converted.
+        /// </summary>
+        public static bool ConvertNow(MeshRenderer mr)
+        {
+            if (!s_LevelSet || mr == null) return false;
+            MeshFilter f = mr.GetComponent<MeshFilter>();
+            if (f == null || f.sharedMesh == null) return false;
+            if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null) return false;
+            if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) return false;      // a world organ
+            if (!IsPlainTissueMesh(mr, false, true)) return false;
+            if (!f.sharedMesh.isReadable) { Debug.LogWarning("[Surgeo] static-levelset-ondemand: '" + f.name + "' mesh is not readable: it stays a plain mesh."); return false; }
+            s_Budget = (int)Arg("-surgeo-static-splat-max", 4_000_000f);
+            var watch = Stopwatch.StartNew();
+            float n0 = NativeMB(), r0 = ReservedMB();
+            LevelSetBegin();
+            float mm = Arg("-surgeo-static-splats", 0.8f);
+            var r = f.gameObject.AddComponent<StaticSplatRenderer>();
+            r.SpacingWorld = mm * 1e-3f;
+            r.Inward = false; r.Extra = true;
+            r.SplatSize = Arg("-surgeo-static-splat-size", 1.0f);
+            r.Band = Arg("-surgeo-static-splat-band", 1.5f);
+            r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
+            bool ok = r.Build();
+            LevelSetRelease();
+            int step = DissectWorld.Instance != null ? DissectWorld.Instance.ProbeSteps : -1;
+            if (!ok) { Destroy(r); Debug.LogWarning("[Surgeo] static-levelset-ondemand: '" + f.name + "' was not converted (kept no splats or over the cap): it stays a plain mesh. Step " + step + "."); return false; }
+            Debug.Log("[Surgeo] converted on demand: " + f.name + ", " + r.SplatCount + " splats, " + watch.ElapsedMilliseconds + " ms, step " + step + "; Unity native " + n0.ToString("0") + " -> " + NativeMB().ToString("0") +
+                      " MB allocated, " + r0.ToString("0") + " -> " + ReservedMB().ToString("0") + " MB reserved.");
+            return true;
+        }
+
+        /// <summary>Drops the pooled work arrays and the two redistance GPU buffers (no summary line: LevelSetEnd prints that for the attach pass).</summary>
+        private static void LevelSetRelease()
+        {
+            s_PoolSt = null; s_PoolMask = null; s_PoolPhi = null; s_PoolDist = null;
+            s_RdA?.Release(); s_RdA = null; s_RdB?.Release(); s_RdB = null;
+            GC.Collect();
+        }
+
         /// <summary>Set on the organs the 'every' pass added (outside OrganGive.Organs).</summary>
         internal bool Extra;
         static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;

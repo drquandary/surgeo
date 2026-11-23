@@ -100,7 +100,7 @@ namespace Surgeo.Runtime
                 TryAttach();
             }
 
-            private void LateUpdate() => FrameAll();
+            private void LateUpdate() { FrameAll(); DrainOnDemand(); }
         }
 
         private static readonly List<StaticSplatRenderer> s_All = new List<StaticSplatRenderer>();
@@ -207,7 +207,8 @@ namespace Surgeo.Runtime
             }
             else targets.Sort((a, b) => Area(a).CompareTo(Area(b)));
             float mm = Arg("-surgeo-static-splats", 0.8f);
-            int made = 0;
+            int made = 0, lsIdx = 0;
+            if (s_LevelSet) Debug.Log("[Surgeo] static-levelset: attach pass starts: Unity native " + NativeMB().ToString("0") + " MB allocated, " + ReservedMB().ToString("0") + " MB reserved.");
             foreach (MeshFilter f in targets)
             {
                 if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null || f.sharedMesh == null) continue;
@@ -219,6 +220,7 @@ namespace Surgeo.Runtime
                 r.Band = Arg("-surgeo-static-splat-band", 1.5f);
                 r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
                 if (r.Build()) made++;
+                if (s_LevelSet && ++lsIdx % 20 == 0) Debug.Log("[Surgeo] static-levelset: after " + lsIdx + " organs: Unity native " + NativeMB().ToString("0") + " MB allocated, " + ReservedMB().ToString("0") + " MB reserved, managed " + (GC.GetTotalMemory(false) >> 20) + " MB.");
             }
             if (s_LevelSet) LevelSetEnd();
             Debug.Log("Surgeo: static splats: " + made + " of " + targets.Count + " organs drawn as splats, " + s_Total + " splats in all (" + mm.ToString("0.###") + " mm, budget " + s_Budget + ").");
