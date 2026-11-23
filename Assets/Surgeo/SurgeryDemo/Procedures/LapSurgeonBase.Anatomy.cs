@@ -317,9 +317,18 @@ namespace Surgeo.Demo
                     foreach (Vector3 q in p) s += q;
                     return p.Count > 0 ? s / p.Count : (Vector3?)null;
                 }
+            // The renderers named like it, but not the splat draw objects the scene makes of them ("<name> (world splats)", "(splats)",
+            // "(shadow)"): those have the bounds of the whole world's box, and which of two matches came first in the scene changed with
+            // the objects present (the cystic artery's line ran from the other end in runs G to J, the clips landing mirrored). Of
+            // the rest the shortest name, then by name: always the same one.
+            Renderer pick = null;
             foreach (Renderer r in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-                if (r != null && r.name.IndexOf(like, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return Patient != null ? Patient.InverseTransformPoint(r.bounds.center) : r.bounds.center;
+            {
+                if (r == null || r.name.IndexOf(like, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (r.name.EndsWith(" (world splats)") || r.name.EndsWith(" (splats)") || r.name.EndsWith(" (shadow)")) continue;
+                if (pick == null || r.name.Length < pick.name.Length || (r.name.Length == pick.name.Length && string.CompareOrdinal(r.name, pick.name) < 0)) pick = r;
+            }
+            if (pick != null) return Patient != null ? Patient.InverseTransformPoint(pick.bounds.center) : pick.bounds.center;
             return null;
         }
 

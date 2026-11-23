@@ -1248,6 +1248,12 @@ namespace Surgeo.Demo
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
             _worldClipOn = on;
+            if (s.Line != null && s.Line.Length >= 2)
+            {
+                // which end of the line the clip lies nearer, by its rest place (a clip landing at the other end of the line than its share says is a mirrored line)
+                float dStart = (centre - W(s.Line[0])).magnitude, dEnd = (centre - W(s.Line[s.Line.Length - 1])).magnitude;
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip at line share " + Pct(s.Share(share)) + " % (planned " + (share * 100f).ToString("0") + " %) at (" + centre.x.ToString("0.0000") + ", " + centre.y.ToString("0.0000") + ", " + centre.z.ToString("0.0000") + "), nearer the line's " + (dStart <= dEnd ? "start" : "end") + " (" + (dStart * 1e3f).ToString("0.0") + " mm from the start, " + (dEnd * 1e3f).ToString("0.0") + " mm from the end).");
+            }
             if (on)
             {
                 // where along the whole line the world took it: the cut must lie between two such places
