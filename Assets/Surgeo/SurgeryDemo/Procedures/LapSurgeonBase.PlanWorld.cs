@@ -967,6 +967,33 @@ namespace Surgeo.Demo
                             Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + exempt + " of " + tears + " blocks that would tear lie within " + (near * 1000f).ToString("0.0") + " mm of a divided tissue's cut (contact, not attachment; exempted):" + note);
                             tears -= exempt;
                         }
+                        // -surgeo-world-bag-release-joins 1: the plan's own divisions are done (the 'still attached by' check above passed), but the
+                        // specimen still shares blocks with a tissue the plan divided: the divide cut the sheet across, not the specimen off it
+                        // (left adrenalectomy: the gland shared 65 and 35 blocks with the two halves of its attachments, runs w36 to paper2). The
+                        // specimen's particles leave those blocks, as dissecting a bed does (ReleaseJoins, the seam steps' own call), and the dry run is counted again.
+                        if (Arg1("-surgeo-world-bag-release-joins") && tears > allowed && s.Line != null && s.Line.Length >= 2)
+                        {
+                            var rl = new Vector3[s.Line.Length]; float len = 0f;
+                            for (int i = 0; i < rl.Length; i++) { rl[i] = W(s.Line[i]); if (i > 0) len += (rl[i] - rl[i - 1]).magnitude; }
+                            float rad = Mathf.Max(0.02f, 0.5f * len + 0.01f);
+                            int released = 0, slivers = 0; var did = new System.Text.StringBuilder();
+                            foreach (var kv in new List<KeyValuePair<string, int>>(perTissue))
+                            {
+                                if (!_planDivided.Contains(kv.Key)) continue;
+                                PlanStructure os = PlanFindOf(kv.Key);
+                                if (os == null || os.World == null) continue;
+                                int b = t.ReleaseJoins(os.World, rl, rad, out int sv);
+                                released += b; slivers += sv; did.Append(" ").Append(kv.Key).Append(" ").Append(b).Append(";");
+                            }
+                            if (released > 0)
+                            {
+                                yield return WorldCutsApplied(t);
+                                int before = tears;
+                                perTissue.Clear();
+                                tears = t.BagTears(perTissue, out bagJoins);
+                                Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + released + " blocks the specimen shared with divided tissue let go (" + slivers + " slivers):" + did + " blocks that would tear " + before + " -> " + tears + ".");
+                            }
+                        }
                         if (tears > allowed)
                         {
                             var tb = new System.Text.StringBuilder();
@@ -1248,6 +1275,12 @@ namespace Surgeo.Demo
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
             _worldClipOn = on;
+            if (s.Line != null && s.Line.Length >= 2)
+            {
+                // which end of the line the clip lies nearer, by its rest place (a clip landing at the other end of the line than its share says is a mirrored line)
+                float dStart = (centre - W(s.Line[0])).magnitude, dEnd = (centre - W(s.Line[s.Line.Length - 1])).magnitude;
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip at line share " + Pct(s.Share(share)) + " % (planned " + (share * 100f).ToString("0") + " %) at (" + centre.x.ToString("0.0000") + ", " + centre.y.ToString("0.0000") + ", " + centre.z.ToString("0.0000") + "), nearer the line's " + (dStart <= dEnd ? "start" : "end") + " (" + (dStart * 1e3f).ToString("0.0") + " mm from the start, " + (dEnd * 1e3f).ToString("0.0") + " mm from the end).");
+            }
             if (on)
             {
                 // where along the whole line the world took it: the cut must lie between two such places
