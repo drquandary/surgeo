@@ -519,6 +519,7 @@ RWStructuredBuffer<float> _SolidBase;      // per particle: the clearance it kee
 float4 _SolidOrigin;                        // xyz origin, w cell
 int4 _SolidDims;                            // xyz size, w = on
 float _SolidClamp;
+float4 _SolidReseedMin, _SolidReseedMax;   // w > 0: the particles inside this box take their clearance again this step (a new organ was merged there)
 
 float SolidAt(int3 c)
 {
@@ -588,6 +589,7 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
         if (SolidSample(y, sd))
         {
             float sb = _SolidBase[i];
+            if (_SolidReseedMin.w > 0 && all(y >= _SolidReseedMin.xyz) && all(y <= _SolidReseedMax.xyz)) sb = 1e9;
             if (sb > 1e8) { sb = min(sd, rad); _SolidBase[i] = sb; }
             float keep = min(rad, sb);
             if (sd < keep && sd > -0.99 * _SolidClamp)

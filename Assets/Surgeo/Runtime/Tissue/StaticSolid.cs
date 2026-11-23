@@ -24,6 +24,18 @@ namespace Surgeo.Runtime
         public static int Version { get; private set; }
         public static bool Active => Packed != null;
         static long s_DirtyMin = long.MaxValue, s_DirtyMax = -1;
+        static Vector3Int s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), s_BoxMax = new Vector3Int(-1, -1, -1);
+
+        /// <summary>The world box of the cells lowered since the last call (for re-seeding only the particles there); false when none.</summary>
+        public static bool TakeDirtyBox(out Vector3 min, out Vector3 max)
+        {
+            min = max = Vector3.zero;
+            if (s_BoxMax.x < 0) return false;
+            min = Origin + new Vector3(s_BoxMin.x, s_BoxMin.y, s_BoxMin.z) * Cell - Vector3.one * Cell;
+            max = Origin + new Vector3(s_BoxMax.x, s_BoxMax.y, s_BoxMax.z) * Cell + Vector3.one * Cell;
+            s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue); s_BoxMax = new Vector3Int(-1, -1, -1);
+            return true;
+        }
         static long s_Organs; static double s_Ms;
 
         /// <summary>The cells (uint pairs) changed since the last call, as [first, count); false when nothing changed.</summary>
@@ -65,6 +77,7 @@ namespace Surgeo.Runtime
             uint both = plus | (plus << 16);
             for (long i = 0; i < Packed.LongLength; i++) Packed[i] = both;
             s_DirtyMin = 0; s_DirtyMax = cells - 1;
+            s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue); s_BoxMax = new Vector3Int(-1, -1, -1);
             Debug.Log("[Surgeo] static-solid: grid " + Dims.x + " x " + Dims.y + " x " + Dims.z + " = " + cells + " cells of " + (cell * 1e3f).ToString("0.##") + " mm, " + (Packed.LongLength * 4 >> 20) + " MB.");
         }
 
@@ -72,7 +85,7 @@ namespace Surgeo.Runtime
         /// Merges one organ's distance (dist: positive inside, local units, voxel (i,j,k) centred at O + (i + 0.5, j + 0.5, k + 0.5) s, x fastest; values past the
         /// trusted band are +-1e9) into the combined field as the minimum of the signed distances (negative inside). tr: the organ's transform.
         /// </summary>
-        internal static void AddOrgan(string name, float[] dist, int nx, int ny, int nz, Vector3 O, float s, Transform tr)
+        internal static void AddOrgan(string name, float[] dist, int nx, int ny, int nz, Vector3 O, float s, Transform tr, Func<Vector3, bool> skip = null)
         {
             if (Packed == null) return;
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -91,7 +104,9 @@ namespace Surgeo.Runtime
             int nxy = nx * ny; long touched = 0;
             for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
             {
-                Vector3 pl = w2l.MultiplyPoint3x4(Origin + new Vector3(i, j, k) * Cell);
+                Vector3 pwc = Origin + new Vector3(i, j, k) * Cell;
+                if (skip != null && skip(pwc)) continue;      // a part the world draws and simulates (a radius-clipped organ): not in this static solid
+                Vector3 pl = w2l.MultiplyPoint3x4(pwc);
                 float gx = (pl.x - O.x) / s - 0.5f, gy = (pl.y - O.y) / s - 0.5f, gz = (pl.z - O.z) / s - 0.5f;
                 int x0 = Mathf.FloorToInt(gx), y0 = Mathf.FloorToInt(gy), z0 = Mathf.FloorToInt(gz);
                 if (x0 < 0 || y0 < 0 || z0 < 0 || x0 + 1 >= nx || y0 + 1 >= ny || z0 + 1 >= nz) continue;
@@ -102,7 +117,12 @@ namespace Surgeo.Runtime
                 float v = Mathf.Lerp(Mathf.Lerp(Mathf.Lerp(c000, c100, fx), Mathf.Lerp(c010, c110, fx), fy), Mathf.Lerp(Mathf.Lerp(c001, c101, fx), Mathf.Lerp(c011, c111, fx), fy), fz);
                 int q = Mathf.RoundToInt(-v * scale / Unit);      // negative inside
                 long idx = i + (long)Dims.x * (j + (long)Dims.y * k);
-                if (q < Get(idx)) { Set(idx, Mathf.Clamp(q, -(int)(ClampM / Unit), (int)(ClampM / Unit))); touched++; }
+                if (q < Get(idx))
+                {
+                    Set(idx, Mathf.Clamp(q, -(int)(ClampM / Unit), (int)(ClampM / Unit))); touched++;
+                    if (i < s_BoxMin.x) s_BoxMin.x = i; if (j < s_BoxMin.y) s_BoxMin.y = j; if (k < s_BoxMin.z) s_BoxMin.z = k;
+                    if (i > s_BoxMax.x) s_BoxMax.x = i; if (j > s_BoxMax.y) s_BoxMax.y = j; if (k > s_BoxMax.z) s_BoxMax.z = k;
+                }
             }
             Version++; s_Organs++; s_Ms += watch.Elapsed.TotalMilliseconds;
             Debug.Log("[Surgeo] static-solid: '" + name + "' merged: " + touched + " cells lowered, " + watch.ElapsedMilliseconds + " ms (" + s_Organs + " organs, " + s_Ms.ToString("0") + " ms in all).");
