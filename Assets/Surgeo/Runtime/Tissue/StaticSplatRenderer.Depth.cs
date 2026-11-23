@@ -18,6 +18,28 @@ namespace Surgeo.Runtime
         sealed class DepthGrid
         {
             public string Name; public Transform T; public Vector3 Origin; public float Cell; public int Nx, Ny, Nz; public sbyte[] D;
+            // what the world has of this organ (decided lazily, again every 300 frames: an auto-add entry resolves late): Whole, taken whole; Cropped, the part within ClipR of the tool paths or the main tissue
+            public int StateFrame = -100000; public bool Whole, Cropped, Logged; public float ClipR;
+        }
+
+        static void DepthState(DepthGrid g)
+        {
+            if (Time.frameCount - g.StateFrame < 300) return;
+            g.StateFrame = Time.frameCount;
+            bool cropped = DissectWorld.AddClipped(g.Name, out float r);
+            g.Cropped = cropped; g.ClipR = r; g.Whole = !cropped && DissectWorld.ClaimsStatic(g.Name);
+            if ((g.Cropped || g.Whole) && !g.Logged)
+            {
+                g.Logged = true;
+                Debug.Log("[Surgeo] depth check: '" + g.Name + "' is " + (g.Whole ? "taken whole by the world: skipped" : "cropped by the world (within " + (Mathf.Abs(r) * 1000f).ToString("0") + " mm " + (r < 0f ? "of the tool paths" : "of the main tissue") + "): its cropped part is skipped") + " in the instrument and lens depth checks.");
+            }
+        }
+
+        // true when the grid does not count at this point: the world has the organ whole, or has this part of it
+        static bool DepthSkip(DepthGrid g, Vector3 world)
+        {
+            DepthState(g);
+            return g.Whole || (g.Cropped && DissectWorld.AddInside(world, g.ClipR));
         }
         static readonly List<DepthGrid> s_Depth = new List<DepthGrid>();
         const float DepthCellWorld = 0.002f, DepthUnit = 0.00025f;
@@ -47,7 +69,7 @@ namespace Surgeo.Runtime
             float best = float.NegativeInfinity; organ = null;
             foreach (DepthGrid g in s_Depth)
             {
-                if (g.T == null || (exclude != null && exclude.Contains(g.Name))) continue;
+                if (g.T == null || (exclude != null && exclude.Contains(g.Name)) || DepthSkip(g, world)) continue;
                 Vector3 lp = g.T.InverseTransformPoint(world);
                 Vector3 u = (lp - g.Origin) / g.Cell;
                 int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
@@ -63,7 +85,7 @@ namespace Surgeo.Runtime
         {
             foreach (DepthGrid g in s_Depth)
             {
-                if (g.T == null || into.Contains(g.Name)) continue;
+                if (g.T == null || into.Contains(g.Name) || DepthSkip(g, world)) continue;
                 Vector3 u = (g.T.InverseTransformPoint(world) - g.Origin) / g.Cell;
                 int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
                 if (i < 0 || j < 0 || k < 0 || i >= g.Nx || j >= g.Ny || k >= g.Nz) continue;
