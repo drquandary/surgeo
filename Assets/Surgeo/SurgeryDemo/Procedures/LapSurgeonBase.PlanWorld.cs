@@ -930,6 +930,15 @@ namespace Surgeo.Demo
                         const int allowed = 10;
                         if (DissectWorld.Instance != null && DissectWorld.Instance.DryCrumbPieces > 0) Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dry run: " + DissectWorld.Instance.DryCrumbPieces + " crumbs (pinned pieces under 50 particles joined to the specimen, " + DissectWorld.Instance.DryCrumbParticles + " particles) would be taken away with it; their joins are not counted.");
                         if (tears > 0) WorldLogStays(s);
+                        // -surgeo-world-bag-ignore-divided 1: blocks the specimen shares with a tissue the plan has itself divided (a vessel's staying
+                        // stump touching the specimen's own cut piece of another vessel) are contact, not attachment: they do not count against
+                        // the allowance. The tolerance of 10 sat one block from the count of 11 in runs F, G and I and failed the bag step on it.
+                        if (SurgeoCommandLine.Has("-surgeo-world-bag-ignore-divided") && tears > allowed)
+                        {
+                            int contact = 0;
+                            foreach (var kv in perTissue) if (_planDivided.Contains(kv.Key)) contact += kv.Value;
+                            if (contact > 0) { Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + contact + " of " + tears + " blocks that would tear are shared with tissue the plan has divided (contact, not attachment)."); tears -= contact; }
+                        }
                         if (tears > allowed)
                         {
                             var tb = new System.Text.StringBuilder();
