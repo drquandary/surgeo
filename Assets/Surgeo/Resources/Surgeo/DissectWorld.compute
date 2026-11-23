@@ -512,6 +512,37 @@ bool Push(int which, float3 origin, int3 dims, float cell, float limit, float ma
     return true;
 }
 
+// -surgeo-static-solid: the static level-set organs' combined signed distance (negative inside), int16 pairs in uints, units of 1e-5 m; the SDF projection of the
+// paper's environment constraint (xpbd_3d_compact_collision_ugrid_cs.glsl:269-280, SceneCollision), as a sampled grid and with zero compliance (deviation D-F).
+StructuredBuffer<uint> _Solid;
+RWStructuredBuffer<float> _SolidBase;      // per particle: the clearance it keeps at least (what it had when first seen, at most its radius); 1e9 = not seen yet
+float4 _SolidOrigin;                        // xyz origin, w cell
+int4 _SolidDims;                            // xyz size, w = on
+float _SolidClamp;
+
+float SolidAt(int3 c)
+{
+    c = clamp(c, int3(0, 0, 0), _SolidDims.xyz - 1);
+    uint idx = (uint)(c.x + _SolidDims.x * (c.y + _SolidDims.y * c.z));
+    uint w = _Solid[idx >> 1];
+    int v = (int)((idx & 1) != 0 ? (w >> 16) : (w & 0xFFFF));
+    v = (v << 16) >> 16;
+    return v * 1e-5;
+}
+
+bool SolidSample(float3 p, out float d)
+{
+    d = _SolidClamp;
+    float3 g = (p - _SolidOrigin.xyz) / _SolidOrigin.w;
+    if (any(g < 0) || any(g > (float3)(_SolidDims.xyz - 1))) return false;
+    int3 c0 = min((int3)floor(g), max(_SolidDims.xyz - 2, int3(0, 0, 0)));
+    float3 f = g - c0;
+    float x00 = lerp(SolidAt(c0), SolidAt(c0 + int3(1, 0, 0)), f.x), x10 = lerp(SolidAt(c0 + int3(0, 1, 0)), SolidAt(c0 + int3(1, 1, 0)), f.x);
+    float x01 = lerp(SolidAt(c0 + int3(0, 0, 1)), SolidAt(c0 + int3(1, 0, 1)), f.x), x11 = lerp(SolidAt(c0 + int3(0, 1, 1)), SolidAt(c0 + int3(1, 1, 1)), f.x);
+    d = lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+    return true;
+}
+
 [numthreads(64, 1, 1)]
 void NodeShapes(uint3 id : SV_DispatchThreadID)
 {
@@ -549,6 +580,31 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
     {
         if (pa) InterlockedAdd(_Stats[9], 1);
         if (pb) InterlockedAdd(_Stats[10], 1);
+    }
+    if (_SolidDims.w != 0)
+    {
+        // a particle keeps at least min(its radius, the clearance it had when first seen) from the static organs: pushed out along the field's gradient, at most a radius a substep
+        float sd;
+        if (SolidSample(y, sd))
+        {
+            float sb = _SolidBase[i];
+            if (sb > 1e8) { sb = min(sd, rad); _SolidBase[i] = sb; }
+            float keep = min(rad, sb);
+            if (sd < keep && sd > -0.99 * _SolidClamp)
+            {
+                float e = 0.5 * _SolidOrigin.w, xp, xm, yp, ym, zp, zm;
+                SolidSample(y + float3(e, 0, 0), xp); SolidSample(y - float3(e, 0, 0), xm);
+                SolidSample(y + float3(0, e, 0), yp); SolidSample(y - float3(0, e, 0), ym);
+                SolidSample(y + float3(0, 0, e), zp); SolidSample(y - float3(0, 0, e), zm);
+                float3 sg = float3(xp - xm, yp - ym, zp - zm);
+                float sl = length(sg);
+                if (sl > 1e-6)
+                {
+                    y += sg / sl * min(keep - sd, rad);
+                    if (_StatsShapes != 0) InterlockedAdd(_Stats[11], 1);
+                }
+            }
+        }
     }
     _X[i] = y;
 }
