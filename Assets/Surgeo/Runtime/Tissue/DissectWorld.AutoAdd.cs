@@ -11,7 +11,7 @@ namespace Surgeo.Runtime
         // Every static tissue mesh of the scene's OrganGive that is not a world organ already, is not the lining, and has a vertex within R of those
         // points joins the world as a -surgeo-world-add entry would, cropped to the part within R of the points (the entry's radius is stored
         // negative: AddInside then tests the points, not the main tissue's box; the static skin keeps the rest). Nearest first, within a particle
-        // budget (-surgeo-world-auto-add-budget, default 300000, estimated from the crop's box and the lattice spacing); what is left out is logged.
+        // budget (-surgeo-world-auto-add-budget, default 600000, estimated from the crop's box or the whole sheet's area and the lattice spacing); what is left out is logged.
         // Union with -surgeo-world-add. With -surgeo-world-add-hold-edge the cropped piece is held where it was cut.
         static readonly float s_AutoR = Arg("-surgeo-world-auto-add", 0f) * 1e-3f;
         public static bool AutoAddWanted => s_AutoR > 0f;
@@ -66,8 +66,8 @@ namespace Surgeo.Runtime
             {
                 float R = s_AutoR;
                 float hCoarse = Arg("-surgeo-dissect-world", 3f) * 1e-3f; int fineDiv = (int)Arg("-surgeo-dissect-world-fine", 0f); if (fineDiv < 2) fineDiv = 0;
-                int budget = (int)Arg("-surgeo-world-auto-add-budget", 300000f);
-                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>();
+                int budget = (int)Arg("-surgeo-world-auto-add-budget", 600000f);
+                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>(); var clsOf = new List<string>(); var whyOf = new List<string>(); var wholeEst = new List<int>();
                 // a box round all the tool points, to skip organs far from every one at once
                 Bounds pb = new Bounds(); bool pbOk = false;
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
@@ -128,7 +128,19 @@ namespace Surgeo.Runtime
                     Vector3 ext = hi - lo + Vector3.one * (2f * sp);
                     float fill = thin ? 0.15f : 0.4f;
                     int e = (int)Mathf.Min(2e9f, ext.x * ext.y * ext.z * fill / (sp * sp * sp));
+                    // the shape of the whole organ: a SHEET (open, or closed with two large axes and a thickness much smaller than them), a TUBE (one long
+                    // axis) or a BODY. A sheet is taken whole: a crop leaves a piece whose held edge hangs in mid-air and parts from its static remainder.
+                    Extents3(w3, out float ex1, out float ex2, out float ex3);
+                    string ext3 = (ex1 * 1e3f).ToString("0") + " x " + (ex2 * 1e3f).ToString("0") + " x " + (ex3 * 1e3f).ToString("0") + " mm";
+                    string cls, why;
+                    if (open) { cls = "sheet"; why = "open mesh, " + boundary + " of " + edgeUse.Count + " edges single-use, extents " + ext3; }
+                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
+                    else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
+                    int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
+                    clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole);
                 }
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
                 int used = 0, taken = 0, left = 0;
@@ -136,15 +148,22 @@ namespace Surgeo.Runtime
                 foreach (var kv in found)
                 {
                     MeshFilter f = cands[kv.Value]; int e = est[kv.Value];
+                    bool whole = clsOf[kv.Value] == "sheet";
+                    if (whole)
+                    {
+                        // a sheet whole: all of it. Past the budget it falls back to the crop, and says so
+                        if (used + wholeEst[kv.Value] <= budget) e = wholeEst[kv.Value];
+                        else { whole = false; Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet (about " + wholeEst[kv.Value] + " particles) would pass the budget (" + used + " used of " + budget + "): cropped instead."); }
+                    }
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
                     {
                         left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (").Append((kv.Key * 1e3f).ToString("0")).Append(" mm, ~").Append(e).Append(");");
                         continue;
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
-                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(R); used += e; taken++;
+                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm, crop radius " + (R * 1e3f).ToString("0") + " mm, whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
                 int baseCount = s_AddNames.Length;
@@ -154,6 +173,28 @@ namespace Surgeo.Runtime
                 s_AutoDone = true;
             }
             finally { s_AutoResolving = false; }
+        }
+
+        /// <summary>The extents (m) of a point set along its principal axes, largest first (power iteration on the covariance, then in the plane across).</summary>
+        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3)
+        {
+            Vector3 mean = Vector3.zero; foreach (Vector3 p in pts) mean += p; mean /= Mathf.Max(1, pts.Length);
+            double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (Vector3 p in pts) { Vector3 d = p - mean; xx += d.x * d.x; xy += d.x * d.y; xz += d.x * d.z; yy += d.y * d.y; yz += d.y * d.z; zz += d.z * d.z; }
+            Vector3 Mul(Vector3 v) => new Vector3((float)(xx * v.x + xy * v.y + xz * v.z), (float)(xy * v.x + yy * v.y + yz * v.z), (float)(xz * v.x + yz * v.y + zz * v.z));
+            Vector3 a1 = (Vector3.right + Vector3.up * 0.3f + Vector3.forward * 0.1f).normalized;
+            for (int i = 0; i < 30; i++) { Vector3 n = Mul(a1); if (n.sqrMagnitude < 1e-30f) break; a1 = n.normalized; }
+            Vector3 a2 = Vector3.Cross(a1, Mathf.Abs(a1.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
+            for (int i = 0; i < 30; i++) { Vector3 n = Mul(a2); n -= Vector3.Dot(n, a1) * a1; if (n.sqrMagnitude < 1e-30f) break; a2 = n.normalized; }
+            Vector3 a3 = Vector3.Cross(a1, a2).normalized;
+            float lo1 = float.MaxValue, hi1 = float.MinValue, lo2 = float.MaxValue, hi2 = float.MinValue, lo3 = float.MaxValue, hi3 = float.MinValue;
+            foreach (Vector3 p in pts)
+            {
+                Vector3 d = p - mean; float u = Vector3.Dot(d, a1), v = Vector3.Dot(d, a2), w = Vector3.Dot(d, a3);
+                lo1 = Mathf.Min(lo1, u); hi1 = Mathf.Max(hi1, u); lo2 = Mathf.Min(lo2, v); hi2 = Mathf.Max(hi2, v); lo3 = Mathf.Min(lo3, w); hi3 = Mathf.Max(hi3, w);
+            }
+            e1 = hi1 - lo1; e2 = hi2 - lo2; e3 = hi3 - lo3;
+            if (e2 < e3) { float t = e2; e2 = e3; e3 = t; }
         }
 
         /// <summary>After the build: the auto-added organs' real particle counts, and the total extra.</summary>

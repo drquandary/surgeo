@@ -378,7 +378,7 @@ namespace Surgeo.Runtime
             radius = 0f;
             if (!On) return false;
             int i = AddIndex(name);
-            if (i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { radius = -s_AddRadius[i]; return true; }      // a negative radius: round the tool paths (AddInside)
+            if (i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { if (s_AddRadius[i] <= 0f) return false; radius = -s_AddRadius[i]; return true; }      // a negative radius: round the tool paths (AddInside); none: a sheet taken whole
             if (i < 0 || s_AddRadius[i] <= 0f) return false;
             if (!s_AddMainKnown)
             {
