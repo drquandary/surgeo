@@ -80,6 +80,23 @@ namespace Surgeo.Runtime
 
         static bool AutoNear(Vector3 p, float r) => AutoDist(p, r) <= r;
 
+        /// <summary>The nearest tool point within r of a point; false when none.</summary>
+        static bool AutoNearest(Vector3 p, float r, out Vector3 q)
+        {
+            q = p;
+            if (s_AutoCells == null) return false;
+            float c = Mathf.Max(1e-3f, s_AutoR);
+            int cx = Mathf.FloorToInt(p.x / c), cy = Mathf.FloorToInt(p.y / c), cz = Mathf.FloorToInt(p.z / c);
+            int reach = Mathf.Max(1, Mathf.CeilToInt(r / c));
+            float best = r * r + 1e-12f; bool any = false;
+            for (int x = -reach; x <= reach; x++) for (int y = -reach; y <= reach; y++) for (int z = -reach; z <= reach; z++)
+            {
+                if (!s_AutoCells.TryGetValue(AutoKey(cx + x, cy + y, cz + z), out List<Vector3> l)) continue;
+                foreach (Vector3 t in l) { float d = (t - p).sqrMagnitude; if (d <= best) { best = d; q = t; any = true; } }
+            }
+            return any;
+        }
+
         /// <summary>Adds the entries (called from AddParse with the named entries read): true when resolved. False while the plan's points or the organs are not there yet.</summary>
         delegate long Func_Cells(Vector3 a, Vector3 b);
         static void AutoResolve(List<string> names, List<int> fine, List<float> rad)
@@ -94,7 +111,7 @@ namespace Surgeo.Runtime
                 float R = s_AutoR;
                 float hCoarse = Arg("-surgeo-dissect-world", 3f) * 1e-3f; int fineDiv = (int)Arg("-surgeo-dissect-world-fine", 0f); if (fineDiv < 2) fineDiv = 0;
                 int budget = (int)Arg("-surgeo-world-auto-add-budget", 600000f);
-                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>(); var clsOf = new List<string>(); var whyOf = new List<string>(); var wholeEst = new List<int>(); var fullLo = new List<Vector3>(); var fullHi = new List<Vector3>(); var cropLo = new List<Vector3>(); var cropHi = new List<Vector3>();
+                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>(); var clsOf = new List<string>(); var whyOf = new List<string>(); var wholeEst = new List<int>(); var reachOf = new List<string>(); var fullLo = new List<Vector3>(); var fullHi = new List<Vector3>(); var cropLo = new List<Vector3>(); var cropHi = new List<Vector3>();
                 // a box round all the tool points, to skip organs far from every one at once
                 Bounds pb = new Bounds(); bool pbOk = false;
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
@@ -115,6 +132,19 @@ namespace Surgeo.Runtime
                 var nameCount = new Dictionary<string, int>();
                 foreach (MeshFilter f in allC) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
                 var warned = new HashSet<string>();
+                // The lining as a temporary mesh collider (backfaces on): a candidate must be reachable from a tool point without crossing it, so
+                // the body wall's muscles and vessels behind it are not taken, and retroperitoneal organs beside a retroperitoneal target are.
+                GameObject liningGo = null; MeshCollider liningCol = null; bool oldBack = Physics.queriesHitBackfaces;
+                if (give.Lining != null && give.Lining.sharedMesh != null && give.Lining.sharedMesh.isReadable)
+                {
+                    liningGo = new GameObject("auto-add lining probe") { hideFlags = HideFlags.HideAndDontSave };
+                    liningGo.transform.SetPositionAndRotation(give.Lining.transform.position, give.Lining.transform.rotation);
+                    liningGo.transform.localScale = give.Lining.transform.lossyScale;
+                    liningCol = liningGo.AddComponent<MeshCollider>(); liningCol.sharedMesh = give.Lining.sharedMesh;
+                    Physics.SyncTransforms();
+                }
+                Physics.queriesHitBackfaces = true;
+                var behind = new System.Text.StringBuilder();
                 foreach (MeshFilter f in allC)
                 {
                     if (f == null || f.sharedMesh == null || f == give.Lining || ClassOf(f.name) > 0) continue;
@@ -142,6 +172,7 @@ namespace Surgeo.Runtime
                     // 2 x volume / area is a sheet's thickness (a tube's radius, a ball's two thirds of it); under two coarse spacings the coarse lattice
                     // holds fewer than about two particles across it, so the organ takes the fine lattice. A mesh with over 1 % of its edges used by
                     // one triangle only (welded by position) is open, a sheet with no inside: thin.
+                    string reachNote = "";
                     int[] tr = m.triangles; double vol = 0, area = 0;
                     var weld = new Dictionary<Vector3, int>(v.Length); var wid = new int[v.Length];
                     for (int i = 0; i < v.Length; i++) { if (!weld.TryGetValue(v[i], out int wi)) { wi = weld.Count; weld[v[i]] = wi; } wid[i] = wi; }
@@ -173,10 +204,38 @@ namespace Surgeo.Runtime
                     Extents3(w3, out float ex1, out float ex2, out float ex3);
                     string ext3 = (ex1 * 1e3f).ToString("0") + " x " + (ex2 * 1e3f).ToString("0") + " x " + (ex3 * 1e3f).ToString("0") + " mm";
                     string cls, why;
-                    if (open) { cls = "sheet"; why = "open mesh, " + boundary + " of " + edgeUse.Count + " edges single-use, extents " + ext3; }
-                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    // a sheet must also COVER its principal plane: its area over the plane's box (both faces of a closed mesh count) is a share of it; a branching
+                    // vessel tree spreads over two axes too, but its area is a small part of the plane's. Under 0.3 it is a tube (cropped).
+                    float areaFill = (float)(area / ((open ? 1.0 : 2.0) * System.Math.Max(1e-9, (double)ex1 * ex2)));
+                    string fillNote = ", area fill " + areaFill.ToString("0.00");
+                    if (open && areaFill >= 0.3f) { cls = "sheet"; why = "open mesh, " + boundary + " of " + edgeUse.Count + " edges single-use, extents " + ext3 + fillNote; }
+                    else if (open) { cls = "tube"; why = "open mesh but a tree, not a sheet: extents " + ext3 + fillNote; }
+                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2 && areaFill >= 0.3f) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm" + fillNote; }
+                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    // reachable from a tool point without crossing the lining: of the vertices within R (at most 300, evenly spread), the share whose
+                    // segment from the nearest tool point does not meet it; at least 20 % keeps the candidate
+                    if (liningCol != null)
+                    {
+                        int tested = 0, reachable = 0, stride = Mathf.Max(1, n / 300), seenNear = 0;
+                        for (int i = 0; i < w3.Length; i++)
+                        {
+                            if (!near3[i]) continue;
+                            if ((seenNear++ % stride) != 0) continue;
+                            if (!AutoNearest(w3[i], R, out Vector3 tp)) continue;
+                            tested++;
+                            Vector3 dir = w3[i] - tp; float len = dir.magnitude;
+                            if (len < 1e-4f || !liningCol.Raycast(new Ray(tp, dir / len), out _, len)) reachable++;
+                        }
+                        if (tested > 0 && reachable < 0.2f * tested)
+                        {
+                            Debug.Log("[Surgeo] world auto-add: '" + f.name + "' is behind the lining: " + reachable + " of " + tested + " vertices within " + (R * 1e3f).ToString("0") + " mm are reachable from a tool point; left out.");
+                            if (behind.Length < 800) behind.Append(' ').Append(f.name).Append(';');
+                            continue;
+                        }
+                        reachNote = reachable + " of " + tested + " vertices reachable";
+                    }
                     // a big vessel a tool path goes through is not added (pushing it is not what a tool does): the path is logged, for the approach to be routed around it
                     if (cls == "tube")
                     {
@@ -206,9 +265,12 @@ namespace Surgeo.Runtime
                     // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
-                    clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole);
+                    clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole); reachOf.Add(reachNote.Length > 0 ? reachNote + ", " : "");
                     { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }
                 }
+                Physics.queriesHitBackfaces = oldBack;
+                if (liningGo != null) Object.Destroy(liningGo);
+                if (behind.Length > 0) Debug.Log("[Surgeo] world auto-add: behind the lining, left out:" + behind);
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
                 // The fine lattice's box (the build's check: 20 million cells with a margin of 10 each way) as far as it is known now: the case's own
                 // fine tissue (data tissues, and static organs the named entries put on the fine lattice). A whole fine sheet that would pass it goes
@@ -261,7 +323,7 @@ namespace Surgeo.Runtime
                     }
                     names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + reachOf[kv.Value] + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
                 int baseCount = s_AddNames.Length;
