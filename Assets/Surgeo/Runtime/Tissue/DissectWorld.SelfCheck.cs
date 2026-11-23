@@ -37,7 +37,7 @@ namespace Surgeo.Runtime
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
         readonly Dictionary<string, (float depth, string organ)> _scStatic = new Dictionary<string, (float depth, string organ)>();
         int _scVersion = -1, _scAskedStep = -100000;
-        static readonly int SelfCheckEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-every", 20f));      // steps between forced position readbacks (not every step: it costs frame time)
+        static readonly int SelfCheckEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-every", 10f));      // steps between forced position readbacks (not every step: it costs frame time)
         // the tips' capsules when each position readback was asked for (the positions are of that moment, not of the frame they arrive in)
         readonly List<(string name, Vector3 p0, Vector3 p1, float r)>[] _scSnap = { new List<(string, Vector3, Vector3, float)>(), new List<(string, Vector3, Vector3, float)>() };
         // each clip's first offset from its group's centroid (the clip model's pivot against the vessel)
@@ -76,6 +76,7 @@ namespace Surgeo.Runtime
             _scVersion = _posVersion;
             Vector3[] x = _posX[_posVersion & 1]; int[] og = _posOrgan[_posVersion & 1];
             if (x == null || og == null) return;
+            MotionChecksSample(x, og);
             foreach (ScClip c in _scClips)
             {
                 if (c.Group != null || _posVersion <= c.Version) continue;
@@ -477,6 +478,7 @@ namespace Surgeo.Runtime
             // (d) instruments
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));
             _scTip.Clear();
+            MotionChecksReport(head, step);
             // (e) instruments in static organs
             if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
             if (StaticSplatRenderer.StaticDepthOrgans > 0)

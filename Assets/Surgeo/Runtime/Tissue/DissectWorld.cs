@@ -325,10 +325,11 @@ namespace Surgeo.Runtime
         // mesoappendix, omentum) go on the fine lattice unless ":coarse"; ":fine" forces it. Needed because RawValue reads the first
         // occurrence of a flag, so a second -surgeo-dissect-world-more appended after a case's own flags would be ignored.
         static string[] s_AddNames; static int[] s_AddFine;     // -1 coarse, 0 by name, 1 fine
+        static bool[] s_AddAuto;                               // -surgeo-world-auto-add: the entry was chosen from the tool paths (its crop is a radius round them)
         static float[] s_AddRadius;                            // m; 0 = the whole organ
         static void AddParse()
         {
-            if (s_AddNames != null) return;
+            if (s_AddNames != null && !(AutoAddWanted && !s_AutoDone && !s_AutoResolving)) return;
             var names = new List<string>(); var fine = new List<int>(); var rad = new List<float>();
             string s = SurgeoCommandLine.RawValue("-surgeo-world-add");
             if (!string.IsNullOrEmpty(s) && !s.StartsWith("-"))
@@ -346,7 +347,8 @@ namespace Surgeo.Runtime
                     }
                     if (e.Length > 0) { names.Add(e); fine.Add(f); rad.Add(r); }
                 }
-            s_AddNames = names.ToArray(); s_AddFine = fine.ToArray(); s_AddRadius = rad.ToArray();
+            s_AddNames = names.ToArray(); s_AddFine = fine.ToArray(); s_AddRadius = rad.ToArray(); s_AddAuto = new bool[names.Count];
+            if (AutoAddWanted && !s_AutoDone && !s_AutoResolving) AutoResolve(names, fine, rad);
         }
         static int AddIndex(string name)
         {
@@ -358,6 +360,8 @@ namespace Surgeo.Runtime
             for (int i = 0; i < s_AddNames.Length; i++)
             {
                 string e = s_AddNames[i];
+                // an auto-add entry names exactly one organ (its full name): never a substring match that pulls in others
+                if (s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { if (string.Equals(n.Trim(), e, StringComparison.OrdinalIgnoreCase)) return i; continue; }
                 // an atlas id ("FJ1853") names exactly that part, not every name that contains the digits
                 if (e.Length > 2 && (e[0] == 'F' || e[0] == 'f') && (e[1] == 'J' || e[1] == 'j') && char.IsDigit(e[2]) && e.IndexOf(' ') < 0)
                 { if (string.Equals(lead, e, StringComparison.OrdinalIgnoreCase)) return i; continue; }
@@ -374,6 +378,7 @@ namespace Surgeo.Runtime
             radius = 0f;
             if (!On) return false;
             int i = AddIndex(name);
+            if (i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { radius = -s_AddRadius[i]; return true; }      // a negative radius: round the tool paths (AddInside)
             if (i < 0 || s_AddRadius[i] <= 0f) return false;
             if (!s_AddMainKnown)
             {
@@ -392,7 +397,7 @@ namespace Surgeo.Runtime
             return true;
         }
         /// <summary>Whether a world space point lies within the clip radius of the main tissue's box (one test for the world's part and the static skin's rest).</summary>
-        public static bool AddInside(Vector3 worldPoint, float radius) => s_AddMain.SqrDistance(worldPoint) <= radius * radius;
+        public static bool AddInside(Vector3 worldPoint, float radius) => radius < 0f ? AutoNear(worldPoint, -radius) : s_AddMain.SqrDistance(worldPoint) <= radius * radius;
         static bool AddFine(string name)
         {
             int i = AddIndex(name);
@@ -833,7 +838,8 @@ namespace Surgeo.Runtime
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
-            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            SolidRelease();
+            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gPairsDummy); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
             _regParentDirty.Clear(); _regOnDirty = false; _regBFullWarned = false; _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;
@@ -869,6 +875,16 @@ namespace Surgeo.Runtime
         void TryBuild()
         {
             _tries++;
+            if (AutoAddWanted)
+            {
+                AddParse();      // resolves the auto-add once the plan's tool points and the organs are there
+                if (!s_AutoDone)
+                {
+                    if (_tries < 900) return;
+                    if (_tries == 900) Debug.LogWarning("[Surgeo] world auto-add: no tool points or no organs after 900 frames; the world is built without it.");
+                    s_AutoDone = true;
+                }
+            }
             SoftBodyObject body = null;
             OrganGive give = null;
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) { give = g; break; }
@@ -2279,7 +2295,8 @@ namespace Surgeo.Runtime
                     int fo = (_info[a] >> 16) & 0xFFF;
                     if (fo >= _organs.Count || _organs[fo].Group != 2 || !AddClipped(_organs[fo].Name, out float er)) continue;
                     float sp = _organs[fo].Fine && _fineDiv > 0 ? _h / _fineDiv : _h;
-                    if (er - Mathf.Sqrt(s_AddMain.SqrDistance(_rest[a])) > 1.5f * sp) continue;
+                    float edgeDist = er < 0f ? AutoDist(_rest[a], -er) : Mathf.Sqrt(s_AddMain.SqrDistance(_rest[a]));
+                    if (Mathf.Abs(er) - edgeDist > 1.5f * sp) continue;
                     pin[a] = true;
                     heldEdge.TryGetValue(_organs[fo].Name, out int hc); heldEdge[_organs[fo].Name] = hc + 1;
                 }
@@ -2539,6 +2556,7 @@ namespace Surgeo.Runtime
                 _gScan1 = new ComputeBuffer(1, 4); _gScan2 = new ComputeBuffer(1, 4); _gScan3 = new ComputeBuffer(1, 4);
             }
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
+            MotionChecksCreate();
             {
                 var none = new int[Mathf.Max(1, n)];
                 for (int a = 0; a < none.Length; a++) none[a] = -1;
@@ -2597,6 +2615,7 @@ namespace Surgeo.Runtime
                         addedOrgans++; addedNodes += o.Nodes;
                         Debug.Log("[Surgeo] world-add: '" + o.Name + "' moved into the particle world (body " + o.Class + (o.Fine ? ", fine lattice" : ", world lattice") + "): " + o.Nodes + " particles.");
                     }
+                AutoAddReport(n);
                 Debug.Log("[Surgeo] world-add: " + addedOrgans + " of " + s_AddNames.Length + " entries matched, " + addedNodes + " particles added; world total " + n + " particles.");
             }
             if (rimNodes.Count > 0 || _pinOwners.Count > 0) Debug.Log("[Surgeo] Dissect world: rims pinned on the wall:" + rimHow + " " + _pinOwners.Count + " old pin owners left out of the solver.");
@@ -4303,6 +4322,7 @@ namespace Surgeo.Runtime
                 }
             }
             cmd.SetBufferData(_gStats, _zero);
+            PairsClear(cmd, cs);
 
             float h = dt / _substeps;
             int nodes = _nodes;
@@ -4350,6 +4370,7 @@ namespace Surgeo.Runtime
             B(_kEmbed, "_Kin", _gKin); B(_kEmbed, "_AttStart", _gAttStart); B(_kEmbed, "_Att", _gAtt); B(_kEmbed, "_AttItems", _gAttItems); B(_kEmbed, "_NodeFRead", _gNodeF); B(_kEmbed, "_PtOff", _gPtOff);
             B(_kGather, "_NodePtStart", _gNodePtStart); B(_kGather, "_NodePtItems", _gNodePtItems); B(_kGather, "_Dp", _gDp); B(_kGather, "_EmbW", _gEmbW); B(_kGather, "_X", _gX); B(_kGather, "_Info", _gInfo);
             B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); ShapePrevBind(cmd, cs); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
+            SolidBind(cmd, cs);      // -surgeo-static-solid (DissectWorld.Solid.cs): the static level-set organs' combined distance, bound to NodeShapes
             B(_kClear, "_GridCount", _gGridCount); B(_kClear, "_GridStart", _gGridStart); B(_kClear, "_GridFill", _gGridFill);
             B(_kInsert, "_X", _gX); B(_kInsert, "_Info", _gInfo); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats); B(_kInsert, "_GridStart", _gGridStart);
             B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
@@ -4502,6 +4523,7 @@ namespace Surgeo.Runtime
                 _pending.Add(pend);
             }
             _shapeCount = shapeCount;
+            PairsReadback();
 
             _mainMs += _watch.Elapsed.TotalMilliseconds; _frames++;
             _partMs[7] += _watch.Elapsed.TotalMilliseconds;
@@ -5231,7 +5253,7 @@ namespace Surgeo.Runtime
                         if (s[4] > _deepestEver) _deepestEver = s[4];
                         _overfull += s[5];
                         if (s.Length >= 8) { if (s[6] > _farStatic) _farStatic = s[6]; if (s[7] > _farBody) _farBody = s[7]; }
-                        if (s.Length >= 12) { if (s[8] > _nan) _nan = s[8]; _pushA += s[9]; _pushB += s[10]; }
+                        if (s.Length >= 12) { if (s[8] > _nan) _nan = s[8]; _pushA += s[9]; _pushB += s[10]; SolidCount(s[11]); }
                         _statSteps++;
                     }
                 }

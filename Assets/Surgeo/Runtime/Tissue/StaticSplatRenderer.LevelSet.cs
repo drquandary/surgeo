@@ -30,7 +30,15 @@ namespace Surgeo.Runtime
     {
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
         // -surgeo-static-levelset-thin 1: thin organs (the flood leaked, or surface voxels > half the foreground) get a back: DEVIATION D-C2
-        static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "1";
+        static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") is "1" or "2";
+        // -surgeo-static-levelset-thin 2: on a thin organ the slab is N + 2 voxels thick and each splat takes its nearest triangle's normal, turned to its own face
+        // (front or back half of the slab): DEVIATION D-C3 from the paper's central-difference normals (image_redist_3d_cs.glsl:36-98; dissectible_image_builder_cs.glsl:645).
+        // Why N + 2: the band keeps 0 <= d < 0.5 h, N / 2 voxels from a face; two faces N + 2 voxels apart leave two empty voxels between their bands, so no splat sits in
+        // the middle where the gradient vanishes, and each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass
+        // between them.
+        static readonly bool s_Thin2 = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "2";
+        // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
+        static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
         // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
         static readonly bool s_Every = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-every") == "1";
         internal static bool EveryOn => s_Every;
@@ -312,7 +320,9 @@ namespace Surgeo.Runtime
             Vector3 vmin = v[0], vmax = v[0];
             foreach (Vector3 p in v) { vmin = Vector3.Min(vmin, p); vmax = Vector3.Max(vmax, p); }
             float s = hL / N;
-            int R = Mathf.CeilToInt(0.55f * hL / s) + 3;          // the voxels the PDE is trusted over: the band and a margin
+            // the voxels the PDE is trusted over: the band and a margin; 8 mm (the solid field's clamp) when the combined field is built
+            int RFor(float sv) { int rr = Mathf.CeilToInt(0.55f * hL / sv) + 3; if (s_SolidOn && !Inward) rr = Mathf.Max(rr, Mathf.CeilToInt(StaticSolid.ClampM / scale / sv) + 3); return rr; }
+            int R = RFor(s);
             int M = R + 3;                                        // the grid's margin: the corners are background
             int nx, ny, nz; long cells;
             bool raised = false;
@@ -322,7 +332,7 @@ namespace Surgeo.Runtime
                 cells = (long)nx * ny * nz;
                 if (cells <= 60_000_000L) break;
                 s *= Mathf.Pow(cells / 60e6f, 1f / 3f) * 1.005f; raised = true;
-                R = Mathf.CeilToInt(0.55f * hL / s) + 3; M = R + 3;
+                R = RFor(s); M = R + 3;
             }
             float nEff = hL / s;
             int nxy = nx * ny;
@@ -348,7 +358,7 @@ namespace Surgeo.Runtime
             }
 
             // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
-            bool thickened = false; long addedBack = 0;
+            bool thickened = false; long addedBack = 0; int thickK = 2;
         refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
@@ -384,6 +394,7 @@ namespace Surgeo.Runtime
                 // Inward renderer: seen from its back), nT the unit normal of the triangle that marked it, so the paper's steps 3 to 9 run on a slab
                 // three voxels thick whose viewed face stays on the mesh. The paper has no such step.
                 thickened = true;
+                thickK = s_Thin2 ? N + 1 : 2;
                 float sgn = Inward ? 1f : -1f;
                 long before = surf;
                 for (int t = 0; t < nt; t++)
@@ -400,7 +411,7 @@ namespace Surgeo.Runtime
                     {
                         var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
                         if (!TriBox(A, B, C, ctr, 0.501f)) continue;
-                        for (int kk = 1; kk <= 2; kk++)
+                        for (int kk = 1; kk <= thickK; kk++)
                         {
                             Vector3 p = ctr + sgn * kk * nT;
                             int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
@@ -462,12 +473,23 @@ namespace Surgeo.Runtime
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
             StaticDepthKeep(O, s, nx, ny, nz, dist, scale);      // -surgeo-selfcheck: a coarse copy of the distance (StaticSplatRenderer.Depth.cs)
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
+            if (s_SolidOn && !Inward)
+            {
+                if (!s_LsRegionKnown) { if (!s_SolidWarned) { s_SolidWarned = true; Debug.LogWarning("[Surgeo] static-solid: no operative region (no data tissues at attach): no combined field."); } }
+                else
+                {
+                    Bounds sr = s_LsRegion; sr.Expand(0.06f); StaticSolid.Ensure(sr);
+                    // a radius-clipped organ (the world takes the part within clipR of the main tissue): the solid is only the remainder's own shape
+                    bool cropped = DissectWorld.AddClipped(name, out float solidClipR);
+                    StaticSolid.AddOrgan(name, dist, nx, ny, nz, O, s, transform, cropped ? (Func<Vector3, bool>)(pw => DissectWorld.AddInside(pw, solidClipR)) : null);
+                }
+            }
 
             // 5 to 8: the kept voxels (0 <= d < 0.5 spacings), their normals and pushed places
             // the voxel -> kept index map lives in the phi array's memory (the redistance is done with it)
             Span<int> keptIdx = MemoryMarshal.Cast<float, int>(new Span<float>(phi0, 0, (int)cells));
             keptIdx.Fill(-1);
-            var kCentre = new List<Vector3>(); var kPos = new List<Vector3>(); var kN = new List<Vector3>();
+            var kCentre = new List<Vector3>(); var kPos = new List<Vector3>(); var kN = new List<Vector3>(); var kD = new List<float>();
             float rad = 0.5f * hL;
             for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
             {
@@ -480,7 +502,7 @@ namespace Surgeo.Runtime
                 Vector3 n = -g / gl;
                 Vector3 centre = O + new Vector3(i + 0.5f, j + 0.5f, k + 0.5f) * s;
                 keptIdx[i + nx * j + nxy * k] = kCentre.Count;
-                kCentre.Add(centre); kN.Add(n); kPos.Add(centre + 0.85f * d * rad * n);
+                kCentre.Add(centre); kN.Add(n); kPos.Add(centre + 0.85f * d * rad * n); kD.Add(d);
             }
             int nk = kCentre.Count;
             if (nk == 0)
@@ -512,17 +534,32 @@ namespace Surgeo.Runtime
             }
             LsPeak();
             if (cells > 10_000_000L) GC.Collect();
-            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0;
+            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0, newAgree = 0;
             for (int q = 0; q < nk; q++)
             {
                 int t = bestT[q];
                 if (t < 0) { unbound++; continue; }
                 if (inWorld != null && inWorld[t]) { skippedWorld++; continue; }      // the world draws this part (-surgeo-world-add radius clip)
                 Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
-                bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = kPos[q] - baseP, N = kN[q], Rest = kPos[q] });
-                kept++;
                 Vector3 tn = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
-                if (tn.sqrMagnitude > 1e-20f) { counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn.normalized)) > 0.866f) agree++; }
+                Vector3 nUse = kN[q], pUse = kPos[q];
+                if (tn.sqrMagnitude > 1e-20f)
+                {
+                    tn.Normalize();
+                    counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn)) > 0.866f) agree++;
+                    if (thickened && s_Thin2)
+                    {
+                        // D-C3: the nearest triangle's normal, turned to this splat's face of the slab (the back lies thickK voxels behind the surface, along sgn * nT)
+                        Vector3 bk = (Inward ? 1f : -1f) * tn;
+                        Vector3 cp = Closest(kCentre[q], v[tris[3 * t]], v[tris[3 * t + 1]], v[tris[3 * t + 2]], out _, out _, out _);
+                        float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
+                        nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
+                        pUse = kCentre[q] + 0.85f * kD[q] * rad * nUse;
+                        newAgree++;
+                    }
+                }
+                bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = pUse - baseP, N = nUse, Rest = pUse });
+                kept++;
             }
             if (kept == 0 && skippedWorld > 0)
             {
@@ -538,12 +575,14 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
-                      (thickened ? ", thin: thickened by 2 voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
-                      ", normals within 30 degrees of the nearest triangle's: " + (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
+                      (thickened ? ", thin: thickened by " + thickK + " voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
+                      (newAgree > 0 ? ", thin 2 (D-C3): slab " + (thickK + 1) + " voxels, normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
+                      (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
         }
 
         private bool _levelSet;
+        static bool s_SolidWarned;
 
         // PaperRedistanceDist (DissectWorld.LevelSet.cs) with the caller's arrays: the same ping-pong of the PaperRedistance kernel,
         // phi in (+1 inside, -1 outside), the distance in voxels out; nothing is allocated on the managed side.

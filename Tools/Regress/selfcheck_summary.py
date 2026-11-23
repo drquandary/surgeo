@@ -157,6 +157,45 @@ def summary_lines(paths):
         out.append("  (e) %s deepest in a static organ %.2f mm (%s; limit %.1f): %s" % (t, v, o, LIMIT_MM, "PASS" if v <= LIMIT_MM else "FAIL"))
     if not worst_by_tool:
         out.append("  (e) no static-organ depth lines (the paper surface for static organs is off, or no depth grid was kept): n/a")
+    # (f) lens clearance, (g) particles in static organs, (h) organs in each other: the motion checks, sampled every 10 steps
+    lens = [r for r in rows if r["kind"] == "lens" and "worst_mm" in r]
+    if lens:
+        def fl(r, k):
+            try:
+                return float(r.get(k, "0"))
+            except ValueError:
+                return 0.0
+        worst = min(lens, key=lambda r: fl(r, "worst_mm"))
+        under = sum(int(fl(r, "samples_under_2mm")) for r in lens)
+        out.append("  (f) scope lens clearance: worst %.1f mm (%s, step %s), %d samples under 2 mm over %d steps: %s"
+                   % (fl(worst, "worst_mm"), worst.get("organ", "?"), worst.get("step", "?"), under, len(lens), "PASS" if fl(worst, "worst_mm") >= 2.0 else "FAIL"))
+    else:
+        out.append("  (f) no lens samples (the scope was never in view, or -surgeo-selfcheck was off): n/a")
+    so = {}
+    for r in rows:
+        if r["kind"] == "static_overlap" and "organ" in r:
+            try:
+                so[r["organ"]] = max(so.get(r["organ"], 0.0), float(r.get("worst_depth_mm", "0")))
+            except ValueError:
+                pass
+    if so:
+        for o, v in sorted(so.items(), key=lambda t: -t[1])[:8]:
+            out.append("  (g) world particles inside static organ %s: worst %.2f mm: FAIL" % (o, v))
+    elif any(r["kind"] == "static_overlap" for r in rows):
+        out.append("  (g) world particles inside static organs: none deeper than 1 mm: PASS")
+    pr = {}
+    for r in rows:
+        if r["kind"] == "organ_pair" and "pair" in r:
+            try:
+                c, d = int(r.get("worst_pairs", "0")), float(r.get("worst_depth_mm", "0"))
+            except ValueError:
+                continue
+            o = pr.get(r["pair"], (0, 0.0))
+            pr[r["pair"]] = (max(o[0], c), max(o[1], d))
+    for k, (c, d) in sorted(pr.items(), key=lambda t: -t[1][0])[:8]:
+        out.append("  (h) organs %s: worst %d pairs of particles under half a spacing, deepest %.2f mm: %s" % (k, c, d, "PASS" if c <= 25 else "FAIL"))
+    if not pr and any(r["kind"] == "organ_pair" for r in rows):
+        out.append("  (h) world organs inside each other: no pair under half a spacing: PASS")
     # (d)
     tools = {}
     for r in rows:

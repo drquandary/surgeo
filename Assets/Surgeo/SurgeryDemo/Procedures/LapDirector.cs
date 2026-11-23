@@ -52,6 +52,7 @@ namespace Surgeo.Demo
 
         void Start()
         {
+            if (DissectWorld.ScopeFree) DissectWorld.ExtraClearance = p => Clearance != null ? Clearance.Distance(p, 0.03f) : 1f;      // the static anatomy's field, for the world's lens check too
             if (Give == null) Give = FindAnyObjectByType<OrganGive>();
             if (SurgeoCommandLine.Has("-surgeo-lap-no-sight-give")) { Give = null; Debug.Log("[Surgeo] Lap director: organs that hide the target stay (-surgeo-lap-no-sight-give)."); }
             string state = SurgeoCommandLine.Value("-surgeo-lap-state");
@@ -290,6 +291,7 @@ namespace Surgeo.Demo
                     shaft = want * Vector3.forward;
                     lens = pivot + shaft * inside;
                 }
+                if (DissectWorld.ScopeFree) FreeGuard(pivot, inward, ref want, ref shaft, ref inside, ref lens);
                 _appliedRot = want;
             }
             _applied = true; _snap = false; _appliedShaft = shaft; _appliedInside = inside;
@@ -596,6 +598,55 @@ namespace Surgeo.Demo
 
         bool _strictView; int _lastViewWon;
 
+        // -surgeo-scope-free 1: the lens never goes inside or through tissue.
+        /// <summary>The least clearance (m) a lens place may have: 4 mm.</summary>
+        const float LensFloor = 0.004f;
+        float _sfLog = -10f;
+
+        /// <summary>The lens's clearance from tissue: the least of the static field, the particles' (LensDistance) and the world's own (hash of the latest readback, the static organs on the paper surface).</summary>
+        float LensClear(Vector3 p, out string organ)
+        {
+            organ = null;
+            float c = Clearance != null ? LensDistance(p, 0.03f) : 1f;
+            if (DissectWorld.Instance != null) { float w = DissectWorld.Instance.ClearanceAt(p, out organ); if (w < c) c = w; else organ = null; }
+            return c;
+        }
+
+        /// <summary>
+        /// The final pose of a frame, held clear: the lens needs LensFloor of clearance. Where the pose the movement has come to is nearer tissue,
+        /// the scope is drawn back along its axis (2 mm at a time, the new axis first: it turns at the shorter reach, then the next frames go
+        /// forward again, stopping where the clearance is 4 mm), and where no place on the new axis is clear it stays on the axis it has. Said
+        /// in the log, at most once a second.
+        /// </summary>
+        void FreeGuard(Vector3 pivot, Vector3 inward, ref Quaternion want, ref Vector3 shaft, ref float inside, ref Vector3 lens)
+        {
+            if (DissectWorld.Instance == null) return;
+            float c = LensClear(lens, out string organ);
+            if (c >= LensFloor) return;
+            float least = MinInsideFor(shaft, inward);
+            bool found = false; float ins = inside;
+            for (float t = inside - 0.002f; t >= least - 1e-4f; t -= 0.002f)
+                if (LensClear(pivot + shaft * t, out _) >= LensFloor) { ins = t; found = true; break; }
+            string what;
+            if (found) { what = "drawn back " + ((inside - ins) * 1000f).ToString("0") + " mm along the port axis"; inside = ins; lens = pivot + shaft * ins; }
+            else if (_applied)
+            {
+                // no clear place on the new axis: stays on the axis it has, drawn back there if it is not clear either
+                want = _appliedRot; shaft = _appliedShaft; inside = _appliedInside;
+                float lo2 = MinInsideFor(shaft, inward), t2 = inside;
+                while (t2 >= lo2 && LensClear(pivot + shaft * t2, out _) < LensFloor) t2 -= 0.002f;
+                float back = inside - Mathf.Max(t2, lo2);
+                inside -= back; lens = pivot + shaft * inside;
+                what = "no clear place on the new axis: stayed on the old one" + (back > 0f ? ", drawn back " + (back * 1000f).ToString("0") + " mm" : "");
+            }
+            else what = "no clear place on the axis (kept)";
+            if (Time.unscaledTime - _sfLog > 1f)
+            {
+                _sfLog = Time.unscaledTime;
+                Debug.Log("[Surgeo] Scope free: the lens would be " + (c * 1000f).ToString("0.0") + " mm from " + (organ ?? "tissue") + ": " + what + ".");
+            }
+        }
+
         /// <summary>-surgeo-scope-clip-view 2: a close-up of each placed clip from a pose with a clear line to it (ClipViewPose).</summary>
         public static readonly bool ClipView2 = SurgeoCommandLine.RawValue("-surgeo-scope-clip-view") == "2";
         bool _forceOn; Vector3 _forceLens;
@@ -663,6 +714,7 @@ namespace Surgeo.Demo
                     float inside = (eye - pivot).magnitude;
                     if (Vector3.Angle(sh, inward) > MaxShaftAngle || inside < MinInsideFor(sh, inward) || inside > MaxInside) continue;
                     if (LensDistance(eye, LensClearance) < 0.5f * LensClearance) continue;
+                    if (DissectWorld.ScopeFree && LensClear(eye, out _) < LensFloor) continue;      // never a pose with the lens under 4 mm from tissue
                     reachable++;
                     // the frustum of this pose
                     Matrix4x4 view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * Matrix4x4.TRS(eye, Quaternion.LookRotation((clipPivot - eye).normalized, Anterior), Vector3.one).inverse;
@@ -727,7 +779,7 @@ namespace Surgeo.Demo
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target))));
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target)))) && (!DissectWorld.ScopeFree || LensClear(l, out _) >= LensFloor);
             if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
             // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post
