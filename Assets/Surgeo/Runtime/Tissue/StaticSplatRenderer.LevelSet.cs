@@ -38,7 +38,7 @@ namespace Surgeo.Runtime
         // operative region escapes through its gaps and a rib or a gluteus counts as inside; and the 'near a world tissue' test found 0 (either the data
         // tissues' vertices were not there at attach, or the hash is wrong). The on-demand path below replaces it: only what the scope sees is baked.
 
-        // -surgeo-static-levelset-ondemand 1: a plain tissue mesh that the census v2 sees in the scope view is put on the paper's surface then (at most 2 a frame).
+        // -surgeo-static-levelset-ondemand 1: a plain tissue mesh that the census v2 sees in the scope view is put on the paper's surface then (at most 1 a frame: the bake is synchronous).
         static readonly bool s_OnDemand = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-ondemand") == "1";
         internal static bool OnDemandOn => s_OnDemand;
         static readonly Queue<MeshRenderer> s_Queue = new Queue<MeshRenderer>();
@@ -51,11 +51,11 @@ namespace Surgeo.Runtime
             s_Queued.Add(mr); s_Queue.Enqueue(mr);
         }
 
-        /// <summary>Converts the queued organs, at most 2 a frame (called once a frame by the attacher).</summary>
+        /// <summary>Converts the queued organs, at most 1 a frame (called once a frame by the attacher).</summary>
         private static void DrainOnDemand()
         {
             if (!s_OnDemand || s_Queue.Count == 0) return;
-            for (int i = 0; i < 2 && s_Queue.Count > 0; i++)
+            for (int i = 0; i < 1 && s_Queue.Count > 0; i++)
             {
                 MeshRenderer mr = s_Queue.Dequeue();
                 ConvertNow(mr);

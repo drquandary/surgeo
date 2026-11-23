@@ -68,7 +68,7 @@ def summary_lines(paths):
         out.append("  no SELFCHECK lines in the player log (switch off, or the player never reached a step end)")
     # (a)
     cen = [r for r in rows if r["kind"] == "census"]
-    bad = [r for r in cen if r["verdict"] != "PASS"]
+    bad = [r for r in cen if r["verdict"] != "PASS"]      # the player already fails a census it could not trust (suspect, unavailable, self_test=none)
     names = {}
     for r in bad:
         m = re.search(r"\[(.*)\]", r["raw"])

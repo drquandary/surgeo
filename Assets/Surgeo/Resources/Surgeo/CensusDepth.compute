@@ -10,7 +10,7 @@
 
 StructuredBuffer<float4> _CdPoints;
 RWStructuredBuffer<uint> _CdOut;
-Texture2D<float> _CdDepth;
+Texture2DArray<float> _CdDepth;      // HDRP camera buffers are texture arrays on D3D11, D3D12 and Vulkan (TextureXR.useTexArray), also without XR
 float4x4 _CdView, _CdProj;
 float4 _CdParams;      // x viewport width, y viewport height (pixels), z mask radius (pixels), w tolerance (m)
 float2 _CdLin;         // P22, P23
@@ -43,7 +43,7 @@ void CensusDepth(uint3 id : SV_DispatchThreadID)
                 [unroll] for (int dx = -1; dx <= 1; dx++)
                 {
                     int2 q = clamp(p0 + int2(dx, dy), int2(0, 0), int2(_CdParams.xy) - 1);
-                    float z = _CdDepth.Load(int3(q, 0));
+                    float z = _CdDepth.Load(int4(q, 0, 0));
                     float lin = _CdLin.y / max(z + _CdLin.x, 1e-9);
                     if (c.w <= lin + _CdParams.w) bits |= 1u << m;
                     if (dx == 0 && dy == 0 && abs(c.w - lin) <= _CdParams.w) bits |= 4u << m;

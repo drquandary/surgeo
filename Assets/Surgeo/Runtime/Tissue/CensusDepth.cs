@@ -35,6 +35,9 @@ namespace Surgeo.Runtime
         /// <summary>Set by the HDRP assembly: makes sure the pass is in place for a camera.</summary>
         public static Action<Camera> EnsurePass;
         static Action<uint[], int> s_Done;
+        static Action s_Fail;
+        /// <summary>The dispatch never ran (marker left in the results): the depth test is unavailable for the rest of the run.</summary>
+        public static bool Broken;
         static readonly List<(MeshRenderer mr, int first, int count)> s_Owners = new List<(MeshRenderer, int, int)>();
         static readonly Dictionary<MeshRenderer, Vector3[]> s_Local = new Dictionary<MeshRenderer, Vector3[]>();
         public static int Unreadable;
@@ -48,16 +51,18 @@ namespace Surgeo.Runtime
         /// buffer visible surface (depth within 1.5 mm) as projected, and with the row flipped. The right mapping puts them on the surface, the wrong
         /// one almost never does. done(fraction as projected, fraction flipped, using): using is 0 or 1; both under 10 % sets Suspect.
         /// </summary>
-        public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float, float, int> done)
+        public const int SelfTestMin = 32;
+        public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float, float, int> done, Action fail = null)
         {
             if (!On || cam == null || Busy) return false;
             EnsurePass?.Invoke(cam);
             int n = Mathf.Min(pts.Length, 512);
-            if (n == 0) { SelfTestDone = true; done?.Invoke(0f, 0f, 0); return true; }
+            if (n < SelfTestMin) return false;      // too few known surfaces in view: not a test (tried again at the next census)
             if (Points.Length < PointCap) Points = new Vector4[PointCap];
             s_Owners.Clear();
             for (int i = 0; i < n; i++) Points[i] = new Vector4(pts[i].x, pts[i].y, pts[i].z, 1f);
             Count = n; Camera = cam; MaskDiameter = maskDiameter; RequestFrame = Time.frameCount;
+            s_Fail = fail;
             s_Done = (res, count) =>
             {
                 int a = 0, b = 0;
@@ -99,7 +104,7 @@ namespace Surgeo.Runtime
         /// when read back. False when a request is in flight (or the pass cannot be set up). The points are capped (PointCap): the meshes
         /// nearest the camera first.
         /// </summary>
-        public static bool Request(Camera cam, float maskDiameter, List<MeshRenderer> meshes, Action<Dictionary<MeshRenderer, int>> seen)
+        public static bool Request(Camera cam, float maskDiameter, List<MeshRenderer> meshes, Action<Dictionary<MeshRenderer, int>> seen, Action fail = null)
         {
             if (!On || cam == null || Busy) return false;
             EnsurePass?.Invoke(cam);
@@ -117,6 +122,7 @@ namespace Surgeo.Runtime
             }
             if (n == 0) { seen?.Invoke(new Dictionary<MeshRenderer, int>()); return true; }
             Count = n; Camera = cam; MaskDiameter = maskDiameter; RequestFrame = Time.frameCount;
+            s_Fail = fail;
             s_Done = (res, count) =>
             {
                 var d = new Dictionary<MeshRenderer, int>();
@@ -140,12 +146,20 @@ namespace Surgeo.Runtime
         public static void Deliver(uint[] results, int count)
         {
             s_InFlight = false;
-            var d = s_Done; s_Done = null;
+            var d = s_Done; s_Done = null; s_Fail = null;
             d?.Invoke(results, count);
         }
 
+        /// <summary>The read back still held the marker: the dispatch did not run. The depth test is Broken from now on.</summary>
+        public static void DeliverSkipped() { Broken = true; Drop(); }
+
         /// <summary>The pass could not run (no compute, no camera): the request is dropped.</summary>
-        public static void Drop() { Pending = false; s_InFlight = false; s_Done = null; }
+        public static void Drop()
+        {
+            Pending = false; s_InFlight = false; s_Done = null;
+            var f = s_Fail; s_Fail = null;
+            f?.Invoke();
+        }
 
         // the consumer's report of conversions, for the self-check
         static readonly Dictionary<MeshRenderer, int> s_FirstSeen = new Dictionary<MeshRenderer, int>();

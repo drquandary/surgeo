@@ -209,8 +209,8 @@ namespace Surgeo.Runtime
 
         // ---- census v2 (-surgeo-census-depth 1): organs SEEN on a plain mesh, by the depth test of CensusDepthPass
         readonly Dictionary<MeshRenderer, int> _cdSeenStep = new Dictionary<MeshRenderer, int>();
-        (string step, SortedSet<string> names, int frustumOnly, int frame) _cdEnd;
-        bool _cdEndAsk, _cdEndWait;
+        readonly Queue<(string step, SortedSet<string> names, int frustumOnly, int frame)> _cdEnds = new Queue<(string, SortedSet<string>, int, int)>();
+        bool _cdEndWait;
         int _cdLastFrame = -1000, _cdConvBase, _cdConvFramesBase;
         Endoscope _cdScope;
         readonly HashSet<MeshRenderer> _cdAsked = new HashSet<MeshRenderer>();      // meshes RequestConvert was called for, until they are seen converted
@@ -286,35 +286,49 @@ namespace Surgeo.Runtime
             }
         }
 
-        /// <summary>Every 30 frames, and when a step's end is waiting: one depth test (nothing on the frames between).</summary>
+        void CensusUnavailable((string step, SortedSet<string> names, int frustumOnly, int frame) end, string why)
+        {
+            Debug.Log("[Surgeo] SELFCHECK census step='" + end.step + "' depth_test=unavailable (" + why + ") frustum_only_plain=" + end.frustumOnly + " not_levelset=" + end.names.Count + " FAIL");
+        }
+
+        /// <summary>Every 30 frames, and when a step's end is waiting: one depth test (nothing on the frames between). Any request in flight times out after 240 frames.</summary>
         void CensusTick()
         {
             if (!CensusDepth.On) return;
-            if (_cdEndAsk && _cdEndWait && Time.frameCount - _cdEnd.frame > 240)
+            if (CensusDepth.Busy && Time.frameCount - CensusDepth.RequestFrame > 240) CensusDepth.Drop();      // its fail callback says so; Busy cannot stick
+            if (_cdEnds.Count > 0 && !_cdEndWait && Time.frameCount - _cdEnds.Peek().frame > 480)
+                CensusUnavailable(_cdEnds.Dequeue(), "no depth test was issued: the scope camera was not in view");
+            if (CensusDepth.Busy || !CensusCamera(out Camera cam, out float mask)) return;
+            if (CensusDepth.Broken)
             {
-                // no answer (the scope camera did not render, or no compute): say so, with what is known
-                _cdEndAsk = false; _cdEndWait = false; CensusDepth.Drop();
-                Debug.Log("[Surgeo] SELFCHECK census step='" + _cdEnd.step + "' depth_test=unavailable frustum_only_plain=" + _cdEnd.frustumOnly + " not_levelset=" + _cdEnd.names.Count + " FAIL");
+                while (_cdEnds.Count > 0) CensusUnavailable(_cdEnds.Dequeue(), "the depth dispatch did not run");
                 return;
             }
-            if (CensusDepth.Busy || !CensusCamera(out Camera cam, out float mask)) return;
             if (!CensusDepth.SelfTestDone)
             {
                 // the first census of the run: which pixel row mapping puts surfaces that are certainly drawn on the depth buffer surface
-                CensusDepth.RequestSelfTest(cam, mask, CensusSelfTestPoints(cam), (fa, fb, use) =>
-                    Debug.Log("[Surgeo] census self-test: on the visible surface as projected " + (fa * 100f).ToString("0.0") + " %, row flipped " + (fb * 100f).ToString("0.0") + " %, using " + (CensusDepth.Suspect ? "neither: the depth test looks broken (both under 10 %)" : (use == 1 ? "flipped" : "as projected")) + "."));
-                return;
+                Vector3[] stp = CensusSelfTestPoints(cam);
+                if (stp.Length >= CensusDepth.SelfTestMin)
+                {
+                    CensusDepth.RequestSelfTest(cam, mask, stp, (fa, fb, use) =>
+                        Debug.Log("[Surgeo] census self-test: on the visible surface as projected " + (fa * 100f).ToString("0.0") + " %, row flipped " + (fb * 100f).ToString("0.0") + " %, using " + (CensusDepth.Suspect ? "neither: the depth test looks broken (both under 10 %)" : (use == 1 ? "flipped" : "as projected")) + "."),
+                        () => Debug.LogWarning("[Surgeo] census self-test: no answer (dispatch skipped or timed out)."));
+                    return;
+                }
+                // fewer than 32 known surfaces in view: tried again at the next census; the lines say self_test=none meanwhile
             }
-            if (_cdEndAsk && !_cdEndWait)
+            if (_cdEnds.Count > 0 && !_cdEndWait)
             {
                 _cdEndWait = true;
-                var end = _cdEnd;
-                if (!CensusDepth.Request(cam, mask, CensusCandidates(cam), seen => { CensusMerge(seen); CensusFinish(end.step, end.names, end.frustumOnly); }))
-                    _cdEndWait = false;
+                var end = _cdEnds.Peek();
+                bool ok = CensusDepth.Request(cam, mask, CensusCandidates(cam),
+                    seen => { CensusMerge(seen); _cdEnds.Dequeue(); _cdEndWait = false; CensusFinish(end.step, end.names, end.frustumOnly); },
+                    () => { _cdEnds.Dequeue(); _cdEndWait = false; CensusUnavailable(end, CensusDepth.Broken ? "the depth dispatch did not run" : "no answer in 240 frames"); });
+                if (!ok) _cdEndWait = false;
                 _cdLastFrame = Time.frameCount;
                 return;
             }
-            if (!_cdEndAsk && Time.frameCount - _cdLastFrame >= 30)
+            if (_cdEnds.Count == 0 && Time.frameCount - _cdLastFrame >= 30)
             {
                 _cdLastFrame = Time.frameCount;
                 CensusDepth.Request(cam, mask, CensusCandidates(cam), seen => CensusMerge(seen));
@@ -323,7 +337,6 @@ namespace Surgeo.Runtime
 
         void CensusFinish(string step, SortedSet<string> baseNames, int frustumOnly)
         {
-            _cdEndAsk = false; _cdEndWait = false;
             // those asked for that are no longer plain meshes have been converted (the attacher's log line has the splats and time)
             _cdAsked.RemoveWhere(m => { if (m != null && StaticSplatRenderer.IsPlainTissueMesh(m, StaticSplatRenderer.EveryOn, false) && !m.forceRenderingOff) return false; CensusDepth.NoteConverted(m); return true; });
             var all = new SortedSet<string>(baseNames);
@@ -336,11 +349,12 @@ namespace Surgeo.Runtime
                 seenPlain++; all.Add("seen-plain-mesh:" + kv.Key.name);
                 sb.Append(sb.Length > 0 ? " | " : "").Append("seen-plain-mesh:").Append(kv.Key.name).Append(" (").Append(kv.Value).Append(" of ").Append(CensusDepth.SamplesPerMesh).Append(" samples)");
             }
+            bool available = CensusDepth.SelfTestDone && !CensusDepth.Suspect && !CensusDepth.Broken;
             int conv = CensusDepth.ConvertedCount - _cdConvBase, convFrames = CensusDepth.ConvertedFramesSum - _cdConvFramesBase;
             _cdConvBase = CensusDepth.ConvertedCount; _cdConvFramesBase = CensusDepth.ConvertedFramesSum;
             _cdSeenStep.Clear();
-            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
-                      " converted_after_frames=" + (conv > 0 ? (convFrames / (float)conv).ToString("0.0") : "n/a") + (all.Count > 0 ? " [" + sb + "]" : "") + " " + (all.Count == 0 ? "PASS" : "FAIL"));
+            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " self_test=" + (CensusDepth.Suspect ? "suspect" : (CensusDepth.SelfTestDone ? "ok" : "none")) + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
+                      " converted_after_frames=" + (conv > 0 ? (convFrames / (float)conv).ToString("0.0") : "n/a") + (all.Count > 0 ? " [" + sb + "]" : "") + " " + (all.Count == 0 && available ? "PASS" : "FAIL"));      // fail safe: a depth test not shown to work cannot pass
         }
 
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
@@ -408,8 +422,7 @@ namespace Surgeo.Runtime
             if (CensusDepth.On && cam != null)
             {
                 // census v2: the plain meshes the scope SEES are known only when the depth test comes back, a few frames on: the line is written then
-                _cdEnd = (step, new SortedSet<string>(names), frustumOnly, Time.frameCount);
-                _cdEndAsk = true;
+                _cdEnds.Enqueue((step, new SortedSet<string>(names), frustumOnly, Time.frameCount));      // queued: a line is never lost to the next step's
                 CensusTick();
             }
             else

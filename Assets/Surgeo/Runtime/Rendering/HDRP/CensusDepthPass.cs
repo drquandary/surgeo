@@ -18,6 +18,8 @@ namespace Surgeo.Runtime
         ComputeShader _cs;
         int _kernel;
         ComputeBuffer _points, _out;
+        bool _logged;
+        static uint[] s_Sentinel = new uint[0];
 
         protected override void Setup(ScriptableRenderContext renderContext, CommandBuffer cmd)
         {
@@ -33,6 +35,16 @@ namespace Surgeo.Runtime
             if (_points == null || _points.count < CensusDepth.Points.Length) { _points?.Release(); _points = new ComputeBuffer(CensusDepth.Points.Length, 16); }
             if (_out == null || _out.count < CensusDepth.Points.Length) { _out?.Release(); _out = new ComputeBuffer(CensusDepth.Points.Length, 4); }
             _points.SetData(CensusDepth.Points, 0, 0, n);
+            if (!_logged)
+            {
+                _logged = true;
+                RenderTexture drt = ctx.cameraDepthBuffer.rt;
+                Debug.Log("[Surgeo] census depth: the camera depth buffer is " + (drt != null ? drt.dimension + " " + drt.width + " x " + drt.height + " (slices " + drt.volumeDepth + ")" : "not a render texture") + ", viewport " + ctx.hdCamera.actualWidth + " x " + ctx.hdCamera.actualHeight + ".");
+            }
+            // a marker in every result word, written before the dispatch: a dispatch that did not run (the texture bind refused) leaves it, and the
+            // read back says so, instead of reading as "nothing seen"
+            if (s_Sentinel.Length < n) { s_Sentinel = new uint[CensusDepth.Points.Length]; for (int i = 0; i < s_Sentinel.Length; i++) s_Sentinel[i] = 0xFFFFFFFFu; }
+            ctx.cmd.SetBufferData(_out, s_Sentinel, 0, 0, n);
             Camera cam = ctx.hdCamera.camera;
             Matrix4x4 view = cam.worldToCameraMatrix;
             Matrix4x4 proj = GL.GetGPUProjectionMatrix(cam.projectionMatrix, true);      // reversed Z, the flip baked in: what HDRP renders with
@@ -53,7 +65,10 @@ namespace Surgeo.Runtime
                 var data = req.GetData<uint>();
                 var res = new uint[data.Length];
                 data.CopyTo(res);
-                CensusDepth.Deliver(res, data.Length);
+                bool skipped = false;
+                for (int i = 0; i < res.Length; i++) if (res[i] == 0xFFFFFFFFu) { skipped = true; break; }
+                if (skipped) { Debug.LogWarning("[Surgeo] census depth: the dispatch did not run (results still hold the marker): the depth texture was not bound."); CensusDepth.DeliverSkipped(); }
+                else CensusDepth.Deliver(res, data.Length);
             });
             CensusDepth.Queued();
         }
