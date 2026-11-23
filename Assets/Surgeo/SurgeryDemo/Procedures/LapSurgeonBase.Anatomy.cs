@@ -300,11 +300,11 @@ namespace Surgeo.Demo
             return pts;
         }
 
+        static readonly bool PlanStableNames = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-plan-stable-names"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float psn) && psn > 0.5f;
         /// <summary>
         /// The centre of a scene object named like this (a soft body's particles, or a renderer's bounds), patient frame;
         /// "name@share": the point at that share of a structure bound already.
         /// </summary>
-        static readonly bool PlanStableNames = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-plan-stable-names"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float psn) && psn > 0.5f;
         Vector3? NamedCentre(string like)
         {
             int at = like.IndexOf('@');
