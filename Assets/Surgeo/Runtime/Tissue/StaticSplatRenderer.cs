@@ -152,6 +152,7 @@ namespace Surgeo.Runtime
         private static void TryAttach()
         {
             s_Budget = (int)Arg("-surgeo-static-splat-max", s_Every ? 4_000_000f : 1_500_000f);
+            if (s_LevelSet) LevelSetBegin();      // the operative region first: the 'every' selection and the bake's N both read it
             if (s_Every) Debug.Log("[Surgeo] static-levelset-every: total splat cap " + s_Budget + " (raised from 1500000 unless -surgeo-static-splat-max is given).");
             var targets = new List<MeshFilter>();
             var seen = new HashSet<MeshFilter>();
@@ -165,19 +166,21 @@ namespace Surgeo.Runtime
             if (s_Every)
             {
                 // -surgeo-static-levelset-every 1: every plain tissue mesh in the cavity (the census's rule, IsPlainTissueMesh), not only OrganGive's
-                bool haveCavity = TryCavity(out Bounds cavity);
+                var cand = new List<MeshRenderer>();
+                foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None)) if (IsPlainTissueMesh(r, false, false)) cand.Add(r);
+                ClassifyCavity(cand);
                 int found = 0, unreadable = 0;
-                foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+                foreach (MeshRenderer r in cand)
                 {
-                    if (!IsPlainTissueMesh(r, haveCavity, cavity, false)) continue;
+                    if (!IsPlainTissueMesh(r, true, false)) continue;
                     MeshFilter f = r.GetComponent<MeshFilter>();
                     if (f == null || seen.Contains(f) || f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null) continue;
                     if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) continue;      // a world organ
-                    if (!IsPlainTissueMesh(r, haveCavity, cavity, true)) { Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' has a mixed material set: it stays a plain mesh."); continue; }
+                    if (!IsPlainTissueMesh(r, true, true)) { Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' has a mixed material set: it stays a plain mesh."); continue; }
                     if (!f.sharedMesh.isReadable) { unreadable++; Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' mesh is not readable: it stays a plain mesh."); continue; }
                     seen.Add(f); targets.Add(f); extras.Add(f); found++;
                 }
-                Debug.Log("[Surgeo] static-levelset-every: " + found + " more tissue meshes taken" + (haveCavity ? " inside the lining's bounds + 2 cm each side" : " (no lining: everywhere)") + (unreadable > 0 ? ", " + unreadable + " not readable" : "") + ".");
+                Debug.Log("[Surgeo] static-levelset-every: " + found + " more tissue meshes taken" + (s_CavActive ? " (cavity side of the lining, or within 20 mm of a world tissue)" : " (no lining: everywhere)") + (unreadable > 0 ? ", " + unreadable + " not readable" : "") + ".");
             }
             if (targets.Count == 0)
             {
@@ -194,7 +197,6 @@ namespace Surgeo.Runtime
             if (s_LevelSet)
             {
                 // the region first, nearest first: when the total cap is passed the organs farthest from the operation are the ones left on the old skin
-                LevelSetBegin();
                 targets.Sort((a, b) =>
                 {
                     float da = s_LsRegionKnown ? s_LsRegion.SqrDistance(a.GetComponent<Renderer>() != null ? a.GetComponent<Renderer>().bounds.center : Vector3.zero) : 0f;

@@ -210,12 +210,10 @@ namespace Surgeo.Runtime
                     names.Add("static:" + smr.name);
                 }
                 // the one rule shared with StaticSplatRenderer.TryAttach ('every'): IsPlainTissueMesh; the cavity applies only when 'every' is on
-                bool cavityKnown = false; Bounds cavityB = new Bounds();
-                if (StaticSplatRenderer.EveryOn) cavityKnown = StaticSplatRenderer.TryCavity(out cavityB);
                 foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
                     if (mr.forceRenderingOff || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
-                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, cavityKnown, cavityB, false)) continue;
+                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false)) continue;
                     if (InView(mr)) names.Add("oldmesh:" + mr.name);
                 }
             }
