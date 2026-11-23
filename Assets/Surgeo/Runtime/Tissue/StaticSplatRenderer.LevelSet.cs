@@ -31,11 +31,13 @@ namespace Surgeo.Runtime
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
         // -surgeo-static-levelset-thin 1: thin organs (the flood leaked, or surface voxels > half the foreground) get a back: DEVIATION D-C2
         static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") is "1" or "2";
-        // -surgeo-static-levelset-thin 2: on a thin organ the slab is N + 2 voxels thick and each splat takes its nearest triangle's normal, turned to its own face
-        // (front or back half of the slab): DEVIATION D-C3 from the paper's central-difference normals (image_redist_3d_cs.glsl:36-98; dissectible_image_builder_cs.glsl:645).
-        // Why N + 2: the band keeps 0 <= d < 0.5 h, N / 2 voxels from a face; two faces N + 2 voxels apart leave two empty voxels between their bands, so no splat sits in
-        // the middle where the gradient vanishes, and each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass
-        // between them.
+        // -surgeo-static-levelset-thin 2: on a thin organ each splat takes its nearest triangle's normal, turned to its own face of the slab:
+        // DEVIATION D-C3 from the paper's central-difference normals (image_redist_3d_cs.glsl:36-98; dissectible_image_builder_cs.glsl:645).
+        // The slab (both thin modes, D-C2): a sheet that is not the lining is thickened by one voxel on EACH side of the mesh (3 voxels; the mesh is the sheet's mid-surface,
+        // its faces lie at most about a voxel from it). The lining (Inward) is thickened away from the cavity only, by 2 voxels (the side toward the cavity is found from the
+        // geometry, not the normal's sign: the mesh's winding is not reliable), so its drawn inner face stays on the mesh and never pokes into what lies against the wall.
+        // Why that much is enough: each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass between them; the
+        // normals come from the triangles, so no empty interior is needed for a gradient.
         static readonly bool s_Thin2 = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "2";
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
         static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
@@ -359,6 +361,8 @@ namespace Surgeo.Runtime
 
             // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
             bool thickened = false; long addedBack = 0; int thickK = 2;
+            // where the cavity is, for the lining (Inward): the operative region's centre (the lining encloses it), else the mesh's own centre; local space
+            Vector3 cavL = s_LsRegionKnown ? transform.InverseTransformPoint(s_LsRegion.center) : 0.5f * (vmin + vmax);
         refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
@@ -394,8 +398,7 @@ namespace Surgeo.Runtime
                 // Inward renderer: seen from its back), nT the unit normal of the triangle that marked it, so the paper's steps 3 to 9 run on a slab
                 // three voxels thick whose viewed face stays on the mesh. The paper has no such step.
                 thickened = true;
-                thickK = s_Thin2 ? N + 1 : 2;
-                float sgn = Inward ? 1f : -1f;
+                thickK = Inward ? 2 : 1;      // voxels per side marked: the lining 2 away from the cavity, a sheet 1 each side of the mesh
                 long before = surf;
                 for (int t = 0; t < nt; t++)
                 {
@@ -403,6 +406,9 @@ namespace Surgeo.Runtime
                     Vector3 nT = Vector3.Cross(B - A, C - A);
                     if (nT.sqrMagnitude < 1e-20f) continue;
                     nT.Normalize();
+                    // the lining: away from the cavity (the side of the triangle that lies away from the cavity's centre); a sheet: both sides
+                    float outward = 1f;
+                    if (Inward) outward = Vector3.Dot(nT, (A + B + C) / 3f - (cavL - O) / s) >= 0f ? 1f : -1f;
                     Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
                     int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x + 0.501f));
                     int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y + 0.501f));
@@ -412,14 +418,15 @@ namespace Surgeo.Runtime
                         var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
                         if (!TriBox(A, B, C, ctr, 0.501f)) continue;
                         for (int kk = 1; kk <= thickK; kk++)
-                        {
-                            Vector3 p = ctr + sgn * kk * nT;
-                            int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
-                            if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
-                            int bc = bi + nx * bj + nxy * bk;
-                            if ((st[bc] & 1) != 0) continue;
-                            st[bc] |= 1; surf++;
-                        }
+                            for (int sd = 0; sd < (Inward ? 1 : 2); sd++)
+                            {
+                                Vector3 p = ctr + (Inward ? outward : (sd == 0 ? 1f : -1f)) * kk * nT;
+                                int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
+                                if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
+                                int bc = bi + nx * bj + nxy * bk;
+                                if ((st[bc] & 1) != 0) continue;
+                                st[bc] |= 1; surf++;
+                            }
                     }
                 }
                 addedBack = surf - before;
@@ -534,7 +541,7 @@ namespace Surgeo.Runtime
             }
             LsPeak();
             if (cells > 10_000_000L) GC.Collect();
-            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0, newAgree = 0;
+            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0, newAgree = 0; float maxFace = 0f;
             for (int q = 0; q < nk; q++)
             {
                 int t = bestT[q];
@@ -549,13 +556,24 @@ namespace Surgeo.Runtime
                     counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn)) > 0.866f) agree++;
                     if (thickened && s_Thin2)
                     {
-                        // D-C3: the nearest triangle's normal, turned to this splat's face of the slab (the back lies thickK voxels behind the surface, along sgn * nT)
-                        Vector3 bk = (Inward ? 1f : -1f) * tn;
+                        // D-C3: the nearest triangle's normal, turned to this splat's face of the slab
                         Vector3 cp = Closest(kCentre[q], v[tris[3 * t]], v[tris[3 * t + 1]], v[tris[3 * t + 2]], out _, out _, out _);
-                        float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
-                        nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
+                        if (Inward)
+                        {
+                            // the lining: the back lies away from the cavity; the face toward the cavity keeps the mesh surface and faces the cavity
+                            Vector3 tc = (v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f;
+                            Vector3 bk = (Vector3.Dot(tn, tc - cavL) >= 0f ? 1f : -1f) * tn;
+                            float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
+                            nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
+                        }
+                        else nUse = Vector3.Dot(kCentre[q] - cp, tn) >= 0f ? tn : -tn;      // a sheet: the face on the splat's side of the mesh
                         pUse = kCentre[q] + 0.85f * kD[q] * rad * nUse;
                         newAgree++;
+                    }
+                    if (thickened)
+                    {
+                        Vector3 cq = Closest(pUse, v[tris[3 * t]], v[tris[3 * t + 1]], v[tris[3 * t + 2]], out _, out _, out _);
+                        maxFace = Mathf.Max(maxFace, (pUse - cq).magnitude);
                     }
                 }
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = pUse - baseP, N = nUse, Rest = pUse });
@@ -575,8 +593,8 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
-                      (thickened ? ", thin: thickened by " + thickK + " voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
-                      (newAgree > 0 ? ", thin 2 (D-C3): slab " + (thickK + 1) + " voxels, normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
+                      (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
+                      (newAgree > 0 ? ", thin 2 (D-C3): normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
                       (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
         }
