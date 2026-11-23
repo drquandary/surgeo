@@ -360,6 +360,8 @@ namespace Surgeo.Runtime
             for (int i = 0; i < s_AddNames.Length; i++)
             {
                 string e = s_AddNames[i];
+                // an auto-add entry names exactly one organ (its full name): never a substring match that pulls in others
+                if (s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { if (string.Equals(n.Trim(), e, StringComparison.OrdinalIgnoreCase)) return i; continue; }
                 // an atlas id ("FJ1853") names exactly that part, not every name that contains the digits
                 if (e.Length > 2 && (e[0] == 'F' || e[0] == 'f') && (e[1] == 'J' || e[1] == 'j') && char.IsDigit(e[2]) && e.IndexOf(' ') < 0)
                 { if (string.Equals(lead, e, StringComparison.OrdinalIgnoreCase)) return i; continue; }
