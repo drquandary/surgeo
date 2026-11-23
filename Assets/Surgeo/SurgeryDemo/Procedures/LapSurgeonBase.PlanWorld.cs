@@ -23,6 +23,77 @@ namespace Surgeo.Demo
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
         readonly Dictionary<string, Vector3> _worldCutRest = new Dictionary<string, Vector3>();      // where (rest, world) each tube was cut across
         /// <summary>A switch given with a value over 0.5 (as the Arg switches elsewhere): on.</summary>
+        int _strokeCount;
+
+        /// <summary>
+        /// Chains points nearest neighbour into strokes' paths: a chain breaks where the next point lies over 2 reach away or faces the other way
+        /// (the outward directions disagree). Appends to chains / chainOut / chainOn (the tissue each chain's ends are mapped to rest on).
+        /// </summary>
+        static void WorldChainPoints(List<Vector3> pts, List<Vector3> outs, float reach, List<List<Vector3>> chains, List<List<Vector3>> chainOut, List<ITissue> chainOn, ITissue on)
+        {
+            var used = new bool[pts.Count];
+            for (int start = 0; start < pts.Count; start++)
+            {
+                if (used[start]) continue;
+                var cp = new List<Vector3>(); var co = new List<Vector3>();
+                int cur = start;
+                while (cur >= 0)
+                {
+                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
+                    int nxt = -1; float nd = 2f * reach;
+                    for (int j = 0; j < pts.Count; j++)
+                    {
+                        if (used[j]) continue;
+                        float dd = (pts[j] - pts[cur]).magnitude;
+                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
+                    }
+                    cur = nxt;
+                }
+                chains.Add(cp); chainOut.Add(co); chainOn.Add(on);
+            }
+        }
+
+        /// <summary>
+        /// The dissecting tool along chains of points: between chains the tip lifts 6 mm toward the port and comes in to the next chain's start
+        /// from 4 mm out along its outward direction (Engaged off: the tissue pushes it as any move); each stroke runs between consecutive points
+        /// (a single point: a short stroke of one reach along singleDirs[chain], or across the outward direction when none), Engaged only around it.
+        /// onStroke gets the chain index and the tip's actual swept segment. _strokeCount gets the strokes made; at most maxStrokes (0: all).
+        /// </summary>
+        IEnumerator WorldStrokeChains(LapInstrument dis, Trocar dport, List<List<Vector3>> chains, List<List<Vector3>> chainOut, List<Vector3> singleDirs, float reach, System.Action<int, Vector3, Vector3> onStroke, int maxStrokes = 0)
+        {
+            _strokeCount = 0;
+            bool dEnergy = dis.Tool == LapTool.Hook || dis.Tool == LapTool.Sealer;
+            Vector3 portAt = dport.transform.position;
+            for (int ci = 0; ci < chains.Count; ci++)
+            {
+                if (maxStrokes > 0 && _strokeCount >= maxStrokes) break;
+                List<Vector3> cp = chains[ci], co = chainOut[ci];
+                Vector3 tipNow = dis.Tip.position;
+                Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
+                dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
+                yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
+                yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
+                int nStr = Mathf.Max(1, cp.Count - 1);
+                for (int si = 0; si < nStr; si++)
+                {
+                    if (maxStrokes > 0 && _strokeCount >= maxStrokes) break;
+                    Vector3 sdir = singleDirs != null && ci < singleDirs.Count && singleDirs[ci].sqrMagnitude > 1e-8f ? singleDirs[ci].normalized : Vector3.Cross(co[si], Vector3.up).normalized;
+                    Vector3 sa = cp.Count > 1 ? cp[si] : cp[si] - sdir * (0.5f * reach), sb = cp.Count > 1 ? cp[si + 1] : cp[si] + sdir * (0.5f * reach);
+                    Scope((sa + sb) * 0.5f, 0.055f);
+                    dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the tissue's while it dissects
+                    yield return MoveTip(dis, dport, sa, 0.3f);
+                    Vector3 tipA = dis.Tip.position;
+                    if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
+                    yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
+                    if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
+                    dis.Engaged = false;
+                    onStroke(ci, tipA, dis.Tip.position);
+                    _strokeCount++;
+                }
+            }
+            dis.Engaged = false;
+        }
+
         /// <summary>The rest place (world) of the tissue's surface point now nearest a point (now): the swept tip taken back to rest.</summary>
         static Vector3 RestNearNow(ITissue t, Vector3 now)
         {
@@ -1033,58 +1104,18 @@ namespace Surgeo.Demo
                                                 Vector3 outward = (now - specNow).sqrMagnitude > 1e-10f ? (now - specNow).normalized : Vector3.up;
                                                 pts.Add(now + outward * 0.001f); outs.Add(outward);
                                             }
-                                            var used = new bool[pts.Count];
-                                            for (int start = 0; start < pts.Count; start++)
-                                            {
-                                                if (used[start]) continue;
-                                                var cp = new List<Vector3>(); var co = new List<Vector3>();
-                                                int cur = start;
-                                                while (cur >= 0)
-                                                {
-                                                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
-                                                    int nxt = -1; float nd = 2f * reach;
-                                                    for (int j = 0; j < pts.Count; j++)
-                                                    {
-                                                        if (used[j]) continue;
-                                                        float dd = (pts[j] - pts[cur]).magnitude;
-                                                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
-                                                    }
-                                                    cur = nxt;
-                                                }
-                                                chains.Add(cp); chainOut.Add(co); chainOn.Add(os.World);
-                                            }
+                                            WorldChainPoints(pts, outs, reach, chains, chainOut, chainOn, os.World);
                                         }
                                         if (chains.Count == 0) break;
                                         int passBroke = 0, passSlivers = 0, passStrokes = 0;
-                                        Vector3 portAt = dport.transform.position;
-                                        for (int ci = 0; ci < chains.Count; ci++)
+                                        yield return WorldStrokeChains(dis, dport, chains, chainOut, null, reach, (ci, tipA, tipB) =>
                                         {
-                                            List<Vector3> cp = chains[ci], co = chainOut[ci]; ITissue on = chainOn[ci];
-                                            // off the specimen: a few mm back toward the port, then in to the chain's start from the staying side
-                                            Vector3 tipNow = dis.Tip.position;
-                                            Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
-                                            dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
-                                            yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
-                                            yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
-                                            int nStr = Mathf.Max(1, cp.Count - 1);
-                                            for (int si = 0; si < nStr; si++)
-                                            {
-                                                Vector3 sa = cp[si], sb = cp.Count > 1 ? cp[si + 1] : cp[si] + Vector3.Cross(co[si], Vector3.up).normalized * reach;
-                                                Scope((sa + sb) * 0.5f, 0.055f);
-                                                dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the specimen's while it dissects
-                                                yield return MoveTip(dis, dport, sa, 0.3f);
-                                                Vector3 tipA = dis.Tip.position;
-                                                if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
-                                                yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
-                                                if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
-                                                dis.Engaged = false;
-                                                Vector3 tipB = dis.Tip.position;
-                                                // the tip's actual swept segment, taken back to rest on this chain's own tissue
-                                                Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
-                                                passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
-                                                passStrokes++;
-                                            }
-                                        }
+                                            // the tip's actual swept segment, taken back to rest on this chain's own tissue
+                                            ITissue on = chainOn[ci];
+                                            Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
+                                            passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                        });
+                                        passStrokes = _strokeCount;
                                         totalStrokes += passStrokes;
                                         yield return WorldCutsApplied(t);
                                         int was = tears;
