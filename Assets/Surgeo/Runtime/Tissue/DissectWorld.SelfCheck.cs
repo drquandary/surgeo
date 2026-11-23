@@ -213,6 +213,7 @@ namespace Surgeo.Runtime
         bool _cdEndAsk, _cdEndWait;
         int _cdLastFrame = -1000, _cdConvBase, _cdConvFramesBase;
         Endoscope _cdScope;
+        readonly HashSet<MeshRenderer> _cdAsked = new HashSet<MeshRenderer>();      // meshes RequestConvert was called for, until they are seen converted
 
         /// <summary>The plain tissue meshes in the scope's frustum that are drawn as meshes now (not the world's, not on the paper surface).</summary>
         List<MeshRenderer> CensusCandidates(Camera cam)
@@ -247,6 +248,7 @@ namespace Surgeo.Runtime
             {
                 if (kv.Key == null || kv.Value < CensusDepth.MinSamples) continue;
                 CensusDepth.NoteFirstSeen(kv.Key);
+                if (!_cdAsked.Contains(kv.Key)) { _cdAsked.Add(kv.Key); StaticSplatRenderer.RequestConvert(kv.Key); }      // on demand (-surgeo-static-levelset-ondemand 1; idempotent)
                 _cdSeenStep.TryGetValue(kv.Key, out int was);
                 if (kv.Value > was) _cdSeenStep[kv.Key] = kv.Value;
             }
@@ -283,6 +285,8 @@ namespace Surgeo.Runtime
         void CensusFinish(string step, SortedSet<string> baseNames, int frustumOnly)
         {
             _cdEndAsk = false; _cdEndWait = false;
+            // those asked for that are no longer plain meshes have been converted (the attacher's log line has the splats and time)
+            _cdAsked.RemoveWhere(m => { if (m != null && StaticSplatRenderer.IsPlainTissueMesh(m, StaticSplatRenderer.EveryOn, false) && !m.forceRenderingOff) return false; CensusDepth.NoteConverted(m); return true; });
             var all = new SortedSet<string>(baseNames);
             int seenPlain = 0;
             var sb = new System.Text.StringBuilder();

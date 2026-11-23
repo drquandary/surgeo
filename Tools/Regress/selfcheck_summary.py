@@ -19,6 +19,9 @@ LIMIT_MM = 1.0
 KV = re.compile(r"(\w+)=('[^']*'|\S+)")
 
 
+CONV = []      # the attacher's "converted on demand" lines of the last parse: (name, splats, ms)
+
+
 def _kv(line):
     return {k: v.strip("'") for k, v in KV.findall(line)}
 
@@ -26,6 +29,7 @@ def _kv(line):
 def parse(paths):
     rows = []
     bag_now = []
+    CONV.clear()
     for p in paths:
         try:
             f = open(p, encoding="utf-8", errors="replace")
@@ -41,6 +45,9 @@ def parse(paths):
                         d["verdict"] = "PASS" if m.group(2).endswith("PASS") else ("FAIL" if m.group(2).endswith("FAIL") else "INFO")
                         d["raw"] = m.group(2)
                         rows.append(d)
+                m = re.search(r"converted on demand: (.+?), (\d+) splats, (\d+) ms, step (\d+)", ln)
+                if m:
+                    CONV.append((m.group(1), int(m.group(2)), int(m.group(3))))
                 m = re.search(r"Plan \(world\): (\d+) particles of (.+?) and what is joined to it in the bag", ln)
                 if m:
                     bag_now.append((int(m.group(1)), m.group(2), "none bagged" in ln))
@@ -83,6 +90,8 @@ def summary_lines(paths):
         info = sum(num(r, "frustum_only_plain") for r in seen_steps) / len(seen_steps)
         out.append("      depth-tested census: %d plain-mesh sightings over %d steps, %d converted on demand%s; the old frustum-only count averaged %.0f meshes a step (info)"
                    % (tot_seen, len(seen_steps), conv, " (mean %.0f frames from seen to converted)" % (sum(fr) / len(fr)) if fr else "", info))
+    if CONV:
+        out.append("      converted on demand (attacher log): %d meshes, %d splats, %.1f s in all" % (len(CONV), sum(c[1] for c in CONV), sum(c[2] for c in CONV) / 1000.0))
     unavailable = [r for r in cen if r.get("depth_test") == "unavailable"]
     if unavailable:
         out.append("      the depth test gave no answer at %d steps (the scope camera did not render, or the pass or compute is missing)" % len(unavailable))
