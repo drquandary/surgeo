@@ -232,8 +232,10 @@ namespace Surgeo.Demo
             if (off > MaxShaftAngle) shaft = Vector3.Slerp(inward, shaft, MaxShaftAngle / off).normalized;
             float inside = Mathf.Clamp(Vector3.Dot(target - pivot, shaft) - distance * 0.9f, MinInsideFor(shaft, inward), MaxInside);
             Vector3 lens = pivot + shaft * inside;
+            // -surgeo-scope-clip-view 2: the lens held where ClipViewPose put it (no pose search)
+            if (_forceOn) { Vector3 fd = _forceLens - pivot; float fl = fd.magnitude; if (fl > 1e-4f) { shaft = fd / fl; inside = fl; lens = _forceLens; } }
             RefreshWorld();
-            if (Clearance != null)
+            if (Clearance != null && !_forceOn)
             {
                 CheckBlends();
                 // The last clear pose holds while the target and the pivot stay put (or for a quarter of a second while
@@ -593,6 +595,125 @@ namespace Surgeo.Demo
         }
 
         bool _strictView; int _lastViewWon;
+
+        /// <summary>-surgeo-scope-clip-view 2: a close-up of each placed clip from a pose with a clear line to it (ClipViewPose).</summary>
+        public static readonly bool ClipView2 = SurgeoCommandLine.RawValue("-surgeo-scope-clip-view") == "2";
+        bool _forceOn; Vector3 _forceLens;
+        /// <summary>The lens held at a place (inside the port's cone) until ClearForcedLens: AimScope then does no pose search.</summary>
+        public void ForceLens(Vector3 lens) { _forceOn = true; _forceLens = lens; _hasPose = false; }
+        public void ClearForcedLens() { _forceOn = false; _hasPose = false; }
+
+        static float PointSegment(Vector3 p, Vector3 a, Vector3 b)
+        {
+            Vector3 ab = b - a; float l = ab.sqrMagnitude;
+            float t = l > 1e-12f ? Mathf.Clamp01(Vector3.Dot(p - a, ab) / l) : 0f;
+            return (p - (a + ab * t)).magnitude;
+        }
+
+        /// <summary>
+        /// A lens place from which the clip is seen with nothing between: candidate eye points on a cap round the clip (30 to 45 mm out,
+        /// within 60 degrees of the way to the camera port), those inside the cone the port can reach, each tested for the line of sight
+        /// from the eye to the clip's pivot and to the corners of its renderer bounds (all but the last 8 mm of each): against every
+        /// instrument's shaft (the clip applier, as it would be drawn back along its shaft until its tip is outside the frustum), against the
+        /// world's particles within 1.5 mm of the line (the latest read back), and against the static surfaces (the clearance field).
+        /// The clear one nearest the present view direction wins; none fully clear: the clearest. applierTip is where the applier's tip
+        /// should be drawn back to. info says what was found.
+        /// </summary>
+        public bool ClipViewPose(Vector3 clipPivot, Vector3[] clipPoints, LapInstrument applier, out Vector3 lens, out Vector3 applierTip, out string info)
+        {
+            lens = Vector3.zero; applierTip = applier != null && applier.Tip != null ? applier.Tip.position : Vector3.zero; info = "";
+            if (Scope == null || Endoscope == null || Endoscope.Tip == null || Clearance == null) { info = "no scope or clearance field"; return false; }
+            Vector3 pivot = Pivot(CameraPortSite), inward = Inward(CameraPortSite);
+            RefreshWorld();
+            Vector3[] px = null; int[] po = null;
+            var near = new List<Vector3>();
+            if (DissectWorld.Instance != null && DissectWorld.Instance.TryPositions(out px, out po, out _))
+                for (int i = 0; i < px.Length; i++) if (po[i] >= 0 && (px[i] - clipPivot).sqrMagnitude < 0.07f * 0.07f) near.Add(px[i]);
+            var pts = new List<Vector3> { clipPivot };
+            if (clipPoints != null) pts.AddRange(clipPoints);
+            Vector3 cur = Endoscope.Tip.position;
+            Vector3 axis = (pivot - clipPivot).normalized;
+            Vector3 a1 = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.9f ? Vector3.up : Vector3.right).normalized, a2 = Vector3.Cross(axis, a1);
+            var dirs = new List<Vector3> { axis, (cur - clipPivot).normalized };
+            foreach (float pol in new[] { 20f, 40f, 60f })
+                for (int k = 0; k < 8; k++)
+                {
+                    float az = k * 45f * Mathf.Deg2Rad;
+                    Vector3 side = a1 * Mathf.Cos(az) + a2 * Mathf.Sin(az);
+                    dirs.Add((axis * Mathf.Cos(pol * Mathf.Deg2Rad) + side * Mathf.Sin(pol * Mathf.Deg2Rad)).normalized);
+                }
+            // the instruments' shafts: from their port to their tip (the applier's tip is moved back below)
+            var tools = new List<LapInstrument>();
+            foreach (LapInstrument li in LapInstrument.All)
+                if (li != null && li.isActiveAndEnabled && li.Tool != LapTool.Scope && li.Tip != null) tools.Add(li);
+            Camera cam = Endoscope.Camera;
+            Matrix4x4 proj = cam != null ? cam.projectionMatrix : Matrix4x4.Perspective(70f, 16f / 9f, 0.01f, 1f);
+            int reachable = 0, fullClear = 0;
+            float bestFrac = -1f, bestAngle = 1e9f, bestS = 1f; Vector3 bestEye = Vector3.zero, bestTip = applierTip;
+            Vector3 curDir = (cur - clipPivot).normalized;
+            foreach (Vector3 dir in dirs)
+                foreach (float r in new[] { 0.030f, 0.0375f, 0.045f })
+                {
+                    Vector3 eye = clipPivot + dir * r;
+                    Vector3 sh = (eye - pivot).normalized;
+                    float inside = (eye - pivot).magnitude;
+                    if (Vector3.Angle(sh, inward) > MaxShaftAngle || inside < MinInsideFor(sh, inward) || inside > MaxInside) continue;
+                    if (LensDistance(eye, LensClearance) < 0.5f * LensClearance) continue;
+                    reachable++;
+                    // the frustum of this pose
+                    Matrix4x4 view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * Matrix4x4.TRS(eye, Quaternion.LookRotation((clipPivot - eye).normalized, Anterior), Vector3.one).inverse;
+                    Plane[] planes = GeometryUtility.CalculateFrustumPlanes(proj * view);
+                    bool InFrustum(Vector3 p) { foreach (Plane pl in planes) if (pl.GetDistanceToPoint(p) < -0.002f) return false; return true; }
+                    int clear = 0; float usedS = 1f; Vector3 tipUsed = applierTip; bool applierOk = true;
+                    // the line of sight to each point of the clip
+                    var segs = new List<(Vector3 a, Vector3 b)>();
+                    foreach (Vector3 q in pts) segs.Add((eye, q - (q - eye).normalized * 0.008f));
+                    // the applier drawn back along its shaft until its tip is outside the frustum and its shaft is off every line of sight
+                    if (applier != null && applier.Tip != null && applier.Port != null)
+                    {
+                        Vector3 pp = applier.Port.transform.position, tip = applier.Tip.position;
+                        applierOk = false;
+                        for (float sc = 1f; sc >= 0.15f; sc -= 0.05f)
+                        {
+                            Vector3 t2 = pp + (tip - pp) * sc;
+                            if (InFrustum(t2)) continue;
+                            bool off = true;
+                            foreach (var sg in segs) if (SegmentDistance(sg.a, sg.b, pp, t2) < applier.ShaftRadius + 0.002f) { off = false; break; }
+                            if (off) { applierOk = true; usedS = sc; tipUsed = t2; break; }
+                        }
+                    }
+                    for (int pi = 0; pi < pts.Count; pi++)
+                    {
+                        var sg = segs[pi];
+                        bool ok = applierOk;
+                        if (ok && !Clearance.Sees(eye, pts[pi], SightMargin, 0.008f, false)) ok = false;
+                        if (ok) foreach (Vector3 pp2 in near) if (PointSegment(pp2, sg.a, sg.b) < 0.0015f) { ok = false; break; }
+                        if (ok)
+                            foreach (LapInstrument li in tools)
+                            {
+                                if (li == applier) continue;      // drawn back, tested above
+                                Vector3 fwd = li.transform.forward;
+                                Vector3 b = li.Tip.position + fwd * 0.01f, a = li.Port != null ? li.Port.transform.position : b - fwd * 0.25f;
+                                if (SegmentDistance(sg.a, sg.b, a, b) < li.ShaftRadius + 0.002f) { ok = false; break; }
+                            }
+                        if (ok) clear++;
+                    }
+                    float frac = clear / (float)pts.Count;
+                    float ang = Vector3.Angle(dir, curDir);
+                    if (frac >= 1f) fullClear++;
+                    if (frac > bestFrac + 1e-4f || (Mathf.Abs(frac - bestFrac) <= 1e-4f && ang < bestAngle))
+                    { bestFrac = frac; bestAngle = ang; bestEye = eye; bestTip = tipUsed; bestS = usedS; }
+                }
+            if (bestFrac <= 0f)
+            {
+                info = "no clear pose: " + reachable + " reachable eye points of " + dirs.Count * 3 + ", none sees any point of the clip (" + near.Count + " particles near)";
+                return false;
+            }
+            lens = bestEye; applierTip = bestTip;
+            info = (bestFrac >= 1f ? "clear pose" : "best pose, only " + (bestFrac * 100f).ToString("0") + " % of the clip points clear") + ": eye " + ((bestEye - clipPivot).magnitude * 1000f).ToString("0") + " mm from the clip, "
+                 + bestAngle.ToString("0") + " deg off the view before, " + fullClear + " of " + reachable + " reachable eye points fully clear, applier drawn back to " + (bestS * 100f).ToString("0") + " % of its length";
+            return true;
+        }
 
         /// <summary>No static surface and no particle of the world on the line from the lens to the target but its last 8 mm.</summary>
         bool TissueClear(Vector3 lens, Vector3 target) => Clearance == null || (Clearance.Sees(lens, target, SightMargin, 0.008f, false) && WorldBlockedAt(lens, target, 0.008f) < 0f);
