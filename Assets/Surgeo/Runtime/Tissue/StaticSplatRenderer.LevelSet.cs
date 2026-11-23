@@ -31,11 +31,13 @@ namespace Surgeo.Runtime
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
         // -surgeo-static-levelset-thin 1: thin organs (the flood leaked, or surface voxels > half the foreground) get a back: DEVIATION D-C2
         static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") is "1" or "2";
-        // -surgeo-static-levelset-thin 2: on a thin organ the slab is N + 2 voxels thick and each splat takes its nearest triangle's normal, turned to its own face
-        // (front or back half of the slab): DEVIATION D-C3 from the paper's central-difference normals (image_redist_3d_cs.glsl:36-98; dissectible_image_builder_cs.glsl:645).
-        // Why N + 2: the band keeps 0 <= d < 0.5 h, N / 2 voxels from a face; two faces N + 2 voxels apart leave two empty voxels between their bands, so no splat sits in
-        // the middle where the gradient vanishes, and each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass
-        // between them.
+        // -surgeo-static-levelset-thin 2: on a thin organ each splat takes its nearest triangle's normal, turned to its own face of the slab:
+        // DEVIATION D-C3 from the paper's central-difference normals (image_redist_3d_cs.glsl:36-98; dissectible_image_builder_cs.glsl:645).
+        // The slab (both thin modes, D-C2): a sheet that is not the lining is thickened by one voxel on EACH side of the mesh (3 voxels; the mesh is the sheet's mid-surface,
+        // its faces lie at most about a voxel from it). The lining (Inward) is thickened away from the cavity only, by 2 voxels (the side toward the cavity is found from the
+        // geometry, not the normal's sign: the mesh's winding is not reliable), so its drawn inner face stays on the mesh and never pokes into what lies against the wall.
+        // Why that much is enough: each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass between them; the
+        // normals come from the triangles, so no empty interior is needed for a gradient.
         static readonly bool s_Thin2 = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "2";
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
         static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
@@ -359,6 +361,9 @@ namespace Surgeo.Runtime
 
             // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
             bool thickened = false; long addedBack = 0; int thickK = 2;
+            // where the cavity is, for the lining (Inward): the operative region's centre (the lining encloses it), else the mesh's own centre; local space
+            Vector3 cavL = s_LsRegionKnown ? transform.InverseTransformPoint(s_LsRegion.center) : 0.5f * (vmin + vmax);
+            Vector3[] away = Inward && s_Thin ? OrientAway(v, tris, cavL) : null;      // per triangle: the unit normal on the side away from the cavity, consistently oriented
         refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
@@ -394,8 +399,7 @@ namespace Surgeo.Runtime
                 // Inward renderer: seen from its back), nT the unit normal of the triangle that marked it, so the paper's steps 3 to 9 run on a slab
                 // three voxels thick whose viewed face stays on the mesh. The paper has no such step.
                 thickened = true;
-                thickK = s_Thin2 ? N + 1 : 2;
-                float sgn = Inward ? 1f : -1f;
+                thickK = Inward ? 2 : 1;      // voxels per side marked: the lining 2 away from the cavity, a sheet 1 each side of the mesh
                 long before = surf;
                 for (int t = 0; t < nt; t++)
                 {
@@ -403,6 +407,8 @@ namespace Surgeo.Runtime
                     Vector3 nT = Vector3.Cross(B - A, C - A);
                     if (nT.sqrMagnitude < 1e-20f) continue;
                     nT.Normalize();
+                    // the lining: away from the cavity (OrientAway's consistent orientation); a sheet: both sides
+                    if (Inward && away[t].sqrMagnitude < 0.5f) continue;
                     Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
                     int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x + 0.501f));
                     int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y + 0.501f));
@@ -412,14 +418,15 @@ namespace Surgeo.Runtime
                         var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
                         if (!TriBox(A, B, C, ctr, 0.501f)) continue;
                         for (int kk = 1; kk <= thickK; kk++)
-                        {
-                            Vector3 p = ctr + sgn * kk * nT;
-                            int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
-                            if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
-                            int bc = bi + nx * bj + nxy * bk;
-                            if ((st[bc] & 1) != 0) continue;
-                            st[bc] |= 1; surf++;
-                        }
+                            for (int sd = 0; sd < (Inward ? 1 : 2); sd++)
+                            {
+                                Vector3 p = Inward ? ctr + kk * away[t] : ctr + (sd == 0 ? 1f : -1f) * kk * nT;
+                                int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
+                                if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
+                                int bc = bi + nx * bj + nxy * bk;
+                                if ((st[bc] & 1) != 0) continue;
+                                st[bc] |= 1; surf++;
+                            }
                     }
                 }
                 addedBack = surf - before;
@@ -534,7 +541,7 @@ namespace Surgeo.Runtime
             }
             LsPeak();
             if (cells > 10_000_000L) GC.Collect();
-            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0, newAgree = 0;
+            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0, newAgree = 0; float maxFace = 0f;
             for (int q = 0; q < nk; q++)
             {
                 int t = bestT[q];
@@ -549,13 +556,23 @@ namespace Surgeo.Runtime
                     counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn)) > 0.866f) agree++;
                     if (thickened && s_Thin2)
                     {
-                        // D-C3: the nearest triangle's normal, turned to this splat's face of the slab (the back lies thickK voxels behind the surface, along sgn * nT)
-                        Vector3 bk = (Inward ? 1f : -1f) * tn;
+                        // D-C3: the nearest triangle's normal, turned to this splat's face of the slab
                         Vector3 cp = Closest(kCentre[q], v[tris[3 * t]], v[tris[3 * t + 1]], v[tris[3 * t + 2]], out _, out _, out _);
-                        float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
-                        nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
+                        if (Inward)
+                        {
+                            // the lining: the back lies away from the cavity; the face toward the cavity keeps the mesh surface and faces the cavity
+                            Vector3 bk = away[t].sqrMagnitude > 0.5f ? away[t] : tn;
+                            float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
+                            nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
+                        }
+                        else nUse = Vector3.Dot(kCentre[q] - cp, tn) >= 0f ? tn : -tn;      // a sheet: the face on the splat's side of the mesh
                         pUse = kCentre[q] + 0.85f * kD[q] * rad * nUse;
                         newAgree++;
+                    }
+                    if (thickened)
+                    {
+                        Vector3 cq = Closest(pUse, v[tris[3 * t]], v[tris[3 * t + 1]], v[tris[3 * t + 2]], out _, out _, out _);
+                        maxFace = Mathf.Max(maxFace, (pUse - cq).magnitude);
                     }
                 }
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = pUse - baseP, N = nUse, Rest = pUse });
@@ -575,14 +592,95 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
-                      (thickened ? ", thin: thickened by " + thickK + " voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
-                      (newAgree > 0 ? ", thin 2 (D-C3): slab " + (thickK + 1) + " voxels, normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
+                      (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
+                      (newAgree > 0 ? ", thin 2 (D-C3): normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
                       (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
         }
 
         private bool _levelSet;
         static bool s_SolidWarned;
+
+        /// <summary>
+        /// For a shell round a cavity (the lining): the unit normal of every triangle on its "away from the cavity" side, from a consistent orientation. The mesh is
+        /// welded by position, the winding made consistent across shared edges (a breadth first walk over the edge graph, flipping a neighbour that disagrees), and
+        /// ONE global sign chosen per connected component by an area weighted majority of the radial test sign(n . (centroid - cav)), so a gutter or a ridge where one
+        /// triangle's radial test would be noise follows its neighbours. Logs per component (over 100 triangles): triangles, vote margin, triangles whose winding was
+        /// inconsistent. Degenerate triangles get a zero vector.
+        /// </summary>
+        private Vector3[] OrientAway(Vector3[] v, int[] tris, Vector3 cav)
+        {
+            int nt = tris.Length / 3;
+            var weld = new Dictionary<Vector3, int>(v.Length); var wid = new int[v.Length];
+            for (int i = 0; i < v.Length; i++) { if (!weld.TryGetValue(v[i], out int w)) { w = weld.Count; weld[v[i]] = w; } wid[i] = w; }
+            var keys = new long[3 * nt]; var slot = new int[3 * nt];
+            for (int t = 0; t < nt; t++)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = wid[tris[3 * t + e]], b = wid[tris[3 * t + (e + 1) % 3]];
+                    keys[3 * t + e] = ((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b); slot[3 * t + e] = 3 * t + e;
+                }
+            Array.Sort(keys, slot);
+            var adj = new int[3 * nt]; for (int i = 0; i < adj.Length; i++) adj[i] = -1;
+            for (int i = 0; i + 1 < keys.Length; i++)
+            {
+                if (keys[i] != keys[i + 1]) continue;
+                if (i + 2 < keys.Length && keys[i + 2] == keys[i]) { while (i + 1 < keys.Length && keys[i + 1] == keys[i]) i++; continue; }      // a non-manifold edge: not walked
+                adj[slot[i]] = slot[i + 1]; adj[slot[i + 1]] = slot[i]; i++;
+            }
+            var nrm = new Vector3[nt]; var area = new float[nt];
+            for (int t = 0; t < nt; t++)
+            {
+                Vector3 c = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
+                area[t] = 0.5f * c.magnitude; nrm[t] = c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
+            }
+            var comp = new int[nt]; for (int i = 0; i < nt; i++) comp[i] = -1;
+            var flip = new bool[nt]; var away = new Vector3[nt];
+            var queue = new Queue<int>(); var members = new List<int>();
+            int comps = 0, big = 0; long flippedAll = 0;
+            for (int seed = 0; seed < nt; seed++)
+            {
+                if (comp[seed] >= 0) continue;
+                members.Clear(); comp[seed] = comps; queue.Enqueue(seed);
+                while (queue.Count > 0)
+                {
+                    int t = queue.Dequeue(); members.Add(t);
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int s1 = 3 * t + e, s2 = adj[s1];
+                        if (s2 < 0) continue;
+                        int n = s2 / 3;
+                        if (comp[n] >= 0) continue;
+                        bool sameDir = wid[tris[s1]] == wid[tris[s2]];      // the shared edge runs the same way in both windings: one of them must flip
+                        flip[n] = sameDir ? !flip[t] : flip[t];
+                        comp[n] = comps; queue.Enqueue(n);
+                    }
+                }
+                double vote = 0, total = 0; int flips = 0;
+                foreach (int t in members)
+                {
+                    if (flip[t]) flips++;
+                    if (nrm[t] == Vector3.zero) continue;
+                    Vector3 no = flip[t] ? -nrm[t] : nrm[t];
+                    Vector3 cen = (v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f;
+                    float r = Vector3.Dot(no, cen - cav);
+                    vote += area[t] * (r >= 0f ? 1.0 : -1.0); total += area[t];
+                }
+                float g = vote >= 0 ? 1f : -1f;
+                foreach (int t in members) away[t] = nrm[t] == Vector3.zero ? Vector3.zero : g * (flip[t] ? -nrm[t] : nrm[t]);
+                int inconsistent = Math.Min(flips, members.Count - flips);
+                flippedAll += inconsistent;
+                if (members.Count > 100)
+                {
+                    big++;
+                    Debug.Log("[Surgeo] static-levelset: '" + name + "' lining orientation, component " + comps + ": " + members.Count + " triangles, vote margin " + (total > 0 ? (100.0 * Math.Abs(vote) / total).ToString("0.0") : "n/a") +
+                              " % of the area, " + inconsistent + " triangles wound against their neighbours (the walk flipped them), global sign " + (g > 0 ? "as wound" : "reversed") + ".");
+                }
+                comps++;
+            }
+            Debug.Log("[Surgeo] static-levelset: '" + name + "' lining orientation: " + comps + " connected components (" + big + " over 100 triangles), " + flippedAll + " triangles wound against their neighbours in all.");
+            return away;
+        }
 
         // PaperRedistanceDist (DissectWorld.LevelSet.cs) with the caller's arrays: the same ping-pong of the PaperRedistance kernel,
         // phi in (+1 inside, -1 outside), the distance in voxels out; nothing is allocated on the managed side.
