@@ -579,6 +579,31 @@ namespace Surgeo.Demo
         /// </summary>
         void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
+            if (!DissectWorld.ScopeFree) { ClearPoseView(pivot, target, inward, distance, near, ref shaft, ref lens, ref inside); return; }
+            // -surgeo-scope-free 1, two tiers: a pose with 15 mm of lens clearance and 30 mm of free way; else the best pose with at least 4 mm (never
+            // less); else the first tier's pose is left to FreeGuard
+            _floorNow = LensFloor; _needFront = true;
+            Vector3 s1 = shaft, l1 = lens; float i1 = inside;
+            ClearPoseView(pivot, target, inward, distance, near, ref s1, ref l1, ref i1);
+            if (LensClear(l1, out _) >= LensFloor && FrontFree(l1, target)) { shaft = s1; lens = l1; inside = i1; return; }
+            _floorNow = LensMin; _needFront = false;
+            Vector3 s2 = shaft, l2 = lens; float i2 = inside;
+            ClearPoseView(pivot, target, inward, distance, near, ref s2, ref l2, ref i2);
+            _floorNow = LensFloor; _needFront = true;
+            float c2 = LensClear(l2, out string org2);
+            if (c2 >= LensMin)
+            {
+                shaft = s2; lens = l2; inside = i2;
+                if (Time.unscaledTime - _tierLog > 1f) { _tierLog = Time.unscaledTime; Debug.Log("[Surgeo] Scope free: tier 2 pose (no pose with 15 mm of lens clearance and 30 mm of free way): lens " + (c2 * 1000f).ToString("0.0") + " mm from " + (org2 ?? "tissue") + "."); }
+                return;
+            }
+            shaft = s1; lens = l1; inside = i1;      // none with 4 mm either: FreeGuard keeps the lens off
+        }
+
+        float _floorNow = 0.015f, _tierLog = -10f; bool _needFront = true;
+
+        void ClearPoseView(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
+        {
             if (!ClearView) { ClearPoseCore(pivot, target, inward, distance, near, ref shaft, ref lens, ref inside); return; }
             // -surgeo-scope-clear-view 1: first a pose whose line to the target passes no tissue at all (the world's particles, the static
             // surfaces: only the last 8 mm, the target's own surface, are left out, not the last third as the old rule), no shaft; when none
@@ -599,8 +624,21 @@ namespace Surgeo.Demo
         bool _strictView; int _lastViewWon;
 
         // -surgeo-scope-free 1: the lens never goes inside or through tissue.
-        /// <summary>The least clearance (m) a lens place may have: 4 mm.</summary>
-        const float LensFloor = 0.004f;
+        /// <summary>The least clearance (m) a lens place may have: 15 mm (4 mm pressed the lens against the bowel in the first video).</summary>
+        const float LensFloor = 0.015f, LensMin = 0.004f;      // tier 1 (preferred) and tier 2 (never less)
+        /// <summary>The free way wanted in front of the lens towards the target (m).</summary>
+        const float FrontWanted = 0.03f;
+
+        /// <summary>Free space in front of the lens: the way to the target, 30 mm of it (up to the target's own surface), is 4 mm clear of tissue at every 5 mm.</summary>
+        bool FrontFree(Vector3 lens, Vector3 target)
+        {
+            Vector3 d = target - lens; float len = d.magnitude;
+            if (len < 1e-4f) return true;
+            d /= len;
+            float reach = Mathf.Min(FrontWanted, len - 0.008f);
+            for (float t = 0.005f; t <= reach; t += 0.005f) if (LensClear(lens + d * t, out _) < 0.004f) return false;
+            return true;
+        }
         float _sfLog = -10f;
 
         /// <summary>The lens's clearance from tissue: the least of the static field, the particles' (LensDistance) and the world's own (hash of the latest readback, the static organs on the paper surface).</summary>
@@ -622,24 +660,32 @@ namespace Surgeo.Demo
         {
             if (DissectWorld.Instance == null) return;
             float c = LensClear(lens, out string organ);
-            if (c >= LensFloor) return;
+            if (c >= LensFloor) return;      // tier 1 holds
             float least = MinInsideFor(shaft, inward);
-            bool found = false; float ins = inside;
-            for (float t = inside - 0.002f; t >= least - 1e-4f; t -= 0.002f)
+            bool found = false; float ins = inside; string what = null;
+            // tier 1: drawn back along the axis, at most 30 mm, to 15 mm of clearance
+            for (float t = inside - 0.002f; t >= Mathf.Max(least, inside - 0.03f) - 1e-4f; t -= 0.002f)
                 if (LensClear(pivot + shaft * t, out _) >= LensFloor) { ins = t; found = true; break; }
-            string what;
             if (found) { what = "drawn back " + ((inside - ins) * 1000f).ToString("0") + " mm along the port axis"; inside = ins; lens = pivot + shaft * ins; }
-            else if (_applied)
+            else if (c >= LensMin) what = "tier 2: no place within 30 mm back with 15 mm of clearance, kept at " + (c * 1000f).ToString("0.0") + " mm (4 mm is the least)";
+            else
             {
-                // no clear place on the new axis: stays on the axis it has, drawn back there if it is not clear either
-                want = _appliedRot; shaft = _appliedShaft; inside = _appliedInside;
-                float lo2 = MinInsideFor(shaft, inward), t2 = inside;
-                while (t2 >= lo2 && LensClear(pivot + shaft * t2, out _) < LensFloor) t2 -= 0.002f;
-                float back = inside - Mathf.Max(t2, lo2);
-                inside -= back; lens = pivot + shaft * inside;
-                what = "no clear place on the new axis: stayed on the old one" + (back > 0f ? ", drawn back " + (back * 1000f).ToString("0") + " mm" : "");
+                // tier 2: the farthest in place on the new axis with 4 mm, however far back (never parked at the port while one exists)
+                for (float t = inside - 0.002f; t >= least - 1e-4f; t -= 0.002f)
+                    if (LensClear(pivot + shaft * t, out _) >= LensMin) { ins = t; found = true; break; }
+                if (found) { what = "tier 2: drawn back " + ((inside - ins) * 1000f).ToString("0") + " mm to 4 mm of clearance"; inside = ins; lens = pivot + shaft * ins; }
+                else if (_applied)
+                {
+                    // no clear place on the new axis: stays on the axis it has, drawn back there if it is not clear either
+                    want = _appliedRot; shaft = _appliedShaft; inside = _appliedInside;
+                    float lo2 = MinInsideFor(shaft, inward), t2 = inside;
+                    while (t2 >= lo2 && LensClear(pivot + shaft * t2, out _) < LensMin) t2 -= 0.002f;
+                    float back = inside - Mathf.Max(t2, lo2);
+                    inside -= back; lens = pivot + shaft * inside;
+                    what = "no place with 4 mm on the new axis: stayed on the old one" + (back > 0f ? ", drawn back " + (back * 1000f).ToString("0") + " mm" : "");
+                }
+                else what = "no place with 4 mm on the axis (kept)";
             }
-            else what = "no clear place on the axis (kept)";
             if (Time.unscaledTime - _sfLog > 1f)
             {
                 _sfLog = Time.unscaledTime;
@@ -672,6 +718,21 @@ namespace Surgeo.Demo
         /// </summary>
         public bool ClipViewPose(Vector3 clipPivot, Vector3[] clipPoints, LapInstrument applier, out Vector3 lens, out Vector3 applierTip, out string info)
         {
+            bool ok1 = ClipViewPoseTier(clipPivot, clipPoints, applier, LensFloor, out lens, out applierTip, out info, out float f1);
+            if (!DissectWorld.ScopeFree || (ok1 && f1 >= 1f)) return ok1;
+            // tier 2: where no eye point with 15 mm of lens clearance sees the whole clip, the best with at least 4 mm (never less)
+            bool ok2 = ClipViewPoseTier(clipPivot, clipPoints, applier, LensMin, out Vector3 l2, out Vector3 t2, out string info2, out float f2);
+            if (ok2 && (!ok1 || f2 > f1 + 1e-4f))
+            {
+                lens = l2; applierTip = t2; info = "tier 2 (lens clearance 4 mm, no 15 mm eye point saw the whole clip): " + info2;
+                return true;
+            }
+            return ok1;
+        }
+
+        bool ClipViewPoseTier(Vector3 clipPivot, Vector3[] clipPoints, LapInstrument applier, float floor, out Vector3 lens, out Vector3 applierTip, out string info, out float frac)
+        {
+            frac = 0f;
             lens = Vector3.zero; applierTip = applier != null && applier.Tip != null ? applier.Tip.position : Vector3.zero; info = "";
             if (Scope == null || Endoscope == null || Endoscope.Tip == null || Clearance == null) { info = "no scope or clearance field"; return false; }
             Vector3 pivot = Pivot(CameraPortSite), inward = Inward(CameraPortSite);
@@ -714,7 +775,7 @@ namespace Surgeo.Demo
                     float inside = (eye - pivot).magnitude;
                     if (Vector3.Angle(sh, inward) > MaxShaftAngle || inside < MinInsideFor(sh, inward) || inside > MaxInside) continue;
                     if (LensDistance(eye, LensClearance) < 0.5f * LensClearance) continue;
-                    if (DissectWorld.ScopeFree && LensClear(eye, out _) < LensFloor) continue;      // never a pose with the lens under 4 mm from tissue
+                    if (DissectWorld.ScopeFree && LensClear(eye, out _) < floor) continue;      // the tier's floor: 15 mm, then 4 mm, never less
                     reachable++;
                     // the frustum of this pose
                     Matrix4x4 view = Matrix4x4.Scale(new Vector3(1f, 1f, -1f)) * Matrix4x4.TRS(eye, Quaternion.LookRotation((clipPivot - eye).normalized, Anterior), Vector3.one).inverse;
@@ -754,18 +815,18 @@ namespace Surgeo.Demo
                             }
                         if (ok) clear++;
                     }
-                    float frac = clear / (float)pts.Count;
+                    float fr = clear / (float)pts.Count;
                     float ang = Vector3.Angle(dir, curDir);
-                    if (frac >= 1f) fullClear++;
-                    if (frac > bestFrac + 1e-4f || (Mathf.Abs(frac - bestFrac) <= 1e-4f && ang < bestAngle))
-                    { bestFrac = frac; bestAngle = ang; bestEye = eye; bestTip = tipUsed; bestS = usedS; }
+                    if (fr >= 1f) fullClear++;
+                    if (fr > bestFrac + 1e-4f || (Mathf.Abs(fr - bestFrac) <= 1e-4f && ang < bestAngle))
+                    { bestFrac = fr; bestAngle = ang; bestEye = eye; bestTip = tipUsed; bestS = usedS; }
                 }
             if (bestFrac <= 0f)
             {
                 info = "no clear pose: " + reachable + " reachable eye points of " + dirs.Count * 3 + ", none sees any point of the clip (" + near.Count + " particles near)";
                 return false;
             }
-            lens = bestEye; applierTip = bestTip;
+            lens = bestEye; applierTip = bestTip; frac = bestFrac;
             info = (bestFrac >= 1f ? "clear pose" : "best pose, only " + (bestFrac * 100f).ToString("0") + " % of the clip points clear") + ": eye " + ((bestEye - clipPivot).magnitude * 1000f).ToString("0") + " mm from the clip, "
                  + bestAngle.ToString("0") + " deg off the view before, " + fullClear + " of " + reachable + " reachable eye points fully clear, applier drawn back to " + (bestS * 100f).ToString("0") + " % of its length";
             return true;
@@ -779,7 +840,7 @@ namespace Surgeo.Demo
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target)))) && (!DissectWorld.ScopeFree || LensClear(l, out _) >= LensFloor);
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target)))) && (!DissectWorld.ScopeFree || (LensClear(l, out _) >= _floorNow && (!_needFront || FrontFree(l, target))));
             if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
             // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post

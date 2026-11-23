@@ -44,7 +44,15 @@ namespace Surgeo.Runtime
 
         /// <summary>0: the pixel row as projected; 1: flipped (H - row). Set by the self-test (the first census of the run).</summary>
         public static int Flip;
+        /// <summary>0: the camera's depth buffer (depth plane); 1: HDRP's depth pyramid. Set by the self-test, which finds the source that reads the real depth.</summary>
+        public static int Source;
         public static bool SelfTestDone, Suspect;
+        /// <summary>Which depth source's dispatch ran at the last request (buffer, pyramid); the self-test picks among these.</summary>
+        public static readonly bool[] SourceOk = { true, true };
+        public static int SelfTestTries;
+        /// <summary>Set by the pass: the projection's third row (linear eye depth = P23 / (z + P22)), for the diagnostics.</summary>
+        public static float LinP22, LinP23;
+        public static readonly string[] CombinationNames = { "depth buffer, as projected", "depth buffer, row flipped", "depth pyramid, as projected", "depth pyramid, row flipped" };
 
         /// <summary>
         /// The self-test: points on surfaces that are certainly drawn (and face the camera), tested both ways: the fraction that lie on the depth
@@ -52,7 +60,7 @@ namespace Surgeo.Runtime
         /// one almost never does. done(fraction as projected, fraction flipped, using): using is 0 or 1; both under 10 % sets Suspect.
         /// </summary>
         public const int SelfTestMin = 32;
-        public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float, float, int> done, Action fail = null)
+        public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float[], int, string> done, Action fail = null)
         {
             if (!On || cam == null || Busy) return false;
             EnsurePass?.Invoke(cam);
@@ -65,17 +73,49 @@ namespace Surgeo.Runtime
             s_Fail = fail;
             s_Done = (res, count) =>
             {
-                int a = 0, b = 0;
-                for (int i = 0; i < n && i < count; i++) { if ((res[i] & 4u) != 0) a++; if ((res[i] & 8u) != 0) b++; }
-                float fa = a / (float)n, fb = b / (float)n;
-                Suspect = fa < 0.10f && fb < 0.10f;
-                int use = fb > fa * 1.5f && fb >= 0.10f ? 1 : 0;
-                if (!Suspect) Flip = use;
-                SelfTestDone = true;
-                done?.Invoke(fa, fb, use);
+                // the four readings: depth source x pixel row mapping; the best one is used when it puts at least 10 % of the known surface points on the surface
+                var f = new float[4];
+                for (int k = 0; k < 4; k++) { int c = 0; if (SourceOk[k >> 1]) for (int i = 0; i < n && i < count; i++) if ((res[(k >> 1) * 6 * n + i] & (4u << (k & 1))) != 0) c++; f[k] = SourceOk[k >> 1] ? c / (float)n : -1f; }
+                int best = 0; for (int k = 1; k < 4; k++) if (f[k] > f[best]) best = k;
+                Suspect = f[best] < 0.10f;
+                if (!Suspect) { Source = best >> 1; Flip = best & 1; }
+                SelfTestTries++;
+                SelfTestDone = !Suspect || SelfTestTries >= 3;      // a suspect result is tried again at the next census, up to 3 times
+                done?.Invoke(f, best, SelfTestDiagnostics(res, n));
             };
             s_InFlight = true; Pending = true;
             return true;
+        }
+
+        /// <summary>The raw numbers of the first test, for reading offline: the depth read per source (min, max, mean over the points that project on screen) and some sample points.</summary>
+        static string SelfTestDiagnostics(uint[] res, int n)
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int src = 0; src < 2; src++)
+            {
+                float mn = float.MaxValue, mx = float.MinValue, sum = 0f; int c = 0, zeros = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!SourceOk[src]) break;
+                    float px = BitConverter.Int32BitsToSingle((int)res[src * 6 * n + 3 * n + i]);
+                    if (px < 0f) continue;
+                    float z = BitConverter.Int32BitsToSingle((int)res[src * 6 * n + n + i]);
+                    mn = Mathf.Min(mn, z); mx = Mathf.Max(mx, z); sum += z; c++; if (z <= 0f) zeros++;
+                }
+                sb.Append(src == 0 ? "depth buffer" : "depth pyramid").Append(SourceOk[src] ? "" : " (dispatch did not run)").Append(": ").Append(c).Append(" points on screen, raw z min ").Append(c > 0 ? mn.ToString("0.#####") : "n/a").Append(" max ").Append(c > 0 ? mx.ToString("0.#####") : "n/a").Append(" mean ").Append(c > 0 ? (sum / c).ToString("0.#####") : "n/a").Append(", ").Append(zeros).Append(" of them 0; ");
+            }
+            sb.Append("P22 ").Append(LinP22.ToString("0.#####")).Append(" P23 ").Append(LinP23.ToString("0.#####")).Append("; samples (pixel x y, own eye depth, buffer z -> linear, pyramid z -> linear): ");
+            int shown = 0;
+            for (int i = 0; i < n && shown < 6; i += Mathf.Max(1, n / 6))
+            {
+                float px = BitConverter.Int32BitsToSingle((int)res[3 * n + i]), py = BitConverter.Int32BitsToSingle((int)res[4 * n + i]);
+                if (px < 0f) continue;
+                float w = BitConverter.Int32BitsToSingle((int)res[2 * n + i]), z0 = SourceOk[0] ? BitConverter.Int32BitsToSingle((int)res[n + i]) : float.NaN, z1 = SourceOk[1] ? BitConverter.Int32BitsToSingle((int)res[6 * n + n + i]) : float.NaN;
+                float l0 = z0 + LinP22 != 0f ? LinP23 / (z0 + LinP22) : float.NaN, l1 = z1 + LinP22 != 0f ? LinP23 / (z1 + LinP22) : float.NaN;
+                sb.Append("(").Append(px.ToString("0")).Append(" ").Append(py.ToString("0")).Append(", ").Append(w.ToString("0.0000")).Append(", ").Append(z0.ToString("0.#####")).Append("->").Append(l0.ToString("0.0000")).Append(", ").Append(z1.ToString("0.#####")).Append("->").Append(l1.ToString("0.0000")).Append(") ");
+                shown++;
+            }
+            return sb.ToString();
         }
 
         public static bool Busy => Pending || s_InFlight;
@@ -129,7 +169,7 @@ namespace Surgeo.Runtime
                 foreach (var o in s_Owners)
                 {
                     int c = 0;
-                    for (int i = 0; i < o.count; i++) if (o.first + i < count && ((res[o.first + i] >> Flip) & 1u) != 0) c++;
+                    if (SourceOk[Source]) for (int i = 0; i < o.count; i++) if (o.first + i < count && ((res[Source * 6 * count + o.first + i] >> Flip) & 1u) != 0) c++;      // a source whose kernel did not run reads as nothing seen
                     if (c > 0) d[o.mr] = c;
                 }
                 seen?.Invoke(d);
