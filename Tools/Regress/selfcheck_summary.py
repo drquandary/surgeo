@@ -84,7 +84,8 @@ def summary_lines(paths):
                 try:
                     vals.append(float(r[key]))
                 except (KeyError, ValueError):
-                    vals.append(float("inf"))
+                    if r.get(key) != "n/a":      # n/a: no turn to tell (a group with nearly equal spreads), not a failure
+                        vals.append(float("inf"))
             return max(vals) if vals else float("inf")
         worst_d = mm("drift_mm")
         worst_t = mm("turn_deg")
