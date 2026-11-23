@@ -2296,8 +2296,8 @@ namespace Surgeo.Runtime
             for (int oi = B; oi < _organs.Count; oi++)
             {
                 Organ o = _organs[oi];
-                if (o.Lining) continue;
-                if (!LevelSetPrepare(o, oi)) BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
+                if (o.Lining && !_lsLining) continue;
+                if (!LevelSetPrepare(o, oi) && !o.Lining) BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
                 o.Half = Arg("-surgeo-static-splat-size", 1.0f) * _splatMm * 1e-3f;
                 // a splat inside the body's cells, or on a face that lies against another part of the same organ, is not drawn
                 int keep = 0;

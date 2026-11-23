@@ -32,6 +32,7 @@ namespace Surgeo.Runtime
 
         int _lsN, _lsFineN;
         string[] _lsNames;
+        bool _lsAllOrgans, _lsLining;      // -surgeo-world-levelset-organs all; -surgeo-world-levelset-lining 1 (the wall's lining too, default off)
         long _lsBudget, _lsTotal;
         readonly Dictionary<Organ, LsOrgan> _ls = new Dictionary<Organ, LsOrgan>();
         readonly List<Vector4> _lsAll = new List<Vector4>();
@@ -51,15 +52,18 @@ namespace Surgeo.Runtime
             _lsN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset", 0f)), 0, 8);
             _lsFineN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset-fine-n", 2f)), 1, 8);
             _lsBudget = (long)Arg("-surgeo-world-levelset-max", 3000000f);
-            _lsNames = null;
+            _lsNames = null; _lsAllOrgans = false; _lsLining = false;
             if (_lsN <= 0) return;
             string s = SurgeoCommandLine.RawValue("-surgeo-world-levelset-organs");
             if (string.IsNullOrEmpty(s) || s.StartsWith("-")) { Debug.LogWarning("[Surgeo] levelset: N=" + _lsN + " but no -surgeo-world-levelset-organs given: nothing changed."); _lsN = 0; return; }
             _lsNames = s.ToLowerInvariant().Split('+');
+            _lsAllOrgans = _lsNames.Length == 1 && _lsNames[0].Trim() == "all";
+            _lsLining = Arg("-surgeo-world-levelset-lining", 0f) > 0.5f;
         }
 
         bool LevelSetNamed(Organ o)
         {
+            if (_lsAllOrgans) return true;
             string a = o.Name.ToLowerInvariant(), b = a.Replace('_', ' ');
             foreach (string n in _lsNames)
             {
@@ -73,7 +77,7 @@ namespace Surgeo.Runtime
         /// <summary>Makes the organ's level-set splats if it is chosen; false (the old surface) when it is not chosen or the budget would be passed.</summary>
         bool LevelSetPrepare(Organ o, int organIndex)
         {
-            if (_lsN <= 0 || _lsNames == null || o.Lining || !LevelSetNamed(o)) return false;
+            if (_lsN <= 0 || _lsNames == null || (o.Lining && !_lsLining) || !LevelSetNamed(o)) return false;
             if (o.IsTissue && !_lsCutOn) { Debug.LogWarning("[Surgeo] levelset: " + o.Name + " is a cut tissue and -surgeo-world-levelset-cut is off: old surface kept."); return false; }
             int[] tris = o.Tris != null && o.Tris.Length > 0 ? o.Tris : o.AllTris;
             if (o.V == null || o.V.Length == 0 || tris == null || tris.Length < 3) return false;
