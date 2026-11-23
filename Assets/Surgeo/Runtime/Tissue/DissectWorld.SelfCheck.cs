@@ -35,6 +35,7 @@ namespace Surgeo.Runtime
         }
         readonly List<ScClip> _scClips = new List<ScClip>();
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
+        readonly Dictionary<string, (float depth, string organ)> _scStatic = new Dictionary<string, (float depth, string organ)>();
         int _scVersion = -1, _scAskedStep = -100000;
         static readonly int SelfCheckEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-every", 20f));      // steps between forced position readbacks (not every step: it costs frame time)
         // the tips' capsules when each position readback was asked for (the positions are of that moment, not of the frame they arrive in)
@@ -58,6 +59,7 @@ namespace Surgeo.Runtime
         void SelfCheckTick()
         {
             if (!SelfCheck || !_built) return;
+            if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
             if (_step - _scAskedStep >= SelfCheckEvery)
             {
                 _scAskedStep = _step; _posAsked = Time.unscaledTime;
@@ -157,6 +159,41 @@ namespace Surgeo.Runtime
             }
             else ax = e;
             if (Vector3.Dot(Vector3.Cross(ax[0], ax[1]), ax[2]) < 0f) ax[2] = -ax[2];
+        }
+
+        /// <summary>
+        /// Check (e): how deep each instrument lies inside the static organs on the paper's surface (they have no particles, so nothing pushes
+        /// them): the tip and jaw points (the capsule when there is one, else the tip and 2, 4, 6 mm behind it) and the shaft from 15 mm past
+        /// its port to the tip every 5 mm, each deeper by the instrument's radius (the capsule's surface, not its axis). Every step.
+        /// </summary>
+        void SelfCheckStaticDepth()
+        {
+            foreach (LapInstrument li in LapInstrument.All)
+            {
+                if (li == null || !li.isActiveAndEnabled || li.Tip == null) continue;
+                var pts = new List<(Vector3 p, float r)>(24);
+                Vector3 fwd = li.transform.forward;
+                if (li.TipCapsule(out Vector3 c0, out Vector3 c1, out float cr))
+                {
+                    float len = (c1 - c0).magnitude; int ns = Mathf.Max(1, Mathf.CeilToInt(len / 0.002f));
+                    for (int i = 0; i <= ns; i++) pts.Add((Vector3.Lerp(c0, c1, i / (float)ns), cr));
+                }
+                else for (int i = 0; i < 4; i++) pts.Add((li.Tip.position - fwd * (0.002f * i), li.ShaftRadius));
+                Vector3 from = li.Port != null ? li.Port.transform.position + (li.Tip.position - li.Port.transform.position).normalized * 0.015f : li.Tip.position - fwd * 0.2f;
+                float shaftLen = (li.Tip.position - from).magnitude;
+                if (shaftLen > 0.005f) for (float d = 0f; d < shaftLen; d += 0.005f) pts.Add((Vector3.Lerp(from, li.Tip.position, d / shaftLen), li.ShaftRadius));
+                float best = 0f; string bestOrgan = null;
+                foreach (var pr in pts)
+                {
+                    float depth = StaticSplatRenderer.StaticDepthAt(pr.p, out string organ);
+                    if (organ == null) continue;
+                    depth += pr.r;
+                    if (depth > best) { best = depth; bestOrgan = organ; }
+                }
+                _scStatic.TryGetValue(li.name, out var was);
+                if (best > was.depth) _scStatic[li.name] = (best, bestOrgan);
+                else if (!_scStatic.ContainsKey(li.name)) _scStatic[li.name] = (0f, null);
+            }
         }
 
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
@@ -274,6 +311,11 @@ namespace Surgeo.Runtime
             // (d) instruments
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));
             _scTip.Clear();
+            // (e) instruments in static organs
+            if (StaticSplatRenderer.StaticDepthOrgans > 0)
+                foreach (var kv in _scStatic) Debug.Log(head + "static step='" + step + "' tool='" + kv.Key + "' organ='" + (kv.Value.organ ?? "none") + "' deepest_mm=" + (kv.Value.depth * 1000f).ToString("0.00") + " " + (kv.Value.depth <= SelfCheckLimit ? "PASS" : "FAIL"));
+            else Debug.Log(head + "static step='" + step + "' no static organ on the paper surface kept a depth grid INFO");
+            _scStatic.Clear();
             // (c) the bag, now
             Debug.Log(head + "bag step='" + step + "' bagged_particles=" + BaggedNow + " INFO");
         }

@@ -111,6 +111,24 @@ def summary_lines(paths):
         out.append("  (c) specimen in the bag by the end: %s (last bag line: %d particles of %s%s)" % ("PASS" if ok else "FAIL", last[0], last[1], "; the case's bag action was NOT DONE" if last[2] else ""))
     else:
         out.append("  (c) specimen in the bag by the end: FAIL (no bag line in the log)")
+    # (e)
+    st = {}
+    for r in rows:
+        if r["kind"] == "static" and "deepest_mm" in r:
+            try:
+                v = float(r["deepest_mm"])
+            except ValueError:
+                continue
+            key = (r.get("tool", "?"), r.get("organ", "?"))
+            st[key] = max(st.get(key, 0.0), v)
+    worst_by_tool = {}
+    for (t, o), v in st.items():
+        if v >= worst_by_tool.get(t, (-1.0, ""))[0]:
+            worst_by_tool[t] = (v, o)
+    for t, (v, o) in sorted(worst_by_tool.items()):
+        out.append("  (e) %s deepest in a static organ %.2f mm (%s; limit %.1f): %s" % (t, v, o, LIMIT_MM, "PASS" if v <= LIMIT_MM else "FAIL"))
+    if not worst_by_tool:
+        out.append("  (e) no static-organ depth lines (the paper surface for static organs is off, or no depth grid was kept): n/a")
     # (d)
     tools = {}
     for r in rows:

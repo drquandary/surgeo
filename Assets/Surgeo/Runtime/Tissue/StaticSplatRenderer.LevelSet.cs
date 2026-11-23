@@ -243,6 +243,7 @@ namespace Surgeo.Runtime
             LsPeak();
             const float far = 1e9f;
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
+            StaticDepthKeep(O, s, nx, ny, nz, dist, scale);      // -surgeo-selfcheck: a coarse copy of the distance (StaticSplatRenderer.Depth.cs)
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
 
             // 5 to 8: the kept voxels (0 <= d < 0.5 spacings), their normals and pushed places
