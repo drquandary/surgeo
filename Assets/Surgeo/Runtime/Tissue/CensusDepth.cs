@@ -47,6 +47,8 @@ namespace Surgeo.Runtime
         /// <summary>0: the camera's depth buffer (depth plane); 1: HDRP's depth pyramid. Set by the self-test, which finds the source that reads the real depth.</summary>
         public static int Source;
         public static bool SelfTestDone, Suspect;
+        /// <summary>Which depth source's dispatch ran at the last request (buffer, pyramid); the self-test picks among these.</summary>
+        public static readonly bool[] SourceOk = { true, true };
         public static int SelfTestTries;
         /// <summary>Set by the pass: the projection's third row (linear eye depth = P23 / (z + P22)), for the diagnostics.</summary>
         public static float LinP22, LinP23;
@@ -73,7 +75,7 @@ namespace Surgeo.Runtime
             {
                 // the four readings: depth source x pixel row mapping; the best one is used when it puts at least 10 % of the known surface points on the surface
                 var f = new float[4];
-                for (int k = 0; k < 4; k++) { int c = 0; for (int i = 0; i < n && i < count; i++) if ((res[i] & (16u << k)) != 0) c++; f[k] = c / (float)n; }
+                for (int k = 0; k < 4; k++) { int c = 0; if (SourceOk[k >> 1]) for (int i = 0; i < n && i < count; i++) if ((res[(k >> 1) * 6 * n + i] & (4u << (k & 1))) != 0) c++; f[k] = SourceOk[k >> 1] ? c / (float)n : -1f; }
                 int best = 0; for (int k = 1; k < 4; k++) if (f[k] > f[best]) best = k;
                 Suspect = f[best] < 0.10f;
                 if (!Suspect) { Source = best >> 1; Flip = best & 1; }
@@ -94,20 +96,21 @@ namespace Surgeo.Runtime
                 float mn = float.MaxValue, mx = float.MinValue, sum = 0f; int c = 0, zeros = 0;
                 for (int i = 0; i < n; i++)
                 {
-                    float px = BitConverter.Int32BitsToSingle((int)res[4 * n + i]);
+                    if (!SourceOk[src]) break;
+                    float px = BitConverter.Int32BitsToSingle((int)res[src * 6 * n + 3 * n + i]);
                     if (px < 0f) continue;
-                    float z = BitConverter.Int32BitsToSingle((int)res[(1 + src) * n + i]);
+                    float z = BitConverter.Int32BitsToSingle((int)res[src * 6 * n + n + i]);
                     mn = Mathf.Min(mn, z); mx = Mathf.Max(mx, z); sum += z; c++; if (z <= 0f) zeros++;
                 }
-                sb.Append(src == 0 ? "depth buffer" : "depth pyramid").Append(": ").Append(c).Append(" points on screen, raw z min ").Append(c > 0 ? mn.ToString("0.#####") : "n/a").Append(" max ").Append(c > 0 ? mx.ToString("0.#####") : "n/a").Append(" mean ").Append(c > 0 ? (sum / c).ToString("0.#####") : "n/a").Append(", ").Append(zeros).Append(" of them 0; ");
+                sb.Append(src == 0 ? "depth buffer" : "depth pyramid").Append(SourceOk[src] ? "" : " (dispatch did not run)").Append(": ").Append(c).Append(" points on screen, raw z min ").Append(c > 0 ? mn.ToString("0.#####") : "n/a").Append(" max ").Append(c > 0 ? mx.ToString("0.#####") : "n/a").Append(" mean ").Append(c > 0 ? (sum / c).ToString("0.#####") : "n/a").Append(", ").Append(zeros).Append(" of them 0; ");
             }
             sb.Append("P22 ").Append(LinP22.ToString("0.#####")).Append(" P23 ").Append(LinP23.ToString("0.#####")).Append("; samples (pixel x y, own eye depth, buffer z -> linear, pyramid z -> linear): ");
             int shown = 0;
             for (int i = 0; i < n && shown < 6; i += Mathf.Max(1, n / 6))
             {
-                float px = BitConverter.Int32BitsToSingle((int)res[4 * n + i]), py = BitConverter.Int32BitsToSingle((int)res[5 * n + i]);
+                float px = BitConverter.Int32BitsToSingle((int)res[3 * n + i]), py = BitConverter.Int32BitsToSingle((int)res[4 * n + i]);
                 if (px < 0f) continue;
-                float w = BitConverter.Int32BitsToSingle((int)res[3 * n + i]), z0 = BitConverter.Int32BitsToSingle((int)res[n + i]), z1 = BitConverter.Int32BitsToSingle((int)res[2 * n + i]);
+                float w = BitConverter.Int32BitsToSingle((int)res[2 * n + i]), z0 = SourceOk[0] ? BitConverter.Int32BitsToSingle((int)res[n + i]) : float.NaN, z1 = SourceOk[1] ? BitConverter.Int32BitsToSingle((int)res[6 * n + n + i]) : float.NaN;
                 float l0 = z0 + LinP22 != 0f ? LinP23 / (z0 + LinP22) : float.NaN, l1 = z1 + LinP22 != 0f ? LinP23 / (z1 + LinP22) : float.NaN;
                 sb.Append("(").Append(px.ToString("0")).Append(" ").Append(py.ToString("0")).Append(", ").Append(w.ToString("0.0000")).Append(", ").Append(z0.ToString("0.#####")).Append("->").Append(l0.ToString("0.0000")).Append(", ").Append(z1.ToString("0.#####")).Append("->").Append(l1.ToString("0.0000")).Append(") ");
                 shown++;
@@ -166,7 +169,7 @@ namespace Surgeo.Runtime
                 foreach (var o in s_Owners)
                 {
                     int c = 0;
-                    for (int i = 0; i < o.count; i++) if (o.first + i < count && ((res[o.first + i] >> (Source * 2 + Flip)) & 1u) != 0) c++;
+                    if (SourceOk[Source]) for (int i = 0; i < o.count; i++) if (o.first + i < count && ((res[Source * 6 * count + o.first + i] >> Flip) & 1u) != 0) c++;      // a source whose kernel did not run reads as nothing seen
                     if (c > 0) d[o.mr] = c;
                 }
                 seen?.Invoke(d);

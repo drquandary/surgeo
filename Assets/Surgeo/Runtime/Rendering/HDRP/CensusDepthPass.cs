@@ -16,7 +16,7 @@ namespace Surgeo.Runtime
     public sealed class CensusDepthPass : CustomPass
     {
         ComputeShader _cs;
-        int _kernel;
+        int _kBuf, _kPyr;
         ComputeBuffer _points, _out;
         bool _logged;
         static uint[] s_Sentinel = new uint[0];
@@ -24,7 +24,7 @@ namespace Surgeo.Runtime
         protected override void Setup(ScriptableRenderContext renderContext, CommandBuffer cmd)
         {
             _cs = Resources.Load<ComputeShader>("Surgeo/CensusDepth");
-            if (_cs != null) _kernel = _cs.FindKernel("CensusDepth");
+            if (_cs != null) { _kBuf = _cs.FindKernel("CensusDepthBuf"); _kPyr = _cs.FindKernel("CensusDepthPyr"); }
         }
 
         protected override void Execute(CustomPassContext ctx)
@@ -33,7 +33,7 @@ namespace Surgeo.Runtime
             if (_cs == null) { Debug.LogWarning("[Surgeo] census depth: the compute shader Resources/Surgeo/CensusDepth is missing."); CensusDepth.Drop(); return; }
             int n = CensusDepth.Count;
             if (_points == null || _points.count < CensusDepth.Points.Length) { _points?.Release(); _points = new ComputeBuffer(CensusDepth.Points.Length, 16); }
-            if (_out == null || _out.count < 6 * CensusDepth.Points.Length) { _out?.Release(); _out = new ComputeBuffer(6 * CensusDepth.Points.Length, 4); }
+            if (_out == null || _out.count < 12 * CensusDepth.Points.Length) { _out?.Release(); _out = new ComputeBuffer(12 * CensusDepth.Points.Length, 4); }
             _points.SetData(CensusDepth.Points, 0, 0, n);
             if (!_logged)
             {
@@ -45,32 +45,40 @@ namespace Surgeo.Runtime
             }
             // a marker in every result word, written before the dispatch: a dispatch that did not run (the texture bind refused) leaves it, and the
             // read back says so, instead of reading as "nothing seen"
-            if (s_Sentinel.Length < 6 * n) { s_Sentinel = new uint[6 * CensusDepth.Points.Length]; for (int i = 0; i < s_Sentinel.Length; i++) s_Sentinel[i] = 0xFFFFFFFFu; }
-            ctx.cmd.SetBufferData(_out, s_Sentinel, 0, 0, 6 * n);
+            if (s_Sentinel.Length < 12 * n) { s_Sentinel = new uint[12 * CensusDepth.Points.Length]; for (int i = 0; i < s_Sentinel.Length; i++) s_Sentinel[i] = 0xFFFFFFFFu; }
+            ctx.cmd.SetBufferData(_out, s_Sentinel, 0, 0, 12 * n);
             Camera cam = ctx.hdCamera.camera;
             Matrix4x4 view = cam.worldToCameraMatrix;
             Matrix4x4 proj = GL.GetGPUProjectionMatrix(cam.projectionMatrix, true);      // reversed Z, the flip baked in: what HDRP renders with
             float w = ctx.hdCamera.actualWidth, h = ctx.hdCamera.actualHeight;
             CensusDepth.LinP22 = proj.m22; CensusDepth.LinP23 = proj.m23;
-            ctx.cmd.SetComputeBufferParam(_cs, _kernel, "_CdPoints", _points);
-            ctx.cmd.SetComputeBufferParam(_cs, _kernel, "_CdOut", _out);
-            ctx.cmd.SetComputeTextureParam(_cs, _kernel, "_CdDepth", ctx.cameraDepthBuffer, 0, RenderTextureSubElement.Depth);      // the depth plane of the depth stencil target (a default bind read zeros in the first run: every point "seen")
+            foreach (int k in new[] { _kBuf, _kPyr })
+            {
+                ctx.cmd.SetComputeBufferParam(_cs, k, "_CdPoints", _points);
+                ctx.cmd.SetComputeBufferParam(_cs, k, "_CdOut", _out);
+            }
+            ctx.cmd.SetComputeTextureParam(_cs, _kBuf, "_CdDepth", ctx.cameraDepthBuffer, 0, RenderTextureSubElement.Depth);      // the depth plane of the depth stencil target (a default bind read zeros in the first run: every point "seen")
             ctx.cmd.SetComputeMatrixParam(_cs, "_CdView", view);
             ctx.cmd.SetComputeMatrixParam(_cs, "_CdProj", proj);
             ctx.cmd.SetComputeVectorParam(_cs, "_CdParams", new Vector4(w, h, 0.5f * CensusDepth.MaskDiameter * h, 0.0015f));
             ctx.cmd.SetComputeVectorParam(_cs, "_CdLin", new Vector4(proj.m22, proj.m23, 0f, 0f));
             ctx.cmd.SetComputeIntParam(_cs, "_CdCount", n);
-            ctx.cmd.DispatchCompute(_cs, _kernel, (n + 63) / 64, 1, 1);
+            // one kernel for each depth source: a bind refused for one (the HDRP global may not be visible to the dispatch) skips that dispatch only
+            ctx.cmd.DispatchCompute(_cs, _kBuf, (n + 63) / 64, 1, 1);
+            ctx.cmd.DispatchCompute(_cs, _kPyr, (n + 63) / 64, 1, 1);
             ComputeBuffer outBuf = _out;
-            ctx.cmd.RequestAsyncReadback(outBuf, 6 * n * 4, 0, req =>
+            ctx.cmd.RequestAsyncReadback(outBuf, 12 * n * 4, 0, req =>
             {
                 if (req.hasError) { CensusDepth.Drop(); return; }
                 var data = req.GetData<uint>();
                 var res = new uint[data.Length];
                 data.CopyTo(res);
-                bool skipped = false;
-                for (int i = 0; i < res.Length; i++) if (res[i] == 0xFFFFFFFFu) { skipped = true; break; }
-                if (skipped) { Debug.LogWarning("[Surgeo] census depth: the dispatch did not run (results still hold the marker): the depth texture was not bound."); CensusDepth.DeliverSkipped(); }
+                // a source whose kernel did not run still holds the marker in its bits words
+                bool okBuf = true, okPyr = true;
+                for (int i = 0; i < n; i++) { if (res[i] == 0xFFFFFFFFu) okBuf = false; if (res[6 * n + i] == 0xFFFFFFFFu) okPyr = false; }
+                CensusDepth.SourceOk[0] = okBuf; CensusDepth.SourceOk[1] = okPyr;
+                if (!okBuf || !okPyr) Debug.LogWarning("[Surgeo] census depth: the " + (!okBuf && !okPyr ? "depth buffer and depth pyramid dispatches" : (!okBuf ? "depth buffer dispatch" : "depth pyramid dispatch")) + " did not run (results still hold the marker): that texture was not bound.");
+                if (!okBuf && !okPyr) CensusDepth.DeliverSkipped();
                 else CensusDepth.Deliver(res, n);
             });
             CensusDepth.Queued();

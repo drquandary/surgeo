@@ -2,17 +2,19 @@
 // Each point is projected with the camera's view and (GPU, reversed Z) projection, the depth is read at its pixel (and the 8 round it), and
 // the point counts as seen when it is in front of, or within _CdParams.w metres of, the opaque depth there, and not seen when it is behind the
 // camera, off the viewport, outside the round field of the scope (radius _CdParams.z pixels from the viewport's middle), hidden, or where nothing
-// was drawn (depth 0 in reversed Z). Two depth sources are read, the camera's depth buffer (_CdDepth: the depth plane of the depth stencil
-// target) and HDRP's depth pyramid, mip 0 (_CameraDepthTexture, bound by HDRP for custom passes), and two pixel row mappings are tried (as
-// projected, and flipped), so the self-test can find which of the four reads the real depth (CensusDepth.Source, CensusDepth.Flip).
+// was drawn (depth 0 in reversed Z). Two depth sources, each in its own kernel (a bind refused for one does not kill the other): the camera's depth buffer (CensusDepthBuf,
+// _CdDepth: the depth plane of the depth stencil target) and HDRP's depth pyramid, mip 0 (CensusDepthPyr, _CameraDepthTexture, an HDRP global).
+// Two pixel row mappings are tried in each (as projected, flipped), so the self-test finds which of the four reads the real depth
+// (CensusDepth.Source, CensusDepth.Flip).
 // HDRP's clip space is flipped upside down on Direct3D (the flip is baked in the projection): clip.xy / clip.w should map straight to the
 // pixel row. Linear eye depth from the reversed Z value z: P23 / (z + P22) (clip.z = P22 ze + P23, clip.w = -ze).
 //
-// _CdOut, n = _CdCount points, 6 n words: [0, n) bits: 0..3 seen for (source 0 as projected, source 0 flipped, source 1 as projected, source 1
-// flipped); 4..7 the same for "the point lies ON the visible surface" (depth within the tolerance at the centre pixel): the self-test.
-// [n, 2n) the raw depth of source 0 at the centre pixel (as projected), [2n, 3n) of source 1; [3n, 4n) the point's own eye depth; [4n, 6n) its
-// pixel x and y (as projected); the last four as float bits, for the diagnostics of the first census.
-#pragma kernel CensusDepth
+// _CdOut, n = _CdCount points, 12 n words, a region of 6 n for each source (buffer at 0, pyramid at 6 n), each: [0, n) bits: 0 seen as projected,
+// 1 seen flipped, 2 and 3 the point lies ON the visible surface (depth within the tolerance at the centre pixel) as projected and flipped: the
+// self-test; [n, 2n) the raw depth at the centre pixel (as projected), [2n, 3n) the point's own eye depth, [3n, 5n) its pixel x and y, as
+// float bits, for the diagnostics of the first census.
+#pragma kernel CensusDepthBuf
+#pragma kernel CensusDepthPyr
 #pragma target 5.0
 
 StructuredBuffer<float4> _CdPoints;
@@ -24,55 +26,7 @@ float4 _CdParams;      // x viewport width, y viewport height (pixels), z mask r
 float2 _CdLin;         // P22, P23
 int _CdCount;
 
-float ReadDepth(int src, int2 q)
-{
-    return src == 0 ? _CdDepth.Load(int4(q, 0, 0)) : _CameraDepthTexture.Load(int4(q, 0, 0));
-}
+#define CENSUS_KERNEL(NAME, TEX, BASE) [numthreads(64, 1, 1)] void NAME(uint3 id : SV_DispatchThreadID) {     int i = (int)id.x;     if (i >= _CdCount) return;     int n = _CdCount;     float4 e = mul(_CdView, float4(_CdPoints[i].xyz, 1.0));     float4 c = mul(_CdProj, e);     uint bits = 0;     float z0 = -1, px_x = -1, px_y = -1;     if (c.w > 1e-4)     {         float2 ndc = c.xy / c.w;         if (abs(ndc.x) <= 1.0 && abs(ndc.y) <= 1.0)         {             float2 px0 = (ndc * 0.5 + 0.5) * _CdParams.xy;             px_x = px0.x; px_y = px0.y;             int2 pc = clamp(int2(floor(px0)), int2(0, 0), int2(_CdParams.xy) - 1);             z0 = TEX.Load(int4(pc, 0, 0));             [unroll] for (int m = 0; m < 2; m++)             {                 float2 px = m == 0 ? px0 : float2(px0.x, _CdParams.y - px0.y);                 float2 d = px - 0.5 * _CdParams.xy;                 if (dot(d, d) > _CdParams.z * _CdParams.z) continue;                 int2 p0 = int2(floor(px));                 [unroll] for (int dy = -1; dy <= 1; dy++)                 [unroll] for (int dx = -1; dx <= 1; dx++)                 {                     int2 q = clamp(p0 + int2(dx, dy), int2(0, 0), int2(_CdParams.xy) - 1);                     float z = TEX.Load(int4(q, 0, 0));                     if (z <= 0.0) continue;                     float lin = _CdLin.y / max(z + _CdLin.x, 1e-9);                     if (c.w <= lin + _CdParams.w) bits |= 1u << m;                     if (dx == 0 && dy == 0 && abs(c.w - lin) <= _CdParams.w) bits |= 4u << m;                 }             }         }     }     _CdOut[BASE * n + i] = bits;     _CdOut[BASE * n + n + i] = asuint(z0);     _CdOut[BASE * n + 2 * n + i] = asuint(c.w);     _CdOut[BASE * n + 3 * n + i] = asuint(px_x);     _CdOut[BASE * n + 4 * n + i] = asuint(px_y); }
 
-[numthreads(64, 1, 1)]
-void CensusDepth(uint3 id : SV_DispatchThreadID)
-{
-    int i = (int)id.x;
-    if (i >= _CdCount) return;
-    int n = _CdCount;
-    float4 e = mul(_CdView, float4(_CdPoints[i].xyz, 1.0));
-    float4 c = mul(_CdProj, e);
-    uint bits = 0;
-    float z0 = -1, z1 = -1, px_x = -1, px_y = -1;
-    if (c.w > 1e-4)
-    {
-        float2 ndc = c.xy / c.w;
-        if (abs(ndc.x) <= 1.0 && abs(ndc.y) <= 1.0)
-        {
-            float2 px0 = (ndc * 0.5 + 0.5) * _CdParams.xy;
-            px_x = px0.x; px_y = px0.y;
-            int2 pc = clamp(int2(floor(px0)), int2(0, 0), int2(_CdParams.xy) - 1);
-            z0 = ReadDepth(0, pc); z1 = ReadDepth(1, pc);
-            [unroll] for (int src = 0; src < 2; src++)
-            [unroll] for (int m = 0; m < 2; m++)
-            {
-                float2 px = m == 0 ? px0 : float2(px0.x, _CdParams.y - px0.y);
-                float2 d = px - 0.5 * _CdParams.xy;
-                if (dot(d, d) > _CdParams.z * _CdParams.z) continue;
-                int2 p0 = int2(floor(px));
-                int bit = src * 2 + m;
-                [unroll] for (int dy = -1; dy <= 1; dy++)
-                [unroll] for (int dx = -1; dx <= 1; dx++)
-                {
-                    int2 q = clamp(p0 + int2(dx, dy), int2(0, 0), int2(_CdParams.xy) - 1);
-                    float z = ReadDepth(src, q);
-                    if (z <= 0.0) continue;      // nothing drawn there: unknown, not seen
-                    float lin = _CdLin.y / max(z + _CdLin.x, 1e-9);
-                    if (c.w <= lin + _CdParams.w) bits |= 1u << bit;
-                    if (dx == 0 && dy == 0 && abs(c.w - lin) <= _CdParams.w) bits |= 16u << bit;
-                }
-            }
-        }
-    }
-    _CdOut[i] = bits;
-    _CdOut[n + i] = asuint(z0);
-    _CdOut[2 * n + i] = asuint(z1);
-    _CdOut[3 * n + i] = asuint(c.w);
-    _CdOut[4 * n + i] = asuint(px_x);
-    _CdOut[5 * n + i] = asuint(px_y);
-}
+CENSUS_KERNEL(CensusDepthBuf, _CdDepth, 0)
+CENSUS_KERNEL(CensusDepthPyr, _CameraDepthTexture, 6)

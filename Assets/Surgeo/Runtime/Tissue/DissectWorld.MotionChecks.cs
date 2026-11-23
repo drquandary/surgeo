@@ -119,7 +119,7 @@ namespace Surgeo.Runtime
         {
             // (f)
             if (_mcLensSamples > 0)
-                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " median_mm=" + (Median(_mcLensAll) * 1000f).ToString("0.0") + " samples_under_15mm=" + _mcLensAll.FindAll(v => v < 0.015f).Count + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
+                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " median_mm=" + (Median(_mcLensAll) * 1000f).ToString("0.0") + " samples_under_15mm=" + _mcLensAll.FindAll(v => v < 0.015f).Count + " share_under_15mm=" + (100f * _mcLensAll.FindAll(v => v < 0.015f).Count / Mathf.Max(1, _mcLensAll.Count)).ToString("0") + "% (info)" + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
                           " (one sample each " + SelfCheckEvery + " steps) " + (_mcLensWorst >= 0.002f ? "PASS" : "FAIL"));
             else Debug.Log(head + "lens step='" + step + "' no sample (the scope was not in view) INFO");
             _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0; _mcLensAll.Clear();
