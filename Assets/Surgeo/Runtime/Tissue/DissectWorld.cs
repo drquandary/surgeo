@@ -378,7 +378,7 @@ namespace Surgeo.Runtime
             radius = 0f;
             if (!On) return false;
             int i = AddIndex(name);
-            if (i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { radius = -s_AddRadius[i]; return true; }      // a negative radius: round the tool paths (AddInside)
+            if (i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i]) { if (s_AddRadius[i] <= 0f) return false; radius = -s_AddRadius[i]; return true; }      // a negative radius: round the tool paths (AddInside); none: a sheet taken whole
             if (i < 0 || s_AddRadius[i] <= 0f) return false;
             if (!s_AddMainKnown)
             {
@@ -884,6 +884,7 @@ namespace Surgeo.Runtime
                     if (_tries == 900) Debug.LogWarning("[Surgeo] world auto-add: no tool points or no organs after 900 frames; the world is built without it.");
                     s_AutoDone = true;
                 }
+                if (s_AutoDone) AutoConvertRun();
             }
             SoftBodyObject body = null;
             OrganGive give = null;
@@ -1035,7 +1036,7 @@ namespace Surgeo.Runtime
             }
             _bodyCount = _bodies.Count;
             int B = _bodyCount;
-            foreach (MeshFilter f in give.Organs)
+            foreach (MeshFilter f in StaticOrganMeshes(give))      // OrganGive's organs, and the plain meshes the auto-add took
             {
                 if (f == null || f.sharedMesh == null || !ClaimsStatic(f.name)) continue;
                 Mesh m = f.sharedMesh;

@@ -15,7 +15,7 @@ namespace Surgeo.Demo
         void PlanAutoAddCollect()
         {
             if (!DissectWorld.AutoAddWanted) return;
-            var pts = new List<Vector3>();
+            var pts = new List<Vector3>(); var paths = new List<DissectWorld.AutoToolPath>();
             try
             {
                 ProcedureScript script = PlanBuiltIn();
@@ -52,12 +52,15 @@ namespace Surgeo.Demo
                         foreach (Trocar p in WorkingPorts) { if (p == null) continue; float d = (p.transform.position - mid).sqrMagnitude; if (d < bd) { bd = d; port = p; } }
                         if (port == null) continue;
                         Vector3 from = port.transform.position;
+                        var ap = new DissectWorld.AutoToolPath { Tool = x.Tool, Action = x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) };
                         foreach (Vector3 q in tp)
                         {
                             float len = (q - from).magnitude;
                             int n = Mathf.Max(1, Mathf.CeilToInt(len / 0.005f));
-                            for (int i = 0; i < n; i++) pts.Add(Vector3.Lerp(from, q, (float)i / n));
+                            // from 40 mm in: the first stretch is through the abdominal wall, which the lining's own field holds
+                            for (int i = 0; i < n; i++) { Vector3 pp = Vector3.Lerp(from, q, (float)i / n); if ((pp - from).magnitude < 0.04f) continue; pts.Add(pp); ap.Points.Add(pp); }
                         }
+                        paths.Add(ap);
                     }
                 Debug.Log("[Surgeo] world auto-add: " + targets + " plan targets with tools, " + pts.Count + " points before thinning.");
             }
@@ -69,6 +72,7 @@ namespace Surgeo.Demo
                 long k = ((long)Mathf.FloorToInt(p.x / 0.0025f) * 73856093L) ^ ((long)Mathf.FloorToInt(p.y / 0.0025f) * 19349663L) ^ ((long)Mathf.FloorToInt(p.z / 0.0025f) * 83492791L);
                 if (seen.Add(k)) thin.Add(p);
             }
+            DissectWorld.SetAutoAddPaths(paths);
             DissectWorld.SetAutoAddPoints(thin, "plan targets and tool paths");
         }
 
