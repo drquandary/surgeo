@@ -1209,11 +1209,14 @@ namespace Surgeo.Demo
                                             passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
                                             // and when the tip really got to the blocks it was sent to (within 1.5 reach at both ends: not blocked, not pushed off),
                                             // along those blocks' own rest places: the nearest surface point of a whole tissue can lie on another piece of it
-                                            if (miss <= 1.5f * reach && restByPt.TryGetValue(sa, out Vector3 qa) && restByPt.TryGetValue(sb, out Vector3 qb))
+                                            // The radius shrinks by the miss: the tip was `miss` off the blocks, so only joins within reach + 1.5 mm - miss of their
+                                            // rest segment are within what it swept; none when the tip missed by more than that.
+                                            float relRadius = reach + 0.0015f - miss;
+                                            if (relRadius > 0f && restByPt.TryGetValue(sa, out Vector3 qa) && restByPt.TryGetValue(sb, out Vector3 qb))
                                             {
                                                 reached++;
                                                 if ((qa - qb).sqrMagnitude < 1e-10f) qb = qa + new Vector3(1e-4f, 0f, 0f);
-                                                passBroke += t.ReleaseJoins(on, new[] { qa, qb }, reach + 0.0015f, out int sv2); passSlivers += sv2;
+                                                passBroke += t.ReleaseJoins(on, new[] { qa, qb }, relRadius, out int sv2); passSlivers += sv2;
                                             }
                                         });
                                         passStrokes = _strokeCount;
@@ -1222,7 +1225,7 @@ namespace Surgeo.Demo
                                         int was = tears;
                                         perTissue.Clear();
                                         tears = t.BagTears(perTissue, out bagJoins);
-                                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissect pass " + pass + " of " + dissectPasses + " with " + dis.name + (flip ? " from the other side" : "") + ": " + passStrokes + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm; the tip got within 1.5 reach of the blocks in " + reached + ", missed by " + (passStrokes > 0 ? missSum / passStrokes * 1000f : 0f).ToString("0.0") + " mm on average, " + (missMax * 1000f).ToString("0.0") + " mm at most), " + passBroke + " joins let go (" + passSlivers + " slivers); blocks that would tear " + was + " -> " + tears + " (joins " + bagJoins + ", allowed " + allowed + ").");
+                                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissect pass " + pass + " of " + dissectPasses + " with " + dis.name + (flip ? " from the other side" : "") + ": " + passStrokes + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm; the tip came close enough to release along the blocks in " + reached + ", missed by " + (passStrokes > 0 ? missSum / passStrokes * 1000f : 0f).ToString("0.0") + " mm on average, " + (missMax * 1000f).ToString("0.0") + " mm at most), " + passBroke + " joins let go (" + passSlivers + " slivers); blocks that would tear " + was + " -> " + tears + " (joins " + bagJoins + ", allowed " + allowed + ").");
                                         if (passBroke == 0) variant++;
                                     }
                                     dis.Engaged = false;

@@ -67,6 +67,7 @@ namespace Surgeo.Runtime
         static bool AutoNear(Vector3 p, float r) => AutoDist(p, r) <= r;
 
         /// <summary>Adds the entries (called from AddParse with the named entries read): true when resolved. False while the plan's points or the organs are not there yet.</summary>
+        delegate long Func_Cells(Vector3 a, Vector3 b);
         static void AutoResolve(List<string> names, List<int> fine, List<float> rad)
         {
             if (!s_AutoReady) return;
@@ -79,7 +80,7 @@ namespace Surgeo.Runtime
                 float R = s_AutoR;
                 float hCoarse = Arg("-surgeo-dissect-world", 3f) * 1e-3f; int fineDiv = (int)Arg("-surgeo-dissect-world-fine", 0f); if (fineDiv < 2) fineDiv = 0;
                 int budget = (int)Arg("-surgeo-world-auto-add-budget", 600000f);
-                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>(); var clsOf = new List<string>(); var whyOf = new List<string>(); var wholeEst = new List<int>();
+                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>(); var clsOf = new List<string>(); var whyOf = new List<string>(); var wholeEst = new List<int>(); var fullLo = new List<Vector3>(); var fullHi = new List<Vector3>(); var cropLo = new List<Vector3>(); var cropHi = new List<Vector3>();
                 // a box round all the tool points, to skip organs far from every one at once
                 Bounds pb = new Bounds(); bool pbOk = false;
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
@@ -192,14 +193,36 @@ namespace Surgeo.Runtime
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
                     clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole);
+                    { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }
                 }
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
+                // The fine lattice's box (the build's check: 20 million cells with a margin of 10 each way) as far as it is known now: the case's own
+                // fine tissue (data tissues, and static organs the named entries put on the fine lattice). A whole fine sheet that would pass it goes
+                // to the COARSE lattice at the build, which leaves holes in a thin sheet: so it is cropped on the fine lattice here instead.
+                float hfa = fineDiv > 0 ? hCoarse / fineDiv : hCoarse;
+                Vector3 fbLo = Vector3.positiveInfinity, fbHi = Vector3.negativeInfinity;
+                foreach (WorldTissue wtf in WorldTissue.All)
+                { if (wtf == null || !wtf.Fine) continue; MeshRenderer wr = wtf.GetComponent<MeshRenderer>(); if (wr == null) continue; fbLo = Vector3.Min(fbLo, wr.bounds.min); fbHi = Vector3.Max(fbHi, wr.bounds.max); }
+                foreach (MeshFilter sf in allC)
+                { if (sf == null || ClassOf(sf.name) <= 0 || !FineStatic(sf.name)) continue; MeshRenderer sr = sf.GetComponent<MeshRenderer>(); if (sr == null) continue; fbLo = Vector3.Min(fbLo, sr.bounds.min); fbHi = Vector3.Max(fbHi, sr.bounds.max); }
+                Func_Cells cells = (a, b) => { Vector3 e0 = b - a; return (long)(Mathf.CeilToInt(e0.x / hfa) + 10) * (Mathf.CeilToInt(e0.y / hfa) + 10) * (Mathf.CeilToInt(e0.z / hfa) + 10); };
                 int used = 0, taken = 0, left = 0;
                 var leftOut = new System.Text.StringBuilder();
                 foreach (var kv in found)
                 {
                     MeshFilter f = cands[kv.Value]; int e = est[kv.Value];
                     bool whole = clsOf[kv.Value] == "sheet";
+                    if (whole && thinOf[kv.Value] && fineDiv > 0)
+                    {
+                        Vector3 ulo = Vector3.Min(fbLo, fullLo[kv.Value]), uhi = Vector3.Max(fbHi, fullHi[kv.Value]);
+                        long ac = cells(ulo, uhi);
+                        if (ac > 20_000_000)
+                        {
+                            whole = false;
+                            Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet would grow the fine lattice box to " + ac + " cells (limit 20000000), which would put it on the coarse lattice (holes in a thin sheet): cropped on the fine lattice instead.");
+                            if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet over the fine box limit, and a plain mesh cannot be cropped without the static level set);"); continue; }
+                        }
+                    }
                     if (whole)
                     {
                         // a sheet whole: all of it. Past the budget it falls back to the crop, and says so
@@ -214,6 +237,14 @@ namespace Surgeo.Runtime
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
                     if (plainSet.Contains(f)) s_AutoExtra.Add(f);
+                    if (thinOf[kv.Value] && fineDiv > 0)
+                    {
+                        Vector3 blo = whole ? fullLo[kv.Value] : cropLo[kv.Value], bhi = whole ? fullHi[kv.Value] : cropHi[kv.Value];
+                        Vector3 ulo = Vector3.Min(fbLo, blo), uhi = Vector3.Max(fbHi, bhi);
+                        if (!whole && cells(ulo, uhi) > 20_000_000)
+                        { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (even the crop would pass the fine box limit);"); continue; }
+                        fbLo = ulo; fbHi = uhi;
+                    }
                     names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
                     Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
