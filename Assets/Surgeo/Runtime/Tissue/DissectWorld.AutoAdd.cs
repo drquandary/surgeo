@@ -282,6 +282,9 @@ namespace Surgeo.Runtime
                             if (crossings > 0) continue;
                         }
                     }
+                    // -surgeo-world-auto-add-sheets 0: a sheet stays a static organ (no crop either); default 1: sheets are taken whole
+                    if (cls == "sheet" && SurgeoCommandLine.RawValue("-surgeo-world-auto-add-sheets") == "0")
+                    { Debug.Log("[Surgeo] world auto-add: '" + f.name + "' is a sheet (" + why + ") and -surgeo-world-auto-add-sheets 0: stays static."); continue; }
                     if (plainSet.Contains(f) && !everyOn && cls != "sheet")
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' (a plain mesh, " + cls + ") is near the tool paths but a crop needs -surgeo-static-levelset 1 to draw what is left of it; left out."); continue; }
                     // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
