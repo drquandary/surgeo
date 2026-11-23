@@ -1238,7 +1238,7 @@ namespace Surgeo.Demo
                 model.gameObject.SetActive(false);
                 var follow = placed.gameObject.AddComponent<WorldClipFollow>();
                 follow.Tissue = t; follow.Rest = t.PointCount > 0 ? RestNear(t, centre) : centre; follow.Radius = Mathf.Max(0.003f, radius * 1.5f);
-                follow.UseGroup = on; follow.GroupCentre = centre; follow.GroupAxis = axis; follow.GroupSqueeze = squeeze; follow.GroupHalf = 0.0012f; follow.GroupReach = radius * 1.8f;
+                follow.UseGroup = on; follow.ClipSlot = on && DissectWorld.Instance != null ? DissectWorld.Instance.LastClipSlot : -1; follow.GroupCentre = centre; follow.GroupAxis = axis; follow.GroupSqueeze = squeeze; follow.GroupHalf = 0.0012f; follow.GroupReach = radius * 1.8f;
                 _worldClips.Add(placed);
             }
             yield return Tween(0.5f, u => applier.Jaw = 1f - u);
@@ -1385,10 +1385,58 @@ namespace Surgeo.Demo
         public bool UseGroup;                                  // set by the plan with the clip's jaws (centre, axis, squeeze, half width, reach)
         public Vector3 GroupCentre, GroupAxis, GroupSqueeze; public float GroupHalf, GroupReach;
         int[] _group; Vector3[] _from; Vector3 _place; bool _grouped, _groupFailed, _lost;
+        // the clip's own squeezed particles (the world's ClipPick group): their centroid and best-fit turn (the fit of ClipMatch, Mueller's
+        // iteration from the last turn) carry the clip's pose from the pose it was placed with. Until they are read back the clip stays put
+        // (nothing has moved yet); with none after a few seconds the mesh slab group above is used.
+        public int ClipSlot = -1;
+        int[] _own; Vector3[] _ownRest; Vector3 _ownCen, _ownPos; Quaternion _ownRot, _ownQ = Quaternion.identity; float _ownWaitFrom = -1f; bool _ownGaveUp, _ownLogged;
+
+        bool FollowOwn()
+        {
+            DissectWorld w = DissectWorld.Instance;
+            if (ClipSlot < 0 || _ownGaveUp || w == null) return false;
+            if (_ownWaitFrom < 0f) _ownWaitFrom = Time.unscaledTime;
+            if (!w.TryPositions(out Vector3[] pos, out _, out _)) { if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; } return true; }
+            if (_own == null)
+            {
+                if (!w.ClipGroupTry(ClipSlot, out int[] ids)) { if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; } return true; }
+                _own = ids; _ownRest = new Vector3[ids.Length]; _ownCen = Vector3.zero; int ok = 0;
+                for (int k = 0; k < ids.Length; k++) { if (ids[k] < 0 || ids[k] >= pos.Length) continue; _ownRest[k] = pos[ids[k]]; _ownCen += _ownRest[k]; ok++; }
+                if (ok < 3) { _ownGaveUp = true; return false; }
+                _ownCen /= ok; _ownPos = transform.position; _ownRot = transform.rotation;
+                return true;
+            }
+            Vector3 cen = Vector3.zero; int n = 0;
+            for (int k = 0; k < _own.Length; k++) { if (_own[k] < 0 || _own[k] >= pos.Length) continue; cen += pos[_own[k]]; n++; }
+            if (n < 3) return true;      // too few: the last pose
+            cen /= n;
+            Vector3 a0 = Vector3.zero, a1 = Vector3.zero, a2 = Vector3.zero;      // columns of sum (x - cen) (rest - restCen)^T
+            for (int k = 0; k < _own.Length; k++)
+            {
+                if (_own[k] < 0 || _own[k] >= pos.Length) continue;
+                Vector3 dx = pos[_own[k]] - cen, dr = _ownRest[k] - _ownCen;
+                a0 += dx * dr.x; a1 += dx * dr.y; a2 += dx * dr.z;
+            }
+            for (int it = 0; it < 6; it++)
+            {
+                Vector3 r0 = _ownQ * Vector3.right, r1 = _ownQ * Vector3.up, r2 = _ownQ * Vector3.forward;
+                Vector3 om = Vector3.Cross(r0, a0) + Vector3.Cross(r1, a1) + Vector3.Cross(r2, a2);
+                float den = Mathf.Abs(Vector3.Dot(r0, a0) + Vector3.Dot(r1, a1) + Vector3.Dot(r2, a2)) + 1e-9f;
+                om /= den;
+                float ang = om.magnitude;
+                if (ang < 1e-6f) break;
+                _ownQ = Quaternion.AngleAxis(ang * Mathf.Rad2Deg, om / ang) * _ownQ;
+            }
+            transform.position = cen + _ownQ * (_ownPos - _ownCen);
+            transform.rotation = _ownQ * _ownRot;
+            if (!_ownLogged) { _ownLogged = true; Debug.Log("[Surgeo] Clip follow: " + name + " follows its own " + _own.Length + " squeezed particles."); }
+            return true;
+        }
 
         void LateUpdate()
         {
             if (Tissue == null || !Tissue.Ready) return;
+            if (s_Group && UseGroup && ClipSlot >= 0 && FollowOwn()) return;
             if (s_Group && UseGroup && !_groupFailed && Tissue is WorldTissue wt)
             {
                 if (!_grouped)

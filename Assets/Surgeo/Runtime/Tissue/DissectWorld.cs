@@ -116,6 +116,7 @@ namespace Surgeo.Runtime
             if (organ < 0 || _clips + _clipReqs.Count >= ClipMax) return false;
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             if (sq.sqrMagnitude < 0.5f) return false;
+            LastClipSlot = _clips + _clipReqs.Count;      // the slot this clip takes (-surgeo-world-clip-follow-group reads its particles back)
             _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
@@ -141,6 +142,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_ClipAxis", new Vector4(r.Axis.x, r.Axis.y, r.Axis.z, r.Half));
                 cmd.SetComputeVectorParam(cs, "_ClipSqueeze", new Vector4(r.Squeeze.x, r.Squeeze.y, r.Squeeze.z, ClipLeft));
                 cmd.DispatchCompute(cs, _kClipPick, groups, 1, 1);
+                if (r.Slot >= 0 && r.Slot < ClipMax) _clipStepAt[r.Slot] = _step;
             }
             _clips += _clipReqs.Count;
             _clipReqs.Clear();
