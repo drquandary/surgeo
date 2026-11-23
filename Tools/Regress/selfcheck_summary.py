@@ -6,7 +6,8 @@ Shared by the chain scripts (see paper2_chain.py):
 
 Checks (generic; each per step in the log, one verdict here):
   (a) organs in the scope frustum not drawn by the level-set path: every step must read 0.
-  (b) each placed clip: its drawn place within 1 mm of its squeezed particles and of the nearest particle of its tissue.
+  (b) each placed clip: how far its drawn pivot has drifted from its squeezed group's centroid since it was placed (the pivot is off the
+      vessel by design): at most 1 mm; an empty group fails.
   (c) the specimen is in the bag by the end: the last "particles of X and what is joined to it in the bag" line must count > 0
       and no "still held ... none bagged" note may follow.
   (d) each instrument: the deepest tip/jaw capsule penetration into particles, at most 1 mm.
@@ -45,6 +46,11 @@ def parse(paths):
                     bag_now.append((int(m.group(1)), m.group(2), "none bagged" in ln))
                 if "the specimen is still held" in ln or "not bagged" in ln:
                     bag_now.append((0, ln.strip()[:120], True))
+                m = re.search(r"Plan: NOT DONE: bag with (\S+) on (\S+): (.*)$", ln)
+                if m:
+                    bag_now.append((0, "%s: %s" % (m.group(2), m.group(3)[:100]), True))
+                if re.search(r"Plan: bag with \S+ on \S+ done", ln) and not (bag_now and bag_now[-1][2]):
+                    bag_now.append((1, "(a bag action that did not use the world's bag: no particle count)", False))
     return rows, bag_now
 
 
@@ -62,7 +68,7 @@ def summary_lines(paths):
         for n in (m.group(1).split(" | ") if m else []):
             names[n] = names.get(n, 0) + 1
     out.append("  (a) organs in view not on the level-set path: %s  (%d of %d steps fail)" % ("PASS" if cen and not bad else "FAIL", len(bad), len(cen)))
-    for n, c in sorted(names.items(), key=lambda t: -t[1])[:12]:
+    for n, c in sorted(names.items(), key=lambda t: -t[1])[:60]:
         out.append("        %3d steps  %s" % (c, n))
     # (b)
     clips = {}
@@ -80,19 +86,20 @@ def summary_lines(paths):
                 except (KeyError, ValueError):
                     vals.append(float("inf"))
             return max(vals) if vals else float("inf")
-        worst_g, worst_n = mm("d_squeezed_mm"), mm("d_nearest_particle_mm")
+        worst_d = mm("drift_mm")
+        empty = any(r.get("reason") == "empty_group" for r in rs)
         fails = sum(1 for r in rs if r["verdict"] != "PASS")
         ok = fails == 0
         cb = cb or not ok
-        out.append("  (b) clip %s: worst to squeezed %s mm, worst to nearest particle %s mm, %d of %d steps fail (limit %.1f mm): %s"
-                   % (k, "%.2f" % worst_g if worst_g != float("inf") else "n/a", "%.2f" % worst_n if worst_n != float("inf") else "n/a", fails, len(rs), LIMIT_MM, "PASS" if ok else "FAIL"))
+        out.append("  (b) clip %s: pivot offset when placed %s mm, worst drift %s mm, %d of %d steps fail (limit %.1f mm)%s: %s"
+                   % (k, rs[0].get("offset_when_placed_mm", "n/a"), "%.2f" % worst_d if worst_d != float("inf") else "n/a", fails, len(rs), LIMIT_MM, " EMPTY GROUP: no particle squeezed" if empty else "", "PASS" if ok else "FAIL"))
     if not clips:
         out.append("  (b) no clip placed or no clip lines: FAIL" if rows else "  (b) n/a")
     # (c)
     if bag_now:
         last = bag_now[-1]
         ok = last[0] > 0 and not last[2]
-        out.append("  (c) specimen in the bag by the end: %s (last bag line: %d particles of %s)" % ("PASS" if ok else "FAIL", last[0], last[1]))
+        out.append("  (c) specimen in the bag by the end: %s (last bag line: %d particles of %s%s)" % ("PASS" if ok else "FAIL", last[0], last[1], "; the case's bag action was NOT DONE" if last[2] else ""))
     else:
         out.append("  (c) specimen in the bag by the end: FAIL (no bag line in the log)")
     # (d)

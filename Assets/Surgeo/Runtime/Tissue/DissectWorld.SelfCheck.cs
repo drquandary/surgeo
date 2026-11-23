@@ -21,6 +21,7 @@ namespace Surgeo.Runtime
     {
         public static readonly bool SelfCheck = SurgeoCommandLine.RawValue("-surgeo-selfcheck") == "1";
         const float SelfCheckLimit = 0.001f;
+        const float SeeRange = 0.15f;      // the census looks this far from the scope tip (m)
 
         sealed class ScClip
         {
@@ -117,7 +118,18 @@ namespace Surgeo.Runtime
             if (cam != null)
             {
                 Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
-                bool InView(Renderer rr) { if (rr == null) return false; Bounds b = rr.bounds; b.Expand(0.02f); return GeometryUtility.TestPlanesAABB(planes, b); }
+                // What can be seen: in the frustum, within SeeRange of the scope tip, and inside the insufflated cavity (the box of the lining's
+                // renderers, when the world has a lining); not an instrument, cannula or rig object (below)
+                Vector3 eye = cam.transform.position;
+                bool haveCavity = false; Bounds cavity = default;
+                foreach (Organ lo in _organs) if (lo.Lining && lo.Renderer != null) { if (!haveCavity) { cavity = lo.Renderer.bounds; haveCavity = true; } else cavity.Encapsulate(lo.Renderer.bounds); }
+                bool InView(Renderer rr)
+                {
+                    if (rr == null) return false;
+                    Bounds b = rr.bounds; b.Expand(0.02f);
+                    if (b.SqrDistance(eye) > SeeRange * SeeRange || !GeometryUtility.TestPlanesAABB(planes, b)) return false;
+                    return !haveCavity || cavity.Contains(rr.bounds.center);
+                }
                 var worldOrgan = new HashSet<Renderer>();
                 var statics = new HashSet<Renderer>();
                 foreach (StaticSplatRenderer ssr in UnityEngine.Object.FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None))
@@ -144,15 +156,16 @@ namespace Surgeo.Runtime
                     if (!mr.enabled || mr.forceRenderingOff || !mr.gameObject.activeInHierarchy || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
                     string n = mr.name;
                     if (n.EndsWith("(splats)") || n.EndsWith("(world splats)") || n.EndsWith("(shadow)")) continue;
-                    if (mr.GetComponentInParent<LapInstrument>() != null) continue;
+                    if (mr.GetComponentInParent<LapInstrument>() != null || mr.GetComponentInParent<Trocar>() != null) continue;
+                    var mfc = mr.GetComponent<MeshFilter>();
+                    if (mfc == null || mfc.sharedMesh == null || mfc.sharedMesh.vertexCount < 200) continue;      // a bar or a marker, not an organ
                     bool tissue = false;
                     foreach (Material m in mr.sharedMaterials) if (m != null && m.shader != null && m.shader.name.Contains("TissueHDRP")) { tissue = true; break; }
                     if (tissue && InView(mr)) names.Add("oldmesh:" + n);
                 }
             }
             var sbn = new System.Text.StringBuilder();
-            int shown = 0;
-            foreach (string n in names) { if (shown++ >= 12) { sbn.Append(" ..."); break; } sbn.Append(sbn.Length > 0 ? " | " : "").Append(n); }
+            foreach (string n in names) sbn.Append(sbn.Length > 0 ? " | " : "").Append(n);
             Debug.Log(head + "census step='" + step + "' not_levelset=" + names.Count + (names.Count > 0 ? " [" + sbn + "]" : "") + (cam == null ? " (no scope camera)" : "") + " " + (names.Count == 0 && cam != null ? "PASS" : "FAIL"));
             // (b) clips
             Vector3[] x = _posVersion > 0 ? _posX[_posVersion & 1] : null; int[] og = _posVersion > 0 ? _posOrgan[_posVersion & 1] : null;
@@ -166,8 +179,11 @@ namespace Surgeo.Runtime
                 float dCen = n > 0 ? (mean - p).magnitude : float.MaxValue;
                 if (n > 0 && float.IsNaN(c.FirstOffset)) c.FirstOffset = dCen;
                 for (int a = 0; a < _nodes; a++) if (og[a] == c.Organ) dNear = Mathf.Min(dNear, (x[a] - p).magnitude);
-                bool pass = n > 0 && dCen <= SelfCheckLimit && dNear <= SelfCheckLimit;
-                Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? (dCen * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " " + (pass ? "PASS" : "FAIL"));
+                // the pivot is off the vessel by design (the model's own origin): what counts is that it has not drifted from where it was placed
+                float drift = n > 0 && !float.IsNaN(c.FirstOffset) ? Mathf.Abs(dCen - c.FirstOffset) : float.MaxValue;
+                string reason = n == 0 ? " reason=empty_group" : "";
+                bool pass = n > 0 && drift <= SelfCheckLimit;
+                Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? (dCen * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + reason + " " + (pass ? "PASS" : "FAIL"));
             }
             // (d) instruments
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));

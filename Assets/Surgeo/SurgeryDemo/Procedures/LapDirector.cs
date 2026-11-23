@@ -246,7 +246,7 @@ namespace Surgeo.Demo
                 // Particle tissue come between the held pose and the target: searched again, at most once a second.
                 bool hidden = _hasPose && Time.unscaledTime - _poseTime > 1f && WorldBlockedAt(pivot + _poseShaft * _poseInside, target, Mathf.Max(0.02f, distance * 0.35f)) >= 0f;
                 // -surgeo-scope-clear-view 1: an instrument's shaft has come between the held pose's lens and the target: searched again, at most twice a second
-                if (ClearView && !hidden && _hasPose && Time.unscaledTime - _poseTime > 0.5f && !ToolsClearOfSight(pivot + _poseShaft * _poseInside, target)) hidden = true;
+                if (ClearView && !hidden && _hasPose && Time.unscaledTime - _poseTime > 0.5f && (!ToolsClearOfSight(pivot + _poseShaft * _poseInside, target) || (_lastViewWon == 1 && !TissueClear(pivot + _poseShaft * _poseInside, target)))) hidden = true;
                 if ((same || fresh) && !hidden && LensDistance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
                 {
                     shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
@@ -575,10 +575,34 @@ namespace Surgeo.Demo
         /// </summary>
         void ClearPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
+            if (!ClearView) { ClearPoseCore(pivot, target, inward, distance, near, ref shaft, ref lens, ref inside); return; }
+            // -surgeo-scope-clear-view 1: first a pose whose line to the target passes no tissue at all (the world's particles, the static
+            // surfaces: only the last 8 mm, the target's own surface, are left out, not the last third as the old rule), no shaft; when none
+            // is clear the old rule's pose is kept
+            Vector3 s0 = shaft, l0 = lens; float i0 = inside;
+            _strictView = true;
+            Vector3 s1 = shaft, l1 = lens; float i1 = inside;
+            ClearPoseCore(pivot, target, inward, distance, near, ref s1, ref l1, ref i1);
+            bool strictOk = LensDistance(l1, LensClearance) >= LensClearance && TissueClear(l1, target) && ToolsClearOfSight(l1, target);
+            _strictView = false;
+            if (strictOk) { shaft = s1; lens = l1; inside = i1; if (_lastViewWon != 1) Debug.Log("[Surgeo] Scope clear view: a pose with the line to the target clear of tissue and shafts."); _lastViewWon = 1; return; }
+            ClearPoseCore(pivot, target, inward, distance, near, ref s0, ref l0, ref i0);
+            shaft = s0; lens = l0; inside = i0;
+            if (_lastViewWon != 2) Debug.Log("[Surgeo] Scope clear view: no pose with the line clear of tissue and shafts; the old rule's pose is kept" + (TissueClear(lens, target) ? "" : " (tissue lies in the line)") + (ToolsClearOfSight(lens, target) ? "" : " (a shaft lies in it)") + ".");
+            _lastViewWon = 2;
+        }
+
+        bool _strictView; int _lastViewWon;
+
+        /// <summary>No static surface and no particle of the world on the line from the lens to the target but its last 8 mm.</summary>
+        bool TissueClear(Vector3 lens, Vector3 target) => Clearance == null || (Clearance.Sees(lens, target, SightMargin, 0.008f, false) && WorldBlockedAt(lens, target, 0.008f) < 0f);
+
+        void ClearPoseCore(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
+        {
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || ToolsClearOfSight(l, target));
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target))));
             if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
             // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post
