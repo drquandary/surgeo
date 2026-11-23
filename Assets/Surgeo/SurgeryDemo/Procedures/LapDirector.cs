@@ -589,7 +589,7 @@ namespace Surgeo.Demo
             // no pose with 15 mm of lens clearance and 40 mm of free view axis: the clearest axis toward the target over the port's cone (bowel under the
             // port: tilted away from it, drawn back), 15 mm first, then 4 mm
             foreach (float fl in new[] { LensFloor, LensMin })
-                if (BestAxisPose(pivot, target, inward, distance, fl, out Vector3 sb, out float ib, out float axb))
+                if (BestAxisCached(pivot, target, inward, distance, fl, out Vector3 sb, out float ib, out float axb))
                 {
                     shaft = sb; inside = ib; lens = pivot + sb * ib;
                     LogAim(fl >= LensFloor ? "clearest axis (lens 15 mm)" : "clearest axis (tier 2, lens 4 mm)", pivot, target, shaft, lens);
@@ -610,6 +610,21 @@ namespace Surgeo.Demo
         }
 
         float _floorNow = 0.015f, _tierLog = -10f, _aimLog = -10f; bool _needFront = true;
+
+        // BestAxisPose at most once in 0.5 s for the same target and floor, its answer (or none) kept in between
+        float _bapT = -10f, _bapFloor; Vector3 _bapTarget, _bapShaft; float _bapInside, _bapAxis; bool _bapOk;
+        bool BestAxisCached(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float floor, out Vector3 shaftOut, out float insideOut, out float axisOut)
+        {
+            if (Time.unscaledTime - _bapT < 0.5f && Mathf.Approximately(_bapFloor, floor) && (target - _bapTarget).sqrMagnitude < 0.003f * 0.003f)
+            { shaftOut = _bapShaft; insideOut = _bapInside; axisOut = _bapAxis; return _bapOk; }
+            _bapOk = BestAxisPose(pivot, target, inward, distance, floor, out _bapShaft, out _bapInside, out _bapAxis);
+            _bapT = Time.unscaledTime; _bapFloor = floor; _bapTarget = target;
+            shaftOut = _bapShaft; insideOut = _bapInside; axisOut = _bapAxis;
+            return _bapOk;
+        }
+
+        // AxisGuard: "no free place on this axis" kept for 15 frames, or until the target or the axis moves
+        int _agUntil; Vector3 _agTarget, _agShaft;
 
         /// <summary>The entry and survey poses, in the log (at most twice a second): how the pose was chosen, the axis distance to the first tissue, the angle off the target.</summary>
         void LogAim(string how, Vector3 pivot, Vector3 target, Vector3 shaft, Vector3 lens)
@@ -661,12 +676,12 @@ namespace Surgeo.Demo
         /// particles and the static organs (LensClear under 3 mm), up to 80 mm or the target's own surface (8 mm short of it). The
         /// cap when nothing is met.
         /// </summary>
-        float AxisDistance(Vector3 lens, Vector3 target)
+        float AxisDistance(Vector3 lens, Vector3 target, float cap = 0.08f)
         {
             Vector3 d = target - lens; float len = d.magnitude;
             if (len < 1e-4f) return 0.08f;
             d /= len;
-            float reach = Mathf.Min(0.08f, len - 0.008f);
+            float reach = Mathf.Min(cap, len - 0.008f);
             for (float t = 0.004f; t <= reach; t += 0.004f) if (LensClear(lens + d * t, out _) < 0.003f) return t;
             return Mathf.Max(reach, 0f);
         }
@@ -682,22 +697,22 @@ namespace Surgeo.Demo
             Vector3 a1 = Vector3.Cross(inward, Mathf.Abs(inward.y) < 0.9f ? Vector3.up : Vector3.right).normalized, a2 = Vector3.Cross(inward, a1);
             float best = -1e9f; bool any = false;
             float viewAngle = Endoscope != null ? Endoscope.ViewAngle : 30f;
-            for (int ring = 0; ring < 3; ring++)
+            for (int ring = 0; ring < 2; ring++)
             {
-                float tilt = ring * 0.4f * MaxShaftAngle;
-                int az = ring == 0 ? 1 : 8;
+                float tilt = ring * 0.5f * MaxShaftAngle;
+                int az = ring == 0 ? 1 : 6;
                 for (int k = 0; k < az; k++)
                 {
                     float ang = k * 2f * Mathf.PI / Mathf.Max(1, az);
                     Vector3 dir = (inward * Mathf.Cos(tilt * Mathf.Deg2Rad) + (a1 * Mathf.Cos(ang) + a2 * Mathf.Sin(ang)) * Mathf.Sin(tilt * Mathf.Deg2Rad)).normalized;
                     float least = Mathf.Min(MinInsideFor(dir, inward), GuardMinInside);
-                    for (float ins = Mathf.Min(MaxInside, Vector3.Dot(target - pivot, dir)); ins >= least - 1e-4f; ins -= 0.012f)
+                    for (float ins = Mathf.Min(MaxInside, Vector3.Dot(target - pivot, dir)); ins >= least - 1e-4f; ins -= 0.016f)
                     {
                         Vector3 l = pivot + dir * ins;
                         Vector3 to = target - l; float dt = to.magnitude;
                         if (dt < 0.02f || Vector3.Angle(dir, to) > viewAngle + 5f) continue;
                         if (LensClear(l, out _) < floor) continue;
-                        float ax = AxisDistance(l, target);
+                        float ax = AxisDistance(l, target, 0.06f);
                         float score = Mathf.Min(ax, 0.06f) - 0.2f * Mathf.Abs(dt - distance);
                         if (score > best) { best = score; shaftOut = dir; insideOut = ins; axisOut = ax; any = true; }
                     }
@@ -708,9 +723,12 @@ namespace Surgeo.Demo
         float _sfLog = -10f;
 
         /// <summary>The lens's clearance from tissue: the least of the static field, the particles' (LensDistance) and the world's own (hash of the latest readback, the static organs on the paper surface).</summary>
+        int _lcCalls, _lcFrame;      // LensClear calls since the last log: the cost, logged every 300 frames
         float LensClear(Vector3 p, out string organ)
         {
             organ = null;
+            _lcCalls++;
+            if (Time.frameCount - _lcFrame >= 300) { Debug.Log("[Surgeo] Scope free: " + (_lcCalls / (float)Mathf.Max(1, Time.frameCount - _lcFrame)).ToString("0.0") + " clearance queries a frame over the last " + (Time.frameCount - _lcFrame) + " frames."); _lcCalls = 0; _lcFrame = Time.frameCount; }
             float c = Clearance != null ? LensDistance(p, 0.03f) : 1f;
             if (DissectWorld.Instance != null) { float w = DissectWorld.Instance.ClearanceAt(p, out organ); if (w < c) c = w; else organ = null; }
             return c;
@@ -780,11 +798,12 @@ namespace Surgeo.Demo
             float len = (target - lens).magnitude;
             if (len - 0.008f < 0.01f) return;
             float want = Mathf.Min(FrontWanted, len - 0.008f);
+            if (Time.frameCount < _agUntil && (target - _agTarget).sqrMagnitude < 0.002f * 0.002f && Vector3.Angle(shaft, _agShaft) < 1f) return;      // no free place was found a moment ago
             float af = AxisDistance(lens, target);
             if (af >= want) return;
             float least = Mathf.Min(MinInsideFor(shaft, inward), GuardMinInside);
             foreach (float floor in new[] { LensFloor, LensMin })
-                for (float t = inside - 0.004f; t >= least - 1e-4f; t -= 0.004f)
+                for (float t = inside - 0.008f; t >= least - 1e-4f; t -= 0.008f)
                 {
                     Vector3 l = pivot + shaft * t;
                     float lw = Mathf.Min(FrontWanted, (target - l).magnitude - 0.008f);
@@ -796,6 +815,7 @@ namespace Surgeo.Demo
                         return;
                     }
                 }
+            _agUntil = Time.frameCount + 15; _agTarget = target; _agShaft = shaft;      // none on this axis: not looked for again for 15 frames
         }
 
         /// <summary>-surgeo-scope-clip-view 2: a close-up of each placed clip from a pose with a clear line to it (ClipViewPose).</summary>
