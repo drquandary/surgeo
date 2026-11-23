@@ -70,6 +70,22 @@ def summary_lines(paths):
     out.append("  (a) organs in view not on the level-set path: %s  (%d of %d steps fail)" % ("PASS" if cen and not bad else "FAIL", len(bad), len(cen)))
     for n, c in sorted(names.items(), key=lambda t: -t[1])[:60]:
         out.append("        %3d steps  %s" % (c, n))
+    seen_steps = [r for r in cen if "seen_plain_mesh" in r]
+    if seen_steps:
+        def num(r, k):
+            try:
+                return float(r.get(k, "0"))
+            except ValueError:
+                return 0.0
+        tot_seen = sum(num(r, "seen_plain_mesh") for r in seen_steps)
+        conv = sum(num(r, "converted_on_demand") for r in seen_steps)
+        fr = [num(r, "converted_after_frames") for r in seen_steps if r.get("converted_after_frames", "n/a") != "n/a"]
+        info = sum(num(r, "frustum_only_plain") for r in seen_steps) / len(seen_steps)
+        out.append("      depth-tested census: %d plain-mesh sightings over %d steps, %d converted on demand%s; the old frustum-only count averaged %.0f meshes a step (info)"
+                   % (tot_seen, len(seen_steps), conv, " (mean %.0f frames from seen to converted)" % (sum(fr) / len(fr)) if fr else "", info))
+    unavailable = [r for r in cen if r.get("depth_test") == "unavailable"]
+    if unavailable:
+        out.append("      the depth test gave no answer at %d steps (the scope camera did not render, or the pass or compute is missing)" % len(unavailable))
     # (b)
     clips = {}
     for r in rows:
