@@ -12,6 +12,7 @@ namespace Surgeo.Runtime
         ComputeBuffer _gSolid, _gSolidBase, _gSolidDummy;
         float[] _solidFill;
         int _solidVer = -1;
+        readonly System.Collections.Generic.List<Vector2Int> _solidRanges = new System.Collections.Generic.List<Vector2Int>();
         Vector4 _solidReseedMin, _solidReseedMax; int _solidReseedSteps;
         long _solidHits; int _solidSteps;
 
@@ -31,7 +32,7 @@ namespace Surgeo.Runtime
             {
                 _gSolid?.Release(); _gSolid = new ComputeBuffer(StaticSolid.Packed.Length, 4);
                 cmd.SetBufferData(_gSolid, StaticSolid.Packed);
-                StaticSolid.TakeDirty(out _, out _); StaticSolid.TakeDirtyBox(out _, out _);
+                StaticSolid.ClearDirty(); StaticSolid.TakeDirtyBox(out _, out _);
                 _solidVer = StaticSolid.Version;
                 int outside = 0;
                 if (_rest != null)
@@ -52,7 +53,8 @@ namespace Surgeo.Runtime
             {
                 // an organ was added (on-demand): the changed cells go up, and only the particles inside the changed cells' box take the clearance they have now
                 // again (an organ they overlap at rest does not throw them out); every other particle keeps its baseline
-                if (StaticSolid.TakeDirty(out int first, out int count)) cmd.SetBufferData(_gSolid, StaticSolid.Packed, first, first, count);
+                StaticSolid.TakeDirty(_solidRanges);      // one range per z slab that changed
+                foreach (Vector2Int r in _solidRanges) cmd.SetBufferData(_gSolid, StaticSolid.Packed, r.x, r.x, r.y);
                 if (StaticSolid.TakeDirtyBox(out Vector3 rmin, out Vector3 rmax))
                 {
                     _solidReseedMin = new Vector4(rmin.x, rmin.y, rmin.z, 1f); _solidReseedMax = new Vector4(rmax.x, rmax.y, rmax.z, 0f); _solidReseedSteps = 1;

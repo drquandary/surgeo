@@ -23,7 +23,7 @@ namespace Surgeo.Runtime
         public static Vector3Int Dims { get; private set; }
         public static int Version { get; private set; }
         public static bool Active => Packed != null;
-        static long s_DirtyMin = long.MaxValue, s_DirtyMax = -1;
+        static long[] s_SlabMin, s_SlabMax; static long s_SlabCells;      // the changed cells of each z slab (first, last)
         // Each organ keeps its band cells (the cells that are not the outside plateau) as a sparse list, so that an organ OrganGive has moved can be placed again:
         // Follow() watches each layer's drawn mesh against the pose it was last placed at (round robin, one a frame) and, when it has moved more than 1 mm, scatters
         // the rest pose band cells by the local displacement (a 4 mm block field of the vertices' cur - rest), then rebuilds the combined field over the old and new
@@ -37,7 +37,7 @@ namespace Surgeo.Runtime
             public Vector3Int RestMin, RestMax, PlacedMin, PlacedMax; public int LastFrame = -1000;
         }
         static readonly System.Collections.Generic.List<Layer> s_Layers = new System.Collections.Generic.List<Layer>();
-        static int s_Rr;
+        static int s_Rr, s_LastRemerge = -1000;
         static Vector3Int s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), s_BoxMax = new Vector3Int(-1, -1, -1);
 
         /// <summary>The world box of the cells lowered since the last call (for re-seeding only the particles there); false when none.</summary>
@@ -52,14 +52,29 @@ namespace Surgeo.Runtime
         }
         static long s_Organs; static double s_Ms;
 
-        /// <summary>The cells (uint pairs) changed since the last call, as [first, count); false when nothing changed.</summary>
-        public static bool TakeDirty(out int first, out int count)
+        /// <summary>The cells (uint pairs) changed since the last call, one range [first, count) per z slab that has any (more than 64 slabs: one range over them all).</summary>
+        public static void TakeDirty(System.Collections.Generic.List<Vector2Int> ranges)
         {
-            first = count = 0;
-            if (s_DirtyMax < 0) return false;
-            first = (int)(s_DirtyMin >> 1); count = (int)(s_DirtyMax >> 1) - first + 1;
-            s_DirtyMin = long.MaxValue; s_DirtyMax = -1;
-            return true;
+            ranges.Clear();
+            if (s_SlabMin == null) return;
+            for (int z = 0; z < s_SlabMin.Length; z++)
+            {
+                if (s_SlabMax[z] < 0) continue;
+                int first = (int)(s_SlabMin[z] >> 1); ranges.Add(new Vector2Int(first, (int)(s_SlabMax[z] >> 1) - first + 1));
+                s_SlabMin[z] = long.MaxValue; s_SlabMax[z] = -1;
+            }
+            if (ranges.Count > 64)
+            {
+                int a = int.MaxValue, b = -1;
+                foreach (Vector2Int r in ranges) { a = Mathf.Min(a, r.x); b = Mathf.Max(b, r.x + r.y - 1); }
+                ranges.Clear(); ranges.Add(new Vector2Int(a, b - a + 1));
+            }
+        }
+
+        public static void ClearDirty()
+        {
+            if (s_SlabMin == null) return;
+            for (int z = 0; z < s_SlabMin.Length; z++) { s_SlabMin[z] = long.MaxValue; s_SlabMax[z] = -1; }
         }
 
         static int Get(long idx) { uint w = Packed[idx >> 1]; int v = (int)((idx & 1) != 0 ? (w >> 16) : (w & 0xFFFF)); return (v << 16) >> 16; }
@@ -67,8 +82,9 @@ namespace Surgeo.Runtime
         {
             uint u = (uint)(v & 0xFFFF); long k = idx >> 1; uint w = Packed[k];
             Packed[k] = (idx & 1) != 0 ? (w & 0x0000FFFFu) | (u << 16) : (w & 0xFFFF0000u) | u;
-            if (idx < s_DirtyMin) s_DirtyMin = idx;
-            if (idx > s_DirtyMax) s_DirtyMax = idx;
+            int z = (int)(idx / s_SlabCells);
+            if (idx < s_SlabMin[z]) s_SlabMin[z] = idx;
+            if (idx > s_SlabMax[z]) s_SlabMax[z] = idx;
         }
 
         /// <summary>Makes the grid over 'region' (world bounds) at 1 mm (raised past 80M cells); once.</summary>
@@ -90,7 +106,8 @@ namespace Surgeo.Runtime
             uint plus = (uint)((int)(ClampM / Unit) & 0xFFFF);
             uint both = plus | (plus << 16);
             for (long i = 0; i < Packed.LongLength; i++) Packed[i] = both;
-            s_DirtyMin = 0; s_DirtyMax = cells - 1;
+            s_SlabCells = (long)Dims.x * Dims.y; s_SlabMin = new long[Dims.z]; s_SlabMax = new long[Dims.z];
+            for (int z = 0; z < Dims.z; z++) { s_SlabMin[z] = long.MaxValue; s_SlabMax[z] = -1; }
             s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue); s_BoxMax = new Vector3Int(-1, -1, -1);
             Debug.Log("[Surgeo] static-solid: grid " + Dims.x + " x " + Dims.y + " x " + Dims.z + " = " + cells + " cells of " + (cell * 1e3f).ToString("0.##") + " mm, " + (Packed.LongLength * 4 >> 20) + " MB.");
         }
@@ -175,6 +192,7 @@ namespace Surgeo.Runtime
             if (m == null || m.vertexCount != L.Rest.Length) return;
             int ver = MeshBlend.VersionOf(m);
             if (m == L.M && ver == L.Ver) return;
+            if (Time.frameCount - s_LastRemerge < 10) return;      // at most one re-merge in 10 frames, for all organs
             if (Time.frameCount - L.LastFrame < 20) return;      // not marked seen: asked again when its turn comes round
             L.M = m; L.Ver = ver;
             Vector3[] cur = m.vertices;
@@ -183,7 +201,7 @@ namespace Surgeo.Runtime
             float scale = Mathf.Max(1e-6f, (L.T.lossyScale.x + L.T.lossyScale.y + L.T.lossyScale.z) / 3f);
             moved = Mathf.Sqrt(moved) * scale;
             if (moved < 0.001f) return;
-            L.LastFrame = Time.frameCount;
+            L.LastFrame = Time.frameCount; s_LastRemerge = Time.frameCount;
             Remerge(L, cur, moved);
         }
 
@@ -191,48 +209,17 @@ namespace Surgeo.Runtime
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             int dx = Dims.x, dy = Dims.y, dxy = dx * dy;
-            // 1. the displacement field: the mean (cur - rest) of the vertices in 4-cell blocks over the rest box, empty blocks filled from their neighbours
-            const int B = 4;
-            Vector3Int mn = L.RestMin, mx = L.RestMax;
-            int bx = (mx.x - mn.x) / B + 1, by = (mx.y - mn.y) / B + 1, bz = (mx.z - mn.z) / B + 1;
-            var sum = new Vector3[bx * by * bz]; var cnt = new int[bx * by * bz];
-            for (int v = 0; v < cur.Length; v++)
-            {
-                Vector3 pr = (L.T.TransformPoint(L.Rest[v]) - Origin) / Cell;
-                int ix = Mathf.FloorToInt((pr.x - mn.x) / B), iy = Mathf.FloorToInt((pr.y - mn.y) / B), iz = Mathf.FloorToInt((pr.z - mn.z) / B);
-                if (ix < 0 || iy < 0 || iz < 0 || ix >= bx || iy >= by || iz >= bz) continue;
-                int bi = ix + bx * (iy + by * iz);
-                sum[bi] += L.T.TransformVector(cur[v] - L.Rest[v]) / Cell; cnt[bi]++;      // in cells
-            }
-            var disp = new Vector3[bx * by * bz]; var have = new bool[bx * by * bz];
-            for (int b = 0; b < disp.Length; b++) if (cnt[b] > 0) { disp[b] = sum[b] / cnt[b]; have[b] = true; }
-            for (int pass = 0; pass < 6; pass++)
-            {
-                var nd = (Vector3[])disp.Clone(); var nh = (bool[])have.Clone();
-                for (int z = 0; z < bz; z++) for (int y = 0; y < by; y++) for (int x = 0; x < bx; x++)
-                {
-                    int b = x + bx * (y + by * z);
-                    if (have[b]) continue;
-                    Vector3 a = Vector3.zero; int n = 0;
-                    for (int ez = -1; ez <= 1; ez++) for (int ey = -1; ey <= 1; ey++) for (int ex = -1; ex <= 1; ex++)
-                    {
-                        int xx = x + ex, yy = y + ey, zz = z + ez;
-                        if (xx < 0 || yy < 0 || zz < 0 || xx >= bx || yy >= by || zz >= bz) continue;
-                        int b2 = xx + bx * (yy + by * zz);
-                        if (have[b2]) { a += disp[b2]; n++; }
-                    }
-                    if (n > 0) { nd[b] = a / n; nh[b] = true; }
-                }
-                disp = nd; have = nh;
-            }
+            // 1. the displacement field of the drawn mesh over the rest pose (shared with the depth check): the vertices' cur - rest in 4 mm blocks keyed by rest position
+            var keys = new Vector3[cur.Length]; var vals = new Vector3[cur.Length];
+            for (int v = 0; v < cur.Length; v++) { keys[v] = L.T.TransformPoint(L.Rest[v]); vals[v] = L.T.TransformVector(cur[v] - L.Rest[v]); }
+            DisplacementField field = DisplacementField.Build(keys, vals, 0.004f);
             // 2. the rest band cells scattered by that field
             var ni = new System.Collections.Generic.List<int>(L.RestIdx.Length); var nv = new System.Collections.Generic.List<short>(L.RestIdx.Length);
             for (int e = 0; e < L.RestIdx.Length; e++)
             {
                 int c = L.RestIdx[e];
                 int i = c % dx, j = (c / dx) % dy, k = c / dxy;
-                int ix = Mathf.Clamp((i - mn.x) / B, 0, bx - 1), iy = Mathf.Clamp((j - mn.y) / B, 0, by - 1), iz = Mathf.Clamp((k - mn.z) / B, 0, bz - 1);
-                Vector3 d = disp[ix + bx * (iy + by * iz)];
+                Vector3 d = field.Sample(Origin + new Vector3(i, j, k) * Cell) / Cell;
                 int ti = Mathf.RoundToInt(i + d.x), tj = Mathf.RoundToInt(j + d.y), tk = Mathf.RoundToInt(k + d.z);
                 if (ti < 0 || tj < 0 || tk < 0 || ti >= dx || tj >= dy || tk >= Dims.z) continue;
                 ni.Add(ti + dx * (tj + dy * tk)); nv.Add(L.RestVal[e]);
@@ -303,5 +290,68 @@ namespace Surgeo.Runtime
 
         /// <summary>The query the tools and the camera use: signed distance (negative inside); 8 mm when there is no field or the point is outside the grid.</summary>
         public static float Distance(Vector3 world, out Vector3 normal) { Distance(world, out normal, out float d); return d; }
+    }
+
+    /// <summary>
+    /// A block field of displacements: the mean of the values of the keys that fall in each block (4 mm), empty blocks filled from their neighbours (6 passes), so a
+    /// query is one array read. Built from the keys' world positions; Sample clamps to the box. Shared by StaticSolid.Remerge (keys: rest positions, values: cur - rest)
+    /// and the depth check (keys: current positions, values: rest - cur).
+    /// </summary>
+    internal sealed class DisplacementField
+    {
+        Vector3 _min; float _b; int _bx, _by, _bz; Vector3[] _d;
+
+        public static DisplacementField Build(Vector3[] keys, Vector3[] vals, float block)
+        {
+            var f = new DisplacementField();
+            Vector3 lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), hi = -lo;
+            foreach (Vector3 k in keys) { lo = Vector3.Min(lo, k); hi = Vector3.Max(hi, k); }
+            float b = block;
+            while (true)
+            {
+                f._bx = Mathf.CeilToInt((hi.x - lo.x) / b) + 5; f._by = Mathf.CeilToInt((hi.y - lo.y) / b) + 5; f._bz = Mathf.CeilToInt((hi.z - lo.z) / b) + 5;
+                if ((long)f._bx * f._by * f._bz <= 2_000_000L) break;
+                b *= 1.5f;
+            }
+            f._b = b; f._min = lo - Vector3.one * (2f * b);
+            int n = f._bx * f._by * f._bz;
+            var sum = new Vector3[n]; var cnt = new int[n];
+            for (int v = 0; v < keys.Length; v++)
+            {
+                int bi = f.Index(keys[v]); sum[bi] += vals[v]; cnt[bi]++;
+            }
+            var d = new Vector3[n]; var have = new bool[n];
+            for (int i = 0; i < n; i++) if (cnt[i] > 0) { d[i] = sum[i] / cnt[i]; have[i] = true; }
+            int bx = f._bx, by = f._by, bz = f._bz;
+            for (int pass = 0; pass < 6; pass++)
+            {
+                var nd = (Vector3[])d.Clone(); var nh = (bool[])have.Clone();
+                for (int z = 0; z < bz; z++) for (int y = 0; y < by; y++) for (int x = 0; x < bx; x++)
+                {
+                    int i = x + bx * (y + by * z);
+                    if (have[i]) continue;
+                    Vector3 a = Vector3.zero; int c = 0;
+                    for (int ez = -1; ez <= 1; ez++) for (int ey = -1; ey <= 1; ey++) for (int ex = -1; ex <= 1; ex++)
+                    {
+                        int xx = x + ex, yy = y + ey, zz = z + ez;
+                        if (xx < 0 || yy < 0 || zz < 0 || xx >= bx || yy >= by || zz >= bz) continue;
+                        int i2 = xx + bx * (yy + by * zz);
+                        if (have[i2]) { a += d[i2]; c++; }
+                    }
+                    if (c > 0) { nd[i] = a / c; nh[i] = true; }
+                }
+                d = nd; have = nh;
+            }
+            f._d = d;
+            return f;
+        }
+
+        int Index(Vector3 p)
+        {
+            int x = Mathf.Clamp(Mathf.FloorToInt((p.x - _min.x) / _b), 0, _bx - 1), y = Mathf.Clamp(Mathf.FloorToInt((p.y - _min.y) / _b), 0, _by - 1), z = Mathf.Clamp(Mathf.FloorToInt((p.z - _min.z) / _b), 0, _bz - 1);
+            return x + _bx * (y + _by * z);
+        }
+
+        public Vector3 Sample(Vector3 p) => _d[Index(p)];
     }
 }

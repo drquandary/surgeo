@@ -23,8 +23,17 @@ namespace Surgeo.Runtime
             // what the world has of this organ (decided lazily, again every 300 frames: an auto-add entry resolves late): Whole, taken whole; Cropped, the part within ClipR of the tool paths or the main tissue
             public int StateFrame = -100000; public bool Whole, Cropped, Logged; public float ClipR;
             // the drawn surface is the CURRENT mesh (OrganGive and the blends move it; the splats ride it), the grid is the rest pose it was baked at: a query point is
-            // taken back to the rest pose by the displacement of the nearest vertex (cur - rest), so the depth is of the surface that is drawn
-            public MeshFilter F; public Vector3[] Rest, Cur; public Mesh CurMesh; public int CurVer = int.MinValue; public long Corrected;
+            // taken back to the rest pose by a block displacement field of the mesh (DisplacementField: rest - cur keyed by current position, 4 mm blocks), rebuilt at most
+            // once per 10 frames and only for a grid that is asked about a point near it (its renderer's bounds + 20 mm) and whose mesh has changed since the bake
+            public MeshFilter F; public Renderer R; public Vector3[] Rest; public Mesh BakeMesh; public int BakeVer;
+            public DisplacementField Field; public Mesh FieldMesh; public int FieldVer = int.MinValue, FieldFrame = -1000;
+        }
+
+        static bool DepthNear(DepthGrid g, Vector3 world)
+        {
+            if (g.R == null) return true;
+            Bounds b = g.R.bounds; b.Expand(0.04f);
+            return b.Contains(world);
         }
 
         /// <summary>The point in the grid's own (rest pose) space that matches a world point of the drawn, possibly displaced, surface.</summary>
@@ -35,14 +44,15 @@ namespace Surgeo.Runtime
             Mesh m = g.F.sharedMesh;
             if (m == null || m.vertexCount != g.Rest.Length) return lp;
             int ver = MeshBlend.VersionOf(m);
-            if (m != g.CurMesh || ver != g.CurVer || g.Cur == null) { g.Cur = m.vertices; g.CurMesh = m; g.CurVer = ver; }
-            float best = float.MaxValue; int bi = -1;
-            Vector3[] cur = g.Cur;
-            for (int i = 0; i < cur.Length; i++) { float d = (cur[i] - lp).sqrMagnitude; if (d < best) { best = d; bi = i; } }
-            if (bi < 0) return lp;
-            Vector3 disp = cur[bi] - g.Rest[bi];
-            if (disp.sqrMagnitude > 1e-12f) g.Corrected++;
-            return lp - disp;
+            if (m == g.BakeMesh && ver == g.BakeVer) return lp;      // not moved since the bake: no work
+            if (g.Field == null || ((m != g.FieldMesh || ver != g.FieldVer) && Time.frameCount - g.FieldFrame >= 10))
+            {
+                Vector3[] cur = m.vertices;
+                var keys = new Vector3[cur.Length]; var vals = new Vector3[cur.Length];
+                for (int v = 0; v < cur.Length; v++) { keys[v] = g.T.TransformPoint(cur[v]); vals[v] = g.T.TransformPoint(g.Rest[v]) - keys[v]; }
+                g.Field = DisplacementField.Build(keys, vals, 0.004f); g.FieldMesh = m; g.FieldVer = ver; g.FieldFrame = Time.frameCount;
+            }
+            return g.T.InverseTransformPoint(world + g.Field.Sample(world));
         }
 
         static void DepthState(DepthGrid g)
@@ -75,7 +85,7 @@ namespace Surgeo.Runtime
             int cx = Mathf.Max(1, Mathf.CeilToInt(nx * s / cellL)), cy = Mathf.Max(1, Mathf.CeilToInt(ny * s / cellL)), cz = Mathf.Max(1, Mathf.CeilToInt(nz * s / cellL));
             if ((long)cx * cy * cz > 40_000_000L) return;
             var g = new DepthGrid { Name = name, T = transform, Origin = origin, Cell = cellL, Nx = cx, Ny = cy, Nz = cz, D = new sbyte[cx * cy * cz] };
-            if (_filter != null && _filter.sharedMesh != null) { g.F = _filter; g.Rest = _filter.sharedMesh.vertices; }      // the rest pose the grid was baked from
+            if (_filter != null && _filter.sharedMesh != null) { g.F = _filter; g.R = _renderer; g.Rest = _filter.sharedMesh.vertices; g.BakeMesh = _filter.sharedMesh; g.BakeVer = MeshBlend.VersionOf(_filter.sharedMesh); }      // the rest pose the grid was baked from
             float perUnit = scale / DepthUnit;
             for (int k = 0; k < cz; k++) for (int j = 0; j < cy; j++) for (int i = 0; i < cx; i++)
             {
@@ -93,7 +103,7 @@ namespace Surgeo.Runtime
             float best = float.NegativeInfinity; organ = null;
             foreach (DepthGrid g in s_Depth)
             {
-                if (g.T == null || (exclude != null && exclude.Contains(g.Name)) || DepthSkip(g, world)) continue;
+                if (g.T == null || (exclude != null && exclude.Contains(g.Name)) || !DepthNear(g, world) || DepthSkip(g, world)) continue;
                 Vector3 lp = DepthLocal(g, world);
                 Vector3 u = (lp - g.Origin) / g.Cell;
                 int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
@@ -109,7 +119,7 @@ namespace Surgeo.Runtime
         {
             foreach (DepthGrid g in s_Depth)
             {
-                if (g.T == null || into.Contains(g.Name) || DepthSkip(g, world)) continue;
+                if (g.T == null || into.Contains(g.Name) || !DepthNear(g, world) || DepthSkip(g, world)) continue;
                 Vector3 u = (DepthLocal(g, world) - g.Origin) / g.Cell;
                 int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
                 if (i < 0 || j < 0 || k < 0 || i >= g.Nx || j >= g.Ny || k >= g.Nz) continue;
