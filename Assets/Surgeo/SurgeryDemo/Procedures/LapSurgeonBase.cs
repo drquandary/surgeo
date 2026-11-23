@@ -145,6 +145,7 @@ namespace Surgeo.Demo
             if (SurgeoCommandLine.Has("-surgeo-lap-no-embed") || StraightPaths) { EmbedJoined = false; Debug.Log("[Surgeo] Lap surgeon: the joined particles are left to the rest support (-surgeo-lap-no-embed)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-guard") || StraightPaths) { GuardMoves = false; Debug.Log("[Surgeo] Lap surgeon: only a move's goal is kept out of the soft bodies (-surgeo-lap-no-guard)."); }
             if (SurgeoCommandLine.Has("-surgeo-lap-no-static-contact") || StraightPaths) { StaticContacts = false; Debug.Log("[Surgeo] Lap surgeon: the soft bodies do not collide with the static anatomy (-surgeo-lap-no-static-contact)."); }
+            PlanAutoAddCollect();      // -surgeo-world-auto-add: the plan's tool points, before the static skins and the world choose their organs
             Give = FindAnyObjectByType<OrganGive>();
             HookAudit();
             if (FieldLast) Debug.Log("[Surgeo] Lap surgeon: field last word on: at the end of every step, before the step caps, the field bodies are pushed out of both static fields again (-surgeo-lap-no-field-last: off).");
