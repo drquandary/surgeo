@@ -1010,7 +1010,6 @@ namespace Surgeo.Demo
                                     if (dis.Port != dport) yield return InsertInto(dis, dport, 0.06f, 2.2f);
                                     bool dEnergy = dis.Tool == LapTool.Hook || dis.Tool == LapTool.Sealer;
                                     _planTool = dis;
-                                    dis.Engaged = true;      // the tip pushes nothing of the specimen's while it dissects
                                     int totalStrokes = 0;
                                     for (int pass = 1; pass <= dissectPasses && tears > allowed; pass++)
                                     {
@@ -1064,6 +1063,7 @@ namespace Surgeo.Demo
                                             // off the specimen: a few mm back toward the port, then in to the chain's start from the staying side
                                             Vector3 tipNow = dis.Tip.position;
                                             Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
+                                            dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
                                             yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
                                             yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
                                             int nStr = Mathf.Max(1, cp.Count - 1);
@@ -1071,11 +1071,13 @@ namespace Surgeo.Demo
                                             {
                                                 Vector3 sa = cp[si], sb = cp.Count > 1 ? cp[si + 1] : cp[si] + Vector3.Cross(co[si], Vector3.up).normalized * reach;
                                                 Scope((sa + sb) * 0.5f, 0.055f);
+                                                dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the specimen's while it dissects
                                                 yield return MoveTip(dis, dport, sa, 0.3f);
                                                 Vector3 tipA = dis.Tip.position;
                                                 if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
                                                 yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
                                                 if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
+                                                dis.Engaged = false;
                                                 Vector3 tipB = dis.Tip.position;
                                                 // the tip's actual swept segment, taken back to rest on this chain's own tissue
                                                 Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
