@@ -458,7 +458,8 @@ class Run:
                     os.makedirs(shots, exist_ok=True)
                     more = ["-surgeo-lap-tool-check", os.path.join(self.od, "probe_%s" % cn), "-surgeo-step-shots", shots] \
                         + (["-surgeo-gb-census"] if k["census"] else [])
-                    died = self.player(exe, lprobe, more + extra, a.limit)
+                    pex = [x.replace("{case}", cn) for x in a.probe_extra.split()] if a.probe_extra else []
+                    died = self.player(exe, lprobe, more + merge_flags(extra, pex) if pex else more + extra, a.limit)
                     if died:
                         self.log("  FAIL: probe run died: " + died); worst = 1; continue
                 env = dict(os.environ, REGRESS_OUT=self.od)
@@ -488,6 +489,7 @@ def main():
     ap.add_argument("mode", nargs="?", default="build", choices=["build", "nobuild", "scene", "player", "buildonly"])
     ap.add_argument("accept", nargs="?", default="")
     ap.add_argument("--extra", default="")
+    ap.add_argument("--probe-extra", default="")      # flags for the probe run only (e.g. -surgeo-record, which the warm and timing runs must not write)
     ap.add_argument("--scene-extra", dest="scene_extra", default="", help="more flags for the scene's build (build, scene, buildonly)")
     ap.add_argument("--project", default="")
     ap.add_argument("--builds", default="")
