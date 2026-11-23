@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
@@ -29,11 +31,21 @@ namespace Surgeo.Runtime
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
         static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;
         static Bounds s_LsRegion; static bool s_LsRegionKnown;
+        // the work arrays are pooled: grown when an organ needs more, kept for the next organ, dropped at the end of the attach pass
+        static byte[] s_PoolSt, s_PoolMask; static float[] s_PoolPhi, s_PoolDist;
+        static long s_LsPeakBytes;
+
+        static T[] Pool<T>(ref T[] a, long need)
+        {
+            if (a == null || a.LongLength < need) { a = null; a = new T[Math.Min(Math.Max(need, 1), 70_000_000L)]; }
+            return a;
+        }
+        static void LsPeak() { long b = GC.GetTotalMemory(false); if (b > s_LsPeakBytes) s_LsPeakBytes = b; }
 
         /// <summary>Reset at the start of an attach pass.</summary>
         private static void LevelSetBegin()
         {
-            s_LsOrgans = 0; s_LsFallback = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false;
+            s_LsOrgans = 0; s_LsFallback = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false; s_LsPeakBytes = 0;
             Bounds b = new Bounds(); bool any = false;
             foreach (WorldTissue t in WorldTissue.All)
             {
@@ -43,12 +55,17 @@ namespace Surgeo.Runtime
                 if (!any) { b = r.bounds; any = true; } else b.Encapsulate(r.bounds);
             }
             if (any) { b.Expand(2f * Arg("-surgeo-static-levelset-near", 60f) * 1e-3f); s_LsRegion = b; s_LsRegionKnown = true; }
+            else Debug.LogWarning("[Surgeo] static-levelset: no data tissues yet, so no operative region: every organ takes N = 2.");
         }
 
         private static void LevelSetEnd()
         {
+            LsPeak();
+            long pool = (s_PoolSt?.LongLength ?? 0) + (s_PoolMask?.LongLength ?? 0) + 4L * ((s_PoolPhi?.LongLength ?? 0) + (s_PoolDist?.LongLength ?? 0));
             Debug.Log("[Surgeo] static-levelset: " + s_LsOrgans + " organs on the paper surface, " + s_LsFallback + " organs left on the old skin, " + s_LsSplats + " splats (" +
-                      (s_LsSplats * 64L / 1048576f).ToString("0") + " MB), " + s_LsMs + " ms in all.");
+                      (s_LsSplats * 64L / 1048576f).ToString("0") + " MB), " + s_LsMs + " ms in all; peak managed memory " + (s_LsPeakBytes >> 20) + " MB, work arrays " + (pool >> 20) + " MB (dropped now).");
+            s_PoolSt = null; s_PoolMask = null; s_PoolPhi = null; s_PoolDist = null;
+            GC.Collect();
         }
 
         /// <summary>The level-set bake; false (with the reason logged) leaves the old bake to run.</summary>
@@ -93,7 +110,7 @@ namespace Surgeo.Runtime
             Vector3 O = vmin - Vector3.one * (M * s);
 
             // 1 surface voxels (bit 1)
-            var st = new byte[cells];
+            byte[] st = Pool(ref s_PoolSt, cells); Array.Clear(st, 0, (int)cells);
             long surf = 0;
             for (int t = 0; t < nt; t++)
             {
@@ -141,7 +158,7 @@ namespace Surgeo.Runtime
             if (fg == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no foreground voxels): old skin."); return false; }
 
             // 3 label, and the trusted mask: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step)
-            var mask = new byte[cells];
+            byte[] mask = Pool(ref s_PoolMask, cells); Array.Clear(mask, 0, (int)cells);
             front = new List<int>();
             for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
             {
@@ -177,19 +194,20 @@ namespace Surgeo.Runtime
 
             // 4 redistance (the paper's pass count unless -surgeo-static-levelset-passes K > 0: deviation D-A3)
             int passes = (int)Arg("-surgeo-static-levelset-passes", 0f);
-            var phi0 = new float[cells];
+            float[] phi0 = Pool(ref s_PoolPhi, cells);
             for (long c = 0; c < cells; c++) phi0[c] = (st[c] & 2) == 0 ? 1f : -1f;
-            DissectWorld.PaperRedistanceDist(rcs, phi0, nx, ny, nz, passes, out float[] dist);
-            phi0 = null;
+            float[] dist = Pool(ref s_PoolDist, cells);
+            RedistPooled(rcs, phi0, nx, ny, nz, passes, dist);
+            LsPeak();
             const float far = 1e9f;
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
-            mask = null; st = null;
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
 
             // 5 to 8: the kept voxels (0 <= d < 0.5 spacings), their normals and pushed places
-            var keptIdx = new int[cells];
-            for (long c = 0; c < cells; c++) keptIdx[c] = -1;
-            var kCentre = new List<Vector3>(); var kPos = new List<Vector3>(); var kN = new List<Vector3>(); var kVox = new List<int>();
+            // the voxel -> kept index map lives in the phi array's memory (the redistance is done with it)
+            Span<int> keptIdx = MemoryMarshal.Cast<float, int>(new Span<float>(phi0, 0, (int)cells));
+            keptIdx.Fill(-1);
+            var kCentre = new List<Vector3>(); var kPos = new List<Vector3>(); var kN = new List<Vector3>();
             float rad = 0.5f * hL;
             for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
             {
@@ -202,10 +220,8 @@ namespace Surgeo.Runtime
                 Vector3 n = -g / gl;
                 Vector3 centre = O + new Vector3(i + 0.5f, j + 0.5f, k + 0.5f) * s;
                 keptIdx[i + nx * j + nxy * k] = kCentre.Count;
-                kVox.Add(i + nx * j + nxy * k);
                 kCentre.Add(centre); kN.Add(n); kPos.Add(centre + 0.85f * d * rad * n);
             }
-            dist = null;
             int nk = kCentre.Count;
             if (nk == 0)
             {
@@ -234,7 +250,8 @@ namespace Surgeo.Runtime
                     if (d2 < bestD2[q]) { bestD2[q] = d2; bestT[q] = t; bestU[q] = wb; bestV[q] = wc; }
                 }
             }
-            keptIdx = null;
+            LsPeak();
+            if (cells > 10_000_000L) GC.Collect();
             int unbound = 0;
             for (int q = 0; q < nk; q++)
             {
@@ -257,6 +274,30 @@ namespace Surgeo.Runtime
         }
 
         private bool _levelSet;
+
+        // PaperRedistanceDist (DissectWorld.LevelSet.cs) with the caller's arrays: the same ping-pong of the PaperRedistance kernel,
+        // phi in (+1 inside, -1 outside), the distance in voxels out; nothing is allocated on the managed side.
+        private static void RedistPooled(ComputeShader cs, float[] phi, int nx, int ny, int nz, int iterations, float[] distOut)
+        {
+            int count = nx * ny * nz;
+            int gx = (nx + 7) / 8, gy = (ny + 7) / 8, gz = (nz + 7) / 8;
+            int iter = iterations > 0 ? iterations : Mathf.Max(nx, Mathf.Max(ny, nz));
+            int kIt = cs.FindKernel("PaperRedistance");
+            var a = new ComputeBuffer(count, 4); var b = new ComputeBuffer(count, 4);
+            try
+            {
+                a.SetData(phi, 0, 0, count);
+                cs.SetInts("_RdDims", nx, ny, nz, 0);
+                for (int i = 0; i < iter; i++)
+                {
+                    cs.SetBuffer(kIt, "_RdIn", a); cs.SetBuffer(kIt, "_RdOut", b);
+                    cs.Dispatch(kIt, gx, gy, gz);
+                    var t = a; a = b; b = t;
+                }
+                a.GetData(distOut, 0, 0, count);
+            }
+            finally { a.Release(); b.Release(); }
+        }
 
         // Triangle-box overlap by the separating axis test (Akenine-Moller): the box has half size h about c; the triangle's points a, b, c.
         private static bool TriBox(Vector3 a0, Vector3 b0, Vector3 c0, Vector3 ctr, float h)

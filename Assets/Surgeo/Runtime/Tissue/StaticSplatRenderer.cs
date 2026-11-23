@@ -172,10 +172,21 @@ namespace Surgeo.Runtime
                 }
             }
             // nearest the cavity first does not matter for a fixed budget; largest last so small organs are never starved
-            targets.Sort((a, b) => Area(a).CompareTo(Area(b)));
+            if (s_LevelSet)
+            {
+                // the region first, nearest first: when the total cap is passed the organs farthest from the operation are the ones left on the old skin
+                LevelSetBegin();
+                targets.Sort((a, b) =>
+                {
+                    float da = s_LsRegionKnown ? s_LsRegion.SqrDistance(a.GetComponent<Renderer>() != null ? a.GetComponent<Renderer>().bounds.center : Vector3.zero) : 0f;
+                    float db = s_LsRegionKnown ? s_LsRegion.SqrDistance(b.GetComponent<Renderer>() != null ? b.GetComponent<Renderer>().bounds.center : Vector3.zero) : 0f;
+                    int c = da.CompareTo(db);
+                    return c != 0 ? c : Area(a).CompareTo(Area(b));
+                });
+            }
+            else targets.Sort((a, b) => Area(a).CompareTo(Area(b)));
             float mm = Arg("-surgeo-static-splats", 0.8f);
             int made = 0;
-            if (s_LevelSet) LevelSetBegin();
             foreach (MeshFilter f in targets)
             {
                 if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null || f.sharedMesh == null) continue;
