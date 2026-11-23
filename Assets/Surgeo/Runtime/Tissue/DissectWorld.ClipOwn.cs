@@ -99,5 +99,23 @@ namespace Surgeo.Runtime
             expected = Mathf.Max(1, Mathf.RoundToInt((2f * half / sp + 1f) * Mathf.PI * tube * tube / (sp * sp)));
             return true;
         }
+
+        /// <summary>Keeps only the tissue's own particles inside a box (world): what a search along the vessel needs to scan, not the whole world.</summary>
+        public bool ClipPrefilter(ITissue tissue, Vector3[] pos, int[] organ, Vector3 min, Vector3 max, out Vector3[] fpos, out int[] forg)
+        {
+            fpos = null; forg = null;
+            int o = LiveOrgan(tissue as WorldTissue);
+            if (!_built || o < 0 || pos == null || organ == null) return false;
+            var p = new List<Vector3>(); var g = new List<int>();
+            for (int a = 0; a < pos.Length && a < organ.Length; a++)
+            {
+                if (organ[a] != o) continue;
+                Vector3 q = pos[a];
+                if (q.x < min.x || q.y < min.y || q.z < min.z || q.x > max.x || q.y > max.y || q.z > max.z) continue;
+                p.Add(q); g.Add(o);
+            }
+            fpos = p.ToArray(); forg = g.ToArray();
+            return true;
+        }
     }
 }

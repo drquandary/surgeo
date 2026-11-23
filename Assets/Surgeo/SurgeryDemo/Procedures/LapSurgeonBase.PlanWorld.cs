@@ -1525,9 +1525,20 @@ namespace Surgeo.Demo
             if (!s_ClipSnap || s.World == null || s.Line == null || s.Line.Length < 2) yield break;
             yield return WorldFreshPositions();
             if (!_snapHave) yield break;
+            WorldClipBounds(s, share, out float lo, out float hi);
+            // only the vessel's own particles near the span the search may take (its box plus 12 mm), scanned for every candidate: not the whole world's
+            {
+                Vector3 bmin = Vector3.positiveInfinity, bmax = Vector3.negativeInfinity;
+                for (int k = 0; k <= 24; k++)
+                {
+                    Vector3 cc = WorldPlanNow(s, Mathf.Lerp(lo, hi, k / 24f), out _);
+                    bmin = Vector3.Min(bmin, cc); bmax = Vector3.Max(bmax, cc);
+                }
+                Vector3 m = Vector3.one * 0.012f;
+                if (DissectWorld.Instance != null && DissectWorld.Instance.ClipPrefilter(s.World, _snapPos, _snapOrg, bmin - m, bmax + m, out Vector3[] fp, out int[] fo)) { _snapPos = fp; _snapOrg = fo; }
+            }
             if (!WorldSlabAt(s, share, 1f, out int count, out int need, out _, out _)) yield break;
             if (count >= need) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at " + Pct(s.Share(share)) + " %: " + count + " particles in the jaws (need " + need + "); kept."); yield break; }
-            WorldClipBounds(s, share, out float lo, out float hi);
             float lineLen = Mathf.Max(1e-4f, Length(s.Line)), span = Mathf.Max(1e-3f, Mathf.Abs(s.To - s.From));
             float step = Mathf.Clamp(0.0006f / (lineLen * span), 1e-4f, 0.02f);      // 0.6 mm along the line
             for (int k = 1; k * step <= 1f; k++)
@@ -1572,6 +1583,7 @@ namespace Surgeo.Demo
             WorldAim(s, "clip (placing)", share, ref centre, ref axis);
             if (s_ClipSnap && _snapHave && DissectWorld.Instance != null)
             {
+                yield return WorldFreshPositions();      // the jaws took seconds to come in: the particles' places now
                 // the jaws' centre across the tube to the centroid of the vessel's own particles in the slab (the along part dropped)
                 float rr = WorldRadius(t, centre, axis, 0.002f) * 1.8f;
                 if (DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, rr, out int pc, out Vector3 pcen, out _) && pc > 0)
