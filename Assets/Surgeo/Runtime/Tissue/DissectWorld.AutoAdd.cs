@@ -227,13 +227,13 @@ namespace Surgeo.Runtime
                     string ext3 = (ex1 * 1e3f).ToString("0") + " x " + (ex2 * 1e3f).ToString("0") + " x " + (ex3 * 1e3f).ToString("0") + " mm";
                     string cls, why;
                     // a sheet must also COVER its principal plane: its area over the plane's box (both faces of a closed mesh count) is a share of it; a branching
-                    // vessel tree spreads over two axes too, but its area is a small part of the plane's. Under 0.3 it is a tube (cropped).
+                    // vessel tree spreads over two axes too, but its area is a small part of the plane's. Under 0.5 it is a tube (cropped).
                     float areaFill = (float)(area / ((open ? 1.0 : 2.0) * System.Math.Max(1e-9, (double)ex1 * ex2)));
                     string fillNote = ", area fill " + areaFill.ToString("0.00");
-                    if (open && areaFill >= 0.3f) { cls = "sheet"; why = "open mesh, " + boundary + " of " + edgeUse.Count + " edges single-use, extents " + ext3 + fillNote; }
+                    if (open && areaFill >= 0.5f) { cls = "sheet"; why = "open mesh, " + boundary + " of " + edgeUse.Count + " edges single-use, extents " + ext3 + fillNote; }
                     else if (open) { cls = "tube"; why = "open mesh but a tree, not a sheet: extents " + ext3 + fillNote; }
-                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2 && areaFill >= 0.3f) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm" + fillNote; }
-                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
+                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.1f * ex2 && areaFill >= 0.5f) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm" + fillNote; }
+                    else if (ex2 >= 0.3f * ex1 && thickness <= 0.1f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
                     // reachable from a tool point without crossing the lining: of the vertices within R (at most 300, evenly spread), the share whose
