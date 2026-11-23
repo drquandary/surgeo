@@ -245,6 +245,8 @@ namespace Surgeo.Demo
                 float keep = Mathf.Min(0.6f * LensClearance, 0.8f * _poseClear);
                 // Particle tissue come between the held pose and the target: searched again, at most once a second.
                 bool hidden = _hasPose && Time.unscaledTime - _poseTime > 1f && WorldBlockedAt(pivot + _poseShaft * _poseInside, target, Mathf.Max(0.02f, distance * 0.35f)) >= 0f;
+                // -surgeo-scope-clear-view 1: an instrument's shaft has come between the held pose's lens and the target: searched again, at most twice a second
+                if (ClearView && !hidden && _hasPose && Time.unscaledTime - _poseTime > 0.5f && !ToolsClearOfSight(pivot + _poseShaft * _poseInside, target)) hidden = true;
                 if ((same || fresh) && !hidden && LensDistance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
                 {
                     shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
@@ -576,7 +578,7 @@ namespace Surgeo.Demo
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f;
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || ToolsClearOfSight(l, target));
             if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
             // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post
@@ -657,6 +659,57 @@ namespace Surgeo.Demo
         }
 
         float _lastPoseLog = -10f;
+
+        /// <summary>-surgeo-scope-clear-view 1: the scope takes a pose that sees the target with no instrument shaft between (any action: clip, tie, cut, grasp).</summary>
+        public static readonly bool ClearView = SurgeoCommandLine.RawValue("-surgeo-scope-clear-view") == "1";
+        /// <summary>The instruments' shafts the last pose search counted in the way (read by the self-check).</summary>
+        public int ViewBlockedByTools { get; private set; }
+
+        /// <summary>
+        /// False when an instrument other than the scope has its shaft near the line from the lens to the target. The last 8 mm of the
+        /// instrument from its tip (the jaws working on the target) is left out, as the part of the line within 8 mm of the target is.
+        /// The shaft counts from there to the instrument's port (or 25 cm).
+        /// </summary>
+        public bool ToolsClearOfSight(Vector3 lens, Vector3 target)
+        {
+            Vector3 view = target - lens; float vl = view.magnitude;
+            if (vl < 1e-4f) return true;
+            Vector3 vdir = view / vl;
+            Vector3 sightEnd = target - vdir * Mathf.Min(0.008f, 0.5f * vl);
+            foreach (LapInstrument li in LapInstrument.All)
+            {
+                if (li == null || !li.isActiveAndEnabled || li.Tool == LapTool.Scope || li.Tip == null) continue;
+                Vector3 fwd = li.transform.forward;
+                Vector3 a = li.Tip.position - fwd * 0.008f;
+                Vector3 b = li.Port != null ? li.Port.transform.position : a - fwd * 0.25f;
+                if ((b - a).sqrMagnitude < 1e-8f) continue;
+                if (SegmentDistance(lens, sightEnd, a, b) < li.ShaftRadius + 0.004f) { ViewBlockedByTools++; return false; }
+            }
+            return true;
+        }
+
+        static float SegmentDistance(Vector3 p0, Vector3 p1, Vector3 q0, Vector3 q1)
+        {
+            Vector3 d1 = p1 - p0, d2 = q1 - q0, r = p0 - q0;
+            float a = Vector3.Dot(d1, d1), e = Vector3.Dot(d2, d2), f = Vector3.Dot(d2, r);
+            float s, t;
+            if (a < 1e-12f && e < 1e-12f) return r.magnitude;
+            if (a < 1e-12f) { s = 0f; t = Mathf.Clamp01(f / e); }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e < 1e-12f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2), den = a * e - b * b;
+                    s = den > 1e-12f ? Mathf.Clamp01((b * f - c * e) / den) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                    else if (t > 1f) { t = 1f; s = Mathf.Clamp01((b - c) / a); }
+                }
+            }
+            return ((p0 + d1 * s) - (q0 + d2 * t)).magnitude;
+        }
 
         /// <summary>The scope outside, above the umbilical port, ready to go in.</summary>
         public void ParkScope()

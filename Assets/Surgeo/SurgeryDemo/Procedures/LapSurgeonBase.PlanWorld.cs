@@ -1235,6 +1235,14 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Plan (world): " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " % (radius " + (radius * 1000f).ToString("0.0") + " mm" + (on ? ")" : "; the world took no clip)") + ".");
             yield return Jaws(applier, 0.6f, 0.25f);
             yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+            if (LapDirector.ClearView && on)
+            {
+                // -surgeo-scope-clear-view 1: the applier drawn well back, the scope aimed at the clip (the pose search keeps its shaft out of the line), and a picture of it
+                yield return MoveTip(applier, port, centre - shaft * 0.06f, 1.4f);
+                Scope(centre + Anterior * 0.003f, 0.05f);
+                yield return Wait(0.6f);
+                Moment("clipview_" + s.Name.Replace(' ', '_') + "_" + _worldClips.Count);
+            }
             if (clip) model.gameObject.SetActive(true);
         }
 
