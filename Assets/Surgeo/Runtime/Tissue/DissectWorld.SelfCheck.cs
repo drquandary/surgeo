@@ -59,7 +59,7 @@ namespace Surgeo.Runtime
         void SelfCheckTick()
         {
             if (!SelfCheck || !_built) return;
-            if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
+            if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
             {
                 _scAskedStep = _step; _posAsked = Time.unscaledTime;
@@ -163,11 +163,13 @@ namespace Surgeo.Runtime
 
         /// <summary>
         /// Check (e): how deep each instrument lies inside the static organs on the paper's surface (they have no particles, so nothing pushes
-        /// them): the tip and jaw points (the capsule when there is one, else the tip and 2, 4, 6 mm behind it) and the shaft from 15 mm past
-        /// its port to the tip every 5 mm, each deeper by the instrument's radius (the capsule's surface, not its axis). Every step.
+        /// them): the tip and jaw points (the capsule when there is one, else the tip and 2, 4, 6 mm behind it) and the shaft from 5 mm past
+        /// its port to the tip every 5 mm, each deeper by the instrument's radius (the capsule's surface, not its axis). Every 10th step and at each
+        /// step end. For each tool, the organs its own trocar's axis pierces (on it or within 3 mm, outer end to inner end) are left out.
         /// </summary>
         void SelfCheckStaticDepth()
         {
+            var pierced = new HashSet<string>();
             foreach (LapInstrument li in LapInstrument.All)
             {
                 if (li == null || !li.isActiveAndEnabled || li.Tip == null) continue;
@@ -179,13 +181,21 @@ namespace Surgeo.Runtime
                     for (int i = 0; i <= ns; i++) pts.Add((Vector3.Lerp(c0, c1, i / (float)ns), cr));
                 }
                 else for (int i = 0; i < 4; i++) pts.Add((li.Tip.position - fwd * (0.002f * i), li.ShaftRadius));
-                Vector3 from = li.Port != null ? li.Port.transform.position + (li.Tip.position - li.Port.transform.position).normalized * 0.015f : li.Tip.position - fwd * 0.2f;
+                // The organs this tool's own port pierces (the wall's muscles, the lining) are left out for it: any organ that lies on, or within 3 mm of,
+                // the trocar's axis from its outer end to its inner end. Decided by the geometry of the port, not by names.
+                pierced.Clear();
+                if (li.Port != null)
+                {
+                    Trocar tr = li.Port; Vector3 ta = tr.transform.forward, outer = tr.transform.position - ta * (tr.PivotDepth + 0.005f), inner = tr.transform.position + ta * (tr.Inside + 0.005f);
+                    for (float d = 0f; d <= 1.0001f; d += 0.05f) StaticSplatRenderer.StaticOrgansNear(Vector3.Lerp(outer, inner, d), 0.003f, pierced);
+                }
+                Vector3 from = li.Port != null ? li.Port.transform.position + (li.Tip.position - li.Port.transform.position).normalized * 0.005f : li.Tip.position - fwd * 0.2f;
                 float shaftLen = (li.Tip.position - from).magnitude;
                 if (shaftLen > 0.005f) for (float d = 0f; d < shaftLen; d += 0.005f) pts.Add((Vector3.Lerp(from, li.Tip.position, d / shaftLen), li.ShaftRadius));
                 float best = 0f; string bestOrgan = null;
                 foreach (var pr in pts)
                 {
-                    float depth = StaticSplatRenderer.StaticDepthAt(pr.p, out string organ);
+                    float depth = StaticSplatRenderer.StaticDepthAt(pr.p, out string organ, pierced);
                     if (organ == null) continue;
                     depth += pr.r;
                     if (depth > best) { best = depth; bestOrgan = organ; }
@@ -312,6 +322,7 @@ namespace Surgeo.Runtime
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));
             _scTip.Clear();
             // (e) instruments in static organs
+            if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
             if (StaticSplatRenderer.StaticDepthOrgans > 0)
                 foreach (var kv in _scStatic) Debug.Log(head + "static step='" + step + "' tool='" + kv.Key + "' organ='" + (kv.Value.organ ?? "none") + "' deepest_mm=" + (kv.Value.depth * 1000f).ToString("0.00") + " " + (kv.Value.depth <= SelfCheckLimit ? "PASS" : "FAIL"));
             else Debug.Log(head + "static step='" + step + "' no static organ on the paper surface kept a depth grid INFO");

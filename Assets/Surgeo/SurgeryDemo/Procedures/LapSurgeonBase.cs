@@ -360,6 +360,7 @@ namespace Surgeo.Demo
             _run = null;
             _running = false;
             Paused = false;
+            if (Director != null) Director.ClearForcedLens();      // a clip view stopped half way must not leave the scope held
             ReleaseAll();
             foreach (var kv in _rest) kv.Key.SetPositionAndRotation(kv.Value.position, kv.Value.rotation);
             foreach (LapInstrument i in Tools) if (i != null) { i.Jaw = 0f; i.Active = false; i.Engaged = false; i.Port = null; }

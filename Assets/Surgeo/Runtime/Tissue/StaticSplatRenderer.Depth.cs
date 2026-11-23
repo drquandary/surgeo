@@ -42,12 +42,12 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>How deep (m, positive inside) a world point lies in the deepest static organ that has a kept grid, and which; negative or -1 outside all.</summary>
-        public static float StaticDepthAt(Vector3 world, out string organ)
+        public static float StaticDepthAt(Vector3 world, out string organ, HashSet<string> exclude = null)
         {
             float best = float.NegativeInfinity; organ = null;
             foreach (DepthGrid g in s_Depth)
             {
-                if (g.T == null) continue;
+                if (g.T == null || (exclude != null && exclude.Contains(g.Name))) continue;
                 Vector3 lp = g.T.InverseTransformPoint(world);
                 Vector3 u = (lp - g.Origin) / g.Cell;
                 int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
@@ -56,6 +56,19 @@ namespace Surgeo.Runtime
                 if (d > best) { best = d; organ = g.Name; }
             }
             return best;
+        }
+
+        /// <summary>Adds to into the names of the organs a world point lies in, or within margin (m) of (depth over -margin).</summary>
+        public static void StaticOrgansNear(Vector3 world, float margin, HashSet<string> into)
+        {
+            foreach (DepthGrid g in s_Depth)
+            {
+                if (g.T == null || into.Contains(g.Name)) continue;
+                Vector3 u = (g.T.InverseTransformPoint(world) - g.Origin) / g.Cell;
+                int i = Mathf.FloorToInt(u.x), j = Mathf.FloorToInt(u.y), k = Mathf.FloorToInt(u.z);
+                if (i < 0 || j < 0 || k < 0 || i >= g.Nx || j >= g.Ny || k >= g.Nz) continue;
+                if (g.D[i + g.Nx * j + g.Nx * g.Ny * k] * DepthUnit > -margin) into.Add(g.Name);
+            }
         }
 
         public static int StaticDepthOrgans => s_Depth.Count;

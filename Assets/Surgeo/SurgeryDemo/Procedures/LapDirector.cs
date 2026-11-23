@@ -628,7 +628,11 @@ namespace Surgeo.Demo
             Vector3[] px = null; int[] po = null;
             var near = new List<Vector3>();
             if (DissectWorld.Instance != null && DissectWorld.Instance.TryPositions(out px, out po, out _))
-                for (int i = 0; i < px.Length; i++) if (po[i] >= 0 && (px[i] - clipPivot).sqrMagnitude < 0.07f * 0.07f) near.Add(px[i]);
+            {
+                // one in three of the particles within 7 cm (the 78 eyes x 17 points test is the cost), so the line is held off by 2.5 mm, not 1.5
+                int stride = 0;
+                for (int i = 0; i < px.Length; i++) if (po[i] >= 0 && (px[i] - clipPivot).sqrMagnitude < 0.07f * 0.07f && (stride++ % 3) == 0) near.Add(px[i]);
+            }
             var pts = new List<Vector3> { clipPivot };
             if (clipPoints != null) pts.AddRange(clipPoints);
             Vector3 cur = Endoscope.Tip.position;
@@ -687,7 +691,7 @@ namespace Surgeo.Demo
                         var sg = segs[pi];
                         bool ok = applierOk;
                         if (ok && !Clearance.Sees(eye, pts[pi], SightMargin, 0.008f, false)) ok = false;
-                        if (ok) foreach (Vector3 pp2 in near) if (PointSegment(pp2, sg.a, sg.b) < 0.0015f) { ok = false; break; }
+                        if (ok) foreach (Vector3 pp2 in near) if (PointSegment(pp2, sg.a, sg.b) < 0.0025f) { ok = false; break; }
                         if (ok)
                             foreach (LapInstrument li in tools)
                             {
