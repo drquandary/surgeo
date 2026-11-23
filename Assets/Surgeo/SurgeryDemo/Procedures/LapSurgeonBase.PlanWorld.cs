@@ -23,6 +23,19 @@ namespace Surgeo.Demo
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
         readonly Dictionary<string, Vector3> _worldCutRest = new Dictionary<string, Vector3>();      // where (rest, world) each tube was cut across
         /// <summary>A switch given with a value over 0.5 (as the Arg switches elsewhere): on.</summary>
+        /// <summary>The rest place (world) of the tissue's surface point now nearest a point (now): the swept tip taken back to rest.</summary>
+        static Vector3 RestNearNow(ITissue t, Vector3 now)
+        {
+            int best = -1; float bd = float.MaxValue;
+            for (int i = 0; i < t.PointCount; i++) { float d = (t.PointNow(i) - now).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+            return best >= 0 ? t.RestPoint(best) : now;
+        }
+
+        static float ArgN(string flag)
+        {
+            string v = SurgeoCommandLine.RawValue(flag);
+            return !string.IsNullOrEmpty(v) && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : 0f;
+        }
         static bool Arg1(string flag)
         {
             string v = SurgeoCommandLine.RawValue(flag);
@@ -967,31 +980,124 @@ namespace Surgeo.Demo
                             Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + exempt + " of " + tears + " blocks that would tear lie within " + (near * 1000f).ToString("0.0") + " mm of a divided tissue's cut (contact, not attachment; exempted):" + note);
                             tears -= exempt;
                         }
-                        // -surgeo-world-bag-release-joins 1: the plan's own divisions are done (the 'still attached by' check above passed), but the
-                        // specimen still shares blocks with a tissue the plan divided: the divide cut the sheet across, not the specimen off it
-                        // (left adrenalectomy: the gland shared 65 and 35 blocks with the two halves of its attachments, runs w36 to paper2). The
-                        // specimen's particles leave those blocks, as dissecting a bed does (ReleaseJoins, the seam steps' own call), and the dry run is counted again.
-                        if (Arg1("-surgeo-world-bag-release-joins") && tears > allowed && s.Line != null && s.Line.Length >= 2)
+                        // -surgeo-world-bag-dissect-joins N (N passes at most; default off): the plan's own divisions are done (the "still attached by"
+                        // check above passed) but the specimen still shares blocks with a tissue the plan divided across. The surgeon dissects it off:
+                        // the case's hook, sealer or scissors goes along the shared blocks themselves (where the dry run found them, taken to where
+                        // they are now, chained along the specimen's line), from the staying tissue's side, never through the specimen, and the
+                        // specimen's joins let go only within the tool's reach of the tip's own swept segment (taken back to rest, as the bed's release
+                        // is). A wide attachment takes more strokes. After each pass the dry run is counted again; not done when the passes run out.
+                        int dissectPasses = Mathf.RoundToInt(ArgN("-surgeo-world-bag-dissect-joins"));
+                        if (dissectPasses > 0 && tears > allowed && s.Line != null && s.Line.Length >= 2)
                         {
-                            var rl = new Vector3[s.Line.Length]; float len = 0f;
-                            for (int i = 0; i < rl.Length; i++) { rl[i] = W(s.Line[i]); if (i > 0) len += (rl[i] - rl[i - 1]).magnitude; }
-                            float rad = Mathf.Max(0.02f, 0.5f * len + 0.01f);
-                            int released = 0, slivers = 0; var did = new System.Text.StringBuilder();
-                            foreach (var kv in new List<KeyValuePair<string, int>>(perTissue))
+                            LapInstrument dis = null;
+                            foreach (LapTool want in new[] { LapTool.Hook, LapTool.Sealer, LapTool.Scissors })
                             {
-                                if (!_planDivided.Contains(kv.Key)) continue;
-                                PlanStructure os = PlanFindOf(kv.Key);
-                                if (os == null || os.World == null) continue;
-                                int b = t.ReleaseJoins(os.World, rl, rad, out int sv);
-                                released += b; slivers += sv; did.Append(" ").Append(kv.Key).Append(" ").Append(b).Append(";");
+                                foreach (LapInstrument ti in Tools) if (ti != null && ti.Tool == want) { dis = ti; break; }
+                                if (dis != null) break;
                             }
-                            if (released > 0)
+                            if (dis == null) Debug.LogWarning("[Surgeo] Plan (world): bag of " + s.Name + ": no hook, sealer or scissors to dissect the specimen's joins with.");
+                            else
                             {
-                                yield return WorldCutsApplied(t);
-                                int before = tears;
-                                perTissue.Clear();
-                                tears = t.BagTears(perTissue, out bagJoins);
-                                Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + released + " blocks the specimen shared with divided tissue let go (" + slivers + " slivers):" + did + " blocks that would tear " + before + " -> " + tears + ".");
+                                Vector3 lineA = W(s.Line[0]), lineB = W(s.Line[s.Line.Length - 1]);
+                                Vector3 along = (lineB - lineA).sqrMagnitude > 1e-8f ? (lineB - lineA).normalized : Vector3.right;
+                                float reach = 0.0035f;
+                                if (dis.TipCapsule(out Vector3 cp0, out Vector3 cp1, out float cpr)) reach = Mathf.Max(0.002f, cpr);
+                                Trocar dport = PlanPort(dis, WorldNow(s, s.Line[0], 0.004f), 0.003f);
+                                if (dport == null) Debug.LogWarning("[Surgeo] Plan (world): bag of " + s.Name + ": no port for the dissecting tool.");
+                                else
+                                {
+                                    yield return PlanPortIn(dport);
+                                    if (dis.Port != dport) yield return InsertInto(dis, dport, 0.06f, 2.2f);
+                                    bool dEnergy = dis.Tool == LapTool.Hook || dis.Tool == LapTool.Sealer;
+                                    _planTool = dis;
+                                    int totalStrokes = 0;
+                                    for (int pass = 1; pass <= dissectPasses && tears > allowed; pass++)
+                                    {
+                                        // the shared blocks now, tissue by tissue: each staying divided tissue's torn blocks, their rest means taken to
+                                        // where that tissue is now, a little out from the specimen's middle (the staying side). Each tissue's points are
+                                        // chained nearest neighbour; a chain breaks where the next point lies over 2 reach away or faces the other way
+                                        // (outward directions disagree), so a stroke never crosses the specimen.
+                                        var specNow = Vector3.zero; int specN = Mathf.Max(1, t.PointCount);
+                                        for (int i = 0; i < t.PointCount; i++) specNow += t.PointNow(i);
+                                        specNow /= specN;
+                                        var chains = new List<List<Vector3>>(); var chainOut = new List<List<Vector3>>(); var chainOn = new List<ITissue>();
+                                        foreach (var kv in perTissue)
+                                        {
+                                            if (!_planDivided.Contains(kv.Key)) continue;
+                                            PlanStructure os = PlanFindOf(kv.Key);
+                                            if (os == null || os.World == null || DissectWorld.Instance == null || !DissectWorld.Instance.LastTearAt.TryGetValue(kv.Key, out List<Vector3> rests)) continue;
+                                            var pts = new List<Vector3>(); var outs = new List<Vector3>();
+                                            foreach (Vector3 rm in rests)
+                                            {
+                                                Vector3 now = os.World.Now(rm, 0.004f);
+                                                Vector3 outward = (now - specNow).sqrMagnitude > 1e-10f ? (now - specNow).normalized : Vector3.up;
+                                                pts.Add(now + outward * 0.001f); outs.Add(outward);
+                                            }
+                                            var used = new bool[pts.Count];
+                                            for (int start = 0; start < pts.Count; start++)
+                                            {
+                                                if (used[start]) continue;
+                                                var cp = new List<Vector3>(); var co = new List<Vector3>();
+                                                int cur = start;
+                                                while (cur >= 0)
+                                                {
+                                                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
+                                                    int nxt = -1; float nd = 2f * reach;
+                                                    for (int j = 0; j < pts.Count; j++)
+                                                    {
+                                                        if (used[j]) continue;
+                                                        float dd = (pts[j] - pts[cur]).magnitude;
+                                                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
+                                                    }
+                                                    cur = nxt;
+                                                }
+                                                chains.Add(cp); chainOut.Add(co); chainOn.Add(os.World);
+                                            }
+                                        }
+                                        if (chains.Count == 0) break;
+                                        int passBroke = 0, passSlivers = 0, passStrokes = 0;
+                                        Vector3 portAt = dport.transform.position;
+                                        for (int ci = 0; ci < chains.Count; ci++)
+                                        {
+                                            List<Vector3> cp = chains[ci], co = chainOut[ci]; ITissue on = chainOn[ci];
+                                            // off the specimen: a few mm back toward the port, then in to the chain's start from the staying side
+                                            Vector3 tipNow = dis.Tip.position;
+                                            Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
+                                            dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
+                                            yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
+                                            yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
+                                            int nStr = Mathf.Max(1, cp.Count - 1);
+                                            for (int si = 0; si < nStr; si++)
+                                            {
+                                                Vector3 sa = cp[si], sb = cp.Count > 1 ? cp[si + 1] : cp[si] + Vector3.Cross(co[si], Vector3.up).normalized * reach;
+                                                Scope((sa + sb) * 0.5f, 0.055f);
+                                                dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the specimen's while it dissects
+                                                yield return MoveTip(dis, dport, sa, 0.3f);
+                                                Vector3 tipA = dis.Tip.position;
+                                                if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
+                                                yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
+                                                if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
+                                                dis.Engaged = false;
+                                                Vector3 tipB = dis.Tip.position;
+                                                // the tip's actual swept segment, taken back to rest on this chain's own tissue
+                                                Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
+                                                passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                                passStrokes++;
+                                            }
+                                        }
+                                        totalStrokes += passStrokes;
+                                        yield return WorldCutsApplied(t);
+                                        int was = tears;
+                                        perTissue.Clear();
+                                        tears = t.BagTears(perTissue, out bagJoins);
+                                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissect pass " + pass + " of " + dissectPasses + " with " + dis.name + ": " + passStrokes + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm), " + passBroke + " joins let go (" + passSlivers + " slivers); blocks that would tear " + was + " -> " + tears + " (joins " + bagJoins + ", allowed " + allowed + ").");
+                                        if (passBroke == 0) break;
+                                    }
+                                    dis.Engaged = false;
+                                    _planTool = null;
+                                    yield return Withdraw(dis, 1.6f);
+                                    Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissected with " + totalStrokes + " strokes; blocks that would tear now " + tears + " (allowed " + allowed + ").");
+                                }
                             }
                         }
                         if (tears > allowed)
