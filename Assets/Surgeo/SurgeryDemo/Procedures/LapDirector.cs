@@ -291,7 +291,7 @@ namespace Surgeo.Demo
                     shaft = want * Vector3.forward;
                     lens = pivot + shaft * inside;
                 }
-                if (DissectWorld.ScopeFree) FreeGuard(pivot, inward, ref want, ref shaft, ref inside, ref lens);
+                if (DissectWorld.ScopeFree) { FreeGuard(pivot, inward, ref want, ref shaft, ref inside, ref lens); AxisGuard(pivot, inward, target, ref shaft, ref inside, ref lens); }
                 _appliedRot = want;
             }
             _applied = true; _snap = false; _appliedShaft = shaft; _appliedInside = inside;
@@ -585,7 +585,16 @@ namespace Surgeo.Demo
             _floorNow = LensFloor; _needFront = true;
             Vector3 s1 = shaft, l1 = lens; float i1 = inside;
             ClearPoseView(pivot, target, inward, distance, near, ref s1, ref l1, ref i1);
-            if (LensClear(l1, out _) >= LensFloor && FrontFree(l1, target)) { shaft = s1; lens = l1; inside = i1; return; }
+            if (LensClear(l1, out _) >= LensFloor && FrontFree(l1, target)) { shaft = s1; lens = l1; inside = i1; LogAim("tier 1", pivot, target, shaft, lens); return; }
+            // no pose with 15 mm of lens clearance and 40 mm of free view axis: the clearest axis toward the target over the port's cone (bowel under the
+            // port: tilted away from it, drawn back), 15 mm first, then 4 mm
+            foreach (float fl in new[] { LensFloor, LensMin })
+                if (BestAxisPose(pivot, target, inward, distance, fl, out Vector3 sb, out float ib, out float axb))
+                {
+                    shaft = sb; inside = ib; lens = pivot + sb * ib;
+                    LogAim(fl >= LensFloor ? "clearest axis (lens 15 mm)" : "clearest axis (tier 2, lens 4 mm)", pivot, target, shaft, lens);
+                    return;
+                }
             _floorNow = LensMin; _needFront = false;
             Vector3 s2 = shaft, l2 = lens; float i2 = inside;
             ClearPoseView(pivot, target, inward, distance, near, ref s2, ref l2, ref i2);
@@ -600,7 +609,17 @@ namespace Surgeo.Demo
             shaft = s1; lens = l1; inside = i1;      // none with 4 mm either: FreeGuard keeps the lens off
         }
 
-        float _floorNow = 0.015f, _tierLog = -10f; bool _needFront = true;
+        float _floorNow = 0.015f, _tierLog = -10f, _aimLog = -10f; bool _needFront = true;
+
+        /// <summary>The entry and survey poses, in the log (at most twice a second): how the pose was chosen, the axis distance to the first tissue, the angle off the target.</summary>
+        void LogAim(string how, Vector3 pivot, Vector3 target, Vector3 shaft, Vector3 lens)
+        {
+            if (Time.unscaledTime - _aimLog < 0.5f) return;
+            _aimLog = Time.unscaledTime;
+            Vector3 to = target - lens;
+            Debug.Log("[Surgeo] Scope free: " + (_applied ? "survey" : "entry") + " pose (" + how + "): lens " + ((lens - pivot).magnitude * 1000f).ToString("0") + " mm in, lens clearance " + (LensClear(lens, out string org) * 1000f).ToString("0.0") + " mm" + (org != null ? " (" + org + ")" : "") +
+                      ", view axis free " + (AxisDistance(lens, target) * 1000f).ToString("0") + " mm to the first tissue, shaft " + Vector3.Angle(shaft, to).ToString("0") + " deg off the target, target " + (to.magnitude * 1000f).ToString("0") + " mm away.");
+        }
 
         void ClearPoseView(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float near, ref Vector3 shaft, ref Vector3 lens, ref float inside)
         {
@@ -627,17 +646,64 @@ namespace Surgeo.Demo
         /// <summary>The least clearance (m) a lens place may have: 15 mm (4 mm pressed the lens against the bowel in the first video).</summary>
         const float LensFloor = 0.015f, LensMin = 0.004f, GuardMinInside = 0.010f;      // the guard may draw the lens back to 10 mm past the pivot (into the cannula) where tissue lies in front      // tier 1 (preferred) and tier 2 (never less)
         /// <summary>The free way wanted in front of the lens towards the target (m).</summary>
-        const float FrontWanted = 0.03f;
+        const float FrontWanted = 0.04f;
 
         /// <summary>Free space in front of the lens: the way to the target, 30 mm of it (up to the target's own surface), is 4 mm clear of tissue at every 5 mm.</summary>
         bool FrontFree(Vector3 lens, Vector3 target)
         {
-            Vector3 d = target - lens; float len = d.magnitude;
+            float len = (target - lens).magnitude;
             if (len < 1e-4f) return true;
+            return AxisDistance(lens, target) >= Mathf.Min(FrontWanted, len - 0.008f);
+        }
+
+        /// <summary>
+        /// How far (m) along the view axis (from the lens towards the target) the first tissue lies: a cast every 4 mm through the world's
+        /// particles and the static organs (LensClear under 3 mm), up to 80 mm or the target's own surface (8 mm short of it). The
+        /// cap when nothing is met.
+        /// </summary>
+        float AxisDistance(Vector3 lens, Vector3 target)
+        {
+            Vector3 d = target - lens; float len = d.magnitude;
+            if (len < 1e-4f) return 0.08f;
             d /= len;
-            float reach = Mathf.Min(FrontWanted, len - 0.008f);
-            for (float t = 0.005f; t <= reach; t += 0.005f) if (LensClear(lens + d * t, out _) < 0.004f) return false;
-            return true;
+            float reach = Mathf.Min(0.08f, len - 0.008f);
+            for (float t = 0.004f; t <= reach; t += 0.004f) if (LensClear(lens + d * t, out _) < 0.003f) return t;
+            return Mathf.Max(reach, 0f);
+        }
+
+        /// <summary>
+        /// The clearest way to look at the target: lens places over the port's cone (rings of directions off the port axis, a place every 12 mm
+        /// along each) whose lens has at least floor of clearance and from which the target is within the scope's oblique view of the shaft; the
+        /// most free view axis (distance to the first tissue, to 60 mm) wins, a distance near the wanted one breaking ties. False when none.
+        /// </summary>
+        bool BestAxisPose(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float floor, out Vector3 shaftOut, out float insideOut, out float axisOut)
+        {
+            shaftOut = inward; insideOut = MinInside; axisOut = 0f;
+            Vector3 a1 = Vector3.Cross(inward, Mathf.Abs(inward.y) < 0.9f ? Vector3.up : Vector3.right).normalized, a2 = Vector3.Cross(inward, a1);
+            float best = -1e9f; bool any = false;
+            float viewAngle = Endoscope != null ? Endoscope.ViewAngle : 30f;
+            for (int ring = 0; ring < 3; ring++)
+            {
+                float tilt = ring * 0.4f * MaxShaftAngle;
+                int az = ring == 0 ? 1 : 8;
+                for (int k = 0; k < az; k++)
+                {
+                    float ang = k * 2f * Mathf.PI / Mathf.Max(1, az);
+                    Vector3 dir = (inward * Mathf.Cos(tilt * Mathf.Deg2Rad) + (a1 * Mathf.Cos(ang) + a2 * Mathf.Sin(ang)) * Mathf.Sin(tilt * Mathf.Deg2Rad)).normalized;
+                    float least = Mathf.Min(MinInsideFor(dir, inward), GuardMinInside);
+                    for (float ins = Mathf.Min(MaxInside, Vector3.Dot(target - pivot, dir)); ins >= least - 1e-4f; ins -= 0.012f)
+                    {
+                        Vector3 l = pivot + dir * ins;
+                        Vector3 to = target - l; float dt = to.magnitude;
+                        if (dt < 0.02f || Vector3.Angle(dir, to) > viewAngle + 5f) continue;
+                        if (LensClear(l, out _) < floor) continue;
+                        float ax = AxisDistance(l, target);
+                        float score = Mathf.Min(ax, 0.06f) - 0.2f * Mathf.Abs(dt - distance);
+                        if (score > best) { best = score; shaftOut = dir; insideOut = ins; axisOut = ax; any = true; }
+                    }
+                }
+            }
+            return any;
         }
         float _sfLog = -10f;
 
@@ -702,6 +768,34 @@ namespace Surgeo.Demo
                 _sfLog = Time.unscaledTime;
                 Debug.Log("[Surgeo] Scope free: the lens would be " + (c * 1000f).ToString("0.0") + " mm from " + (organ ?? "tissue") + ": " + what + ".");
             }
+        }
+
+        /// <summary>
+        /// After FreeGuard: 40 mm of free view axis. Where tissue (the bowel under the port) lies on the axis nearer than that, short of the target's
+        /// own surface, the lens is drawn back along the port to the farthest-in place whose axis is free (and whose lens has 15 mm, else 4 mm).
+        /// </summary>
+        void AxisGuard(Vector3 pivot, Vector3 inward, Vector3 target, ref Vector3 shaft, ref float inside, ref Vector3 lens)
+        {
+            if (DissectWorld.Instance == null || !DissectWorld.Instance.ClearanceKnown) return;
+            float len = (target - lens).magnitude;
+            if (len - 0.008f < 0.01f) return;
+            float want = Mathf.Min(FrontWanted, len - 0.008f);
+            float af = AxisDistance(lens, target);
+            if (af >= want) return;
+            float least = Mathf.Min(MinInsideFor(shaft, inward), GuardMinInside);
+            foreach (float floor in new[] { LensFloor, LensMin })
+                for (float t = inside - 0.004f; t >= least - 1e-4f; t -= 0.004f)
+                {
+                    Vector3 l = pivot + shaft * t;
+                    float lw = Mathf.Min(FrontWanted, (target - l).magnitude - 0.008f);
+                    if (lw < 0.01f || LensClear(l, out _) < floor) continue;
+                    if (AxisDistance(l, target) >= lw)
+                    {
+                        if (Time.unscaledTime - _aimLog > 0.5f) { _aimLog = Time.unscaledTime; Debug.Log("[Surgeo] Scope free: tissue " + (af * 1000f).ToString("0") + " mm down the view axis: the lens drawn back " + ((inside - t) * 1000f).ToString("0") + " mm along the port to " + (AxisDistance(l, target) * 1000f).ToString("0") + " mm free."); }
+                        inside = t; lens = l;
+                        return;
+                    }
+                }
         }
 
         /// <summary>-surgeo-scope-clip-view 2: a close-up of each placed clip from a pose with a clear line to it (ClipViewPose).</summary>
