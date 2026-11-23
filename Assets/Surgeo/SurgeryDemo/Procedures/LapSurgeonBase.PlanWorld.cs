@@ -25,6 +25,73 @@ namespace Surgeo.Demo
         /// <summary>A switch given with a value over 0.5 (as the Arg switches elsewhere): on.</summary>
         int _strokeCount;
 
+        bool _bridgeThrough; string _bridgeNumbers = "";
+
+        /// <summary>
+        /// The bridges still joining the two sides of a division line, stroked: DissectWorld.FindBridges gives the blocks holding both sides; the
+        /// tool (lift, approach from the port's side of the sheet, stroke along the line, Engaged only around the stroke) goes along them, and
+        /// each stroke's own swept segment is sent as a cut quad across the sheet's thickness (the divide's quads, tied to where the tip went). Up to
+        /// budget strokes in at most 4 rounds; each round re-finds the bridges and re-tests "through". Sets _bridgeThrough and _bridgeNumbers.
+        /// </summary>
+        IEnumerator WorldDivideBridges(ProcedureAction x, PlanStructure s, LapInstrument tool, Trocar port, Vector3[] pts, WorldBaseline before, int budget)
+        {
+            ITissue t = s.World; var wt = (WorldTissue)t;
+            _bridgeThrough = false; _bridgeNumbers = "";
+            var restLine = new Vector3[pts.Length];
+            for (int k = 0; k < pts.Length; k++) restLine[k] = W(pts[k]);
+            float reach = 0.0035f;
+            if (tool.TipCapsule(out Vector3 cp0, out Vector3 cp1, out float cpr)) reach = Mathf.Max(0.002f, cpr);
+            int left = budget, madeTotal = 0;
+            _planTool = tool;
+            for (int round = 1; round <= 4 && left > 0; round++)
+            {
+                var means = new List<Vector3>();
+                int nb = DissectWorld.Instance != null ? DissectWorld.Instance.FindBridges(wt, restLine, reach, means) : 0;
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' bridges round " + round + ": " + nb + " blocks still hold both sides of the line (" + left + " strokes left of " + budget + ").");
+                if (nb == 0) break;
+                Vector3 portAt = port.transform.position;
+                var P = new List<Vector3>(); var O = new List<Vector3>(); var dirOf = new Dictionary<Vector3, Vector3>();
+                foreach (Vector3 rm in means)
+                {
+                    Vector3 now = t.Now(rm, 0.004f);
+                    int ki = 0; float bd = float.MaxValue;
+                    for (int k = 0; k < restLine.Length; k++) { float dd = (restLine[k] - rm).sqrMagnitude; if (dd < bd) { bd = dd; ki = k; } }
+                    Vector3 ld = WorldNow(s, pts[Mathf.Min(ki + 1, pts.Length - 1)], 0.004f) - WorldNow(s, pts[Mathf.Max(ki - 1, 0)], 0.004f);
+                    ld = ld.sqrMagnitude > 1e-10f ? ld.normalized : Vector3.right;
+                    Vector3 n = WorldNormal(t, now, 0.008f, ld, portAt);
+                    if (Vector3.Dot(n, portAt - now) < 0f) n = -n;      // the port's side of the sheet: the tool never goes through it
+                    Vector3 pt = now + n * 0.0005f;
+                    P.Add(pt); O.Add(n); dirOf[pt] = ld;
+                }
+                var chains = new List<List<Vector3>>(); var chainOut = new List<List<Vector3>>(); var chainOn = new List<ITissue>();
+                WorldChainPoints(P, O, reach, chains, chainOut, chainOn, t);
+                var singleDirs = new List<Vector3>();
+                foreach (List<Vector3> ch in chains) singleDirs.Add(dirOf.TryGetValue(ch[0], out Vector3 dv) ? dv : Vector3.right);
+                int cuts = 0;
+                yield return WorldStrokeChains(tool, port, chains, chainOut, singleDirs, reach, (ci, tipA, tipB) =>
+                {
+                    Vector3 a = tipA, b = tipB, sd = (b - a).sqrMagnitude > 1e-10f ? (b - a).normalized : singleDirs[ci];
+                    a -= sd * 0.0005f; b += sd * 0.0005f;
+                    Vector3 mid = (a + b) * 0.5f;
+                    Vector3 n = WorldNormal(t, mid, 0.008f, b - a, portAt);
+                    float thick = 0.0025f, midOff = 0f;
+                    if (!_worldNormalFell) thick = WorldThickness(t, mid, n, out midOff);
+                    a += n * midOff; b += n * midOff;
+                    float hd = thick + 0.001f;
+                    t.Cut(a - n * hd, a + n * hd, b - n * hd, b + n * hd);
+                    cuts++;
+                }, left);
+                left -= _strokeCount; madeTotal += _strokeCount;
+                yield return WorldCutsApplied(t);
+                _bridgeThrough = WorldThrough(t, before, out _bridgeNumbers);
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' bridges round " + round + ": " + _strokeCount + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm), " + cuts + " cut quads: " + _bridgeNumbers + (_bridgeThrough ? ": through." : ": not through."));
+                if (_bridgeThrough) break;
+            }
+            if (madeTotal > 0) Count(s.Name);
+            if (!_bridgeThrough && _bridgeNumbers.Length == 0) WorldThrough(t, before, out _bridgeNumbers);
+        }
+
+
         /// <summary>
         /// Chains points nearest neighbour into strokes' paths: a chain breaks where the next point lies over 2 reach away or faces the other way
         /// (the outward directions disagree). Appends to chains / chainOut / chainOn (the tissue each chain's ends are mapped to rest on).
@@ -917,6 +984,14 @@ namespace Surgeo.Demo
                         through = WorldThrough(t, before, out numbers);
                         Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "', pass " + (pass + 1) + ": " + numbers + (through ? ": through." : ": not through."));
                         if (through || !must) break;
+                    }
+                    // -surgeo-world-divide-bridges N: still not through after its passes, the sheet is joined across the line by bridges (blocks that
+                    // hold particles of both sides); the same tool strokes along them, a cut quad from each stroke's own swept segment, up to N strokes
+                    int bridgeBudget = Mathf.RoundToInt(ArgN("-surgeo-world-divide-bridges"));
+                    if (!through && must && bridgeBudget > 0 && s.World is WorldTissue)
+                    {
+                        yield return WorldDivideBridges(x, s, tool, port, pts, before, bridgeBudget);
+                        through = _bridgeThrough; numbers = _bridgeNumbers;
                     }
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     if (seamLine) Debug.Log("[Surgeo] Plan (world): seam step " + s.Name + " along '" + x.Line + "': pieces before " + before.Big + " (of at least " + before.Need + " particles), after: " + numbers + (through ? ": through." : ": not through."));
