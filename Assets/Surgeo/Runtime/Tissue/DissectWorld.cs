@@ -2245,6 +2245,24 @@ namespace Surgeo.Runtime
             _tiltA = Arg("-surgeo-dissect-world-tilt-gravity", 0f); _fall = new Vector3[n]; _driveMax = new float[_driveD.Length];
             for (int b = 0; b < _driveD.Length; b++) { float m = 0f; foreach (Vector3 dv in _driveD[b]) m = Mathf.Max(m, dv.magnitude); _driveMax[b] = m; }
             _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
+            // -surgeo-world-add-hold-edge 1: a world-add organ clipped to a radius round the main tissue (AddClipped) is cut from the rest
+            // of its (static) organ along the clip; its particles within 1.5 spacings of that boundary are held where they were, as the
+            // organ was held by its rest, so the piece does not fall free of it. Any clipped world-add; no name is used.
+            if (Arg("-surgeo-world-add-hold-edge", 0f) > 0.5f && s_AddNames != null && s_AddNames.Length > 0)
+            {
+                var heldEdge = new Dictionary<string, int>();
+                for (int a = 0; a < n; a++)
+                {
+                    if (pin[a] || (_info[a] & 255) == 1) continue;
+                    int fo = (_info[a] >> 16) & 0xFFF;
+                    if (fo >= _organs.Count || _organs[fo].Group != 2 || !AddClipped(_organs[fo].Name, out float er)) continue;
+                    float sp = _organs[fo].Fine && _fineDiv > 0 ? _h / _fineDiv : _h;
+                    if (er - Mathf.Sqrt(s_AddMain.SqrDistance(_rest[a])) > 1.5f * sp) continue;
+                    pin[a] = true;
+                    heldEdge.TryGetValue(_organs[fo].Name, out int hc); heldEdge[_organs[fo].Name] = hc + 1;
+                }
+                foreach (var kv in heldEdge) Debug.Log("[Surgeo] world-add: '" + kv.Key + "': " + kv.Value + " particles at the clip's edge held in place.");
+            }
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
             // ---- the old body's particles ride in the lattice
