@@ -59,6 +59,7 @@ StructuredBuffer<int> _RegAlt;             // 2 a block: its part in group 1, it
 RWStructuredBuffer<float3> _RegXMean;
 RWStructuredBuffer<M3> _RegF;
 RWStructuredBuffer<float4> _RegQ;
+RWStructuredBuffer<int> _RegParent;        // -surgeo-world-cut-region-b: a block a cut made starts with its parent's turn (-1 none; reset once taken)
 StructuredBuffer<int> _EmbN;
 StructuredBuffer<float> _EmbW, _EmbInvW2;
 StructuredBuffer<int> _Kind;
@@ -258,7 +259,9 @@ void Region(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     // A block a cut has left a few particles: its turn is taken from the moment itself (through the rest moment's
     // inverse, all but flat there, it swung from frame to frame and its splats and riding particles shook: run dw18);
     // one left a particle or two keeps the turn it had.
-    float4 q = _RegQ[r];
+    int par = _RegParent[r];
+    float4 q = par >= 0 ? _RegQ[par] : _RegQ[r];
+    if (par >= 0) _RegParent[r] = -1;
     if (_RegMass[r] >= 6.5) q = ExtractRotation(a, q, 5);
     else if (_RegMass[r] >= 2.5) { M3 big; big.c0 = apq.c0 * 1e6; big.c1 = apq.c1 * 1e6; big.c2 = apq.c2 * 1e6; q = ExtractRotation(big, q, 5); }
     if (any(isnan(q))) q = float4(0, 0, 0, 1);

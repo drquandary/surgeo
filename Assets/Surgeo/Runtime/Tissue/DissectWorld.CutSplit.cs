@@ -49,7 +49,8 @@ namespace Surgeo.Runtime
             sp.N0 = new int4(nn[0], nn[1], nn[2], nn[3]); sp.N1 = new int4(nn[4], nn[5], nn[6], nn[7]);
             sp.W0 = new float4(wn[0], wn[1], wn[2], wn[3]); sp.W1 = new float4(wn[4], wn[5], wn[6], wn[7]);
             _splatsA[gi] = sp; _dirtySplats.Add(gi);
-            _splatNode0[gi] = nn[0] >= 0 ? nn[0] : nn[4];
+            int first = -1; for (int q = 0; q < 8 && first < 0; q++) if (nn[q] >= 0) first = nn[q];
+            _splatNode0[gi] = first;
             _splitSplats++; _splitDropped += dropped;
         }
 
