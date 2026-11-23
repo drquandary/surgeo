@@ -122,6 +122,7 @@ namespace Surgeo.Runtime
             CommandBuffer cmd = null;
             int dispatched = 0;
             DentGather();
+            if (s_SolidOn) StaticSolid.Follow();      // -surgeo-static-solid: an organ OrganGive moved is placed again in the combined field
             for (int i = 0; i < s_All.Count; i++)
             {
                 StaticSplatRenderer r = s_All[i];
