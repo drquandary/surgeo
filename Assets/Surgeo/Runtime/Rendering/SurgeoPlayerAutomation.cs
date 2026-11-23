@@ -25,6 +25,8 @@ namespace Surgeo.Runtime
     ///                                 each frame again at the record size (no panels or HUD). frames.txt lists the step
     ///                                 the procedure was in at every frame.
     ///   -surgeo-record-fps n          frames per second of the recording (default 30)
+    ///   -surgeo-record-every k        with -surgeo-fixed-fps N: the game keeps the fixed 1/N s a frame (the run plays exactly as without recording) and every
+    ///                                 k-th frame is saved, so the video is N/k frames a second (30 and 3: 10 fps). Without it the record fps sets the game's frame time.
     ///   -surgeo-record-size WxH       size of the recorded frames (default 1280x720, independent of the window)
     ///   -surgeo-record-screen         record the frame the window shows (the back buffer at the end of the frame, at
     ///                                 the window's size; -surgeo-record-size is ignored) instead of rendering the camera
@@ -165,7 +167,12 @@ namespace Surgeo.Runtime
             var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
             var steps = new System.Text.StringBuilder("frame\tstep\n");
             int oldCapture = Time.captureFramerate;
-            Time.captureFramerate = Mathf.RoundToInt(_recordFps);
+            // -surgeo-record-every k: the game's frame time stays the -surgeo-fixed-fps one; only every k-th frame is saved
+            int every = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-record-every"), out int ev) && ev >= 1 ? ev : 1;
+            int simFps = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-fixed-fps"), out int sf) && sf >= 1 ? sf : 30;
+            if (every > 1) { _recordFps = simFps / (float)every; Time.captureFramerate = simFps; }
+            else Time.captureFramerate = Mathf.RoundToInt(_recordFps);
+            int simFrame = -1;
             _recording = true;
             int frame = 0;
             float started = Time.realtimeSinceStartup;
@@ -175,6 +182,8 @@ namespace Surgeo.Runtime
             while (_recording)
             {
                 yield return new WaitForEndOfFrame();
+                simFrame++;
+                if (every > 1 && simFrame % every != 0) continue;
                 RenderTexture oldActive = RenderTexture.active;
                 if (screen)
                 {
