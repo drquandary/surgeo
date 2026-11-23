@@ -22,11 +22,25 @@ namespace Surgeo.Demo
                 string file = SurgeoCommandLine.RawValue("-surgeo-agent-plan-file");
                 if (!string.IsNullOrEmpty(file)) { try { script = JsonUtility.FromJson<ProcedureScript>(System.IO.File.ReadAllText(file)); } catch (Exception) { } }
                 if (script == null || !AnatomyLoad()) { Debug.LogWarning("[Surgeo] world auto-add: no plan description or anatomy at Start; no tool points."); DissectWorld.SetAutoAddPoints(pts, "none"); return; }
-                int targets = 0;
+                int targets = 0, skipped = 0; var skippedWhy = new System.Text.StringBuilder();
                 foreach (ProcedureScriptStep step in script.Steps)
                     foreach (ProcedureAction x in step.Actions)
                     {
                         if (string.IsNullOrEmpty(x.Structure)) continue;
+                        // Only an action whose tool works through a port into the cavity gives points: the tool's own data decides (a shaft that fits one
+                        // of the working ports, PlanFits). A scalpel's skin incision, the Veress needle and the trocar's insertion have none: their
+                        // targets lie outside the cavity, on the skin and the wall, which would count as "reachable" from them.
+                        LapInstrument atool = string.IsNullOrEmpty(x.Tool) ? null : PlanToolOf(x.Tool);
+                        bool viaPort = false;
+                        // the tool's kind is data too: a Veress needle and a scalpel go through the skin, a scope through the camera port, none through a working port
+                        if (atool != null && atool.Tool != LapTool.VeressNeedle && atool.Tool != LapTool.Scalpel && atool.Tool != LapTool.Scope)
+                            foreach (Trocar wp in WorkingPorts) if (PlanFits(atool, wp)) { viaPort = true; break; }
+                        if (!viaPort)
+                        {
+                            skipped++;
+                            if (skippedWhy.Length < 700) skippedWhy.Append(' ').Append(x.Verb).Append(" on ").Append(x.Structure).Append(atool == null ? " (no tool)" : " (" + x.Tool + " does not work through a working port)").Append(';');
+                            continue;
+                        }
                         PlanStructure s = PlanFindOf(x.Structure);
                         if (s == null || s.Line == null || s.Line.Length == 0) continue;
                         var tp = new List<Vector3>();
@@ -57,12 +71,18 @@ namespace Surgeo.Demo
                         {
                             float len = (q - from).magnitude;
                             int n = Mathf.Max(1, Mathf.CeilToInt(len / 0.005f));
-                            // only the last 30 mm before the target: the way in through the wall and the open cavity is not where an organ is worked on
-                            for (int i = 0; i < n; i++) { Vector3 pp = Vector3.Lerp(from, q, (float)i / n); if ((q - pp).magnitude > 0.03f) continue; pts.Add(pp); ap.Points.Add(pp); }
+                            // the candidate points are only the last 30 mm before the target (the way in through the wall and the open cavity is not where an
+                            // organ is worked on); the full path from 40 mm in is kept for the check that none goes through a big vessel
+                            for (int i = 0; i < n; i++)
+                            {
+                                Vector3 pp = Vector3.Lerp(from, q, (float)i / n);
+                                if ((pp - from).magnitude >= 0.04f) ap.Points.Add(pp);
+                                if ((q - pp).magnitude <= 0.03f) pts.Add(pp);
+                            }
                         }
                         paths.Add(ap);
                     }
-                Debug.Log("[Surgeo] world auto-add: " + targets + " plan targets with tools, " + pts.Count + " points before thinning.");
+                Debug.Log("[Surgeo] world auto-add: " + targets + " plan targets with tools, " + pts.Count + " points before thinning; " + skipped + " actions give no points (no tool through a working port, or no tool):" + skippedWhy);
             }
             catch (Exception e) { Debug.LogWarning("[Surgeo] world auto-add: could not collect the plan's points: " + e.Message); }
             // thinned to one point per 2.5 mm cell
@@ -72,6 +92,9 @@ namespace Surgeo.Demo
                 long k = ((long)Mathf.FloorToInt(p.x / 0.0025f) * 73856093L) ^ ((long)Mathf.FloorToInt(p.y / 0.0025f) * 19349663L) ^ ((long)Mathf.FloorToInt(p.z / 0.0025f) * 83492791L);
                 if (seen.Add(k)) thin.Add(p);
             }
+            var pivots = new List<Vector3>();
+            foreach (Trocar tp in AllPorts()) if (tp != null) pivots.Add(tp.transform.position);
+            DissectWorld.SetAutoAddPivots(pivots);
             DissectWorld.SetAutoAddPaths(paths);
             DissectWorld.SetAutoAddPoints(thin, "plan targets and tool paths");
         }

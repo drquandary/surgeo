@@ -35,6 +35,9 @@ namespace Surgeo.Runtime
         /// <summary>One tool's straight approach for one action (world, at rest), for the check that none goes through a big vessel.</summary>
         public sealed class AutoToolPath { public string Tool, Action; public List<Vector3> Points = new List<Vector3>(); }
         static List<AutoToolPath> s_AutoPaths = new List<AutoToolPath>();
+        static List<Vector3> s_AutoPivots = new List<Vector3>();
+        /// <summary>The trocar pivots (world): a mesh whose bounds contain all of them encloses the cavity (the skin, the wall) and is never taken.</summary>
+        public static void SetAutoAddPivots(List<Vector3> pivots) { s_AutoPivots = pivots ?? new List<Vector3>(); }
         public static void SetAutoAddPaths(List<AutoToolPath> paths) { s_AutoPaths = paths ?? new List<AutoToolPath>(); }
         /// <summary>The meshes the world builds as static organs: OrganGive's, and the plain ones the auto-add took.</summary>
         static IEnumerable<MeshFilter> StaticOrganMeshes(OrganGive give)
@@ -80,6 +83,16 @@ namespace Surgeo.Runtime
 
         static bool AutoNear(Vector3 p, float r) => AutoDist(p, r) <= r;
 
+        /// <summary>Backface queries restored and the lining probe gone at once (its collider off first: it must not stay live for the rest of the frame).</summary>
+        static void AutoProbeCleanup(ref GameObject probe, MeshCollider col, bool oldBack)
+        {
+            Physics.queriesHitBackfaces = oldBack;
+            if (probe == null) return;
+            if (col != null) col.enabled = false;
+            foreach (MeshCollider mc in probe.GetComponents<MeshCollider>()) mc.enabled = false;
+            Object.DestroyImmediate(probe); probe = null;
+        }
+
         /// <summary>The nearest tool point within r of a point; false when none.</summary>
         static bool AutoNearest(Vector3 p, float r, out Vector3 q)
         {
@@ -106,6 +119,7 @@ namespace Surgeo.Runtime
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) { give = g; break; }
             if (give == null || give.Organs == null || give.Organs.Count == 0) return;
             s_AutoResolving = true;
+            GameObject liningGo = null; bool oldBack = Physics.queriesHitBackfaces;
             try
             {
                 float R = s_AutoR;
@@ -120,9 +134,10 @@ namespace Surgeo.Runtime
                 var allC = new List<MeshFilter>(); var inGive = new HashSet<MeshFilter>(); var plainSet = new HashSet<MeshFilter>();
                 foreach (MeshFilter f in give.Organs) if (f != null && inGive.Add(f)) allC.Add(f);
                 // every plain tissue mesh too (StaticSplatRenderer's census rule, any material): the tools can work near an organ OrganGive does not list
+                bool plainOn = Arg("-surgeo-world-auto-add-plain", 0f) > 0.5f;      // default off: OrganGive's organs only
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
-                    if (!StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
+                    if (!plainOn || !StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
                     MeshFilter mf = r.GetComponent<MeshFilter>();
                     if (mf == null || inGive.Contains(mf) || mf == give.Lining || mf.GetComponent<StaticSplatRenderer>() != null) continue;
                     allC.Add(mf); plainSet.Add(mf);
@@ -134,7 +149,7 @@ namespace Surgeo.Runtime
                 var warned = new HashSet<string>();
                 // The lining as a temporary mesh collider (backfaces on): a candidate must be reachable from a tool point without crossing it, so
                 // the body wall's muscles and vessels behind it are not taken, and retroperitoneal organs beside a retroperitoneal target are.
-                GameObject liningGo = null; MeshCollider liningCol = null; bool oldBack = Physics.queriesHitBackfaces;
+                MeshCollider liningCol = null;
                 if (give.Lining != null && give.Lining.sharedMesh != null && give.Lining.sharedMesh.isReadable)
                 {
                     liningGo = new GameObject("auto-add lining probe") { hideFlags = HideFlags.HideAndDontSave };
@@ -166,6 +181,13 @@ namespace Surgeo.Runtime
                     // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
                     if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but already has a static skin; left as it is."); continue; }
+                    // a mesh that encloses the cavity or the ports (its bounds contain every trocar pivot: the skin, the wall) is never taken
+                    if (s_AutoPivots.Count > 0 && mr != null)
+                    {
+                        Bounds eb = mr.bounds; bool all = true;
+                        foreach (Vector3 pv in s_AutoPivots) if (!eb.Contains(pv)) { all = false; break; }
+                        if (all) { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' encloses the cavity and the ports (its bounds contain all " + s_AutoPivots.Count + " trocar pivots); never taken."); continue; }
+                    }
                     if (nameCount[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but its name is not unique among the organs; left out."); continue; }
                     // thin or not, by geometry, of the WHOLE mesh (a crop of a closed organ is an open patch, whose volume depends on the origin):
@@ -268,8 +290,7 @@ namespace Surgeo.Runtime
                     clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole); reachOf.Add(reachNote.Length > 0 ? reachNote + ", " : "");
                     { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }
                 }
-                Physics.queriesHitBackfaces = oldBack;
-                if (liningGo != null) Object.Destroy(liningGo);
+                AutoProbeCleanup(ref liningGo, liningCol, oldBack);
                 if (behind.Length > 0) Debug.Log("[Surgeo] world auto-add: behind the lining, left out:" + behind);
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
                 // The fine lattice's box (the build's check: 20 million cells with a margin of 10 each way) as far as it is known now: the case's own
@@ -332,7 +353,7 @@ namespace Surgeo.Runtime
                 for (int i = baseCount; i < names.Count; i++) s_AddAuto[i] = true;
                 s_AutoDone = true;
             }
-            finally { s_AutoResolving = false; }
+            finally { AutoProbeCleanup(ref liningGo, null, oldBack); s_AutoResolving = false; }
         }
 
         /// <summary>The extents (m) of a point set along its principal axes, largest first (power iteration on the covariance, then in the plane across).</summary>
