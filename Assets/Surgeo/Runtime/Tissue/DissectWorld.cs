@@ -1035,7 +1035,7 @@ namespace Surgeo.Runtime
             }
             _bodyCount = _bodies.Count;
             int B = _bodyCount;
-            foreach (MeshFilter f in give.Organs)
+            foreach (MeshFilter f in StaticOrganMeshes(give))      // OrganGive's organs, and the plain meshes the auto-add took
             {
                 if (f == null || f.sharedMesh == null || !ClaimsStatic(f.name)) continue;
                 Mesh m = f.sharedMesh;

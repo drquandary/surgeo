@@ -16,6 +16,18 @@ namespace Surgeo.Runtime
         static readonly float s_AutoR = Arg("-surgeo-world-auto-add", 0f) * 1e-3f;
         public static bool AutoAddWanted => s_AutoR > 0f;
         static bool s_AutoDone, s_AutoResolving, s_AutoReady;
+        /// <summary>Plain tissue meshes (not in OrganGive.Organs) the auto-add chose: the world builds them as it builds OrganGive's organs.</summary>
+        static readonly List<MeshFilter> s_AutoExtra = new List<MeshFilter>();
+        /// <summary>One tool's straight approach for one action (world, at rest), for the check that none goes through a big vessel.</summary>
+        public sealed class AutoToolPath { public string Tool, Action; public List<Vector3> Points = new List<Vector3>(); }
+        static List<AutoToolPath> s_AutoPaths = new List<AutoToolPath>();
+        public static void SetAutoAddPaths(List<AutoToolPath> paths) { s_AutoPaths = paths ?? new List<AutoToolPath>(); }
+        /// <summary>The meshes the world builds as static organs: OrganGive's, and the plain ones the auto-add took.</summary>
+        static IEnumerable<MeshFilter> StaticOrganMeshes(OrganGive give)
+        {
+            foreach (MeshFilter f in give.Organs) yield return f;
+            foreach (MeshFilter f in s_AutoExtra) if (f != null && !give.Organs.Contains(f)) yield return f;
+        }
         static Dictionary<long, List<Vector3>> s_AutoCells;
         static readonly Dictionary<string, float> s_AutoNearest = new Dictionary<string, float>();
 
@@ -73,9 +85,22 @@ namespace Surgeo.Runtime
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
                 pb.Expand(2f * R);
                 // names that occur more than once among the organs cannot be told apart by an entry (it matches by exact full name)
+                var allC = new List<MeshFilter>(); var inGive = new HashSet<MeshFilter>(); var plainSet = new HashSet<MeshFilter>();
+                foreach (MeshFilter f in give.Organs) if (f != null && inGive.Add(f)) allC.Add(f);
+                // every plain tissue mesh too (StaticSplatRenderer's census rule, any material): the tools can work near an organ OrganGive does not list
+                foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+                {
+                    if (!StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
+                    MeshFilter mf = r.GetComponent<MeshFilter>();
+                    if (mf == null || inGive.Contains(mf) || mf == give.Lining || mf.GetComponent<StaticSplatRenderer>() != null) continue;
+                    allC.Add(mf); plainSet.Add(mf);
+                }
+                // a plain mesh is cropped only where the static level set draws what is left of it
+                bool everyOn = SurgeoCommandLine.Has("-surgeo-static-levelset") && SurgeoCommandLine.RawValue("-surgeo-static-levelset-every") == "1";
                 var nameCount = new Dictionary<string, int>();
-                foreach (MeshFilter f in give.Organs) if (f != null) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
-                foreach (MeshFilter f in give.Organs)
+                foreach (MeshFilter f in allC) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
+                var warned = new HashSet<string>();
+                foreach (MeshFilter f in allC)
                 {
                     if (f == null || f.sharedMesh == null || f == give.Lining || ClassOf(f.name) > 0) continue;
                     Mesh m = f.sharedMesh;
@@ -137,6 +162,32 @@ namespace Surgeo.Runtime
                     else if (ex2 >= 0.3f * ex1 && thickness <= 0.15f * ex2) { cls = "sheet"; why = "closed, extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    // a big vessel a tool path goes through is not added (pushing it is not what a tool does): the path is logged, for the approach to be routed around it
+                    if (cls == "tube")
+                    {
+                        Extents3(w3, out _, out _, out _, out Vector3 tMean, out Vector3 tAxis);
+                        float tr0 = 0.25f * (ex2 + ex3);
+                        if (tr0 >= 1.5f * hCoarse)
+                        {
+                            int crossings = 0;
+                            foreach (AutoToolPath path in s_AutoPaths)
+                            {
+                                float deepest = 0f;
+                                foreach (Vector3 pp in path.Points)
+                                {
+                                    Vector3 dd2 = pp - tMean; float u2 = Vector3.Dot(dd2, tAxis);
+                                    if (Mathf.Abs(u2) > 0.5f * ex1) continue;
+                                    float perp = (dd2 - u2 * tAxis).magnitude;
+                                    if (perp < 0.8f * tr0) deepest = Mathf.Max(deepest, 0.8f * tr0 - perp);
+                                }
+                                if (deepest > 0f && warned.Add(f.name + "|" + path.Tool + "|" + path.Action))
+                                { Debug.LogWarning("[Surgeo] world auto-add: tool path through " + f.name + ": " + path.Tool + ", " + path.Action + ", depth " + (deepest * 1e3f).ToString("0.0") + " mm (a vessel of radius " + (tr0 * 1e3f).ToString("0.0") + " mm; not added)."); crossings++; }
+                            }
+                            if (crossings > 0) continue;
+                        }
+                    }
+                    if (plainSet.Contains(f) && !everyOn && cls != "sheet")
+                    { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' (a plain mesh, " + cls + ") is near the tool paths but a crop needs -surgeo-static-levelset-every 1 to draw what is left of it; left out."); continue; }
                     // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
@@ -153,6 +204,7 @@ namespace Surgeo.Runtime
                     {
                         // a sheet whole: all of it. Past the budget it falls back to the crop, and says so
                         if (used + wholeEst[kv.Value] <= budget) e = wholeEst[kv.Value];
+                        else if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet ~").Append(wholeEst[kv.Value]).Append(", cannot be cropped without the static level set);"); continue; }
                         else { whole = false; Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet (about " + wholeEst[kv.Value] + " particles) would pass the budget (" + used + " used of " + budget + "): cropped instead."); }
                     }
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
@@ -161,9 +213,10 @@ namespace Surgeo.Runtime
                         continue;
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
+                    if (plainSet.Contains(f)) s_AutoExtra.Add(f);
                     names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
                 int baseCount = s_AddNames.Length;
@@ -176,7 +229,8 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The extents (m) of a point set along its principal axes, largest first (power iteration on the covariance, then in the plane across).</summary>
-        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3)
+        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3) { Extents3(pts, out e1, out e2, out e3, out _, out _); }
+        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3, out Vector3 meanOut, out Vector3 axisOut)
         {
             Vector3 mean = Vector3.zero; foreach (Vector3 p in pts) mean += p; mean /= Mathf.Max(1, pts.Length);
             double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
@@ -193,7 +247,7 @@ namespace Surgeo.Runtime
                 Vector3 d = p - mean; float u = Vector3.Dot(d, a1), v = Vector3.Dot(d, a2), w = Vector3.Dot(d, a3);
                 lo1 = Mathf.Min(lo1, u); hi1 = Mathf.Max(hi1, u); lo2 = Mathf.Min(lo2, v); hi2 = Mathf.Max(hi2, v); lo3 = Mathf.Min(lo3, w); hi3 = Mathf.Max(hi3, w);
             }
-            e1 = hi1 - lo1; e2 = hi2 - lo2; e3 = hi3 - lo3;
+            e1 = hi1 - lo1; e2 = hi2 - lo2; e3 = hi3 - lo3; meanOut = mean; axisOut = a1;
             if (e2 < e3) { float t = e2; e2 = e3; e3 = t; }
         }
 
