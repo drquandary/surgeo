@@ -67,6 +67,9 @@ StructuredBuffer<int> _NodePtStart, _NodePtItems;
 StructuredBuffer<Att> _Att;
 StructuredBuffer<int> _AttStart, _AttItems;
 StructuredBuffer<Shape> _Shapes;
+StructuredBuffer<float4> _ShapesPrev;      // 2 a shape: its A and B last step (-surgeo-lap-tip-colliders 2: swept across the substeps)
+int _SweepOn, _TipPinned;                  // _TipPinned: a tool shape (He.w 2) also pushes pinned particles, which keep the offset, eased back by _PinRelax a substep
+float _PinRelax;
 StructuredBuffer<float> _DistA, _DistB, _BaseA, _BaseB;
 RWStructuredBuffer<uint> _GridCount;
 #define GS 8
@@ -208,7 +211,12 @@ void Predict(uint3 id : SV_DispatchThreadID)
         if (_HoldStep > 0 && dl > _HoldStep) d *= _HoldStep / dl;
         _Prev[i] = x0; _X[i] = x0 + d; _V[i] = 0; return;
     }
-    if (Pinned(i)) { float3 r = _Rest[i] + _Drive[i]; _X[i] = r; _Prev[i] = r; _V[i] = 0; return; }
+    if (Pinned(i))
+    {
+        float3 r = _Rest[i] + _Drive[i];
+        float3 off = _TipPinned != 0 ? (_X[i] - _Prev[i]) * _PinRelax : float3(0, 0, 0);      // what a tool pushed it by (NodeShapes), eased back
+        _X[i] = r + off; _Prev[i] = r; _V[i] = 0; return;
+    }
     float3 x = _X[i];
     _Prev[i] = x;
     // a sliver cut loose stays where it was cut (it fell for good, and the old particles riding on it with it)
@@ -508,16 +516,26 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
     // a held particle is not pushed by the instruments (it is between the jaws) but still by the lining and the anatomy
     // not in the world (held rigidly, tissue was swung through them: w2grasp, appendix and ileum 25.6 mm behind the lining)
     bool held = _Held[i] >= 0;
-    if (!held && Pinned(i)) return;
+    bool pinnedHere = !held && Pinned(i);
+    if (pinnedHere && _TipPinned == 0) return;
     float3 y = _X[i];
     float rad = RadiusOf(i);
     for (int s = 0; s < _ShapeCount && !held; s++)
     {
         float3 n;
-        if (_Shapes[s].he.w > 0.5 && (_Info[i] & 255) == 1) continue;      // the line of sight's room: not against the tissues operated on
-        float depth = rad - ShapeDistance(_Shapes[s], y, n);
+        Shape sh = _Shapes[s];
+        float hw = sh.he.w;
+        if (hw > 0.5 && hw < 1.5 && (_Info[i] & 255) == 1) continue;      // the line of sight's room: not against the tissues operated on (a tool shape, He.w 2, is)
+        if (pinnedHere && hw < 1.5) continue;      // a pinned particle is pushed by tools only
+        if (_SweepOn != 0)
+        {
+            float4 qa = _ShapesPrev[2 * s], qb = _ShapesPrev[2 * s + 1];
+            sh.a = float4(lerp(qa.xyz, sh.a.xyz, _SubT), sh.a.w); sh.b = float4(lerp(qb.xyz, sh.b.xyz, _SubT), sh.b.w);      // where the shape is at the end of this substep
+        }
+        float depth = rad - ShapeDistance(sh, y, n);
         if (depth > 0 && depth < 1.0) y += n * depth;
     }
+    if (pinnedHere) { _X[i] = y; return; }      // the fields do not move a pinned particle
     // no deeper in the anatomy that is not in the world yet (and behind the lining) than this particle lay as built
     if (Out(i)) { _X[i] = y; return; }
     bool pa = false, pb = false;
