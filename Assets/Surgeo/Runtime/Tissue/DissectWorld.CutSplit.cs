@@ -11,7 +11,7 @@ namespace Surgeo.Runtime
         // clones of this side's (xpbd_3d_lsm_region_cut_cs.glsl:466-467, :486-487; quad_splat_ms.glsl:374, :397-398), so a splat never
         // blends both sides. DEVIATION (D-B3a): we have no clones; the corners across the cut are dropped and the weights of those
         // left renormalised (the affine of the remaining corners extrapolates). A splat left with none is carried by its own particle.
-        static readonly bool s_CutSplit = SurgeoCommandLine.Has("-surgeo-world-cut-split");
+        static readonly bool s_CutSplit = Arg("-surgeo-world-cut-split", 0f) > 0.5f;
         readonly Dictionary<long, long> _splitCache = new Dictionary<long, long>();
         int _splitSplats, _splitDropped;
 

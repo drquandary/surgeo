@@ -11,7 +11,7 @@ namespace Surgeo.Runtime
         /// <summary>The slot the last Clip call took (read right after a Clip that returned true).</summary>
         public int LastClipSlot = -1;
         readonly int[] _clipStepAt = new int[ClipMax];
-        sealed class ClipRead { public AsyncGPUReadbackRequest Count, Items; public int[] Ids; }
+        sealed class ClipRead { public AsyncGPUReadbackRequest Count, Items, Pos; public int[] Ids; public Vector3[] Pts; public bool PosPending; }
         readonly Dictionary<int, ClipRead> _clipReads = new Dictionary<int, ClipRead>();
 
         /// <summary>
@@ -45,6 +45,30 @@ namespace Surgeo.Runtime
             }
             ids = cr.Ids;
             return ids.Length > 0;
+        }
+
+        /// <summary>
+        /// The places of the clip's particles (the same order as <see cref="ClipGroupTry"/>' ids) as of the last step the GPU gathered
+        /// them (ClipGather, every step with -surgeo-world-clip-follow-group), read back without stalling: a request is kept going,
+        /// and the newest finished one is returned. False until the group and a first reading are there.
+        /// </summary>
+        public bool ClipPositionsTry(int slot, out Vector3[] pts)
+        {
+            pts = null;
+            if (!ClipGroupTry(slot, out int[] ids) || _gClipPos == null || !_clipReads.TryGetValue(slot, out ClipRead cr)) return false;
+            if (cr.PosPending && cr.Pos.done)
+            {
+                cr.PosPending = false;
+                if (!cr.Pos.hasError)
+                {
+                    var d = cr.Pos.GetData<Vector3>();
+                    if (cr.Pts == null || cr.Pts.Length != ids.Length) cr.Pts = new Vector3[ids.Length];
+                    for (int i = 0; i < ids.Length && i < d.Length; i++) cr.Pts[i] = d[i];
+                }
+            }
+            if (!cr.PosPending) { cr.Pos = AsyncGPUReadback.Request(_gClipPos, ids.Length * 12, slot * ClipCap * 12); cr.PosPending = true; }
+            pts = cr.Pts;
+            return pts != null;
         }
     }
 }

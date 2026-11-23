@@ -21,6 +21,13 @@ namespace Surgeo.Demo
         // what each instrument holds of the world's tissue (its owner's grasp), the sweeps given to each structure
         readonly Dictionary<LapInstrument, PlanStructure> _worldHeld = new Dictionary<LapInstrument, PlanStructure>();
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
+        readonly Dictionary<string, Vector3> _worldCutRest = new Dictionary<string, Vector3>();      // where (rest, world) each tube was cut across
+        /// <summary>A switch given with a value over 0.5 (as the Arg switches elsewhere): on.</summary>
+        static bool Arg1(string flag)
+        {
+            string v = SurgeoCommandLine.RawValue(flag);
+            return !string.IsNullOrEmpty(v) && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) && f > 0.5f;
+        }
         readonly List<Transform> _worldClips = new List<Transform>();
         int _worldBagOwner;
         string _worldBagKept;
@@ -930,14 +937,26 @@ namespace Surgeo.Demo
                         const int allowed = 10;
                         if (DissectWorld.Instance != null && DissectWorld.Instance.DryCrumbPieces > 0) Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dry run: " + DissectWorld.Instance.DryCrumbPieces + " crumbs (pinned pieces under 50 particles joined to the specimen, " + DissectWorld.Instance.DryCrumbParticles + " particles) would be taken away with it; their joins are not counted.");
                         if (tears > 0) WorldLogStays(s);
-                        // -surgeo-world-bag-ignore-divided 1: blocks the specimen shares with a tissue the plan has itself divided (a vessel's staying
-                        // stump touching the specimen's own cut piece of another vessel) are contact, not attachment: they do not count against
-                        // the allowance. The tolerance of 10 sat one block from the count of 11 in runs F, G and I and failed the bag step on it.
-                        if (SurgeoCommandLine.Has("-surgeo-world-bag-ignore-divided") && tears > allowed)
+                        // -surgeo-world-bag-ignore-divided 1: blocks the specimen shares with a tissue the plan has itself divided, and that lie
+                        // within about one block of that tissue's cut (a vessel's staying stump touching the specimen's own cut piece of another
+                        // vessel), are contact, not attachment: they do not count against the allowance. Blocks farther from the cut count (a
+                        // stump fused to the specimen along its length is still attached). The tolerance of 10 sat one block from the count
+                        // of 11 in runs F, G and I and failed the bag step on it.
+                        if (Arg1("-surgeo-world-bag-ignore-divided") && tears > allowed && DissectWorld.Instance != null)
                         {
-                            int contact = 0;
-                            foreach (var kv in perTissue) if (_planDivided.Contains(kv.Key)) contact += kv.Value;
-                            if (contact > 0) { Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + contact + " of " + tears + " blocks that would tear are shared with tissue the plan has divided (contact, not attachment)."); tears -= contact; }
+                            DissectWorld dw = DissectWorld.Instance;
+                            float near = 1.25f * dw.BlockSize; int exempt = 0;
+                            var note = new System.Text.StringBuilder();
+                            foreach (var kv in perTissue)
+                            {
+                                if (!_planDivided.Contains(kv.Key) || !_worldCutRest.TryGetValue(kv.Key, out Vector3 cutAt) || !dw.LastTearAt.TryGetValue(kv.Key, out List<Vector3> at)) continue;
+                                int c = 0;
+                                foreach (Vector3 p in at) if ((p - cutAt).magnitude <= near) c++;
+                                c = Mathf.Min(c, kv.Value);
+                                exempt += c; note.Append(" ").Append(kv.Key).Append(" ").Append(c).Append(" of ").Append(kv.Value).Append(";");
+                            }
+                            Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": " + exempt + " of " + tears + " blocks that would tear lie within " + (near * 1000f).ToString("0.0") + " mm of a divided tissue's cut (contact, not attachment; exempted):" + note);
+                            tears -= exempt;
                         }
                         if (tears > allowed)
                         {
@@ -994,6 +1013,7 @@ namespace Surgeo.Demo
                 PlanFail(x, "the cut would land outside the clips");
                 yield break;
             }
+            _worldCutRest[s.Name] = W(PlanRest(s.Line, s.Share(x.Share), out _));
             Vector3 at = WorldPlanNow(s, x.Share, out Vector3 axis);
             Trocar port = PlanPort(tool, at, 0.004f);
             if (port == null) { PlanFail(x, "no port"); yield break; }
@@ -1381,7 +1401,7 @@ namespace Surgeo.Demo
         Vector3 _offset; bool _set;
         // -surgeo-world-clip-follow-group 1: the clip goes with the surface points it squeezes (the world's slab rule), not with every
         // point within Radius of its place (which, after a cut, takes in both stumps and the points gone)
-        static readonly bool s_Group = SurgeoCommandLine.Has("-surgeo-world-clip-follow-group");
+        static readonly bool s_Group = float.TryParse(SurgeoCommandLine.RawValue("-surgeo-world-clip-follow-group"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sg) && sg > 0.5f;
         public bool UseGroup;                                  // set by the plan with the clip's jaws (centre, axis, squeeze, half width, reach)
         public Vector3 GroupCentre, GroupAxis, GroupSqueeze; public float GroupHalf, GroupReach;
         int[] _group; Vector3[] _from; Vector3 _place; bool _grouped, _groupFailed, _lost;
@@ -1389,32 +1409,35 @@ namespace Surgeo.Demo
         // iteration from the last turn) carry the clip's pose from the pose it was placed with. Until they are read back the clip stays put
         // (nothing has moved yet); with none after a few seconds the mesh slab group above is used.
         public int ClipSlot = -1;
-        int[] _own; Vector3[] _ownRest; Vector3 _ownCen, _ownPos; Quaternion _ownRot, _ownQ = Quaternion.identity; float _ownWaitFrom = -1f; bool _ownGaveUp, _ownLogged;
+        int _ownN; Vector3[] _ownRest; Vector3 _ownCen, _ownPos; Quaternion _ownRot, _ownQ = Quaternion.identity; float _ownWaitFrom = -1f; bool _ownGaveUp, _ownLogged;
 
+        // The places come from the world's ClipGather (every step, a few dozen particles, read back without stalling), so the clip moves
+        // as the tissue does, not at the whole-position readback's every 10 steps.
         bool FollowOwn()
         {
             DissectWorld w = DissectWorld.Instance;
             if (ClipSlot < 0 || _ownGaveUp || w == null) return false;
             if (_ownWaitFrom < 0f) _ownWaitFrom = Time.unscaledTime;
-            if (!w.TryPositions(out Vector3[] pos, out _, out _)) { if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; } return true; }
-            if (_own == null)
+            if (!w.ClipPositionsTry(ClipSlot, out Vector3[] pts))
             {
-                if (!w.ClipGroupTry(ClipSlot, out int[] ids)) { if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; } return true; }
-                _own = ids; _ownRest = new Vector3[ids.Length]; _ownCen = Vector3.zero; int ok = 0;
-                for (int k = 0; k < ids.Length; k++) { if (ids[k] < 0 || ids[k] >= pos.Length) continue; _ownRest[k] = pos[ids[k]]; _ownCen += _ownRest[k]; ok++; }
-                if (ok < 3) { _ownGaveUp = true; return false; }
-                _ownCen /= ok; _ownPos = transform.position; _ownRot = transform.rotation;
+                if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; }
                 return true;
             }
-            Vector3 cen = Vector3.zero; int n = 0;
-            for (int k = 0; k < _own.Length; k++) { if (_own[k] < 0 || _own[k] >= pos.Length) continue; cen += pos[_own[k]]; n++; }
-            if (n < 3) return true;      // too few: the last pose
-            cen /= n;
-            Vector3 a0 = Vector3.zero, a1 = Vector3.zero, a2 = Vector3.zero;      // columns of sum (x - cen) (rest - restCen)^T
-            for (int k = 0; k < _own.Length; k++)
+            if (_ownRest == null)
             {
-                if (_own[k] < 0 || _own[k] >= pos.Length) continue;
-                Vector3 dx = pos[_own[k]] - cen, dr = _ownRest[k] - _ownCen;
+                if (pts.Length < 3) { _ownGaveUp = true; return false; }
+                _ownN = pts.Length; _ownRest = (Vector3[])pts.Clone(); _ownCen = Vector3.zero;
+                foreach (Vector3 p in _ownRest) _ownCen += p;
+                _ownCen /= _ownN; _ownPos = transform.position; _ownRot = transform.rotation;
+                return true;
+            }
+            Vector3 cen = Vector3.zero;
+            for (int k = 0; k < _ownN; k++) cen += pts[k];
+            cen /= _ownN;
+            Vector3 a0 = Vector3.zero, a1 = Vector3.zero, a2 = Vector3.zero;      // columns of sum (x - cen) (rest - restCen)^T
+            for (int k = 0; k < _ownN; k++)
+            {
+                Vector3 dx = pts[k] - cen, dr = _ownRest[k] - _ownCen;
                 a0 += dx * dr.x; a1 += dx * dr.y; a2 += dx * dr.z;
             }
             for (int it = 0; it < 6; it++)
@@ -1429,7 +1452,7 @@ namespace Surgeo.Demo
             }
             transform.position = cen + _ownQ * (_ownPos - _ownCen);
             transform.rotation = _ownQ * _ownRot;
-            if (!_ownLogged) { _ownLogged = true; Debug.Log("[Surgeo] Clip follow: " + name + " follows its own " + _own.Length + " squeezed particles."); }
+            if (!_ownLogged) { _ownLogged = true; Debug.Log("[Surgeo] Clip follow: " + name + " follows its own " + _ownN + " squeezed particles (read every step)."); }
             return true;
         }
 

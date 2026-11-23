@@ -36,6 +36,7 @@
 #pragma kernel HoldDrop
 #pragma kernel ClipPick
 #pragma kernel ClipMatch
+#pragma kernel ClipGather
 #pragma kernel DriveSum
 #pragma target 5.0
 
@@ -1245,6 +1246,19 @@ void ClipPick(uint3 id : SV_DispatchThreadID)
     if (at >= CLIP_CAP) return;
     _ClipItems[_PickSlot * CLIP_CAP + at] = i;
     _ClipRef[_PickSlot * CLIP_CAP + at] = u * _ClipAxis.xyz + v + w * _ClipSqueeze.w * _ClipSqueeze.xyz;
+}
+
+// -surgeo-world-clip-follow-group: each clip's particles' places now, one small buffer (group x a clip's slot, a thread a particle),
+// read back every step so the drawn clip follows them without waiting for the world's whole-position readback.
+RWStructuredBuffer<float3> _ClipPos;
+[numthreads(64, 1, 1)]
+void ClipGather(uint3 id : SV_DispatchThreadID)
+{
+    int c = (int)id.y;
+    uint k = id.x;
+    uint n = min(_ClipCount[c], (uint)CLIP_CAP);
+    if (k >= n) return;
+    _ClipPos[c * CLIP_CAP + k] = _X[_ClipItems[c * CLIP_CAP + k]];
 }
 
 // One group a clip: its particles' mean and the reference's, the moment matrix, the turn, then each particle toward

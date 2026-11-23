@@ -131,6 +131,8 @@ namespace Surgeo.Runtime
                 cmd.SetComputeBufferParam(cs, k, "_Info", _gInfo); cmd.SetComputeBufferParam(cs, k, "_Held", _gHeld);
             }
             cmd.SetComputeBufferParam(cs, _kClipMatch, "_ClipQ", _gClipQ);
+            cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipCount", _gClipCount); cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipItems", _gClipItems);
+            cmd.SetComputeBufferParam(cs, _kClipGather, "_X", _gX); cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipPos", _gClipPos);
             cmd.SetComputeFloatParam(cs, "_ClipK", 1f);
             cmd.SetComputeFloatParam(cs, "_ClipTurnCos", ClipTurnMax > 0f ? Mathf.Cos(0.5f * ClipTurnMax * Mathf.Deg2Rad) : -2f);
             if (_clipReqs.Count == 0) return;
@@ -654,7 +656,9 @@ namespace Surgeo.Runtime
         // clips on the particles (-surgeo-dissect-world-clip-squeeze [left]): each clip a shape-matched group of the tube's
         // particles squeezed flat ("left" what is left of the tube's depth, default 0.1)
         const int ClipCap = 256, ClipMax = 32;
-        ComputeBuffer _gClipCount, _gClipItems, _gClipRef, _gClipQ;
+        ComputeBuffer _gClipCount, _gClipItems, _gClipRef, _gClipQ, _gClipPos;
+        int _kClipGather;
+        static readonly bool s_ClipGather = Arg("-surgeo-world-clip-follow-group", 0f) > 0.5f;
         int _clips;
         struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; }
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
@@ -831,7 +835,7 @@ namespace Surgeo.Runtime
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall); R(ref _gDriveD); R(ref _gDriveBase); _driveOnGpu = false;
-            R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
+            R(ref _gClipPos); R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
             LevelSetRelease();
@@ -2466,7 +2470,7 @@ namespace Surgeo.Runtime
             _kNodeF = _cs.FindKernel("NodeF"); _kSkin = _cs.FindKernel("SkinWorld");
             _kFill = _cs.FindKernel("GridFill"); _kScan = _cs.FindKernel("ScanBlocks"); _kScanAdd = _cs.FindKernel("ScanAdd");
             _kHoldPick = _cs.FindKernel("HoldPick"); _kHoldDrop = _cs.FindKernel("HoldDrop");
-            _kClipPick = _cs.FindKernel("ClipPick"); _kClipMatch = _cs.FindKernel("ClipMatch");
+            _kClipPick = _cs.FindKernel("ClipPick"); _kClipMatch = _cs.FindKernel("ClipMatch"); _kClipGather = _cs.FindKernel("ClipGather");
             _gX = Make(_rest, 12); _gPrev = Make(_rest, 12); _gV = Make(new Vector3[n], 12); _gDx = Make(new Vector3[n], 12); _gRest = Make(_rest, 12); _gInfo = Make(_info, 4);
             _nodeRegA = nodeReg; _regNodesA = regNodes.ToArray(); _regAltA = regAlt.ToArray(); _regRestMeanA = regRestMean; _regMassA = regMass; _regInvAqqA = regInvAqq;
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
@@ -2538,7 +2542,7 @@ namespace Surgeo.Runtime
                 _gHoldPose.SetData(_holdPose);
                 _gClipCount = new ComputeBuffer(ClipMax, 4); _gClipCount.SetData(new uint[ClipMax]);
                 _gClipItems = new ComputeBuffer(ClipMax * ClipCap, 4); _gClipRef = new ComputeBuffer(ClipMax * ClipCap, 12);
-                _gClipQ = new ComputeBuffer(ClipMax, 16);
+                _gClipQ = new ComputeBuffer(ClipMax, 16); _gClipPos = new ComputeBuffer(ClipMax * ClipCap, 12);
                 var ident = new Vector4[ClipMax]; for (int k = 0; k < ClipMax; k++) ident[k] = new Vector4(0, 0, 0, 1);
                 _gClipQ.SetData(ident); _clips = 0; _clipReqs.Clear();
             }
@@ -3210,7 +3214,7 @@ namespace Surgeo.Runtime
         AsyncGPUReadbackRequest _cutRead, _cutReadF; bool _cutReading; int _cutTaken;
         float3x3[] _fCut; bool[] _faced; float _kerf; int _cutFaces, _cutKerf;
         int[] _regNodesA, _nodeRegA, _regAltA, _embNA, _nearStamp, _regStamp; Vector3[] _regRestMeanA, _ptOffA, _ptRestA; float[] _regMassA, _embWA, _embInvW2A; float3x3[] _regInvAqqA; WSplat[] _splatsA;
-        static readonly bool s_CutRegionB = SurgeoCommandLine.Has("-surgeo-world-cut-region-b");
+        static readonly bool s_CutRegionB = Arg("-surgeo-world-cut-region-b", 0f) > 0.5f;
         int _regSpareNext, _regSpareEnd; bool _regOnDirty, _regBFullWarned; int _regBMade, _regBParticles, _regBWouldLoose, _regBUnmade;
         int _stamp, _cutSweeps, _cutRegions, _cutLeft, _cutSplats, _cutPoints, _cutNewPoints, _cutLogs;
         bool _embDirty;
@@ -4415,6 +4419,7 @@ namespace Surgeo.Runtime
                 cmd.DispatchCompute(cs, _kVelocity, nodeGroups, 1, 1);
             }
             cmd.DispatchCompute(cs, _kNodeF, nodeGroups, 1, 1);
+            if (_clips > 0 && s_ClipGather) cmd.DispatchCompute(cs, _kClipGather, ClipCap / 64, _clips, 1);      // the clips' particles' places, for WorldClipFollow
             if (s_PaperF && !_paperLogged)
             {
                 if (!_paperReqOn && _step >= 30) { _paperReq = AsyncGPUReadback.Request(_gPaperStat); _paperReqOn = true; }

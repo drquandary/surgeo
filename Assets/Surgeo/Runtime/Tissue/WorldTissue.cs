@@ -150,13 +150,13 @@ namespace Surgeo.Runtime
         /// <summary>
         /// The surface points a clip squeezes: the slab rule of the world's clip (ClipPick: within half of the axis, and reach of the
         /// centre across it), taken from where the points are now, gone ones left out. A slab holding fewer than three points (the mesh
-        /// is sparser than the particles) is widened up to four times, so a vessel's clip follows the same stretch of its wall.
+        /// is sparser than the particles) is widened up to twice, so a vessel's clip follows the same stretch of its wall.
         /// </summary>
         public int[] SlabGroup(Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
         {
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             var list = new List<int>();
-            for (int pass = 0; pass < 5; pass++)
+            for (int pass = 0; pass < 3; pass++)
             {
                 list.Clear();
                 float h = half * (1 << pass), rr = reach * reach;
