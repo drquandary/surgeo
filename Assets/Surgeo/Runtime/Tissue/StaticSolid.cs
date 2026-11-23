@@ -24,6 +24,20 @@ namespace Surgeo.Runtime
         public static int Version { get; private set; }
         public static bool Active => Packed != null;
         static long s_DirtyMin = long.MaxValue, s_DirtyMax = -1;
+        // Each organ keeps its band cells (the cells that are not the outside plateau) as a sparse list, so that an organ OrganGive has moved can be placed again:
+        // Follow() watches each layer's drawn mesh against the pose it was last placed at (round robin, one a frame) and, when it has moved more than 1 mm, scatters
+        // the rest pose band cells by the local displacement (a 4 mm block field of the vertices' cur - rest), then rebuilds the combined field over the old and new
+        // boxes as the minimum over all layers' placed cells. No reseed: a particle keeps the clearance it was first seen with, so a moving organ pushes the tissue
+        // it reaches instead of being grandfathered through it. Chosen over a per-organ displacement field in the shader because the field stays one grid, and the
+        // kernel is unchanged. The cost is a CPU rebuild of the box (about 10-30 ms for the mesocolon) at most once every 20 frames per organ.
+        sealed class Layer
+        {
+            public string Name; public Transform T; public MeshFilter F; public Vector3[] Rest, Merged; public Mesh M; public int Ver = int.MinValue;
+            public int[] RestIdx, PlacedIdx; public short[] RestVal, PlacedVal;
+            public Vector3Int RestMin, RestMax, PlacedMin, PlacedMax; public int LastFrame = -1000;
+        }
+        static readonly System.Collections.Generic.List<Layer> s_Layers = new System.Collections.Generic.List<Layer>();
+        static int s_Rr;
         static Vector3Int s_BoxMin = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue), s_BoxMax = new Vector3Int(-1, -1, -1);
 
         /// <summary>The world box of the cells lowered since the last call (for re-seeding only the particles there); false when none.</summary>
@@ -102,6 +116,8 @@ namespace Surgeo.Runtime
             int j0 = Mathf.Max(0, Mathf.CeilToInt((lo.y - Origin.y) / Cell)), j1 = Mathf.Min(Dims.y - 1, Mathf.FloorToInt((hi.y - Origin.y) / Cell));
             int k0 = Mathf.Max(0, Mathf.CeilToInt((lo.z - Origin.z) / Cell)), k1 = Mathf.Min(Dims.z - 1, Mathf.FloorToInt((hi.z - Origin.z) / Cell));
             int nxy = nx * ny; long touched = 0;
+            var lIdx = new System.Collections.Generic.List<int>(); var lVal = new System.Collections.Generic.List<short>();
+            int clampQ = (int)(ClampM / Unit);
             for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
             {
                 Vector3 pwc = Origin + new Vector3(i, j, k) * Cell;
@@ -117,6 +133,7 @@ namespace Surgeo.Runtime
                 float v = Mathf.Lerp(Mathf.Lerp(Mathf.Lerp(c000, c100, fx), Mathf.Lerp(c010, c110, fx), fy), Mathf.Lerp(Mathf.Lerp(c001, c101, fx), Mathf.Lerp(c011, c111, fx), fy), fz);
                 int q = Mathf.RoundToInt(-v * scale / Unit);      // negative inside
                 long idx = i + (long)Dims.x * (j + (long)Dims.y * k);
+                if (q < clampQ) { lIdx.Add((int)idx); lVal.Add((short)Mathf.Clamp(q, -clampQ, clampQ)); }      // the organ's own band, for Follow
                 if (q < Get(idx))
                 {
                     Set(idx, Mathf.Clamp(q, -(int)(ClampM / Unit), (int)(ClampM / Unit))); touched++;
@@ -124,8 +141,129 @@ namespace Surgeo.Runtime
                     if (i > s_BoxMax.x) s_BoxMax.x = i; if (j > s_BoxMax.y) s_BoxMax.y = j; if (k > s_BoxMax.z) s_BoxMax.z = k;
                 }
             }
+            if (lIdx.Count > 0)
+            {
+                var layer = new Layer { Name = name, T = tr, F = tr.GetComponent<MeshFilter>(), RestIdx = lIdx.ToArray(), RestVal = lVal.ToArray() };
+                layer.PlacedIdx = layer.RestIdx; layer.PlacedVal = layer.RestVal;
+                BoxOf(layer.RestIdx, out Vector3Int bmn, out Vector3Int bmx); layer.RestMin = layer.PlacedMin = bmn; layer.RestMax = layer.PlacedMax = bmx;
+                if (layer.F != null && layer.F.sharedMesh != null && layer.F.sharedMesh.isReadable) { layer.Rest = layer.F.sharedMesh.vertices; layer.Merged = layer.Rest; layer.M = layer.F.sharedMesh; layer.Ver = MeshBlend.VersionOf(layer.M); }
+                s_Layers.RemoveAll(e => e.T == tr); s_Layers.Add(layer);
+            }
             Version++; s_Organs++; s_Ms += watch.Elapsed.TotalMilliseconds;
             Debug.Log("[Surgeo] static-solid: '" + name + "' merged: " + touched + " cells lowered, " + watch.ElapsedMilliseconds + " ms (" + s_Organs + " organs, " + s_Ms.ToString("0") + " ms in all).");
+        }
+
+        static void BoxOf(int[] idx, out Vector3Int mn, out Vector3Int mx)
+        {
+            mn = new Vector3Int(int.MaxValue, int.MaxValue, int.MaxValue); mx = new Vector3Int(-1, -1, -1);
+            int dx = Dims.x, dxy = Dims.x * Dims.y;
+            foreach (int c in idx)
+            {
+                int i = c % dx, j = (c / dx) % Dims.y, k = c / dxy;
+                if (i < mn.x) mn.x = i; if (j < mn.y) mn.y = j; if (k < mn.z) mn.z = k;
+                if (i > mx.x) mx.x = i; if (j > mx.y) mx.y = j; if (k > mx.z) mx.z = k;
+            }
+        }
+
+        /// <summary>Once a frame: puts back an organ whose drawn mesh has moved more than 1 mm from the pose it was last placed at (one organ checked a frame, at most one re-merged).</summary>
+        public static void Follow()
+        {
+            if (Packed == null || s_Layers.Count == 0) return;
+            Layer L = s_Layers[s_Rr++ % s_Layers.Count];
+            if (L.F == null || L.Rest == null || L.T == null) return;
+            Mesh m = L.F.sharedMesh;
+            if (m == null || m.vertexCount != L.Rest.Length) return;
+            int ver = MeshBlend.VersionOf(m);
+            if (m == L.M && ver == L.Ver) return;
+            if (Time.frameCount - L.LastFrame < 20) return;      // not marked seen: asked again when its turn comes round
+            L.M = m; L.Ver = ver;
+            Vector3[] cur = m.vertices;
+            float moved = 0f;
+            for (int v = 0; v < cur.Length; v++) { float d = (cur[v] - L.Merged[v]).sqrMagnitude; if (d > moved) moved = d; }
+            float scale = Mathf.Max(1e-6f, (L.T.lossyScale.x + L.T.lossyScale.y + L.T.lossyScale.z) / 3f);
+            moved = Mathf.Sqrt(moved) * scale;
+            if (moved < 0.001f) return;
+            L.LastFrame = Time.frameCount;
+            Remerge(L, cur, moved);
+        }
+
+        static void Remerge(Layer L, Vector3[] cur, float movedM)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int dx = Dims.x, dy = Dims.y, dxy = dx * dy;
+            // 1. the displacement field: the mean (cur - rest) of the vertices in 4-cell blocks over the rest box, empty blocks filled from their neighbours
+            const int B = 4;
+            Vector3Int mn = L.RestMin, mx = L.RestMax;
+            int bx = (mx.x - mn.x) / B + 1, by = (mx.y - mn.y) / B + 1, bz = (mx.z - mn.z) / B + 1;
+            var sum = new Vector3[bx * by * bz]; var cnt = new int[bx * by * bz];
+            for (int v = 0; v < cur.Length; v++)
+            {
+                Vector3 pr = (L.T.TransformPoint(L.Rest[v]) - Origin) / Cell;
+                int ix = Mathf.FloorToInt((pr.x - mn.x) / B), iy = Mathf.FloorToInt((pr.y - mn.y) / B), iz = Mathf.FloorToInt((pr.z - mn.z) / B);
+                if (ix < 0 || iy < 0 || iz < 0 || ix >= bx || iy >= by || iz >= bz) continue;
+                int bi = ix + bx * (iy + by * iz);
+                sum[bi] += L.T.TransformVector(cur[v] - L.Rest[v]) / Cell; cnt[bi]++;      // in cells
+            }
+            var disp = new Vector3[bx * by * bz]; var have = new bool[bx * by * bz];
+            for (int b = 0; b < disp.Length; b++) if (cnt[b] > 0) { disp[b] = sum[b] / cnt[b]; have[b] = true; }
+            for (int pass = 0; pass < 6; pass++)
+            {
+                var nd = (Vector3[])disp.Clone(); var nh = (bool[])have.Clone();
+                for (int z = 0; z < bz; z++) for (int y = 0; y < by; y++) for (int x = 0; x < bx; x++)
+                {
+                    int b = x + bx * (y + by * z);
+                    if (have[b]) continue;
+                    Vector3 a = Vector3.zero; int n = 0;
+                    for (int ez = -1; ez <= 1; ez++) for (int ey = -1; ey <= 1; ey++) for (int ex = -1; ex <= 1; ex++)
+                    {
+                        int xx = x + ex, yy = y + ey, zz = z + ez;
+                        if (xx < 0 || yy < 0 || zz < 0 || xx >= bx || yy >= by || zz >= bz) continue;
+                        int b2 = xx + bx * (yy + by * zz);
+                        if (have[b2]) { a += disp[b2]; n++; }
+                    }
+                    if (n > 0) { nd[b] = a / n; nh[b] = true; }
+                }
+                disp = nd; have = nh;
+            }
+            // 2. the rest band cells scattered by that field
+            var ni = new System.Collections.Generic.List<int>(L.RestIdx.Length); var nv = new System.Collections.Generic.List<short>(L.RestIdx.Length);
+            for (int e = 0; e < L.RestIdx.Length; e++)
+            {
+                int c = L.RestIdx[e];
+                int i = c % dx, j = (c / dx) % dy, k = c / dxy;
+                int ix = Mathf.Clamp((i - mn.x) / B, 0, bx - 1), iy = Mathf.Clamp((j - mn.y) / B, 0, by - 1), iz = Mathf.Clamp((k - mn.z) / B, 0, bz - 1);
+                Vector3 d = disp[ix + bx * (iy + by * iz)];
+                int ti = Mathf.RoundToInt(i + d.x), tj = Mathf.RoundToInt(j + d.y), tk = Mathf.RoundToInt(k + d.z);
+                if (ti < 0 || tj < 0 || tk < 0 || ti >= dx || tj >= dy || tk >= Dims.z) continue;
+                ni.Add(ti + dx * (tj + dy * tk)); nv.Add(L.RestVal[e]);
+            }
+            Vector3Int oldMin = L.PlacedMin, oldMax = L.PlacedMax;
+            L.PlacedIdx = ni.ToArray(); L.PlacedVal = nv.ToArray(); L.Merged = cur;
+            BoxOf(L.PlacedIdx, out Vector3Int pmn, out Vector3Int pmx); L.PlacedMin = pmn; L.PlacedMax = pmx;
+            // 3. the combined field over the old and the new box again: the outside plateau, then the minimum of every layer's placed cells in it
+            Vector3Int rmn = Vector3Int.Min(oldMin, pmn), rmx = Vector3Int.Max(oldMax, pmx);
+            if (rmx.x < 0) return;
+            int clampQ = (int)(ClampM / Unit); long region = 0;
+            for (int k = rmn.z; k <= rmx.z; k++) for (int j = rmn.y; j <= rmx.y; j++) for (int i = rmn.x; i <= rmx.x; i++)
+            {
+                long idx = i + (long)dx * (j + (long)dy * k);
+                if (Get(idx) != clampQ) Set(idx, clampQ);
+                region++;
+            }
+            foreach (Layer o in s_Layers)
+            {
+                if (o.PlacedMax.x < rmn.x || o.PlacedMin.x > rmx.x || o.PlacedMax.y < rmn.y || o.PlacedMin.y > rmx.y || o.PlacedMax.z < rmn.z || o.PlacedMin.z > rmx.z) continue;
+                int[] pi = o.PlacedIdx; short[] pv = o.PlacedVal;
+                for (int e = 0; e < pi.Length; e++)
+                {
+                    int c = pi[e];
+                    int i = c % dx, j = (c / dx) % dy, k = c / dxy;
+                    if (i < rmn.x || i > rmx.x || j < rmn.y || j > rmx.y || k < rmn.z || k > rmx.z) continue;
+                    if (pv[e] < Get(c)) Set(c, pv[e]);
+                }
+            }
+            Version++;      // the world uploads the changed cells; no reseed box here (see the note on Layer)
+            Debug.Log("[Surgeo] static-solid: re-merged '" + L.Name + "': moved up to " + (movedM * 1e3f).ToString("0.0") + " mm, " + L.PlacedIdx.Length + " band cells placed, " + region + " cells rebuilt, " + watch.ElapsedMilliseconds + " ms.");
         }
 
         static float At(int i, int j, int k)
