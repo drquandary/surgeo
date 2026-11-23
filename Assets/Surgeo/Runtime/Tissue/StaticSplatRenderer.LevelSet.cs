@@ -363,6 +363,7 @@ namespace Surgeo.Runtime
             bool thickened = false; long addedBack = 0; int thickK = 2;
             // where the cavity is, for the lining (Inward): the operative region's centre (the lining encloses it), else the mesh's own centre; local space
             Vector3 cavL = s_LsRegionKnown ? transform.InverseTransformPoint(s_LsRegion.center) : 0.5f * (vmin + vmax);
+            Vector3[] away = Inward && s_Thin ? OrientAway(v, tris, cavL) : null;      // per triangle: the unit normal on the side away from the cavity, consistently oriented
         refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
@@ -406,9 +407,8 @@ namespace Surgeo.Runtime
                     Vector3 nT = Vector3.Cross(B - A, C - A);
                     if (nT.sqrMagnitude < 1e-20f) continue;
                     nT.Normalize();
-                    // the lining: away from the cavity (the side of the triangle that lies away from the cavity's centre); a sheet: both sides
-                    float outward = 1f;
-                    if (Inward) outward = Vector3.Dot(nT, (A + B + C) / 3f - (cavL - O) / s) >= 0f ? 1f : -1f;
+                    // the lining: away from the cavity (OrientAway's consistent orientation); a sheet: both sides
+                    if (Inward && away[t].sqrMagnitude < 0.5f) continue;
                     Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
                     int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x + 0.501f));
                     int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y + 0.501f));
@@ -420,7 +420,7 @@ namespace Surgeo.Runtime
                         for (int kk = 1; kk <= thickK; kk++)
                             for (int sd = 0; sd < (Inward ? 1 : 2); sd++)
                             {
-                                Vector3 p = ctr + (Inward ? outward : (sd == 0 ? 1f : -1f)) * kk * nT;
+                                Vector3 p = Inward ? ctr + kk * away[t] : ctr + (sd == 0 ? 1f : -1f) * kk * nT;
                                 int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
                                 if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
                                 int bc = bi + nx * bj + nxy * bk;
@@ -561,8 +561,7 @@ namespace Surgeo.Runtime
                         if (Inward)
                         {
                             // the lining: the back lies away from the cavity; the face toward the cavity keeps the mesh surface and faces the cavity
-                            Vector3 tc = (v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f;
-                            Vector3 bk = (Vector3.Dot(tn, tc - cavL) >= 0f ? 1f : -1f) * tn;
+                            Vector3 bk = away[t].sqrMagnitude > 0.5f ? away[t] : tn;
                             float tdepth = Vector3.Dot(kCentre[q] - cp, bk);
                             nUse = tdepth < 0.5f * thickK * s ? -bk : bk;
                         }
@@ -601,6 +600,87 @@ namespace Surgeo.Runtime
 
         private bool _levelSet;
         static bool s_SolidWarned;
+
+        /// <summary>
+        /// For a shell round a cavity (the lining): the unit normal of every triangle on its "away from the cavity" side, from a consistent orientation. The mesh is
+        /// welded by position, the winding made consistent across shared edges (a breadth first walk over the edge graph, flipping a neighbour that disagrees), and
+        /// ONE global sign chosen per connected component by an area weighted majority of the radial test sign(n . (centroid - cav)), so a gutter or a ridge where one
+        /// triangle's radial test would be noise follows its neighbours. Logs per component (over 100 triangles): triangles, vote margin, triangles whose winding was
+        /// inconsistent. Degenerate triangles get a zero vector.
+        /// </summary>
+        private Vector3[] OrientAway(Vector3[] v, int[] tris, Vector3 cav)
+        {
+            int nt = tris.Length / 3;
+            var weld = new Dictionary<Vector3, int>(v.Length); var wid = new int[v.Length];
+            for (int i = 0; i < v.Length; i++) { if (!weld.TryGetValue(v[i], out int w)) { w = weld.Count; weld[v[i]] = w; } wid[i] = w; }
+            var keys = new long[3 * nt]; var slot = new int[3 * nt];
+            for (int t = 0; t < nt; t++)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = wid[tris[3 * t + e]], b = wid[tris[3 * t + (e + 1) % 3]];
+                    keys[3 * t + e] = ((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b); slot[3 * t + e] = 3 * t + e;
+                }
+            Array.Sort(keys, slot);
+            var adj = new int[3 * nt]; for (int i = 0; i < adj.Length; i++) adj[i] = -1;
+            for (int i = 0; i + 1 < keys.Length; i++)
+            {
+                if (keys[i] != keys[i + 1]) continue;
+                if (i + 2 < keys.Length && keys[i + 2] == keys[i]) { while (i + 1 < keys.Length && keys[i + 1] == keys[i]) i++; continue; }      // a non-manifold edge: not walked
+                adj[slot[i]] = slot[i + 1]; adj[slot[i + 1]] = slot[i]; i++;
+            }
+            var nrm = new Vector3[nt]; var area = new float[nt];
+            for (int t = 0; t < nt; t++)
+            {
+                Vector3 c = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
+                area[t] = 0.5f * c.magnitude; nrm[t] = c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
+            }
+            var comp = new int[nt]; for (int i = 0; i < nt; i++) comp[i] = -1;
+            var flip = new bool[nt]; var away = new Vector3[nt];
+            var queue = new Queue<int>(); var members = new List<int>();
+            int comps = 0, big = 0; long flippedAll = 0;
+            for (int seed = 0; seed < nt; seed++)
+            {
+                if (comp[seed] >= 0) continue;
+                members.Clear(); comp[seed] = comps; queue.Enqueue(seed);
+                while (queue.Count > 0)
+                {
+                    int t = queue.Dequeue(); members.Add(t);
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int s1 = 3 * t + e, s2 = adj[s1];
+                        if (s2 < 0) continue;
+                        int n = s2 / 3;
+                        if (comp[n] >= 0) continue;
+                        bool sameDir = wid[tris[s1]] == wid[tris[s2]];      // the shared edge runs the same way in both windings: one of them must flip
+                        flip[n] = sameDir ? !flip[t] : flip[t];
+                        comp[n] = comps; queue.Enqueue(n);
+                    }
+                }
+                double vote = 0, total = 0; int flips = 0;
+                foreach (int t in members)
+                {
+                    if (flip[t]) flips++;
+                    if (nrm[t] == Vector3.zero) continue;
+                    Vector3 no = flip[t] ? -nrm[t] : nrm[t];
+                    Vector3 cen = (v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f;
+                    float r = Vector3.Dot(no, cen - cav);
+                    vote += area[t] * (r >= 0f ? 1.0 : -1.0); total += area[t];
+                }
+                float g = vote >= 0 ? 1f : -1f;
+                foreach (int t in members) away[t] = nrm[t] == Vector3.zero ? Vector3.zero : g * (flip[t] ? -nrm[t] : nrm[t]);
+                int inconsistent = Math.Min(flips, members.Count - flips);
+                flippedAll += inconsistent;
+                if (members.Count > 100)
+                {
+                    big++;
+                    Debug.Log("[Surgeo] static-levelset: '" + name + "' lining orientation, component " + comps + ": " + members.Count + " triangles, vote margin " + (total > 0 ? (100.0 * Math.Abs(vote) / total).ToString("0.0") : "n/a") +
+                              " % of the area, " + inconsistent + " triangles wound against their neighbours (the walk flipped them), global sign " + (g > 0 ? "as wound" : "reversed") + ".");
+                }
+                comps++;
+            }
+            Debug.Log("[Surgeo] static-levelset: '" + name + "' lining orientation: " + comps + " connected components (" + big + " over 100 triangles), " + flippedAll + " triangles wound against their neighbours in all.");
+            return away;
+        }
 
         // PaperRedistanceDist (DissectWorld.LevelSet.cs) with the caller's arrays: the same ping-pong of the PaperRedistance kernel,
         // phi in (+1 inside, -1 outside), the distance in voxels out; nothing is allocated on the managed side.
