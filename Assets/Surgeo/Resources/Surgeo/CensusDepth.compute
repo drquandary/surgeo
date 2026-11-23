@@ -3,7 +3,7 @@
 // round it), and the point counts as seen (1) when it is in front of, or within _CdParams.w metres of, the opaque depth there. It is
 // not seen (0) when it is behind the camera, off the viewport, outside the round field of the scope (radius _CdParams.z pixels from
 // the viewport's middle) or hidden. HDRP's clip space is already flipped upside down on Direct3D (the flip is baked in the projection),
-// so clip.xy / clip.w maps straight to the pixel row of the texture. Linear eye depth from the reversed Z value z: P23 / (z + P22),
+// so clip.xy / clip.w should map straight to the pixel row of the texture; both mappings are tried (see the result bits) and the self-test picks. Linear eye depth from the reversed Z value z: P23 / (z + P22),
 // with P22 and P23 from the third row of the projection (clip.z = P22 ze + P23, clip.w = -ze).
 #pragma kernel CensusDepth
 #pragma target 5.0
@@ -16,6 +16,9 @@ float4 _CdParams;      // x viewport width, y viewport height (pixels), z mask r
 float2 _CdLin;         // P22, P23
 int _CdCount;
 
+// Result bits: 0 seen with the row as projected, 1 seen with the row flipped (H - row), 2 and 3 the point lies ON the visible surface (its
+// depth within the tolerance of the buffer at the centre pixel, so it is not merely unhidden) as projected and flipped: the self-test that
+// tells which mapping is right (CensusDepth.Flip).
 [numthreads(64, 1, 1)]
 void CensusDepth(uint3 id : SV_DispatchThreadID)
 {
@@ -23,16 +26,18 @@ void CensusDepth(uint3 id : SV_DispatchThreadID)
     if (i >= _CdCount) return;
     float4 e = mul(_CdView, float4(_CdPoints[i].xyz, 1.0));
     float4 c = mul(_CdProj, e);
-    uint seen = 0;
+    uint bits = 0;
     if (c.w > 1e-4)
     {
         float2 ndc = c.xy / c.w;
         if (abs(ndc.x) <= 1.0 && abs(ndc.y) <= 1.0)
         {
-            float2 px = (ndc * 0.5 + 0.5) * _CdParams.xy;
-            float2 d = px - 0.5 * _CdParams.xy;
-            if (dot(d, d) <= _CdParams.z * _CdParams.z)
+            float2 px0 = (ndc * 0.5 + 0.5) * _CdParams.xy;
+            [unroll] for (int m = 0; m < 2; m++)
             {
+                float2 px = m == 0 ? px0 : float2(px0.x, _CdParams.y - px0.y);
+                float2 d = px - 0.5 * _CdParams.xy;
+                if (dot(d, d) > _CdParams.z * _CdParams.z) continue;
                 int2 p0 = int2(floor(px));
                 [unroll] for (int dy = -1; dy <= 1; dy++)
                 [unroll] for (int dx = -1; dx <= 1; dx++)
@@ -40,10 +45,11 @@ void CensusDepth(uint3 id : SV_DispatchThreadID)
                     int2 q = clamp(p0 + int2(dx, dy), int2(0, 0), int2(_CdParams.xy) - 1);
                     float z = _CdDepth.Load(int3(q, 0));
                     float lin = _CdLin.y / max(z + _CdLin.x, 1e-9);
-                    if (c.w <= lin + _CdParams.w) seen = 1;
+                    if (c.w <= lin + _CdParams.w) bits |= 1u << m;
+                    if (dx == 0 && dy == 0 && abs(c.w - lin) <= _CdParams.w) bits |= 4u << m;
                 }
             }
         }
     }
-    _CdOut[i] = seen;
+    _CdOut[i] = bits;
 }

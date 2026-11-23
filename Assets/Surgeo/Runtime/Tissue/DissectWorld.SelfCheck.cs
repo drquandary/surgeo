@@ -233,6 +233,38 @@ namespace Surgeo.Runtime
             return list;
         }
 
+        /// <summary>Up to 512 points on surfaces that are certainly drawn: the meshes of the static level-set organs and the lining (front or back facing the lens), in the frustum.</summary>
+        Vector3[] CensusSelfTestPoints(Camera cam)
+        {
+            var pts = new List<Vector3>(512);
+            Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
+            Vector3 eye = cam.transform.position;
+            var rends = new List<MeshRenderer>();
+            foreach (StaticSplatRenderer ssr in UnityEngine.Object.FindObjectsByType<StaticSplatRenderer>(FindObjectsSortMode.None))
+            { var m = ssr.GetComponent<MeshRenderer>(); if (m != null && ssr.isActiveAndEnabled && GeometryUtility.TestPlanesAABB(planes, m.bounds)) rends.Add(m); }
+            rends.Sort((a, b) => (a.bounds.center - eye).sqrMagnitude.CompareTo((b.bounds.center - eye).sqrMagnitude));
+            foreach (MeshRenderer mr in rends)
+            {
+                var mf = mr.GetComponent<MeshFilter>();
+                if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
+                Vector3[] v = mf.sharedMesh.vertices, nrm = mf.sharedMesh.normals;
+                if (nrm.Length != v.Length) continue;
+                int step = Mathf.Max(1, v.Length / 128);
+                Transform t = mr.transform;
+                for (int i = 0; i < v.Length && pts.Count < 512; i += step)
+                {
+                    Vector3 w = t.TransformPoint(v[i]);
+                    Vector3 to = (eye - w).normalized, n = t.TransformDirection(nrm[i]).normalized;
+                    if (Mathf.Abs(Vector3.Dot(n, to)) < 0.3f) continue;      // facing the lens (the lining normals may point either way)
+                    bool inside = true;
+                    foreach (Plane pl in planes) if (pl.GetDistanceToPoint(w) < 0f) { inside = false; break; }
+                    if (inside) pts.Add(w);
+                }
+                if (pts.Count >= 512) break;
+            }
+            return pts.ToArray();
+        }
+
         bool CensusCamera(out Camera cam, out float mask)
         {
             cam = null; mask = 1.08f;
@@ -266,6 +298,13 @@ namespace Surgeo.Runtime
                 return;
             }
             if (CensusDepth.Busy || !CensusCamera(out Camera cam, out float mask)) return;
+            if (!CensusDepth.SelfTestDone)
+            {
+                // the first census of the run: which pixel row mapping puts surfaces that are certainly drawn on the depth buffer surface
+                CensusDepth.RequestSelfTest(cam, mask, CensusSelfTestPoints(cam), (fa, fb, use) =>
+                    Debug.Log("[Surgeo] census self-test: on the visible surface as projected " + (fa * 100f).ToString("0.0") + " %, row flipped " + (fb * 100f).ToString("0.0") + " %, using " + (CensusDepth.Suspect ? "neither: the depth test looks broken (both under 10 %)" : (use == 1 ? "flipped" : "as projected")) + "."));
+                return;
+            }
             if (_cdEndAsk && !_cdEndWait)
             {
                 _cdEndWait = true;
@@ -300,7 +339,7 @@ namespace Surgeo.Runtime
             int conv = CensusDepth.ConvertedCount - _cdConvBase, convFrames = CensusDepth.ConvertedFramesSum - _cdConvFramesBase;
             _cdConvBase = CensusDepth.ConvertedCount; _cdConvFramesBase = CensusDepth.ConvertedFramesSum;
             _cdSeenStep.Clear();
-            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
+            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
                       " converted_after_frames=" + (conv > 0 ? (convFrames / (float)conv).ToString("0.0") : "n/a") + (all.Count > 0 ? " [" + sb + "]" : "") + " " + (all.Count == 0 ? "PASS" : "FAIL"));
         }
 

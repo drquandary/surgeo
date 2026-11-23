@@ -92,6 +92,9 @@ def summary_lines(paths):
                    % (tot_seen, len(seen_steps), conv, " (mean %.0f frames from seen to converted)" % (sum(fr) / len(fr)) if fr else "", info))
     if CONV:
         out.append("      converted on demand (attacher log): %d meshes, %d splats, %.1f s in all" % (len(CONV), sum(c[1] for c in CONV), sum(c[2] for c in CONV) / 1000.0))
+    suspect = [r for r in cen if r.get("depth_test") == "suspect"]
+    if suspect:
+        out.append("      DEPTH TEST SUSPECT at %d steps: the self-test found neither pixel mapping putting known surfaces on the depth buffer (both under 10 %%); the seen counts cannot be trusted" % len(suspect))
     unavailable = [r for r in cen if r.get("depth_test") == "unavailable"]
     if unavailable:
         out.append("      the depth test gave no answer at %d steps (the scope camera did not render, or the pass or compute is missing)" % len(unavailable))

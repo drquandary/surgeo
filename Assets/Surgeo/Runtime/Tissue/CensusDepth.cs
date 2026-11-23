@@ -39,6 +39,40 @@ namespace Surgeo.Runtime
         static readonly Dictionary<MeshRenderer, Vector3[]> s_Local = new Dictionary<MeshRenderer, Vector3[]>();
         public static int Unreadable;
 
+        /// <summary>0: the pixel row as projected; 1: flipped (H - row). Set by the self-test (the first census of the run).</summary>
+        public static int Flip;
+        public static bool SelfTestDone, Suspect;
+
+        /// <summary>
+        /// The self-test: points on surfaces that are certainly drawn (and face the camera), tested both ways: the fraction that lie on the depth
+        /// buffer visible surface (depth within 1.5 mm) as projected, and with the row flipped. The right mapping puts them on the surface, the wrong
+        /// one almost never does. done(fraction as projected, fraction flipped, using): using is 0 or 1; both under 10 % sets Suspect.
+        /// </summary>
+        public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float, float, int> done)
+        {
+            if (!On || cam == null || Busy) return false;
+            EnsurePass?.Invoke(cam);
+            int n = Mathf.Min(pts.Length, 512);
+            if (n == 0) { SelfTestDone = true; done?.Invoke(0f, 0f, 0); return true; }
+            if (Points.Length < PointCap) Points = new Vector4[PointCap];
+            s_Owners.Clear();
+            for (int i = 0; i < n; i++) Points[i] = new Vector4(pts[i].x, pts[i].y, pts[i].z, 1f);
+            Count = n; Camera = cam; MaskDiameter = maskDiameter; RequestFrame = Time.frameCount;
+            s_Done = (res, count) =>
+            {
+                int a = 0, b = 0;
+                for (int i = 0; i < n && i < count; i++) { if ((res[i] & 4u) != 0) a++; if ((res[i] & 8u) != 0) b++; }
+                float fa = a / (float)n, fb = b / (float)n;
+                Suspect = fa < 0.10f && fb < 0.10f;
+                int use = fb > fa * 1.5f && fb >= 0.10f ? 1 : 0;
+                if (!Suspect) Flip = use;
+                SelfTestDone = true;
+                done?.Invoke(fa, fb, use);
+            };
+            s_InFlight = true; Pending = true;
+            return true;
+        }
+
         public static bool Busy => Pending || s_InFlight;
         static bool s_InFlight;
 
@@ -89,7 +123,7 @@ namespace Surgeo.Runtime
                 foreach (var o in s_Owners)
                 {
                     int c = 0;
-                    for (int i = 0; i < o.count; i++) if (o.first + i < count && res[o.first + i] != 0) c++;
+                    for (int i = 0; i < o.count; i++) if (o.first + i < count && ((res[o.first + i] >> Flip) & 1u) != 0) c++;
                     if (c > 0) d[o.mr] = c;
                 }
                 seen?.Invoke(d);
