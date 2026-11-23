@@ -21,12 +21,14 @@ namespace Surgeo.Runtime
     {
         public static readonly bool SelfCheck = SurgeoCommandLine.RawValue("-surgeo-selfcheck") == "1";
         const float SelfCheckLimit = 0.001f;
+        const float SelfCheckTurnLimit = 25f;      // degrees a clip may turn in its group frame since it was placed
         const float SeeRange = 0.15f;      // the census looks this far from the scope tip (m)
 
         sealed class ScClip
         {
             public string Name; public int Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach;
             public Transform Mark; public int[] Group; public int Version; public float FirstOffset = float.NaN;
+            public Vector3[] Axes; public Vector3 Off0; public Quaternion Rel0; public bool Framed;
         }
         readonly List<ScClip> _scClips = new List<ScClip>();
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
@@ -108,6 +110,50 @@ namespace Surgeo.Runtime
             }
         }
 
+        /// <summary>
+        /// The best-fit frame of a point group: its mean and the principal axes of its covariance (Jacobi), unit, right handed. Given
+        /// reference axes, each axis is the one most parallel to a reference axis, its sign turned to agree.
+        /// </summary>
+        static void GroupFrame(Vector3[] x, int[] idx, Vector3[] reference, out Vector3 mean, out Vector3[] ax)
+        {
+            mean = Vector3.zero;
+            foreach (int a in idx) mean += x[a];
+            mean /= Mathf.Max(1, idx.Length);
+            float[,] c = new float[3, 3];
+            foreach (int a in idx) { Vector3 d = x[a] - mean; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) c[i, j] += d[i] * d[j]; }
+            float[,] v = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            for (int sweep = 0; sweep < 24; sweep++)
+            {
+                float off = Mathf.Abs(c[0, 1]) + Mathf.Abs(c[0, 2]) + Mathf.Abs(c[1, 2]);
+                if (off < 1e-14f) break;
+                for (int p = 0; p < 2; p++) for (int q = p + 1; q < 3; q++)
+                {
+                    if (Mathf.Abs(c[p, q]) < 1e-18f) continue;
+                    float th = 0.5f * Mathf.Atan2(2f * c[p, q], c[q, q] - c[p, p]), cs = Mathf.Cos(th), sn = Mathf.Sin(th);
+                    for (int k = 0; k < 3; k++) { float a = c[k, p], b = c[k, q]; c[k, p] = cs * a - sn * b; c[k, q] = sn * a + cs * b; }
+                    for (int k = 0; k < 3; k++) { float a = c[p, k], b = c[q, k]; c[p, k] = cs * a - sn * b; c[q, k] = sn * a + cs * b; }
+                    for (int k = 0; k < 3; k++) { float a = v[k, p], b = v[k, q]; v[k, p] = cs * a - sn * b; v[k, q] = sn * a + cs * b; }
+                }
+            }
+            var e = new Vector3[3]; var w = new float[3];
+            for (int i = 0; i < 3; i++) { e[i] = new Vector3(v[0, i], v[1, i], v[2, i]).normalized; w[i] = c[i, i]; }
+            Array.Sort(w, e); Array.Reverse(e);      // the largest spread first
+            ax = new Vector3[3];
+            if (reference != null)
+            {
+                var used = new bool[3];
+                for (int r = 0; r < 3; r++)
+                {
+                    int best = -1; float bd = -1f;
+                    for (int i = 0; i < 3; i++) if (!used[i] && Mathf.Abs(Vector3.Dot(e[i], reference[r])) > bd) { bd = Mathf.Abs(Vector3.Dot(e[i], reference[r])); best = i; }
+                    used[best] = true;
+                    ax[r] = Vector3.Dot(e[best], reference[r]) < 0f ? -e[best] : e[best];
+                }
+            }
+            else ax = e;
+            if (Vector3.Dot(Vector3.Cross(ax[0], ax[1]), ax[2]) < 0f) ax[2] = -ax[2];
+        }
+
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
         public void SelfCheckReport(string step, Camera cam)
         {
@@ -122,7 +168,17 @@ namespace Surgeo.Runtime
                 // renderers, when the world has a lining); not an instrument, cannula or rig object (below)
                 Vector3 eye = cam.transform.position;
                 bool haveCavity = false; Bounds cavity = default;
-                foreach (Organ lo in _organs) if (lo.Lining && lo.Renderer != null) { if (!haveCavity) { cavity = lo.Renderer.bounds; haveCavity = true; } else cavity.Encapsulate(lo.Renderer.bounds); }
+                foreach (Organ lo in _organs)
+                {
+                    // the lining organ of the world has no Renderer: its filter's renderer, else its vertices as built
+                    if (!lo.Lining) continue;
+                    Renderer lr = lo.Filter != null ? lo.Filter.GetComponent<Renderer>() : null;
+                    Bounds lb = default; bool got = false;
+                    if (lr != null) { lb = lr.bounds; got = true; }
+                    else if (lo.V != null && lo.V.Length > 0) { lb = new Bounds(lo.V[0], Vector3.zero); foreach (Vector3 v in lo.V) lb.Encapsulate(v); got = true; }
+                    if (!got) continue;
+                    if (!haveCavity) { cavity = lb; haveCavity = true; } else cavity.Encapsulate(lb);
+                }
                 bool InView(Renderer rr)
                 {
                     if (rr == null) return false;
@@ -174,16 +230,24 @@ namespace Surgeo.Runtime
                 if (c.Mark == null || x == null) continue;
                 Vector3 p = c.Mark.position;      // the clip model's pivot (the follow keeps its offset from where the tissue goes)
                 int n = c.Group != null ? c.Group.Length : 0;
-                Vector3 mean = Vector3.zero; float dGroup = float.MaxValue, dNear = float.MaxValue;
-                if (n > 0) { foreach (int a in c.Group) { mean += x[a]; dGroup = Mathf.Min(dGroup, (x[a] - p).magnitude); } mean /= n; }
-                float dCen = n > 0 ? (mean - p).magnitude : float.MaxValue;
-                if (n > 0 && float.IsNaN(c.FirstOffset)) c.FirstOffset = dCen;
+                float dGroup = float.MaxValue, dNear = float.MaxValue;
+                float drift = float.MaxValue, turn = 0f; Vector3 mean = Vector3.zero;
+                if (n > 0)
+                {
+                    foreach (int a in c.Group) dGroup = Mathf.Min(dGroup, (x[a] - p).magnitude);
+                    GroupFrame(x, c.Group, c.Framed ? c.Axes : null, out mean, out Vector3[] ax);
+                    Vector3 d = p - mean;
+                    Vector3 off = new Vector3(Vector3.Dot(d, ax[0]), Vector3.Dot(d, ax[1]), Vector3.Dot(d, ax[2]));
+                    Quaternion frame = Quaternion.LookRotation(ax[2], ax[1]);      // the group's turn: the right handed frame of its axes
+                    Quaternion rel = Quaternion.Inverse(frame) * c.Mark.rotation;
+                    if (!c.Framed) { c.Axes = ax; c.Off0 = off; c.Rel0 = rel; c.Framed = true; c.FirstOffset = d.magnitude; }
+                    drift = (off - c.Off0).magnitude;      // the pivot's place in the group's frame against its place when placed
+                    turn = n >= 3 ? Quaternion.Angle(rel, c.Rel0) : 0f;      // and the clip's turn in that frame (fewer than 3 points have no turn)
+                }
                 for (int a = 0; a < _nodes; a++) if (og[a] == c.Organ) dNear = Mathf.Min(dNear, (x[a] - p).magnitude);
-                // the pivot is off the vessel by design (the model's own origin): what counts is that it has not drifted from where it was placed
-                float drift = n > 0 && !float.IsNaN(c.FirstOffset) ? Mathf.Abs(dCen - c.FirstOffset) : float.MaxValue;
                 string reason = n == 0 ? " reason=empty_group" : "";
-                bool pass = n > 0 && drift <= SelfCheckLimit;
-                Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? (dCen * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + reason + " " + (pass ? "PASS" : "FAIL"));
+                bool pass = n > 0 && drift <= SelfCheckLimit && turn <= SelfCheckTurnLimit;
+                Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? ((mean - p).magnitude * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + " turn_deg=" + turn.ToString("0.0") + reason + " " + (pass ? "PASS" : "FAIL"));
             }
             // (d) instruments
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));

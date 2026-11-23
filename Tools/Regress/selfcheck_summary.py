@@ -46,10 +46,10 @@ def parse(paths):
                     bag_now.append((int(m.group(1)), m.group(2), "none bagged" in ln))
                 if "the specimen is still held" in ln or "not bagged" in ln:
                     bag_now.append((0, ln.strip()[:120], True))
-                m = re.search(r"Plan: NOT DONE: bag with (\S+) on (\S+): (.*)$", ln)
+                m = re.search(r"Plan: NOT DONE: bag with (.+?) on (.+?): (.*)$", ln)
                 if m:
                     bag_now.append((0, "%s: %s" % (m.group(2), m.group(3)[:100]), True))
-                if re.search(r"Plan: bag with \S+ on \S+ done", ln) and not (bag_now and bag_now[-1][2]):
+                if re.search(r"Plan: bag with .+? on .+? done", ln) and not (bag_now and bag_now[-1][2]):
                     bag_now.append((1, "(a bag action that did not use the world's bag: no particle count)", False))
     return rows, bag_now
 
@@ -87,12 +87,13 @@ def summary_lines(paths):
                     vals.append(float("inf"))
             return max(vals) if vals else float("inf")
         worst_d = mm("drift_mm")
+        worst_t = mm("turn_deg")
         empty = any(r.get("reason") == "empty_group" for r in rs)
         fails = sum(1 for r in rs if r["verdict"] != "PASS")
         ok = fails == 0
         cb = cb or not ok
-        out.append("  (b) clip %s: pivot offset when placed %s mm, worst drift %s mm, %d of %d steps fail (limit %.1f mm)%s: %s"
-                   % (k, rs[0].get("offset_when_placed_mm", "n/a"), "%.2f" % worst_d if worst_d != float("inf") else "n/a", fails, len(rs), LIMIT_MM, " EMPTY GROUP: no particle squeezed" if empty else "", "PASS" if ok else "FAIL"))
+        out.append("  (b) clip %s: pivot offset when placed %s mm, worst drift %s mm, worst turn %s deg, %d of %d steps fail (limits %.1f mm, 25 deg)%s: %s"
+                   % (k, rs[0].get("offset_when_placed_mm", "n/a"), "%.2f" % worst_d if worst_d != float("inf") else "n/a", "%.0f" % worst_t if worst_t != float("inf") else "n/a", fails, len(rs), LIMIT_MM, " EMPTY GROUP: no particle squeezed" if empty else "", "PASS" if ok else "FAIL"))
     if not clips:
         out.append("  (b) no clip placed or no clip lines: FAIL" if rows else "  (b) n/a")
     # (c)
