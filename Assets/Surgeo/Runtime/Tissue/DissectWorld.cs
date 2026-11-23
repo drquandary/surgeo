@@ -617,7 +617,7 @@ namespace Surgeo.Runtime
         const float DataRiderWide = 2f;   // cells: how far a data tissue's vertex looks for its own organ's particles
         TissueBed _bed;
         Vector3 _origin;
-        int _nx, _ny, _nz, _nodes, _regions, _points;
+        int _nx, _ny, _nz, _nodes, _regions, _regionsBase, _points;      // _regions counts the spare blocks of -surgeo-world-cut-region-b too
         /// <summary>A lattice: the world's own, or the fine one of the thin tissues (-surgeo-dissect-world-fine D: the duct, the artery and the peritoneum on particles D times finer).</summary>
         sealed class Lat { public Vector3 Origin; public float H; public int Nx, Ny, Nz; public int[] Owner, NodeAt; }
         Lat _coarse, _fine;
@@ -1941,6 +1941,19 @@ namespace Surgeo.Runtime
                     regAlt.Add(-1); regAlt.Add(-1); regOn.Add(0);
                 }
             }
+            _regionsBase = regOn.Count;
+            if (s_CutRegionB)
+            {
+                // -surgeo-world-cut-region-b: spare blocks (off, no particles) for the blocks a cut makes of the particles it parts from a block
+                // (xpbd_3d_lsm_region_cut_cs.glsl:356, :439: the paper too has a fixed region buffer and skips the cut when it is full)
+                int spare = Mathf.Max(64, (int)Arg("-surgeo-world-cut-region-b-spare", 4096f));
+                for (int sp = 0; sp < spare; sp++)
+                {
+                    for (int q = 0; q < 64; q++) regNodes.Add(-1);
+                    regAlt.Add(-1); regAlt.Add(-1); regOn.Add(0);
+                }
+                _regSpareNext = _regionsBase; _regSpareEnd = regOn.Count;
+            }
             _regions = regOn.Count;
             _regOn = regOn.ToArray();
             _regBand = new int[_regions];
@@ -3195,6 +3208,8 @@ namespace Surgeo.Runtime
         AsyncGPUReadbackRequest _cutRead, _cutReadF; bool _cutReading; int _cutTaken;
         float3x3[] _fCut; bool[] _faced; float _kerf; int _cutFaces, _cutKerf;
         int[] _regNodesA, _nodeRegA, _regAltA, _embNA, _nearStamp, _regStamp; Vector3[] _regRestMeanA, _ptOffA, _ptRestA; float[] _regMassA, _embWA, _embInvW2A; float3x3[] _regInvAqqA; WSplat[] _splatsA;
+        static readonly bool s_CutRegionB = SurgeoCommandLine.Has("-surgeo-world-cut-region-b");
+        int _regSpareNext, _regSpareEnd; bool _regOnDirty, _regBFullWarned; int _regBMade, _regBParticles, _regBWouldLoose, _regBUnmade;
         int _stamp, _cutSweeps, _cutRegions, _cutLeft, _cutSplats, _cutPoints, _cutNewPoints, _cutLogs;
         bool _embDirty;
         Vector3[] _xCut; int[] _splatNode0; int _looseChecked, _cutLoose;
@@ -3258,6 +3273,7 @@ namespace Surgeo.Runtime
                     while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
                     long tf = Stopwatch.GetTimestamp();
                     FlushCut();
+                    if (s_CutRegionB) RegionBLog(done);
                     _cutMs[5] = Ms(tf);
                     _cutSweeps += done;
                     if (_cutLogs++ < 60)
@@ -3403,6 +3419,9 @@ namespace Surgeo.Runtime
                 if (count < 2) continue;
                 xm /= count;
                 int removed = 0;
+                // -surgeo-world-cut-region-b: the particles parted from this block make a block of their own (the paper's region B,
+                // xpbd_3d_lsm_region_cut_cs.glsl:439) when there are two or more of them and a spare block is left
+                if (s_CutRegionB) _regBList.Clear();
                 for (int q = 0; q < 64; q++)
                 {
                     int a = _regNodesA[r * 64 + q];
@@ -3410,7 +3429,9 @@ namespace Surgeo.Runtime
                     if (planeTest && OneSide(xm, x[a])) continue;
                     if (!Crosses(xm, x[a], in w)) continue;      // the cut parts the tissue it was made in
                     _regNodesA[r * 64 + q] = -1; removed++;
-                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+                    int slotOf = -1;
+                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); slotOf = sl; }
+                    if (s_CutRegionB) _regBList.Add(new Vector3Int(q, a, slotOf));
                 }
                 if (removed == 0) continue;
                 _cutLeft += removed; _cutRegions++;
@@ -3426,6 +3447,7 @@ namespace Surgeo.Runtime
                 }
                 _regRestMeanA[r] = mean; _regMassA[r] = Mathf.Max(1, left); _regInvAqqA[r] = PseudoInverse(aqq);
                 _dirtyRegions.Add(r);
+                if (s_CutRegionB && _regBList.Count > 0) MakeRegionB(r);
             }
             // A particle left in no block is a sliver cut loose: it is taken away (not drawn, not collided with). In run
             // dw9 such particles drifted and their splats trailed off as crumbs; keeping each in its last block instead
@@ -3843,6 +3865,57 @@ namespace Surgeo.Runtime
             return true;
         }
 
+        // ---- -surgeo-world-cut-region-b 1: region B from the removed particles
+        // xpbd_3d_lsm_region_cut_cs.glsl:439 (push_back_region), :466-487 (each side keeps a full block), :519-527 (the removed particles'
+        // slots rewritten from A to B). DEVIATION (D-B3b): no ghost clones, so the new block holds only the removed particles in their
+        // old slot positions (it may be flat or a line; PseudoInverse and the Region kernel's small-block rule handle that). Blocks that
+        // lose a single particle are left as before; so are cuts after the spare blocks are used up (the paper skips the cut then, :356).
+        readonly List<Vector3Int> _regBList = new List<Vector3Int>();
+        void MakeRegionB(int r)
+        {
+            int m = _regBList.Count;
+            for (int i = 0; i < m; i++)
+            {
+                int a = _regBList[i].y; bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) _regBWouldLoose++;      // what the old rule would have left in no block (loose)
+            }
+            if (m < 2) { _regBUnmade += m; return; }
+            if (_regSpareNext >= _regSpareEnd)
+            {
+                _regBUnmade += m;
+                if (!_regBFullWarned) { _regBFullWarned = true; Debug.LogWarning("[Surgeo] cut-region-b: all " + (_regSpareEnd - _regionsBase) + " spare blocks are used; later cuts part blocks as before."); }
+                return;
+            }
+            int b = _regSpareNext++;
+            Vector3 mean = Vector3.zero; int left = 0;
+            for (int i = 0; i < m; i++)
+            {
+                Vector3Int e = _regBList[i];
+                if (e.z < 0) continue;
+                _regNodesA[b * 64 + e.x] = e.y; _nodeRegA[NR * e.y + e.z] = b; _dirtyNodes.Add(e.y);
+                mean += _rest[e.y]; left++;
+            }
+            if (left > 0) mean /= left;
+            float3x3 aqq = float3x3.zero;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[b * 64 + q]; if (a < 0) continue;
+                float3 d = _rest[a] - mean;
+                aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+            }
+            _regRestMeanA[b] = mean; _regMassA[b] = Mathf.Max(1, left); _regInvAqqA[b] = PseudoInverse(aqq);
+            _regOn[b] = 1; _regOnDirty = true; _dirtyRegions.Add(b);
+            _regBMade++; _regBParticles += left;
+        }
+
+        void RegionBLog(int sweeps)
+        {
+            if (_regBMade == 0 && _regBWouldLoose == 0 && _regBUnmade == 0) return;
+            Debug.Log("[Surgeo] cut-region-b: " + sweeps + " sweeps: " + _regBMade + " blocks made of " + _regBParticles + " parted particles; " + _regBWouldLoose + " particles would have gone loose without them; " + _regBUnmade + " parted particles left as before (single, or no spare block); " + (_regSpareEnd - _regSpareNext) + " spare blocks left.");
+            _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;
+        }
+
         void FlushCut()
         {
             Runs(_dirtyRegions, (f, c) =>
@@ -3850,6 +3923,7 @@ namespace Surgeo.Runtime
                 _gRegNodes.SetData(_regNodesA, f * 64, f * 64, c * 64);
                 _gRegRestMean.SetData(_regRestMeanA, f, f, c); _gRegMass.SetData(_regMassA, f, f, c); _gRegInvAqq.SetData(_regInvAqqA, f, f, c);
             });
+            if (_regOnDirty) { _gRegOn.SetData(_regOn); _regOnDirty = false; }
             Runs(_dirtyNodes, (f, c) => _gNodeReg.SetData(_nodeRegA, f * NR, f * NR, c * NR));
             Runs(_dirtySplats, (f, c) => { _gSplats.SetData(_splatsA, f, f, c); CtFlush(f, c); });
             Runs(_dirtyInfo, (f, c) => _gInfo.SetData(_info, f, f, c));
@@ -4662,7 +4736,7 @@ namespace Surgeo.Runtime
             // the parts of the broken blocks: the two entries after each one, in the order they were made
             int part = 0;
             for (int r = 0; r < _regions; r++) if (_regBand[r] >= 0) { part++; }
-            int whole = _regions - 2 * part, at = whole;
+            int whole = _regionsBase - 2 * part, at = whole;
             for (int r = 0; r < whole; r++)
             {
                 if (_regBand[r] < 0) continue;
