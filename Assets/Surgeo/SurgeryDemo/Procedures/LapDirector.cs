@@ -625,7 +625,7 @@ namespace Surgeo.Demo
 
         // -surgeo-scope-free 1: the lens never goes inside or through tissue.
         /// <summary>The least clearance (m) a lens place may have: 15 mm (4 mm pressed the lens against the bowel in the first video).</summary>
-        const float LensFloor = 0.015f, LensMin = 0.004f;      // tier 1 (preferred) and tier 2 (never less)
+        const float LensFloor = 0.015f, LensMin = 0.004f, GuardMinInside = 0.010f;      // the guard may draw the lens back to 10 mm past the pivot (into the cannula) where tissue lies in front      // tier 1 (preferred) and tier 2 (never less)
         /// <summary>The free way wanted in front of the lens towards the target (m).</summary>
         const float FrontWanted = 0.03f;
 
@@ -659,9 +659,20 @@ namespace Surgeo.Demo
         void FreeGuard(Vector3 pivot, Vector3 inward, ref Quaternion want, ref Vector3 shaft, ref float inside, ref Vector3 lens)
         {
             if (DissectWorld.Instance == null) return;
+            if (!DissectWorld.Instance.ClearanceKnown)
+            {
+                // The world's particles are not read back yet (the scope has just come in, or the last read is stale; ClearanceAt asks for one at the
+                // next step): no deeper than where it is, at the entry depth, until they are known (first run: the lens went to the bowel then)
+                float hold = _applied ? Mathf.Min(inside, Mathf.Max(_appliedInside, MinInsideFor(shaft, inward))) : MinInsideFor(shaft, inward);
+                if (inside > hold)
+                {
+                    inside = hold; lens = pivot + shaft * inside;
+                    if (Time.unscaledTime - _sfLog > 1f) { _sfLog = Time.unscaledTime; Debug.Log("[Surgeo] Scope free: the world's particles are not read back yet: the lens is held at " + (hold * 1000f).ToString("0") + " mm."); }
+                }
+            }
             float c = LensClear(lens, out string organ);
             if (c >= LensFloor) return;      // tier 1 holds
-            float least = MinInsideFor(shaft, inward);
+            float least = Mathf.Min(MinInsideFor(shaft, inward), GuardMinInside);      // drawn back as far as the port needs, past the survey's usual least depth
             bool found = false; float ins = inside; string what = null;
             // tier 1: drawn back along the axis, at most 30 mm, to 15 mm of clearance
             for (float t = inside - 0.002f; t >= Mathf.Max(least, inside - 0.03f) - 1e-4f; t -= 0.002f)
@@ -678,7 +689,7 @@ namespace Surgeo.Demo
                 {
                     // no clear place on the new axis: stays on the axis it has, drawn back there if it is not clear either
                     want = _appliedRot; shaft = _appliedShaft; inside = _appliedInside;
-                    float lo2 = MinInsideFor(shaft, inward), t2 = inside;
+                    float lo2 = Mathf.Min(MinInsideFor(shaft, inward), GuardMinInside), t2 = inside;
                     while (t2 >= lo2 && LensClear(pivot + shaft * t2, out _) < LensMin) t2 -= 0.002f;
                     float back = inside - Mathf.Max(t2, lo2);
                     inside -= back; lens = pivot + shaft * inside;

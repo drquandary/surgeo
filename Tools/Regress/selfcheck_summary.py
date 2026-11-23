@@ -171,8 +171,8 @@ def summary_lines(paths):
         u15 = sum(int(fl(r, "samples_under_15mm")) for r in lens)
         shares = [fl({"v": r.get("share_under_15mm", "0%").rstrip("%")}, "v") for r in lens]
         share = sum(shares) / len(shares) if shares else 0.0
-        out.append("  (f) scope lens clearance: worst %.1f mm (%s, step %s), median of the step medians %.1f mm, %d samples under 2 mm and %d under 15 mm (%.0f %% of the samples on average, info) over %d steps: %s"
-                   % (fl(worst, "worst_mm"), worst.get("organ", "?"), worst.get("step", "?"), meds[len(meds) // 2], under, u15, share, len(lens), "PASS" if fl(worst, "worst_mm") >= 2.0 else "FAIL"))
+        out.append("  (f) scope lens clearance: worst %.1f mm (%s, step %s), median of the step medians %s mm, %d samples under 2 mm and %d under 15 mm (%.0f %% of the samples on average, info) over %d steps: %s"
+                   % (fl(worst, "worst_mm"), worst.get("organ", "?"), worst.get("step", "?"), ("%.1f" % meds[len(meds) // 2]) if meds[len(meds) // 2] < 29.9 else ">= 30 (not measured beyond)", under, u15, share, len(lens), "PASS" if fl(worst, "worst_mm") >= 2.0 else "FAIL"))
     else:
         out.append("  (f) no lens samples (the scope was never in view, or -surgeo-selfcheck was off): n/a")
     so = {}
