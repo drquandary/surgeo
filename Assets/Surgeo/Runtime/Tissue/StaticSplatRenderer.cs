@@ -29,7 +29,7 @@ namespace Surgeo.Runtime
     /// </summary>
     [DisallowMultipleComponent]
     [DefaultExecutionOrder(310)]
-    public sealed class StaticSplatRenderer : MonoBehaviour
+    public sealed partial class StaticSplatRenderer : MonoBehaviour
     {
         public float SpacingWorld = 0.0008f;
         public float SplatSize = 1.0f;
@@ -175,6 +175,7 @@ namespace Surgeo.Runtime
             targets.Sort((a, b) => Area(a).CompareTo(Area(b)));
             float mm = Arg("-surgeo-static-splats", 0.8f);
             int made = 0;
+            if (s_LevelSet) LevelSetBegin();
             foreach (MeshFilter f in targets)
             {
                 if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null || f.sharedMesh == null) continue;
@@ -186,6 +187,7 @@ namespace Surgeo.Runtime
                 r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
                 if (r.Build()) made++;
             }
+            if (s_LevelSet) LevelSetEnd();
             Debug.Log("Surgeo: static splats: " + made + " of " + targets.Count + " organs drawn as splats, " + s_Total + " splats in all (" + mm.ToString("0.###") + " mm, budget " + s_Budget + ").");
         }
 
@@ -226,6 +228,20 @@ namespace Surgeo.Runtime
 
             float scale = Mathf.Max(1e-6f, (transform.lossyScale.x + transform.lossyScale.y + transform.lossyScale.z) / 3f);
             float h = SpacingWorld / scale;
+
+            var bySub = new List<StaticSplat>[subCount];
+            for (int sm = 0; sm < subCount; sm++) bySub[sm] = new List<StaticSplat>();
+            // -surgeo-world-add "Name:rMM": the world takes the triangles within MM mm of the main tissue; no splats of this skin there
+            bool clip = DissectWorld.AddClipped(name, out float clipR);
+            bool[] inWorld = null; int clipped = 0;
+            if (clip)
+            {
+                inWorld = new bool[nt];
+                for (int t = 0; t < nt; t++) inWorld[t] = DissectWorld.AddInside(transform.TransformPoint((v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f), clipR);
+            }
+            // -surgeo-static-levelset 1: the paper's surface for this organ (StaticSplatRenderer.LevelSet.cs); the old bake below runs when it keeps nothing
+            if (s_LevelSet && LevelSetBake(v, tris, triSub.ToArray(), bySub, inWorld, out int lsKept)) goto baked;
+            if (s_LevelSet) s_LsFallback++;
 
             // smoothed copy (welded by position so seams in the uv layout do not split the smoothing)
             var weld = new Dictionary<Vector3, int>(nv);
@@ -280,17 +296,7 @@ namespace Surgeo.Runtime
                 }
             }
 
-            // -surgeo-world-add "Name:rMM": the world takes the triangles within MM mm of the main tissue; no splats of this skin there
-            bool clip = DissectWorld.AddClipped(name, out float clipR);
-            bool[] inWorld = null; int clipped = 0;
-            if (clip)
-            {
-                inWorld = new bool[nt];
-                for (int t = 0; t < nt; t++) inWorld[t] = DissectWorld.AddInside(transform.TransformPoint((v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f), clipR);
-            }
             // keep the shell, put each splat on the zero level, bind it to the original triangle
-            var bySub = new List<StaticSplat>[subCount];
-            for (int sm = 0; sm < subCount; sm++) bySub[sm] = new List<StaticSplat>();
             int n = gp.Count;
             for (int s = 0; s < n; s++)
             {
@@ -307,6 +313,7 @@ namespace Surgeo.Runtime
                 Vector3 baseP = v[tris[3 * t]] * w.x + v[tris[3 * t + 1]] * w.y + v[tris[3 * t + 2]] * w.z;
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = w.y, V = w.z, Sub = triSub[t], Off = centre - baseP, N = nq, Rest = centre });
             }
+        baked:
             int count = 0; foreach (var l in bySub) count += l.Count;
             if (clip) Debug.Log("Surgeo: static splats '" + name + "': " + clipped + " splats left out inside " + (clipR * 1e3f).ToString("0") + " mm of the main tissue (the world draws that part); " + count + " kept.");
             if (count == 0) return false;
@@ -321,7 +328,7 @@ namespace Surgeo.Runtime
             _kStatic = _cs.FindKernel("SkinStatic");
             _splats = new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, 64); _splats.SetData(all);
             _tris = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tris.Length, 4); _tris.SetData(tris);
-            _halfLocal = SplatSize * h;
+            if (!_levelSet) _halfLocal = SplatSize * h;
             BuildDrawObject(starts, subCount);
             _active = true;
             s_All.Add(this);
@@ -491,10 +498,10 @@ namespace Surgeo.Runtime
             bool swapped = m != _source;
             if (!BindSource()) return false;
             int version = MeshBlend.VersionOf(m);
-            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && (Time.frameCount & 3) == 0)) return false;
+            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0)) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
-            if (Inward)
+            if (Inward && !_levelSet)
             {
                 if (s_Eye == null || !s_Eye.isActiveAndEnabled || (Time.frameCount & 63) == 0)
                 {

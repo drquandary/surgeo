@@ -1,0 +1,297 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using UnityEngine;
+using Debug = UnityEngine.Debug;
+
+namespace Surgeo.Runtime
+{
+    /// <summary>
+    /// -surgeo-static-levelset 1 (default off): the bake of a static organ's splats by the paper's surface (PAPER2 spec section A).
+    /// For one organ mesh on a regular grid of voxel size s:
+    ///   1 surface voxels: a voxel is marked when its box (half size 0.5 + 0.001 voxels) overlaps a triangle, by the separating axis test
+    ///     (voxelize_mesh_gs.glsl:79-104, the test :250-332);
+    ///   2 fill: background seeded at the 8 grid corners, grown through the 26 neighbours into unmarked voxels, everything not background is
+    ///     foreground (voxelize_mesh_cs.glsl:64-112; also true of an open mesh: the flood leaks in, the foreground is the surface voxels);
+    ///   3 label +1 inside, -1 outside (dissectible_image_builder_cs.glsl:689-703);
+    ///   4 redistance by the paper's upwind PDE (DissectWorld.PaperRedistanceDist: ComputeDist.h:81-113, image_redist_3d_cs.glsl:100-177);
+    ///   5 outward normal = minus the central difference of the distance (image_redist_3d_cs.glsl:36-98);
+    ///   6 distance in particle spacings d = dist / h;
+    ///   7 band: 0 <= d < 0.5 (quad_splat_ms.glsl:459-460);
+    ///   8 push: p = centre + 0.85 d rad n, rad = h / 2 (quad_splat_ms.glsl:259);
+    ///   9 quad half size 0.35 rad 8 / N = 1.4 s (quad_splat_ms.glsl:208-212, :264), as SkinLevelSet.
+    /// Each kept voxel becomes one StaticSplat record bound to its nearest triangle, so the draw path (SkinStatic) is unchanged.
+    /// DEVIATION D-A0: the paper has no tissue without particles; these splats ride their triangle rigidly, F = identity
+    /// (quad_splat_ms.glsl:259-282 with F = I). DEVIATION D-A3: -surgeo-static-levelset-passes K > 0 caps the redistance passes (the paper
+    /// runs the largest image side). The grid cap raises s past 60M voxels, so s need not be h / integer (N_eff = h / s).
+    /// </summary>
+    public sealed partial class StaticSplatRenderer
+    {
+        static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
+        static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;
+        static Bounds s_LsRegion; static bool s_LsRegionKnown;
+
+        /// <summary>Reset at the start of an attach pass.</summary>
+        private static void LevelSetBegin()
+        {
+            s_LsOrgans = 0; s_LsFallback = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false;
+            Bounds b = new Bounds(); bool any = false;
+            foreach (WorldTissue t in WorldTissue.All)
+            {
+                if (t == null) continue;
+                Renderer r = t.GetComponent<Renderer>();
+                if (r == null) continue;
+                if (!any) { b = r.bounds; any = true; } else b.Encapsulate(r.bounds);
+            }
+            if (any) { b.Expand(2f * Arg("-surgeo-static-levelset-near", 60f) * 1e-3f); s_LsRegion = b; s_LsRegionKnown = true; }
+        }
+
+        private static void LevelSetEnd()
+        {
+            Debug.Log("[Surgeo] static-levelset: " + s_LsOrgans + " organs on the paper surface, " + s_LsFallback + " organs left on the old skin, " + s_LsSplats + " splats (" +
+                      (s_LsSplats * 64L / 1048576f).ToString("0") + " MB), " + s_LsMs + " ms in all.");
+        }
+
+        /// <summary>The level-set bake; false (with the reason logged) leaves the old bake to run.</summary>
+        private bool LevelSetBake(Vector3[] v, int[] tris, int[] triSub, List<StaticSplat>[] bySub, bool[] inWorld, out int kept)
+        {
+            kept = 0;
+            var watch = Stopwatch.StartNew();
+            int nt = tris.Length / 3;
+            float scale = Mathf.Max(1e-6f, (transform.lossyScale.x + transform.lossyScale.y + transform.lossyScale.z) / 3f);
+            float hW = Arg("-surgeo-dissect-world", 3f) * 1e-3f;      // the world's lattice spacing: the paper's particle spacing here
+            float hL = hW / scale;
+            ComputeShader rcs = Resources.Load<ComputeShader>("Surgeo/DissectWorld");
+            if (rcs == null || !SystemInfo.supportsComputeShaders) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no compute shader): old skin."); return false; }
+
+            // N: the world's level-set N where the organ is in the operative region, 2 elsewhere; lowered until the expected count fits the cap
+            bool near = s_LsRegionKnown && s_LsRegion.Intersects(_renderer.bounds);
+            int worldN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset", 2f)), 1, 8);
+            int N = near ? worldN : 2;
+            double area = 0;
+            for (int t = 0; t < nt; t++) area += 0.5 * Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]).magnitude;
+            area *= (double)scale * scale;
+            int capB = (int)Arg("-surgeo-static-levelset-cap", 400000f);
+            while (N > 1 && 0.5 * area * N * N * N / ((double)hW * hW) > capB) N--;
+
+            Vector3 vmin = v[0], vmax = v[0];
+            foreach (Vector3 p in v) { vmin = Vector3.Min(vmin, p); vmax = Vector3.Max(vmax, p); }
+            float s = hL / N;
+            int R = Mathf.CeilToInt(0.55f * hL / s) + 3;          // the voxels the PDE is trusted over: the band and a margin
+            int M = R + 3;                                        // the grid's margin: the corners are background
+            int nx, ny, nz; long cells;
+            bool raised = false;
+            while (true)
+            {
+                nx = Mathf.CeilToInt((vmax.x - vmin.x) / s) + 2 * M; ny = Mathf.CeilToInt((vmax.y - vmin.y) / s) + 2 * M; nz = Mathf.CeilToInt((vmax.z - vmin.z) / s) + 2 * M;
+                cells = (long)nx * ny * nz;
+                if (cells <= 60_000_000L) break;
+                s *= Mathf.Pow(cells / 60e6f, 1f / 3f) * 1.005f; raised = true;
+                R = Mathf.CeilToInt(0.55f * hL / s) + 3; M = R + 3;
+            }
+            float nEff = hL / s;
+            int nxy = nx * ny;
+            Vector3 O = vmin - Vector3.one * (M * s);
+
+            // 1 surface voxels (bit 1)
+            var st = new byte[cells];
+            long surf = 0;
+            for (int t = 0; t < nt; t++)
+            {
+                Vector3 A = (v[tris[3 * t]] - O) / s, B = (v[tris[3 * t + 1]] - O) / s, C = (v[tris[3 * t + 2]] - O) / s;
+                Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
+                int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x + 0.501f));
+                int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y + 0.501f));
+                int k0 = Mathf.Max(0, Mathf.FloorToInt(lo.z - 0.501f)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt(hi.z + 0.501f));
+                for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
+                {
+                    int c = i + nx * j + nxy * k;
+                    if ((st[c] & 1) != 0) continue;
+                    if (!TriBox(A, B, C, new Vector3(i + 0.5f, j + 0.5f, k + 0.5f), 0.501f)) continue;
+                    st[c] |= 1; surf++;
+                }
+            }
+
+            // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
+            var front = new List<int>();
+            for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
+            {
+                int c = (cx * (nx - 1)) + nx * (cy * (ny - 1)) + nxy * (cz * (nz - 1));
+                if ((st[c] & 3) == 0) { st[c] |= 2; front.Add(c); }
+            }
+            while (front.Count > 0)
+            {
+                var next = new List<int>(front.Count);
+                foreach (int c in front)
+                {
+                    int ci = c % nx, cj = (c / nx) % ny, ck = c / nxy;
+                    for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int xi = ci + dx, yj = cj + dy, zk = ck + dz;
+                        if (xi < 0 || yj < 0 || zk < 0 || xi >= nx || yj >= ny || zk >= nz) continue;
+                        int c2 = xi + nx * yj + nxy * zk;
+                        if ((st[c2] & 3) != 0) continue;
+                        st[c2] |= 2; next.Add(c2);
+                    }
+                }
+                front = next;
+            }
+            long fg = 0;
+            for (long c = 0; c < cells; c++) if ((st[c] & 2) == 0) fg++;
+            bool leaked = fg == surf;      // nothing inside the surface voxels: an open mesh (or one the flood entered)
+            if (fg == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no foreground voxels): old skin."); return false; }
+
+            // 3 label, and the trusted mask: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step)
+            var mask = new byte[cells];
+            front = new List<int>();
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                int c = i + nx * j + nxy * k;
+                for (int ax = 0; ax < 3; ax++)
+                {
+                    int i2 = i + (ax == 0 ? 1 : 0), j2 = j + (ax == 1 ? 1 : 0), k2 = k + (ax == 2 ? 1 : 0);
+                    if (i2 >= nx || j2 >= ny || k2 >= nz) continue;
+                    int c2 = i2 + nx * j2 + nxy * k2;
+                    if (((st[c] & 2) == 0) == ((st[c2] & 2) == 0)) continue;
+                    if (mask[c] == 0) { mask[c] = 1; front.Add(c); }
+                    if (mask[c2] == 0) { mask[c2] = 1; front.Add(c2); }
+                }
+            }
+            for (int step = 0; step < R && front.Count > 0; step++)
+            {
+                var next = new List<int>(front.Count * 2);
+                foreach (int c in front)
+                {
+                    int ci = c % nx, cj = (c / nx) % ny, ck = c / nxy;
+                    for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int xi = ci + dx, yj = cj + dy, zk = ck + dz;
+                        if (xi < 0 || yj < 0 || zk < 0 || xi >= nx || yj >= ny || zk >= nz) continue;
+                        int c2 = xi + nx * yj + nxy * zk;
+                        if (mask[c2] != 0) continue;
+                        mask[c2] = 1; next.Add(c2);
+                    }
+                }
+                front = next;
+            }
+            front = null;
+
+            // 4 redistance (the paper's pass count unless -surgeo-static-levelset-passes K > 0: deviation D-A3)
+            int passes = (int)Arg("-surgeo-static-levelset-passes", 0f);
+            var phi0 = new float[cells];
+            for (long c = 0; c < cells; c++) phi0[c] = (st[c] & 2) == 0 ? 1f : -1f;
+            DissectWorld.PaperRedistanceDist(rcs, phi0, nx, ny, nz, passes, out float[] dist);
+            phi0 = null;
+            const float far = 1e9f;
+            for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
+            mask = null; st = null;
+            float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
+
+            // 5 to 8: the kept voxels (0 <= d < 0.5 spacings), their normals and pushed places
+            var keptIdx = new int[cells];
+            for (long c = 0; c < cells; c++) keptIdx[c] = -1;
+            var kCentre = new List<Vector3>(); var kPos = new List<Vector3>(); var kN = new List<Vector3>(); var kVox = new List<int>();
+            float rad = 0.5f * hL;
+            for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
+            {
+                float d = dist[i + nx * j + nxy * k] / hL;
+                if (d < 0f || d >= 0.5f) continue;
+                var g = new Vector3(Sd(i + 1, j, k) - Sd(i - 1, j, k), Sd(i, j + 1, k) - Sd(i, j - 1, k), Sd(i, j, k + 1) - Sd(i, j, k - 1));
+                if (Mathf.Abs(g.x) > 1e8f || Mathf.Abs(g.y) > 1e8f || Mathf.Abs(g.z) > 1e8f) continue;
+                float gl = g.magnitude;
+                if (gl < 1e-9f) continue;
+                Vector3 n = -g / gl;
+                Vector3 centre = O + new Vector3(i + 0.5f, j + 0.5f, k + 0.5f) * s;
+                keptIdx[i + nx * j + nxy * k] = kCentre.Count;
+                kVox.Add(i + nx * j + nxy * k);
+                kCentre.Add(centre); kN.Add(n); kPos.Add(centre + 0.85f * d * rad * n);
+            }
+            dist = null;
+            int nk = kCentre.Count;
+            if (nk == 0)
+            {
+                Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no voxel in the band 0 <= d < 0.5; " + fg + " foreground of " + surf + " surface voxels" + (leaked ? ", flood leaked" : "") + "): old skin.");
+                return false;
+            }
+            if (s_Total + nk > s_Budget) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (" + nk + " would pass the total cap " + s_Budget + "): old skin."); return false; }
+
+            // each kept voxel to its nearest triangle: every triangle looks at the kept voxels within reach of its box
+            var bestD2 = new float[nk]; var bestT = new int[nk]; var bestU = new float[nk]; var bestV = new float[nk];
+            for (int q = 0; q < nk; q++) { bestD2[q] = float.MaxValue; bestT[q] = -1; }
+            float reach = 0.55f * hL + 2f * s;
+            for (int t = 0; t < nt; t++)
+            {
+                Vector3 A = v[tris[3 * t]], B = v[tris[3 * t + 1]], C = v[tris[3 * t + 2]];
+                Vector3 lo = (Vector3.Min(A, Vector3.Min(B, C)) - O) / s - Vector3.one * (reach / s), hi = (Vector3.Max(A, Vector3.Max(B, C)) - O) / s + Vector3.one * (reach / s);
+                int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x));
+                int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y));
+                int k0 = Mathf.Max(0, Mathf.FloorToInt(lo.z)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt(hi.z));
+                for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
+                {
+                    int q = keptIdx[i + nx * j + nxy * k];
+                    if (q < 0) continue;
+                    Vector3 cp = Closest(kCentre[q], A, B, C, out float wa, out float wb, out float wc);
+                    float d2 = (kCentre[q] - cp).sqrMagnitude;
+                    if (d2 < bestD2[q]) { bestD2[q] = d2; bestT[q] = t; bestU[q] = wb; bestV[q] = wc; }
+                }
+            }
+            keptIdx = null;
+            int unbound = 0;
+            for (int q = 0; q < nk; q++)
+            {
+                int t = bestT[q];
+                if (t < 0) { unbound++; continue; }
+                if (inWorld != null && inWorld[t]) continue;      // the world draws this part (-surgeo-world-add radius clip)
+                Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
+                bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = kPos[q] - baseP, N = kN[q], Rest = kPos[q] });
+                kept++;
+            }
+            if (kept == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (" + nk + " candidates, none within reach of a triangle): old skin."); return false; }
+            _halfLocal = 0.35f * rad * 8f / nEff;      // = 1.4 s (quad_splat_ms.glsl:208-212, :264)
+            _levelSet = true;
+            int ms = (int)watch.ElapsedMilliseconds;
+            s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
+            Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
+                      ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
+                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") + ".");
+            return true;
+        }
+
+        private bool _levelSet;
+
+        // Triangle-box overlap by the separating axis test (Akenine-Moller): the box has half size h about c; the triangle's points a, b, c.
+        private static bool TriBox(Vector3 a0, Vector3 b0, Vector3 c0, Vector3 ctr, float h)
+        {
+            Vector3 v0 = a0 - ctr, v1 = b0 - ctr, v2 = c0 - ctr;
+            Vector3 e0 = v1 - v0, e1 = v2 - v1, e2 = v0 - v2;
+            // the 9 axes e_i x box axis
+            if (AxisTest(v0, v1, v2, new Vector3(0, -e0.z, e0.y), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(e0.z, 0, -e0.x), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(-e0.y, e0.x, 0), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(0, -e1.z, e1.y), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(e1.z, 0, -e1.x), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(-e1.y, e1.x, 0), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(0, -e2.z, e2.y), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(e2.z, 0, -e2.x), h)) return false;
+            if (AxisTest(v0, v1, v2, new Vector3(-e2.y, e2.x, 0), h)) return false;
+            // the box's own axes
+            if (Mathf.Min(v0.x, Mathf.Min(v1.x, v2.x)) > h || Mathf.Max(v0.x, Mathf.Max(v1.x, v2.x)) < -h) return false;
+            if (Mathf.Min(v0.y, Mathf.Min(v1.y, v2.y)) > h || Mathf.Max(v0.y, Mathf.Max(v1.y, v2.y)) < -h) return false;
+            if (Mathf.Min(v0.z, Mathf.Min(v1.z, v2.z)) > h || Mathf.Max(v0.z, Mathf.Max(v1.z, v2.z)) < -h) return false;
+            // the triangle's plane
+            Vector3 nrm = Vector3.Cross(e0, e1);
+            float dd = Vector3.Dot(nrm, v0);
+            float rr = h * (Mathf.Abs(nrm.x) + Mathf.Abs(nrm.y) + Mathf.Abs(nrm.z));
+            return Mathf.Abs(dd) <= rr;
+        }
+
+        /// <summary>True when the axis separates the triangle from the box (the axis is not tested when it is degenerate).</summary>
+        private static bool AxisTest(Vector3 v0, Vector3 v1, Vector3 v2, Vector3 ax, float h)
+        {
+            if (ax.sqrMagnitude < 1e-20f) return false;
+            float p0 = Vector3.Dot(ax, v0), p1 = Vector3.Dot(ax, v1), p2 = Vector3.Dot(ax, v2);
+            float mn = Mathf.Min(p0, Mathf.Min(p1, p2)), mx = Mathf.Max(p0, Mathf.Max(p1, p2));
+            float r = h * (Mathf.Abs(ax.x) + Mathf.Abs(ax.y) + Mathf.Abs(ax.z));
+            return mn > r || mx < -r;
+        }
+    }
+}

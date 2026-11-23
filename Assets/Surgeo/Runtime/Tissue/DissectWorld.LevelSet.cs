@@ -141,7 +141,7 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>PaperRedistance's distance alone (no normal buffer): the same ping-pong of the PaperRedistance kernel, 8 bytes a voxel on the GPU.</summary>
-        static void PaperRedistanceDist(ComputeShader cs, float[] phi0, int nx, int ny, int nz, int iterations, out float[] dist)
+        internal static void PaperRedistanceDist(ComputeShader cs, float[] phi0, int nx, int ny, int nz, int iterations, out float[] dist)
         {
             int count = nx * ny * nz;
             int gx = (nx + 7) / 8, gy = (ny + 7) / 8, gz = (nz + 7) / 8;
