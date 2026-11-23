@@ -87,7 +87,20 @@ namespace Surgeo.Runtime
                 if (c < _mcLensWorst) { _mcLensWorst = c; _mcLensOrgan = organ; }
             }
             // (g) particles in static organs, one in four, a different quarter each time
-            if (StaticSplatRenderer.StaticDepthOrgans > 0)
+            if (StaticSolid.Active)
+            {
+                // the solid field when there is one (no organ name in it): static_overlap source=solid_field
+                _mcStaticSamples++;
+                int n = 0; float worstD = 0f;
+                for (int a = _mcPhase & 3; a < _nodes; a += 4)
+                {
+                    if (og[a] < 0) continue;
+                    if (StaticSolid.Distance(x[a], out _, out float sd) && sd < -0.001f) { n++; worstD = Mathf.Max(worstD, -sd); }
+                }
+                _mcPhase++;
+                if (n > 0) { _mcStatic.TryGetValue("(solid field)", out var was); _mcStatic["(solid field)"] = (Mathf.Max(was.particles, n * 4), Mathf.Max(was.worst, worstD), was.samples + 1); }
+            }
+            else if (StaticSplatRenderer.StaticDepthOrgans > 0)
             {
                 _mcStaticSamples++;
                 var counts = new Dictionary<string, (int n, float worst)>();
@@ -117,11 +130,12 @@ namespace Surgeo.Runtime
             else Debug.Log(head + "lens step='" + step + "' no sample (the scope was not in view) INFO");
             _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0;
             // (g)
-            if (StaticSplatRenderer.StaticDepthOrgans > 0)
+            if (StaticSolid.Active || StaticSplatRenderer.StaticDepthOrgans > 0)
             {
-                if (_mcStatic.Count == 0) Debug.Log(head + "static_overlap step='" + step + "' particles_over=0 of " + _mcStaticSamples + " samples PASS");
+                string src = StaticSolid.Active ? "solid_field" : "depth_grids";      // (the solid field's own projection count is the line \"static-solid\" in the world's log)
+                if (_mcStatic.Count == 0) Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " particles_over=0 of " + _mcStaticSamples + " samples PASS");
                 foreach (var kv in _mcStatic)
-                    Debug.Log(head + "static_overlap step='" + step + "' organ='" + kv.Key + "' worst_depth_mm=" + (kv.Value.worst * 1000f).ToString("0.00") + " particles_over_1mm=" + kv.Value.particles + " samples_over=" + kv.Value.samples + " of " + _mcStaticSamples + " FAIL");
+                    Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " organ='" + kv.Key + "' worst_depth_mm=" + (kv.Value.worst * 1000f).ToString("0.00") + " particles_over_1mm=" + kv.Value.particles + " samples_over=" + kv.Value.samples + " of " + _mcStaticSamples + " FAIL");
             }
             else Debug.Log(head + "static_overlap step='" + step + "' no static organ kept a depth grid INFO");
             _mcStatic.Clear(); _mcStaticSamples = 0;

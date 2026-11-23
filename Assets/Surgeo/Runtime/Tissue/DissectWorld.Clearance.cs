@@ -86,7 +86,12 @@ namespace Surgeo.Runtime
                     if (bestA >= 0) { int oi = (_info[bestA] >> 16) & 0xFFF; organ = oi < _organs.Count ? _organs[oi].Name : "organ " + oi; }
                 }
             }
-            if (StaticSplatRenderer.StaticDepthOrgans > 0)
+            if (StaticSolid.Active)
+            {
+                // -surgeo-static-solid: the field of all the static level-set organs (negative inside, 8 mm at most), preferred to the depth grids
+                if (StaticSolid.Distance(p, out _, out float sd) && sd < best) { best = sd; organ = "static organ (solid field)"; }
+            }
+            else if (StaticSplatRenderer.StaticDepthOrgans > 0)
             {
                 float depth = StaticSplatRenderer.StaticDepthAt(p, out string so);
                 if (so != null && -depth < best) { best = -depth; organ = so; }
