@@ -147,6 +147,49 @@ namespace Surgeo.Runtime
             return restWorld + sum / n;
         }
 
+        /// <summary>
+        /// The surface points a clip squeezes: the slab rule of the world's clip (ClipPick: within half of the axis, and reach of the
+        /// centre across it), taken from where the points are now, gone ones left out. A slab holding fewer than three points (the mesh
+        /// is sparser than the particles) is widened up to four times, so a vessel's clip follows the same stretch of its wall.
+        /// </summary>
+        public int[] SlabGroup(Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        {
+            Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
+            var list = new List<int>();
+            for (int pass = 0; pass < 5; pass++)
+            {
+                list.Clear();
+                float h = half * (1 << pass), rr = reach * reach;
+                for (int i = 0; i < Rest.Length; i++)
+                {
+                    if (IsGone(i)) continue;
+                    Vector3 d = PointNow(i) - centre;
+                    float u = Vector3.Dot(d, ax);
+                    if (Mathf.Abs(u) > h) continue;
+                    float w = Vector3.Dot(d, sq);
+                    Vector3 v = d - u * ax - w * sq;
+                    if (v.sqrMagnitude + w * w > rr) continue;
+                    list.Add(i);
+                }
+                if (list.Count >= 3) break;
+            }
+            return list.ToArray();
+        }
+
+        /// <summary>The mean move of a group's points (not gone) from the places given; false when none is left.</summary>
+        public bool GroupMove(int[] group, Vector3[] from, out Vector3 move)
+        {
+            Vector3 sum = Vector3.zero; int n = 0;
+            for (int k = 0; k < group.Length; k++)
+            {
+                int i = group[k];
+                if (IsGone(i)) continue;
+                sum += PointNow(i) - from[k]; n++;
+            }
+            move = n > 0 ? sum / n : Vector3.zero;
+            return n > 0;
+        }
+
         DissectWorld W => DissectWorld.Instance;
         public bool Grasp(Vector3 at, float reach, int owner, Transform follow) => W != null && W.Grasp(this, at, reach, owner, follow);
         public void Release(int owner) { if (W != null) W.LetGo(owner); }

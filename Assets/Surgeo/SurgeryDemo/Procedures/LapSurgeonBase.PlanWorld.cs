@@ -1229,6 +1229,7 @@ namespace Surgeo.Demo
                 model.gameObject.SetActive(false);
                 var follow = placed.gameObject.AddComponent<WorldClipFollow>();
                 follow.Tissue = t; follow.Rest = t.PointCount > 0 ? RestNear(t, centre) : centre; follow.Radius = Mathf.Max(0.003f, radius * 1.5f);
+                follow.UseGroup = on; follow.GroupCentre = centre; follow.GroupAxis = axis; follow.GroupSqueeze = squeeze; follow.GroupHalf = 0.0012f; follow.GroupReach = radius * 1.8f;
                 _worldClips.Add(placed);
             }
             yield return Tween(0.5f, u => applier.Jaw = 1f - u);
@@ -1369,10 +1370,37 @@ namespace Surgeo.Demo
         public Vector3 Rest;
         public float Radius = 0.003f;
         Vector3 _offset; bool _set;
+        // -surgeo-world-clip-follow-group 1: the clip goes with the surface points it squeezes (the world's slab rule), not with every
+        // point within Radius of its place (which, after a cut, takes in both stumps and the points gone)
+        static readonly bool s_Group = SurgeoCommandLine.Has("-surgeo-world-clip-follow-group");
+        public bool UseGroup;                                  // set by the plan with the clip's jaws (centre, axis, squeeze, half width, reach)
+        public Vector3 GroupCentre, GroupAxis, GroupSqueeze; public float GroupHalf, GroupReach;
+        int[] _group; Vector3[] _from; Vector3 _place; bool _grouped, _groupFailed, _lost;
 
         void LateUpdate()
         {
             if (Tissue == null || !Tissue.Ready) return;
+            if (s_Group && UseGroup && !_groupFailed && Tissue is WorldTissue wt)
+            {
+                if (!_grouped)
+                {
+                    _group = wt.SlabGroup(GroupCentre, GroupAxis, GroupSqueeze, GroupHalf, GroupReach);
+                    if (_group.Length == 0) _groupFailed = true;
+                    else
+                    {
+                        _from = new Vector3[_group.Length];
+                        for (int k = 0; k < _group.Length; k++) _from[k] = wt.PointNow(_group[k]);
+                        _place = transform.position; _grouped = true;
+                        Debug.Log("[Surgeo] Clip follow: " + name + " follows " + _group.Length + " surface points of its slab.");
+                    }
+                }
+                if (_grouped)
+                {
+                    if (wt.GroupMove(_group, _from, out Vector3 mv)) { transform.position = _place + mv; _lost = false; }
+                    else if (!_lost) { _lost = true; Debug.Log("[Surgeo] Clip follow: " + name + " has lost all its points (all gone); it stays."); }
+                    return;
+                }
+            }
             Vector3 now = Tissue.Now(Rest, Radius);
             if (!_set) { _offset = transform.position - now; _set = true; }
             transform.position = now + _offset;
