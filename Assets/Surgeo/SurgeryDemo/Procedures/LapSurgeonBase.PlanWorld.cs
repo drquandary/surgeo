@@ -1356,9 +1356,99 @@ namespace Surgeo.Demo
         void Count(string name) { _worldCuts.TryGetValue(name, out int c); _worldCuts[name] = c + 1; }
 
         /// <summary>A clip across the tube at share t: the applier's jaws across it, closed, the world's squeezed group; the clip drawn follows the tissue.</summary>
+        // -surgeo-world-clip-snap 1: a clip whose jaws would squeeze too few of the vessel's own particles moves along the vessel to the nearest place
+        // that has enough. Enough: at least 3 and at least a quarter of what a clip across the whole tube there takes (slab thickness and
+        // cross-section over the particle spacing, DissectWorld.ClipSlabCount). A quarter: whole-tube clips of the adrenal's vein took 139 to 158
+        // particles (about 160 expected), the failed ones 0 and 9; a quarter (about 40) separates them, and a tube pinched by a neighbour or
+        // the lining still passes. The search keeps the planned order: it stays between the midpoints to the planned neighbours on the same
+        // structure (clips and the division), so clips keep their order and none crosses the cut.
+        static readonly bool s_ClipSnap = ArgN("-surgeo-world-clip-snap") > 0.5f;
+        Vector3[] _snapPos; int[] _snapOrg; float _snapShare; bool _snapHave;
+
+        /// <summary>The planned shares (structure's own 0..1) of the other clips and divisions on a structure that lie either side of share: the midpoints to them.</summary>
+        void WorldClipBounds(PlanStructure s, float share, out float lo, out float hi)
+        {
+            float prev = -1f, next = 2f;
+            foreach (ProcedureAction a in _planFlat)
+            {
+                if (a == null || a.Structure != s.Name) continue;
+                if (a.Verb == "clip" || a.Verb == "ligate") { foreach (float c in a.Shares) { if (Mathf.Abs(c - share) < 1e-4f) continue; if (c < share) prev = Mathf.Max(prev, c); else next = Mathf.Min(next, c); } }
+                else if (a.Verb == "divide") { float c = a.Share; if (Mathf.Abs(c - share) < 1e-4f) continue; if (c < share) prev = Mathf.Max(prev, c); else next = Mathf.Min(next, c); }
+            }
+            lo = prev < 0f ? 0f : 0.5f * (prev + share); hi = next > 1f ? 1f : 0.5f * (share + next);
+        }
+
+        /// <summary>Fresh particle positions of the world (the readback runs only while asked; it is asked now and waited for, 1.5 s at most).</summary>
+        IEnumerator WorldFreshPositions()
+        {
+            _snapHave = false;
+            DissectWorld w = DissectWorld.Instance;
+            if (w == null) yield break;
+            w.TryPositions(out _, out _, out int v0);
+            for (float waited = 0f; waited < 1.5f; waited += 0.1f)
+            {
+                yield return Tween(0.1f, u => { });
+                if (w.TryPositions(out Vector3[] pos, out int[] org, out int v) && v > v0 + 1) { _snapPos = pos; _snapOrg = org; _snapHave = true; yield break; }
+            }
+            if (w.TryPositions(out Vector3[] p2, out int[] o2, out _)) { _snapPos = p2; _snapOrg = o2; _snapHave = true; }
+        }
+
+        /// <summary>Counts the particles a clip would take at a structure share, and the across-axis move to their centroid (kept inside reach).</summary>
+        bool WorldSlabAt(PlanStructure s, float local, float reachScale, out int count, out int need, out Vector3 centre, out Vector3 axis)
+        {
+            count = 0; need = 3; centre = Vector3.zero; axis = Vector3.right;
+            DissectWorld w = DissectWorld.Instance;
+            centre = WorldPlanNow(s, local, out axis);
+            float radius = WorldRadius(s.World, centre, axis, 0.002f);
+            float reach = radius * 1.8f * reachScale;
+            if (w == null || !w.ClipSlabCount(s.World, _snapPos, _snapOrg, centre, axis, 0.0012f, reach, out count, out Vector3 cen, out int expected)) return false;
+            // the jaws' centre across the tube to the particles' centroid (the along part dropped: the share stays)
+            if (count > 0)
+            {
+                Vector3 ax = axis.normalized, mv = cen - centre; mv -= Vector3.Dot(mv, ax) * ax;
+                if (mv.magnitude <= reach) { centre += mv; w.ClipSlabCount(s.World, _snapPos, _snapOrg, centre, axis, 0.0012f, reach, out count, out _, out expected); }
+            }
+            need = Mathf.Max(3, Mathf.CeilToInt(0.25f * expected));
+            return true;
+        }
+
+        /// <summary>Sets _snapShare to the share a clip planned at `share` is placed at (the same when it has enough particles or nothing better is found).</summary>
+        IEnumerator WorldClipSnap(PlanStructure s, float share)
+        {
+            _snapShare = share;
+            if (!s_ClipSnap || s.World == null || s.Line == null || s.Line.Length < 2) yield break;
+            yield return WorldFreshPositions();
+            if (!_snapHave) yield break;
+            if (!WorldSlabAt(s, share, 1f, out int count, out int need, out _, out _)) yield break;
+            if (count >= need) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at " + Pct(s.Share(share)) + " %: " + count + " particles in the jaws (need " + need + "); kept."); yield break; }
+            WorldClipBounds(s, share, out float lo, out float hi);
+            float lineLen = Mathf.Max(1e-4f, Length(s.Line)), span = Mathf.Max(1e-3f, Mathf.Abs(s.To - s.From));
+            float step = Mathf.Clamp(0.0006f / (lineLen * span), 1e-4f, 0.02f);      // 0.6 mm along the line
+            for (int k = 1; k * step <= 1f; k++)
+            {
+                bool any = false;
+                for (int dir = -1; dir <= 1; dir += 2)
+                {
+                    float c = share + dir * k * step;
+                    if (c < lo || c > hi) continue;
+                    any = true;
+                    if (WorldSlabAt(s, c, 1f, out int n2, out int need2, out _, out _) && n2 >= need2)
+                    {
+                        _snapShare = c;
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap: planned " + Pct(s.Share(share)) + " % has " + count + " particles (need " + need + "); moved to " + Pct(s.Share(c)) + " % with " + n2 + " (need " + need2 + "), " + (k * step * lineLen * span * 1000f).ToString("0.0") + " mm along, allowed " + Pct(s.Share(lo)) + " to " + Pct(s.Share(hi)) + " %.");
+                        yield break;
+                    }
+                }
+                if (!any) break;
+            }
+            Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip snap: planned " + Pct(s.Share(share)) + " % has " + count + " particles (need " + need + ") and none is better inside " + Pct(s.Share(lo)) + " to " + Pct(s.Share(hi)) + " %; placed as planned.");
+        }
+
         IEnumerator WorldClip(PlanStructure s, float share, LapInstrument applier, Trocar port)
         {
             ITissue t = s.World;
+            yield return WorldClipSnap(s, share);
+            share = _snapShare;
             Vector3 centre = WorldPlanNow(s, share, out Vector3 axis);
             WorldAim(s, "clip (first aim)", share, ref centre, ref axis);
             float radius = WorldRadius(t, centre, axis, 0.002f);
@@ -1374,6 +1464,16 @@ namespace Surgeo.Demo
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
             centre = WorldPlanNow(s, share, out axis);
             WorldAim(s, "clip (placing)", share, ref centre, ref axis);
+            if (s_ClipSnap && _snapHave && DissectWorld.Instance != null)
+            {
+                // the jaws' centre across the tube to the centroid of the vessel's own particles in the slab (the along part dropped)
+                float rr = WorldRadius(t, centre, axis, 0.002f) * 1.8f;
+                if (DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, rr, out int pc, out Vector3 pcen, out _) && pc > 0)
+                {
+                    Vector3 ax = axis.normalized, mv = pcen - centre; mv -= Vector3.Dot(mv, ax) * ax;
+                    if (mv.magnitude <= rr) { centre += mv; Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap: jaw centre moved " + (mv.magnitude * 1000f).ToString("0.0") + " mm across to the centroid of " + pc + " particles."); }
+                }
+            }
             squeeze = Vector3.Cross(shaft, axis);
             if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
             squeeze.Normalize();

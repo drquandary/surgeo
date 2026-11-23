@@ -70,5 +70,34 @@ namespace Surgeo.Runtime
             pts = cr.Pts;
             return pts != null;
         }
+
+        /// <summary>
+        /// -surgeo-world-clip-snap: the tissue's own particles a clip at this place would take (ClipPick's slab rule: within half of the
+        /// axis, and reach across it), from the latest position readback (pos, organ as <see cref="TryPositions"/> gives them), their count,
+        /// their centroid, and about how many a clip across the whole tube there would take (slab thickness and tube cross-section over the
+        /// organ's particle spacing). False when the tissue is not a live organ of the world.
+        /// </summary>
+        public bool ClipSlabCount(ITissue tissue, Vector3[] pos, int[] organ, Vector3 centre, Vector3 axis, float half, float reach, out int count, out Vector3 centroid, out int expected)
+        {
+            count = 0; centroid = centre; expected = 1;
+            var wt = tissue as WorldTissue;
+            int o = LiveOrgan(wt);
+            if (!_built || o < 0 || pos == null || organ == null) return false;
+            Vector3 ax = axis.normalized; float r2 = reach * reach; Vector3 sum = Vector3.zero;
+            for (int a = 0; a < pos.Length && a < organ.Length; a++)
+            {
+                if (organ[a] != o) continue;
+                Vector3 d = pos[a] - centre;
+                float u = Vector3.Dot(d, ax);
+                if (Mathf.Abs(u) > half) continue;
+                if ((d - u * ax).sqrMagnitude > r2) continue;
+                count++; sum += pos[a];
+            }
+            if (count > 0) centroid = sum / count;
+            float sp = _organs[o].Fine && _fine != null ? _fine.H : _h;
+            float tube = reach / 1.8f;      // the plan's clip reach is 1.8 tube radii
+            expected = Mathf.Max(1, Mathf.RoundToInt((2f * half / sp + 1f) * Mathf.PI * tube * tube / (sp * sp)));
+            return true;
+        }
     }
 }
