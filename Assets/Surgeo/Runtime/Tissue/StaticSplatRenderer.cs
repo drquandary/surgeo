@@ -121,6 +121,7 @@ namespace Surgeo.Runtime
             if (s_Sampler == null) { s_Sampler = CustomSampler.Create("Surgeo.StaticSplats", true); s_Recorder = s_Sampler.GetRecorder(); s_Recorder.enabled = true; }
             CommandBuffer cmd = null;
             int dispatched = 0;
+            DentGather();
             for (int i = 0; i < s_All.Count; i++)
             {
                 StaticSplatRenderer r = s_All[i];
@@ -134,6 +135,7 @@ namespace Surgeo.Runtime
                 CommandBufferPool.Release(cmd);
             }
             s_Dispatched += dispatched;
+            DentReport();
             s_MainMs += s_Watch.Elapsed.TotalMilliseconds;
             if (s_Frames >= 300)
             {
@@ -361,6 +363,7 @@ namespace Surgeo.Runtime
 
             _cs = Instantiate(cs);
             _kStatic = _cs.FindKernel("SkinStatic");
+            DentRegister();
             _splats = new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, 64); _splats.SetData(all);
             _tris = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tris.Length, 4); _tris.SetData(tris);
             if (!_levelSet) _halfLocal = SplatSize * h;
@@ -533,7 +536,8 @@ namespace Surgeo.Runtime
             bool swapped = m != _source;
             if (!BindSource()) return false;
             int version = MeshBlend.VersionOf(m);
-            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0)) return false;
+            int nDent = DentPrepare();      // -surgeo-static-dent: the instruments' capsules that touch this organ (0: no cost)
+            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
             if (Inward && !_levelSet)
@@ -558,8 +562,9 @@ namespace Surgeo.Runtime
             else cmd.SetComputeVectorParam(_cs, "_ProbeEye", Vector4.zero);
             cmd.SetComputeIntParam(_cs, "_SrcStride", _srcStride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", _srcPosOff);
             cmd.SetComputeBufferParam(_cs, _kStatic, "_SrcVerts", _srcVb);
+            bool dented = DentParams(cmd, nDent);
             cmd.DispatchCompute(_cs, _kStatic, (_count + 127) / 128, 1, 1);
-            Bounds bb = m.bounds; bb.Expand(_halfLocal * 4f + 0.01f / Mathf.Max(1e-6f, transform.lossyScale.x));
+            Bounds bb = m.bounds; bb.Expand(_halfLocal * 4f + (dented || _wasDented ? 0.03f : 0.01f) / Mathf.Max(1e-6f, transform.lossyScale.x));
             _mesh.bounds = bb;
             return true;
         }

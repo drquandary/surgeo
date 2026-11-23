@@ -46,6 +46,28 @@ namespace Surgeo.Runtime
         /// "-surgeo-lap-tip-colliders 1": the working end (jaws, hook, tip) as a capsule for the particle world, from the jaws' hinge to
         /// the end of the jaws. False while the instrument holds or burns (it must reach its tissue) or is a scope.
         /// </summary>
+        /// <summary>
+        /// -surgeo-static-dent: appends this instrument's capsules (world space) to a, b, r from index n: the shaft (0.1 m from the handle to the jaws' hinge)
+        /// and, for a tool that has a working end, the jaws / tip whether or not it holds. Returns the new count.
+        /// </summary>
+        public int DentCapsules(Vector3[] a, Vector3[] b, float[] r, int n)
+        {
+            if (Tip == null || n + 2 > a.Length) return n;
+            float work = JawA != null && JawA.parent != null && JawA.parent != transform ? JawA.parent.localPosition.z
+                       : Tool == LapTool.Hook ? Tip.localPosition.z - 0.009f
+                       : Tip.localPosition.z - 0.004f;
+            Vector3 axis = transform.forward;
+            Vector3 hinge = transform.TransformPoint(new Vector3(0f, 0f, work));
+            a[n] = transform.TransformPoint(new Vector3(0f, 0f, 0.1f)); b[n] = hinge; r[n] = ShaftRadius + 0.0008f; n++;
+            if (Tool != LapTool.Scope)
+            {
+                Vector3 p1 = Tip.position + axis * Mathf.Max(0.002f, JawReach());
+                if (Vector3.Dot(p1 - hinge, axis) < 0.002f) p1 = hinge + axis * 0.002f;
+                a[n] = hinge; b[n] = p1; r[n] = ShaftRadius * 1.3f + 0.0005f; n++;
+            }
+            return n;
+        }
+
         public bool TipCapsule(out Vector3 p0, out Vector3 p1, out float radius)
         {
             p0 = p1 = Vector3.zero; radius = 0f;

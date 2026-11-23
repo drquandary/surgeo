@@ -165,6 +165,12 @@ int _SrcStride, _SrcPosOff, _StaticCount, _StaticFirst;
 float4 _ProbeEye;     // w > 0 (-surgeo-hollow-probe 1): xyz = the eye in the mesh's space; a skin splat facing away from it is turned to it and drawn pure magenta
 float4 _FaceEye;      // w > 0: a sheet seen from inside (the wall's lining): each splat takes its triangle's facing as it is now, turned to the eye at xyz (the mesh's own space)
 
+// -surgeo-static-dent (StaticSplatRenderer.Dent.cs): the instruments' capsules in the organ's local space; a splat near one is pushed out radially through a C1 map
+// (deviation D-G: the paper's static scene does not deform). A: xyz p0, w = radius + 0.5 mm; B: xyz p1, w = falloff width (>= the radius).
+float4 _DentA[16], _DentB[16];
+int _DentCount, _DentSlot;
+RWStructuredBuffer<uint> _DentStat;      // per organ slot: [2 s] splats moved, [2 s + 1] deepest push in micro-units of the organ's space
+
 float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
 
 [numthreads(128, 1, 1)]
@@ -182,6 +188,33 @@ void SkinStatic(uint id : SV_DispatchThreadID)
         // behind and the whole picture went dark (run dw24, half the brightness of dw25 where it was a mesh)
         float3 fn = cross(b - a, c - a); float fl = length(fn);
         if (fl > 1e-12) { fn /= fl; n = dot(fn, _FaceEye.xyz - x) < 0 ? -fn : fn; }
+    }
+    if (_DentCount > 0)
+    {
+        float3 x0 = x;
+        for (int di = 0; di < _DentCount; di++)
+        {
+            float3 p0 = _DentA[di].xyz, p1 = _DentB[di].xyz;
+            float3 ab = p1 - p0;
+            float tt = saturate(dot(x - p0, ab) / max(dot(ab, ab), 1e-12));
+            float3 rv = x - (p0 + ab * tt);
+            float dist = length(rv);
+            float Rp = _DentA[di].w, W = _DentB[di].w, Ro = Rp + W;
+            if (dist >= Ro) continue;
+            float3 rh = dist > 1e-7 ? rv / dist : n;
+            float u = dist / Ro, k = Ro / W;
+            float h = (2.0 - k) * u + (k - 1.0) * u * u;      // h(0) = 0, h(1) = 1, h'(1) = k: the rim joins the surface with no crease
+            float dd = max(0.05, W * ((2.0 - k) + 2.0 * (k - 1.0) * u) / Ro);      // d dist' / d dist
+            x += rh * (Rp + W * h - dist);
+            float q = dd - 1.0;
+            n = normalize(n - q / dd * dot(n, rh) * rh);      // n' ~ J^-T n, J = I + q r r^T
+        }
+        float disp = length(x - x0);
+        if (disp > 1e-7)
+        {
+            InterlockedAdd(_DentStat[2 * _DentSlot], 1);
+            InterlockedMax(_DentStat[2 * _DentSlot + 1], (uint)min(4.0e9, disp * 1e6));
+        }
     }
     float3 ax = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
     float3 t = normalize(cross(n, ax));
