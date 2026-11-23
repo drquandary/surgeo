@@ -144,7 +144,7 @@ namespace Surgeo.Runtime
                     string nm = f.name.Replace('_', ' ').Trim();
                     names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm, crop radius " + (R * 1e3f).ToString("0") + " mm, thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm (" + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice), about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm, crop radius " + (R * 1e3f).ToString("0") + " mm, whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
                 int baseCount = s_AddNames.Length;
