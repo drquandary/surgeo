@@ -357,7 +357,7 @@ namespace Surgeo.Runtime
                 seenPlain++; all.Add("seen-plain-mesh:" + kv.Key.name);
                 sb.Append(sb.Length > 0 ? " | " : "").Append("seen-plain-mesh:").Append(kv.Key.name).Append(" (").Append(kv.Value).Append(" of ").Append(CensusDepth.SamplesPerMesh).Append(" samples)");
             }
-            bool available = CensusDepth.SelfTestDone && !CensusDepth.Suspect && !CensusDepth.Broken;
+            bool available = CensusDepth.SelfTestDone && !CensusDepth.Suspect && !CensusDepth.Broken && CensusDepth.Source >= 0 && CensusDepth.Source < CensusDepth.SourceOk.Length && CensusDepth.SourceOk[CensusDepth.Source];      // the chosen source must still answer (review note)
             int conv = CensusDepth.ConvertedCount - _cdConvBase, convFrames = CensusDepth.ConvertedFramesSum - _cdConvFramesBase;
             _cdConvBase = CensusDepth.ConvertedCount; _cdConvFramesBase = CensusDepth.ConvertedFramesSum;
             _cdSeenStep.Clear();
