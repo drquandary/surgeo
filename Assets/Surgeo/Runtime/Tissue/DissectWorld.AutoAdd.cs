@@ -35,6 +35,9 @@ namespace Surgeo.Runtime
         /// <summary>One tool's straight approach for one action (world, at rest), for the check that none goes through a big vessel.</summary>
         public sealed class AutoToolPath { public string Tool, Action; public List<Vector3> Points = new List<Vector3>(); }
         static List<AutoToolPath> s_AutoPaths = new List<AutoToolPath>();
+        static List<Vector3> s_AutoPivots = new List<Vector3>();
+        /// <summary>The trocar pivots (world): a mesh whose bounds contain all of them encloses the cavity (the skin, the wall) and is never taken.</summary>
+        public static void SetAutoAddPivots(List<Vector3> pivots) { s_AutoPivots = pivots ?? new List<Vector3>(); }
         public static void SetAutoAddPaths(List<AutoToolPath> paths) { s_AutoPaths = paths ?? new List<AutoToolPath>(); }
         /// <summary>The meshes the world builds as static organs: OrganGive's, and the plain ones the auto-add took.</summary>
         static IEnumerable<MeshFilter> StaticOrganMeshes(OrganGive give)
@@ -131,9 +134,10 @@ namespace Surgeo.Runtime
                 var allC = new List<MeshFilter>(); var inGive = new HashSet<MeshFilter>(); var plainSet = new HashSet<MeshFilter>();
                 foreach (MeshFilter f in give.Organs) if (f != null && inGive.Add(f)) allC.Add(f);
                 // every plain tissue mesh too (StaticSplatRenderer's census rule, any material): the tools can work near an organ OrganGive does not list
+                bool plainOn = Arg("-surgeo-world-auto-add-plain", 0f) > 0.5f;      // default off: OrganGive's organs only
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
-                    if (!StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
+                    if (!plainOn || !StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
                     MeshFilter mf = r.GetComponent<MeshFilter>();
                     if (mf == null || inGive.Contains(mf) || mf == give.Lining || mf.GetComponent<StaticSplatRenderer>() != null) continue;
                     allC.Add(mf); plainSet.Add(mf);
@@ -177,6 +181,13 @@ namespace Surgeo.Runtime
                     // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
                     if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but already has a static skin; left as it is."); continue; }
+                    // a mesh that encloses the cavity or the ports (its bounds contain every trocar pivot: the skin, the wall) is never taken
+                    if (s_AutoPivots.Count > 0 && mr != null)
+                    {
+                        Bounds eb = mr.bounds; bool all = true;
+                        foreach (Vector3 pv in s_AutoPivots) if (!eb.Contains(pv)) { all = false; break; }
+                        if (all) { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' encloses the cavity and the ports (its bounds contain all " + s_AutoPivots.Count + " trocar pivots); never taken."); continue; }
+                    }
                     if (nameCount[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but its name is not unique among the organs; left out."); continue; }
                     // thin or not, by geometry, of the WHOLE mesh (a crop of a closed organ is an open patch, whose volume depends on the origin):
