@@ -374,6 +374,26 @@ namespace Surgeo.Runtime
 
         readonly List<int> _tearOwnersTmp = new List<int>();
         /// <summary>Adds each staying data tissue (organ) of a torn block once to by.</summary>
+        /// <summary>Per staying tissue's name: the rest places (world) of the blocks the last BagTears found would tear, and the size of a block (m).</summary>
+        public readonly Dictionary<string, List<Vector3>> LastTearAt = new Dictionary<string, List<Vector3>>();
+        public float BlockSize => 4f * _h;
+        void NoteTearAt(int r)
+        {
+            _tearOwnersTmp.Clear();
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[r * 64 + q];
+                if (a < 0 || (_info[a] & Loose) != 0 || _bagged[a] || !IsDataParticle(a)) continue;
+                int ob = (_info[a] >> 16) & 0xFFF;
+                if (_tearOwnersTmp.Contains(ob)) continue;
+                _tearOwnersTmp.Add(ob);
+                string nm = TissueLabel(ob);
+                if (nm == null) continue;
+                if (!LastTearAt.TryGetValue(nm, out List<Vector3> l)) LastTearAt[nm] = l = new List<Vector3>();
+                l.Add(_regRestMeanA[r]);
+            }
+        }
+
         void AddTearOwners(int r, Dictionary<int, int> by)
         {
             _tearOwnersTmp.Clear();
@@ -430,7 +450,7 @@ namespace Surgeo.Runtime
             int tears = 0;
             var by = new Dictionary<int, int>();
             var tornRegs = new List<int>();
-            LastBagStays.Clear(); DryCrumbPieces = 0; DryCrumbParticles = 0;
+            LastBagStays.Clear(); DryCrumbPieces = 0; DryCrumbParticles = 0; LastTearAt.Clear();
             try
             {
                 _bagDry = true;
@@ -469,7 +489,7 @@ namespace Surgeo.Runtime
                 {
                     if (_regOn[r] == 0) continue;
                     if (BlockJoinsStay(r)) joins++;
-                    if (BlockTears(r)) { tears++; AddTearOwners(r, by); tornRegs.Add(r); }
+                    if (BlockTears(r)) { tears++; AddTearOwners(r, by); NoteTearAt(r); tornRegs.Add(r); }
                 }
                 CollectBagStays(tornRegs, by);
             }

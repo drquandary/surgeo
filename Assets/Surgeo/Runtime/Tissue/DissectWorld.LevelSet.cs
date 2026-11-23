@@ -220,6 +220,7 @@ namespace Surgeo.Runtime
                     int li; bool have;
                     if (sub >= N3) { li = extras[sub - N3]; have = true; }      // a band splat held under this particle though not in its cell: tested by its stored rest place
                     else have = lo.Map.TryGetValue(key, out li);
+                    if (have && s_CutSplit) SplitSplatCorners(fo.SplatFirst + li, a, x, in w);      // -surgeo-world-cut-split (DissectWorld.CutSplit.cs)
                     float cur;      // the splat distance now (spacings): only ever lowered, negatives kept (xpbd_3d_lsm_region_cut_cs.glsl:211)
                     if (have) cur = _lsAll[lo.Base + li].x;
                     else if (!lo.Dmin.TryGetValue(key, out cur)) continue;
@@ -268,6 +269,7 @@ namespace Surgeo.Runtime
                 }
             }
             _splatEdits++;
+            if (s_CutSplit) SplitLog(fo.Name);
             if (alloc > 0 && fo.Mesh != null)
             {
                 fo.Mesh.SetSubMesh(0, new UnityEngine.Rendering.SubMeshDescriptor(0, 6 * (lo.Band + fo.SpareUsed)), MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);

@@ -116,6 +116,7 @@ namespace Surgeo.Runtime
             if (organ < 0 || _clips + _clipReqs.Count >= ClipMax) return false;
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             if (sq.sqrMagnitude < 0.5f) return false;
+            LastClipSlot = _clips + _clipReqs.Count;      // the slot this clip takes (-surgeo-world-clip-follow-group reads its particles back)
             _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
@@ -130,6 +131,8 @@ namespace Surgeo.Runtime
                 cmd.SetComputeBufferParam(cs, k, "_Info", _gInfo); cmd.SetComputeBufferParam(cs, k, "_Held", _gHeld);
             }
             cmd.SetComputeBufferParam(cs, _kClipMatch, "_ClipQ", _gClipQ);
+            cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipCount", _gClipCount); cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipItems", _gClipItems);
+            cmd.SetComputeBufferParam(cs, _kClipGather, "_X", _gX); cmd.SetComputeBufferParam(cs, _kClipGather, "_ClipPos", _gClipPos);
             cmd.SetComputeFloatParam(cs, "_ClipK", 1f);
             cmd.SetComputeFloatParam(cs, "_ClipTurnCos", ClipTurnMax > 0f ? Mathf.Cos(0.5f * ClipTurnMax * Mathf.Deg2Rad) : -2f);
             if (_clipReqs.Count == 0) return;
@@ -141,6 +144,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_ClipAxis", new Vector4(r.Axis.x, r.Axis.y, r.Axis.z, r.Half));
                 cmd.SetComputeVectorParam(cs, "_ClipSqueeze", new Vector4(r.Squeeze.x, r.Squeeze.y, r.Squeeze.z, ClipLeft));
                 cmd.DispatchCompute(cs, _kClipPick, groups, 1, 1);
+                if (r.Slot >= 0 && r.Slot < ClipMax) _clipStepAt[r.Slot] = _step;
             }
             _clips += _clipReqs.Count;
             _clipReqs.Clear();
@@ -617,7 +621,7 @@ namespace Surgeo.Runtime
         const float DataRiderWide = 2f;   // cells: how far a data tissue's vertex looks for its own organ's particles
         TissueBed _bed;
         Vector3 _origin;
-        int _nx, _ny, _nz, _nodes, _regions, _points;
+        int _nx, _ny, _nz, _nodes, _regions, _regionsBase, _points;      // _regions counts the spare blocks of -surgeo-world-cut-region-b too
         /// <summary>A lattice: the world's own, or the fine one of the thin tissues (-surgeo-dissect-world-fine D: the duct, the artery and the peritoneum on particles D times finer).</summary>
         sealed class Lat { public Vector3 Origin; public float H; public int Nx, Ny, Nz; public int[] Owner, NodeAt; }
         Lat _coarse, _fine;
@@ -652,7 +656,9 @@ namespace Surgeo.Runtime
         // clips on the particles (-surgeo-dissect-world-clip-squeeze [left]): each clip a shape-matched group of the tube's
         // particles squeezed flat ("left" what is left of the tube's depth, default 0.1)
         const int ClipCap = 256, ClipMax = 32;
-        ComputeBuffer _gClipCount, _gClipItems, _gClipRef, _gClipQ;
+        ComputeBuffer _gClipCount, _gClipItems, _gClipRef, _gClipQ, _gClipPos;
+        int _kClipGather;
+        static readonly bool s_ClipGather = Arg("-surgeo-world-clip-follow-group", 0f) > 0.5f;
         int _clips;
         struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; }
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
@@ -824,12 +830,14 @@ namespace Surgeo.Runtime
             _pending.Clear();
             void R(ref ComputeBuffer b) { b?.Release(); b = null; }
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
-            R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
+            R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
+            _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
+            _regParentDirty.Clear(); _regOnDirty = false; _regBFullWarned = false; _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;
             R(ref _gHeld); R(ref _gHeldOff); R(ref _gHoldPose); R(ref _gFall); R(ref _gDriveD); R(ref _gDriveBase); _driveOnGpu = false;
-            R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
+            R(ref _gClipPos); R(ref _gClipCount); R(ref _gClipItems); R(ref _gClipRef); R(ref _gClipQ);
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
             LevelSetRelease();
@@ -1941,6 +1949,19 @@ namespace Surgeo.Runtime
                     regAlt.Add(-1); regAlt.Add(-1); regOn.Add(0);
                 }
             }
+            _regionsBase = regOn.Count;
+            if (s_CutRegionB)
+            {
+                // -surgeo-world-cut-region-b: spare blocks (off, no particles) for the blocks a cut makes of the particles it parts from a block
+                // (xpbd_3d_lsm_region_cut_cs.glsl:356, :439: the paper too has a fixed region buffer and skips the cut when it is full)
+                int spare = Mathf.Max(64, (int)Arg("-surgeo-world-cut-region-b-spare", 4096f));
+                for (int sp = 0; sp < spare; sp++)
+                {
+                    for (int q = 0; q < 64; q++) regNodes.Add(-1);
+                    regAlt.Add(-1); regAlt.Add(-1); regOn.Add(0);
+                }
+                _regSpareNext = _regionsBase; _regSpareEnd = regOn.Count;
+            }
             _regions = regOn.Count;
             _regOn = regOn.ToArray();
             _regBand = new int[_regions];
@@ -2245,6 +2266,24 @@ namespace Surgeo.Runtime
             _tiltA = Arg("-surgeo-dissect-world-tilt-gravity", 0f); _fall = new Vector3[n]; _driveMax = new float[_driveD.Length];
             for (int b = 0; b < _driveD.Length; b++) { float m = 0f; foreach (Vector3 dv in _driveD[b]) m = Mathf.Max(m, dv.magnitude); _driveMax[b] = m; }
             _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
+            // -surgeo-world-add-hold-edge 1: a world-add organ clipped to a radius round the main tissue (AddClipped) is cut from the rest
+            // of its (static) organ along the clip; its particles within 1.5 spacings of that boundary are held where they were, as the
+            // organ was held by its rest, so the piece does not fall free of it. Any clipped world-add; no name is used.
+            if (Arg("-surgeo-world-add-hold-edge", 0f) > 0.5f && s_AddNames != null && s_AddNames.Length > 0)
+            {
+                var heldEdge = new Dictionary<string, int>();
+                for (int a = 0; a < n; a++)
+                {
+                    if (pin[a] || (_info[a] & 255) == 1) continue;
+                    int fo = (_info[a] >> 16) & 0xFFF;
+                    if (fo >= _organs.Count || _organs[fo].Group != 2 || !AddClipped(_organs[fo].Name, out float er)) continue;
+                    float sp = _organs[fo].Fine && _fineDiv > 0 ? _h / _fineDiv : _h;
+                    if (er - Mathf.Sqrt(s_AddMain.SqrDistance(_rest[a])) > 1.5f * sp) continue;
+                    pin[a] = true;
+                    heldEdge.TryGetValue(_organs[fo].Name, out int hc); heldEdge[_organs[fo].Name] = hc + 1;
+                }
+                foreach (var kv in heldEdge) Debug.Log("[Surgeo] world-add: '" + kv.Key + "': " + kv.Value + " particles at the clip's edge held in place.");
+            }
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
 
             // ---- the old body's particles ride in the lattice
@@ -2433,7 +2472,7 @@ namespace Surgeo.Runtime
             _kNodeF = _cs.FindKernel("NodeF"); _kSkin = _cs.FindKernel("SkinWorld");
             _kFill = _cs.FindKernel("GridFill"); _kScan = _cs.FindKernel("ScanBlocks"); _kScanAdd = _cs.FindKernel("ScanAdd");
             _kHoldPick = _cs.FindKernel("HoldPick"); _kHoldDrop = _cs.FindKernel("HoldDrop");
-            _kClipPick = _cs.FindKernel("ClipPick"); _kClipMatch = _cs.FindKernel("ClipMatch");
+            _kClipPick = _cs.FindKernel("ClipPick"); _kClipMatch = _cs.FindKernel("ClipMatch"); _kClipGather = _cs.FindKernel("ClipGather");
             _gX = Make(_rest, 12); _gPrev = Make(_rest, 12); _gV = Make(new Vector3[n], 12); _gDx = Make(new Vector3[n], 12); _gRest = Make(_rest, 12); _gInfo = Make(_info, 4);
             _nodeRegA = nodeReg; _regNodesA = regNodes.ToArray(); _regAltA = regAlt.ToArray(); _regRestMeanA = regRestMean; _regMassA = regMass; _regInvAqqA = regInvAqq;
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
@@ -2443,6 +2482,7 @@ namespace Surgeo.Runtime
             JoinsReport("as built");
             _kerf = Arg("-surgeo-dissect-world-kerf", 0.2f) * 1e-3f;
             _gNodeReg = Make(nodeReg, 4); _gRegNodes = Make(_regNodesA, 4); _gRegRestMean = Make(regRestMean, 12); _gRegMass = Make(regMass, 4);
+            _regParentA = new int[_regions]; for (int rp = 0; rp < _regions; rp++) _regParentA[rp] = -1; _gRegParent = Make(_regParentA, 4);
             _gRegInvAqq = Make(regInvAqq, 36); _gRegOn = Make(_regOn, 4); _gRegAlt = Make(_regAltA, 4); _gRegXMean = Make(regXMean, 12); _gRegF = Make(regF, 36); _gRegQ = Make(regQ, 16);
             _gEmbN = Make(embN, 4); _gEmbW = Make(embW, 4); _gEmbInvW2 = Make(embInvW2, 4); _gKind = Make(_kind, 4); _gKin = Make(_kin, 12); _gDp = Make(new Vector3[P], 12);
             _gNodePtStart = Make(perNode, 4); _gNodePtItems = Make(nodePtItems, 4); _gPtOff = Make(ptOff, 12);
@@ -2505,7 +2545,7 @@ namespace Surgeo.Runtime
                 _gHoldPose.SetData(_holdPose);
                 _gClipCount = new ComputeBuffer(ClipMax, 4); _gClipCount.SetData(new uint[ClipMax]);
                 _gClipItems = new ComputeBuffer(ClipMax * ClipCap, 4); _gClipRef = new ComputeBuffer(ClipMax * ClipCap, 12);
-                _gClipQ = new ComputeBuffer(ClipMax, 16);
+                _gClipQ = new ComputeBuffer(ClipMax, 16); _gClipPos = new ComputeBuffer(ClipMax * ClipCap, 12);
                 var ident = new Vector4[ClipMax]; for (int k = 0; k < ClipMax; k++) ident[k] = new Vector4(0, 0, 0, 1);
                 _gClipQ.SetData(ident); _clips = 0; _clipReqs.Clear();
             }
@@ -3177,6 +3217,9 @@ namespace Surgeo.Runtime
         AsyncGPUReadbackRequest _cutRead, _cutReadF; bool _cutReading; int _cutTaken;
         float3x3[] _fCut; bool[] _faced; float _kerf; int _cutFaces, _cutKerf;
         int[] _regNodesA, _nodeRegA, _regAltA, _embNA, _nearStamp, _regStamp; Vector3[] _regRestMeanA, _ptOffA, _ptRestA; float[] _regMassA, _embWA, _embInvW2A; float3x3[] _regInvAqqA; WSplat[] _splatsA;
+        static readonly bool s_CutRegionB = Arg("-surgeo-world-cut-region-b", 0f) > 0.5f;
+        ComputeBuffer _gRegParent; int[] _regParentA; readonly List<int> _regParentDirty = new List<int>();
+        int _regSpareNext, _regSpareEnd; bool _regOnDirty, _regBFullWarned; int _regBMade, _regBParticles, _regBWouldLoose, _regBUnmade;
         int _stamp, _cutSweeps, _cutRegions, _cutLeft, _cutSplats, _cutPoints, _cutNewPoints, _cutLogs;
         bool _embDirty;
         Vector3[] _xCut; int[] _splatNode0; int _looseChecked, _cutLoose;
@@ -3240,6 +3283,7 @@ namespace Surgeo.Runtime
                     while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
                     long tf = Stopwatch.GetTimestamp();
                     FlushCut();
+                    if (s_CutRegionB) RegionBLog(done);
                     _cutMs[5] = Ms(tf);
                     _cutSweeps += done;
                     if (_cutLogs++ < 60)
@@ -3385,6 +3429,9 @@ namespace Surgeo.Runtime
                 if (count < 2) continue;
                 xm /= count;
                 int removed = 0;
+                // -surgeo-world-cut-region-b: the particles parted from this block make a block of their own (the paper's region B,
+                // xpbd_3d_lsm_region_cut_cs.glsl:439) when there are two or more of them and a spare block is left
+                if (s_CutRegionB) _regBList.Clear();
                 for (int q = 0; q < 64; q++)
                 {
                     int a = _regNodesA[r * 64 + q];
@@ -3392,7 +3439,9 @@ namespace Surgeo.Runtime
                     if (planeTest && OneSide(xm, x[a])) continue;
                     if (!Crosses(xm, x[a], in w)) continue;      // the cut parts the tissue it was made in
                     _regNodesA[r * 64 + q] = -1; removed++;
-                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+                    int slotOf = -1;
+                    for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == r) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); slotOf = sl; }
+                    if (s_CutRegionB) _regBList.Add(new Vector3Int(q, a, slotOf));
                 }
                 if (removed == 0) continue;
                 _cutLeft += removed; _cutRegions++;
@@ -3408,6 +3457,7 @@ namespace Surgeo.Runtime
                 }
                 _regRestMeanA[r] = mean; _regMassA[r] = Mathf.Max(1, left); _regInvAqqA[r] = PseudoInverse(aqq);
                 _dirtyRegions.Add(r);
+                if (s_CutRegionB && _regBList.Count > 0) MakeRegionB(r);
             }
             // A particle left in no block is a sliver cut loose: it is taken away (not drawn, not collided with). In run
             // dw9 such particles drifted and their splats trailed off as crumbs; keeping each in its last block instead
@@ -3825,6 +3875,58 @@ namespace Surgeo.Runtime
             return true;
         }
 
+        // ---- -surgeo-world-cut-region-b 1: region B from the removed particles
+        // xpbd_3d_lsm_region_cut_cs.glsl:439 (push_back_region), :466-487 (each side keeps a full block), :519-527 (the removed particles'
+        // slots rewritten from A to B). DEVIATION (D-B3b): no ghost clones, so the new block holds only the removed particles in their
+        // old slot positions (it may be flat or a line; PseudoInverse and the Region kernel's small-block rule handle that). Blocks that
+        // lose a single particle are left as before; so are cuts after the spare blocks are used up (the paper skips the cut then, :356).
+        readonly List<Vector3Int> _regBList = new List<Vector3Int>();
+        void MakeRegionB(int r)
+        {
+            int m = _regBList.Count;
+            for (int i = 0; i < m; i++)
+            {
+                int a = _regBList[i].y; bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) _regBWouldLoose++;      // what the old rule would have left in no block (loose)
+            }
+            if (m < 3) { _regBUnmade += m; return; }      // fewer than three would be a block with no turn of its own worth the name
+            if (_regSpareNext >= _regSpareEnd)
+            {
+                _regBUnmade += m;
+                if (!_regBFullWarned) { _regBFullWarned = true; Debug.LogWarning("[Surgeo] cut-region-b: all " + (_regSpareEnd - _regionsBase) + " spare blocks are used; later cuts part blocks as before."); }
+                return;
+            }
+            int b = _regSpareNext++;
+            Vector3 mean = Vector3.zero; int left = 0;
+            for (int i = 0; i < m; i++)
+            {
+                Vector3Int e = _regBList[i];
+                if (e.z < 0) continue;
+                _regNodesA[b * 64 + e.x] = e.y; _nodeRegA[NR * e.y + e.z] = b; _dirtyNodes.Add(e.y);
+                mean += _rest[e.y]; left++;
+            }
+            if (left > 0) mean /= left;
+            float3x3 aqq = float3x3.zero;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[b * 64 + q]; if (a < 0) continue;
+                float3 d = _rest[a] - mean;
+                aqq += new float3x3(d * d.x, d * d.y, d * d.z);
+            }
+            _regRestMeanA[b] = mean; _regMassA[b] = Mathf.Max(1, left); _regInvAqqA[b] = PseudoInverse(aqq);
+            _regOn[b] = 1; _regOnDirty = true; _dirtyRegions.Add(b);
+            _regParentA[b] = r; _regParentDirty.Add(b);      // starts with block r's turn (the Region kernel copies _RegQ[r] once)
+            _regBMade++; _regBParticles += left;
+        }
+
+        void RegionBLog(int sweeps)
+        {
+            if (_regBMade == 0 && _regBWouldLoose == 0 && _regBUnmade == 0) return;
+            Debug.Log("[Surgeo] cut-region-b: " + sweeps + " sweeps: " + _regBMade + " blocks made (3 or more parted particles each) of " + _regBParticles + " parted particles; " + _regBWouldLoose + " particles would have gone loose without them; " + _regBUnmade + " parted particles left as before (single, or no spare block); " + (_regSpareEnd - _regSpareNext) + " spare blocks left.");
+            _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;
+        }
+
         void FlushCut()
         {
             Runs(_dirtyRegions, (f, c) =>
@@ -3832,6 +3934,9 @@ namespace Surgeo.Runtime
                 _gRegNodes.SetData(_regNodesA, f * 64, f * 64, c * 64);
                 _gRegRestMean.SetData(_regRestMeanA, f, f, c); _gRegMass.SetData(_regMassA, f, f, c); _gRegInvAqq.SetData(_regInvAqqA, f, f, c);
             });
+            if (_regOnDirty) { _gRegOn.SetData(_regOn); _regOnDirty = false; }
+            foreach (int pb in _regParentDirty) _gRegParent.SetData(_regParentA, pb, pb, 1);
+            _regParentDirty.Clear();
             Runs(_dirtyNodes, (f, c) => _gNodeReg.SetData(_nodeRegA, f * NR, f * NR, c * NR));
             Runs(_dirtySplats, (f, c) => { _gSplats.SetData(_splatsA, f, f, c); CtFlush(f, c); });
             Runs(_dirtyInfo, (f, c) => _gInfo.SetData(_info, f, f, c));
@@ -4233,7 +4338,7 @@ namespace Surgeo.Runtime
             B(_kPredict, "_Fall", _gFall); cmd.SetComputeFloatParam(cs, "_TiltA", _tiltA);
             B(_kPredict, "_X", _gX); B(_kPredict, "_Drive", _gDrive); B(_kPredict, "_Prev", _gPrev); B(_kPredict, "_V", _gV); B(_kPredict, "_Rest", _gRest); B(_kPredict, "_Info", _gInfo);
             B(_kRegion, "_RegNodes", _gRegNodes); B(_kRegion, "_X", _gX); B(_kRegion, "_RegMass", _gRegMass); B(_kRegion, "_Rest", _gRest); B(_kRegion, "_RegOn", _gRegOn);
-            B(_kRegion, "_RegRestMean", _gRegRestMean); B(_kRegion, "_RegInvAqq", _gRegInvAqq); B(_kRegion, "_RegQ", _gRegQ); B(_kRegion, "_RegF", _gRegF); B(_kRegion, "_RegXMean", _gRegXMean);
+            B(_kRegion, "_RegParent", _gRegParent); B(_kRegion, "_RegRestMean", _gRegRestMean); B(_kRegion, "_RegInvAqq", _gRegInvAqq); B(_kRegion, "_RegQ", _gRegQ); B(_kRegion, "_RegF", _gRegF); B(_kRegion, "_RegXMean", _gRegXMean);
             B(_kGoal, "_Rest", _gRest); B(_kGoal, "_NodeReg", _gNodeReg); B(_kGoal, "_RegF", _gRegF); B(_kGoal, "_RegRestMean", _gRegRestMean); B(_kGoal, "_RegXMean", _gRegXMean);
             B(_kGoal, "_X", _gX); B(_kGoal, "_Drive", _gDrive); B(_kGoal, "_Info", _gInfo); B(_kGoal, "_RegOn", _gRegOn); B(_kGoal, "_RegAlt", _gRegAlt);
             B(_kEmbed, "_EmbInvW2", _gEmbInvW2); B(_kEmbed, "_Dp", _gDp); B(_kEmbed, "_EmbN", _gEmbN); B(_kEmbed, "_EmbW", _gEmbW); B(_kEmbed, "_X", _gX); B(_kEmbed, "_Kind", _gKind);
@@ -4321,6 +4426,7 @@ namespace Surgeo.Runtime
                 cmd.DispatchCompute(cs, _kVelocity, nodeGroups, 1, 1);
             }
             cmd.DispatchCompute(cs, _kNodeF, nodeGroups, 1, 1);
+            if (_clips > 0 && s_ClipGather) cmd.DispatchCompute(cs, _kClipGather, ClipCap / 64, _clips, 1);      // the clips' particles' places, for WorldClipFollow
             if (s_PaperF && !_paperLogged)
             {
                 if (!_paperReqOn && _step >= 30) { _paperReq = AsyncGPUReadback.Request(_gPaperStat); _paperReqOn = true; }
@@ -4644,7 +4750,7 @@ namespace Surgeo.Runtime
             // the parts of the broken blocks: the two entries after each one, in the order they were made
             int part = 0;
             for (int r = 0; r < _regions; r++) if (_regBand[r] >= 0) { part++; }
-            int whole = _regions - 2 * part, at = whole;
+            int whole = _regionsBase - 2 * part, at = whole;
             for (int r = 0; r < whole; r++)
             {
                 if (_regBand[r] < 0) continue;
