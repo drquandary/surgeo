@@ -608,6 +608,21 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
             }
         }
     }
+    if (_SolidDims.w != 0 && _PairOn != 0 && _StatsShapes != 0)
+    {
+        // (g) the self-check: left more than 1 mm deeper in a static organ than its baseline (min(radius, the clearance first seen)), per organ of the particle
+        float sd2;
+        if (SolidSample(y, sd2))
+        {
+            float sb2 = _SolidBase[i];
+            if (sb2 < 1e8 && sd2 < sb2 - 0.001)
+            {
+                uint oo = min((_Info[i] >> 16) & 0xFFF, 127u);
+                InterlockedAdd(_Pairs[2 * 128 * 128 + oo], 1);
+                InterlockedMax(_Pairs[2 * 128 * 128 + 128 + oo], (uint)((sb2 - sd2) * 1e6));
+            }
+        }
+    }
     _X[i] = y;
 }
 

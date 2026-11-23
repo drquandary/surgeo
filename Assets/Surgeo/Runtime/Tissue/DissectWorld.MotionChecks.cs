@@ -9,16 +9,18 @@ namespace Surgeo.Runtime
 {
     // Checks over the whole run, sampled every 10 steps (-surgeo-selfcheck 1; -surgeo-selfcheck-every N), reported per step:
     //   (f) lens: the scope lens's clearance from tissue (ClearanceAt plus the director's static field): FAIL under 2 mm or inside.
-    //   (g) static: world particles inside a static organ on the paper surface (its depth grid, StaticSplatRenderer.Depth.cs): per organ the
-    //       particles deeper than 1 mm and the worst depth. FAIL when any. One particle in four a sample (rotating), not all.
+    //   (g) static: world particles more than 1 mm deeper inside a static organ than the clearance they had when first seen (the baseline of
+    //       -surgeo-static-solid), per world organ: the count and the worst depth, on the GPU after the projection. FAIL when any.
     //   (h) organs: world organs inside each other, counted on the GPU in the collision pass (DissectWorld.compute Visit, _PairOn): the pairs of
     //       particles of two different organs closer than half a spacing (depth over 1 radius), per organ pair, with the worst depth, read back
     //       asynchronously every 10 steps. Organ ids over 127 are folded into 127. FAIL when a pair has over PairLimit such pairs of particles
     //       (contact noise of a few is normal; the limit is our own choice).
     public sealed partial class DissectWorld
     {
-        const int PairN = 128, PairLimit = 25;
-        ComputeBuffer _gPairs;
+        // _Pairs: [0, N*N) counts of particle pairs of two organs closer than half a spacing, [N*N, 2*N*N) their worst depths (um) (h);
+        // then, per organ of the particle, the count (g) and the worst depth (um) (g) of particles deeper in a static organ than their baseline
+        const int PairN = 128, PairLimit = 25, PairWords = 2 * PairN * PairN + 2 * PairN;
+        ComputeBuffer _gPairs, _gPairsDummy;      // the dummy: the kernels that name _Pairs need a buffer bound also without the self-check
         uint[] _zeroPairs;
         AsyncGPUReadbackRequest _pairRead; bool _pairReading;
 
@@ -32,8 +34,8 @@ namespace Surgeo.Runtime
         void MotionChecksCreate()
         {
             if (!SelfCheck) return;
-            _gPairs = new ComputeBuffer(2 * PairN * PairN, 4);
-            _zeroPairs = new uint[2 * PairN * PairN];
+            _gPairs = new ComputeBuffer(PairWords, 4);
+            _zeroPairs = new uint[PairWords];
             _gPairs.SetData(_zeroPairs);
         }
 
@@ -41,9 +43,17 @@ namespace Surgeo.Runtime
         void PairsClear(CommandBuffer cmd, ComputeShader cs)
         {
             cmd.SetComputeIntParam(cs, "_PairOn", _gPairs != null ? 1 : 0);
-            if (_gPairs == null) return;
+            if (_gPairs == null)
+            {
+                // without the self-check: a one word buffer, so that Collide and NodeShapes are not skipped for an unset resource
+                if (_gPairsDummy == null) _gPairsDummy = new ComputeBuffer(1, 4);
+                cmd.SetComputeBufferParam(cs, _kCollide, "_Pairs", _gPairsDummy);
+                cmd.SetComputeBufferParam(cs, _kShapes, "_Pairs", _gPairsDummy);
+                return;
+            }
             cmd.SetBufferData(_gPairs, _zeroPairs);
             cmd.SetComputeBufferParam(cs, _kCollide, "_Pairs", _gPairs);
+            cmd.SetComputeBufferParam(cs, _kShapes, "_Pairs", _gPairs);
         }
 
         /// <summary>After the step's commands: asks for the pair counts of this step every 10th step, and takes a finished one.</summary>
@@ -56,7 +66,16 @@ namespace Surgeo.Runtime
                 if (!_pairRead.hasError)
                 {
                     NativeArray<uint> d = _pairRead.GetData<uint>();
-                    _mcPairSamples++;
+                    _mcPairSamples++; _mcStaticSamples++;
+                    for (int o = 0; o < PairN; o++)
+                    {
+                        uint cnt = d[2 * PairN * PairN + o];
+                        if (cnt == 0) continue;
+                        string on = OrganName(o) ?? ("organ " + o);
+                        float wd = d[2 * PairN * PairN + PairN + o] * 1e-6f;
+                        _mcStatic.TryGetValue(on, out var ws);
+                        _mcStatic[on] = (Mathf.Max(ws.particles, (int)cnt), Mathf.Max(ws.worst, wd), ws.samples + 1);
+                    }
                     for (int a = 0; a < PairN; a++) for (int b = a + 1; b < PairN; b++)
                     {
                         uint n = d[a * PairN + b];
@@ -86,39 +105,6 @@ namespace Surgeo.Runtime
                 if (c < 0.002f) _mcLensUnder++;
                 if (c < _mcLensWorst) { _mcLensWorst = c; _mcLensOrgan = organ; }
             }
-            // (g) particles in static organs, one in four, a different quarter each time
-            if (StaticSolid.Active)
-            {
-                // the solid field when there is one (no organ name in it): static_overlap source=solid_field
-                _mcStaticSamples++;
-                int n = 0; float worstD = 0f;
-                for (int a = _mcPhase & 3; a < _nodes; a += 4)
-                {
-                    if (og[a] < 0) continue;
-                    if (StaticSolid.Distance(x[a], out _, out float sd) && sd < -0.001f) { n++; worstD = Mathf.Max(worstD, -sd); }
-                }
-                _mcPhase++;
-                if (n > 0) { _mcStatic.TryGetValue("(solid field)", out var was); _mcStatic["(solid field)"] = (Mathf.Max(was.particles, n * 4), Mathf.Max(was.worst, worstD), was.samples + 1); }
-            }
-            else if (StaticSplatRenderer.StaticDepthOrgans > 0)
-            {
-                _mcStaticSamples++;
-                var counts = new Dictionary<string, (int n, float worst)>();
-                for (int a = _mcPhase & 3; a < _nodes; a += 4)
-                {
-                    if (og[a] < 0) continue;
-                    float depth = StaticSplatRenderer.StaticDepthAt(x[a], out string so);
-                    if (so == null || depth <= 0.001f) continue;
-                    counts.TryGetValue(so, out var cw);
-                    counts[so] = (cw.n + 1, Mathf.Max(cw.worst, depth));
-                }
-                _mcPhase++;
-                foreach (var kv in counts)
-                {
-                    _mcStatic.TryGetValue(kv.Key, out var was);
-                    _mcStatic[kv.Key] = (Mathf.Max(was.particles, kv.Value.n * 4), Mathf.Max(was.worst, kv.Value.worst), was.samples + 1);
-                }
-            }
         }
 
         void MotionChecksReport(string head, string step)
@@ -130,14 +116,17 @@ namespace Surgeo.Runtime
             else Debug.Log(head + "lens step='" + step + "' no sample (the scope was not in view) INFO");
             _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0;
             // (g)
-            if (StaticSolid.Active || StaticSplatRenderer.StaticDepthOrgans > 0)
+            // The particles of a world organ more than 1 mm deeper in a static organ than the clearance they had when first seen (the baseline of
+            // -surgeo-static-solid, a CT mesh overlap at rest is not counted), measured on the GPU in the solid step after the projection (NodeShapes).
+            // Not the solid step's own projected-particle count (Stats slot 11, the "static-solid" line of the world's log): this is what is left inside.
+            if (s_Solid && StaticSolid.Active && _gPairs != null)
             {
-                string src = StaticSolid.Active ? "solid_field" : "depth_grids";      // (the solid field's own projection count is the line \"static-solid\" in the world's log)
+                string src = "solid_baseline";
                 if (_mcStatic.Count == 0) Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " particles_over=0 of " + _mcStaticSamples + " samples PASS");
                 foreach (var kv in _mcStatic)
-                    Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " organ='" + kv.Key + "' worst_depth_mm=" + (kv.Value.worst * 1000f).ToString("0.00") + " particles_over_1mm=" + kv.Value.particles + " samples_over=" + kv.Value.samples + " of " + _mcStaticSamples + " FAIL");
+                    Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " world_organ='" + kv.Key + "' worst_depth_mm=" + (kv.Value.worst * 1000f).ToString("0.00") + " particles_over_1mm=" + kv.Value.particles + " samples_over=" + kv.Value.samples + " of " + _mcStaticSamples + " FAIL");
             }
-            else Debug.Log(head + "static_overlap step='" + step + "' no static organ kept a depth grid INFO");
+            else Debug.Log(head + "static_overlap step='" + step + "' needs -surgeo-static-solid (its baseline: CT meshes overlap at rest) INFO");
             _mcStatic.Clear(); _mcStaticSamples = 0;
             // (h)
             if (_gPairs != null)
