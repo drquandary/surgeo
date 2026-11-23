@@ -80,6 +80,16 @@ namespace Surgeo.Runtime
 
         static bool AutoNear(Vector3 p, float r) => AutoDist(p, r) <= r;
 
+        /// <summary>Backface queries restored and the lining probe gone at once (its collider off first: it must not stay live for the rest of the frame).</summary>
+        static void AutoProbeCleanup(ref GameObject probe, MeshCollider col, bool oldBack)
+        {
+            Physics.queriesHitBackfaces = oldBack;
+            if (probe == null) return;
+            if (col != null) col.enabled = false;
+            foreach (MeshCollider mc in probe.GetComponents<MeshCollider>()) mc.enabled = false;
+            Object.DestroyImmediate(probe); probe = null;
+        }
+
         /// <summary>The nearest tool point within r of a point; false when none.</summary>
         static bool AutoNearest(Vector3 p, float r, out Vector3 q)
         {
@@ -106,6 +116,7 @@ namespace Surgeo.Runtime
             foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) { give = g; break; }
             if (give == null || give.Organs == null || give.Organs.Count == 0) return;
             s_AutoResolving = true;
+            GameObject liningGo = null; bool oldBack = Physics.queriesHitBackfaces;
             try
             {
                 float R = s_AutoR;
@@ -134,7 +145,7 @@ namespace Surgeo.Runtime
                 var warned = new HashSet<string>();
                 // The lining as a temporary mesh collider (backfaces on): a candidate must be reachable from a tool point without crossing it, so
                 // the body wall's muscles and vessels behind it are not taken, and retroperitoneal organs beside a retroperitoneal target are.
-                GameObject liningGo = null; MeshCollider liningCol = null; bool oldBack = Physics.queriesHitBackfaces;
+                MeshCollider liningCol = null;
                 if (give.Lining != null && give.Lining.sharedMesh != null && give.Lining.sharedMesh.isReadable)
                 {
                     liningGo = new GameObject("auto-add lining probe") { hideFlags = HideFlags.HideAndDontSave };
@@ -268,8 +279,7 @@ namespace Surgeo.Runtime
                     clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole); reachOf.Add(reachNote.Length > 0 ? reachNote + ", " : "");
                     { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }
                 }
-                Physics.queriesHitBackfaces = oldBack;
-                if (liningGo != null) Object.Destroy(liningGo);
+                AutoProbeCleanup(ref liningGo, liningCol, oldBack);
                 if (behind.Length > 0) Debug.Log("[Surgeo] world auto-add: behind the lining, left out:" + behind);
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
                 // The fine lattice's box (the build's check: 20 million cells with a margin of 10 each way) as far as it is known now: the case's own
@@ -332,7 +342,7 @@ namespace Surgeo.Runtime
                 for (int i = baseCount; i < names.Count; i++) s_AddAuto[i] = true;
                 s_AutoDone = true;
             }
-            finally { s_AutoResolving = false; }
+            finally { AutoProbeCleanup(ref liningGo, null, oldBack); s_AutoResolving = false; }
         }
 
         /// <summary>The extents (m) of a point set along its principal axes, largest first (power iteration on the covariance, then in the plane across).</summary>

@@ -57,8 +57,14 @@ namespace Surgeo.Demo
                         {
                             float len = (q - from).magnitude;
                             int n = Mathf.Max(1, Mathf.CeilToInt(len / 0.005f));
-                            // only the last 30 mm before the target: the way in through the wall and the open cavity is not where an organ is worked on
-                            for (int i = 0; i < n; i++) { Vector3 pp = Vector3.Lerp(from, q, (float)i / n); if ((q - pp).magnitude > 0.03f) continue; pts.Add(pp); ap.Points.Add(pp); }
+                            // the candidate points are only the last 30 mm before the target (the way in through the wall and the open cavity is not where an
+                            // organ is worked on); the full path from 40 mm in is kept for the check that none goes through a big vessel
+                            for (int i = 0; i < n; i++)
+                            {
+                                Vector3 pp = Vector3.Lerp(from, q, (float)i / n);
+                                if ((pp - from).magnitude >= 0.04f) ap.Points.Add(pp);
+                                if ((q - pp).magnitude <= 0.03f) pts.Add(pp);
+                            }
                         }
                         paths.Add(ap);
                     }
