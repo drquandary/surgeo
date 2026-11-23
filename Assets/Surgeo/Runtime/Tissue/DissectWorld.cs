@@ -884,6 +884,7 @@ namespace Surgeo.Runtime
                     if (_tries == 900) Debug.LogWarning("[Surgeo] world auto-add: no tool points or no organs after 900 frames; the world is built without it.");
                     s_AutoDone = true;
                 }
+                if (s_AutoDone) AutoConvertRun();
             }
             SoftBodyObject body = null;
             OrganGive give = null;

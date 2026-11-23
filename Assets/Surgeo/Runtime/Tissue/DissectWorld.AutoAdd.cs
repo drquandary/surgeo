@@ -18,6 +18,20 @@ namespace Surgeo.Runtime
         static bool s_AutoDone, s_AutoResolving, s_AutoReady;
         /// <summary>Plain tissue meshes (not in OrganGive.Organs) the auto-add chose: the world builds them as it builds OrganGive's organs.</summary>
         static readonly List<MeshFilter> s_AutoExtra = new List<MeshFilter>();
+        /// <summary>The cropped plain meshes: what is left of each outside the crop is drawn by the static level set, converted from the world's build (not from inside
+        /// the static attach pass, whose pooled buffers a conversion would drop).</summary>
+        static readonly List<MeshRenderer> s_AutoConvert = new List<MeshRenderer>();
+        static void AutoConvertRun()
+        {
+            if (s_AutoConvert.Count == 0) return;
+            var todo = new List<MeshRenderer>(s_AutoConvert); s_AutoConvert.Clear();
+            foreach (MeshRenderer mr in todo)
+            {
+                if (mr == null) continue;
+                bool ok = StaticSplatRenderer.ConvertNow(mr);
+                Debug.Log("[Surgeo] world auto-add: remainder of '" + mr.name + "' (outside the crop) " + (ok ? "drawn by the static level set." : "NOT converted (see the static-levelset lines above): the part outside the crop is not drawn."));
+            }
+        }
         /// <summary>One tool's straight approach for one action (world, at rest), for the check that none goes through a big vessel.</summary>
         public sealed class AutoToolPath { public string Tool, Action; public List<Vector3> Points = new List<Vector3>(); }
         static List<AutoToolPath> s_AutoPaths = new List<AutoToolPath>();
@@ -96,8 +110,8 @@ namespace Surgeo.Runtime
                     if (mf == null || inGive.Contains(mf) || mf == give.Lining || mf.GetComponent<StaticSplatRenderer>() != null) continue;
                     allC.Add(mf); plainSet.Add(mf);
                 }
-                // a plain mesh is cropped only where the static level set draws what is left of it
-                bool everyOn = SurgeoCommandLine.Has("-surgeo-static-levelset") && SurgeoCommandLine.RawValue("-surgeo-static-levelset-every") == "1";
+                // a cropped plain mesh has its remainder drawn by the static level set (StaticSplatRenderer.ConvertNow, called from the world's build): needs -surgeo-static-levelset 1
+                bool everyOn = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
                 var nameCount = new Dictionary<string, int>();
                 foreach (MeshFilter f in allC) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
                 var warned = new HashSet<string>();
@@ -188,7 +202,7 @@ namespace Surgeo.Runtime
                         }
                     }
                     if (plainSet.Contains(f) && !everyOn && cls != "sheet")
-                    { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' (a plain mesh, " + cls + ") is near the tool paths but a crop needs -surgeo-static-levelset-every 1 to draw what is left of it; left out."); continue; }
+                    { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' (a plain mesh, " + cls + ") is near the tool paths but a crop needs -surgeo-static-levelset 1 to draw what is left of it; left out."); continue; }
                     // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
@@ -220,14 +234,14 @@ namespace Surgeo.Runtime
                         {
                             whole = false;
                             Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet would grow the fine lattice box to " + ac + " cells (limit 20000000), which would put it on the coarse lattice (holes in a thin sheet): cropped on the fine lattice instead.");
-                            if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet over the fine box limit, and a plain mesh cannot be cropped without the static level set);"); continue; }
+                            if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet over the fine box limit, and a plain mesh cannot be cropped without -surgeo-static-levelset 1);"); continue; }
                         }
                     }
                     if (whole)
                     {
                         // a sheet whole: all of it. Past the budget it falls back to the crop, and says so
                         if (used + wholeEst[kv.Value] <= budget) e = wholeEst[kv.Value];
-                        else if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet ~").Append(wholeEst[kv.Value]).Append(", cannot be cropped without the static level set);"); continue; }
+                        else if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet ~").Append(wholeEst[kv.Value]).Append(", cannot be cropped without -surgeo-static-levelset 1);"); continue; }
                         else { whole = false; Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet (about " + wholeEst[kv.Value] + " particles) would pass the budget (" + used + " used of " + budget + "): cropped instead."); }
                     }
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
@@ -236,7 +250,7 @@ namespace Surgeo.Runtime
                         continue;
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
-                    if (plainSet.Contains(f)) s_AutoExtra.Add(f);
+                    if (plainSet.Contains(f)) { s_AutoExtra.Add(f); if (!whole) { MeshRenderer cr = f.GetComponent<MeshRenderer>(); if (cr != null) s_AutoConvert.Add(cr); } }
                     if (thinOf[kv.Value] && fineDiv > 0)
                     {
                         Vector3 blo = whole ? fullLo[kv.Value] : cropLo[kv.Value], bhi = whole ? fullHi[kv.Value] : cropHi[kv.Value];
