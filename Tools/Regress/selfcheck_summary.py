@@ -87,14 +87,21 @@ def summary_lines(paths):
                     if r.get(key) != "n/a":      # n/a: no turn to tell (a group with nearly equal spreads), not a failure
                         vals.append(float("inf"))
             return max(vals) if vals else float("inf")
-        worst_d = mm("drift_mm")
-        worst_t = mm("turn_deg")
-        empty = any(r.get("reason") == "empty_group" for r in rs)
+        reasons = {}
+        for r in rs:
+            if r["verdict"] != "PASS":
+                reasons[r.get("reason", "?")] = reasons.get(r.get("reason", "?"), 0) + 1
         fails = sum(1 for r in rs if r["verdict"] != "PASS")
         ok = fails == 0
         cb = cb or not ok
-        out.append("  (b) clip %s: pivot offset when placed %s mm, worst drift %s mm, worst turn %s deg, %d of %d steps fail (limits %.1f mm, 25 deg)%s: %s"
-                   % (k, rs[0].get("offset_when_placed_mm", "n/a"), "%.2f" % worst_d if worst_d != float("inf") else "n/a", "%.0f" % worst_t if worst_t != float("inf") else "n/a", fails, len(rs), LIMIT_MM, " EMPTY GROUP: no particle squeezed" if empty else "", "PASS" if ok else "FAIL"))
+        spec = any(r.get("with_specimen") == "1" for r in rs)
+        out.append("  (b) clip %s: squeezed %s, pivot to nearest squeezed particle at placement %s mm, worst now %s mm, %d of %d steps fail%s%s (info: PCA drift worst %s mm, turn worst %s deg): %s"
+                   % (k, rs[0].get("squeezed", "?"), rs[0].get("d_nearest_squeezed_at_placement_mm", "n/a"),
+                      "%.2f" % mm("d_nearest_squeezed_mm") if mm("d_nearest_squeezed_mm") != float("inf") else "n/a", fails, len(rs),
+                      " [" + ", ".join("%s x%d" % kv for kv in sorted(reasons.items())) + "]" if reasons else "",
+                      ", with the specimen from some step" if spec else "",
+                      "%.1f" % mm("drift_mm") if mm("drift_mm") != float("inf") else "n/a", "%.0f" % mm("turn_deg") if mm("turn_deg") != float("inf") else "n/a",
+                      "PASS" if ok else "FAIL"))
     if not clips:
         out.append("  (b) no clip placed or no clip lines: FAIL" if rows else "  (b) n/a")
     # (c)
@@ -104,6 +111,24 @@ def summary_lines(paths):
         out.append("  (c) specimen in the bag by the end: %s (last bag line: %d particles of %s%s)" % ("PASS" if ok else "FAIL", last[0], last[1], "; the case's bag action was NOT DONE" if last[2] else ""))
     else:
         out.append("  (c) specimen in the bag by the end: FAIL (no bag line in the log)")
+    # (e)
+    st = {}
+    for r in rows:
+        if r["kind"] == "static" and "deepest_mm" in r:
+            try:
+                v = float(r["deepest_mm"])
+            except ValueError:
+                continue
+            key = (r.get("tool", "?"), r.get("organ", "?"))
+            st[key] = max(st.get(key, 0.0), v)
+    worst_by_tool = {}
+    for (t, o), v in st.items():
+        if v >= worst_by_tool.get(t, (-1.0, ""))[0]:
+            worst_by_tool[t] = (v, o)
+    for t, (v, o) in sorted(worst_by_tool.items()):
+        out.append("  (e) %s deepest in a static organ %.2f mm (%s; limit %.1f): %s" % (t, v, o, LIMIT_MM, "PASS" if v <= LIMIT_MM else "FAIL"))
+    if not worst_by_tool:
+        out.append("  (e) no static-organ depth lines (the paper surface for static organs is off, or no depth grid was kept): n/a")
     # (d)
     tools = {}
     for r in rows:

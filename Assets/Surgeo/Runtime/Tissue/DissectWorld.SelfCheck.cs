@@ -10,9 +10,11 @@ namespace Surgeo.Runtime
     // Tools/Regress/selfcheck_summary.py reads them back from the player log.
     //   census: organ renderers inside the scope's frustum (plus a margin) that are NOT drawn by the level-set path: drawn by a
     //           StaticSplatRenderer, by the world's old mesh skin, or as the plain mesh. PASS when none.
-    //   clip:   for each clip placed, its drawn pivot against the centroid of the particles it squeezed (the ClipPick slab rule, taken
-    //           from the first positions after the request) and against the nearest particle of its tissue: FAIL over 1 mm either way.
-    //           offset_when_placed_mm is the pivot's first offset from the centroid (is the model's pivot on the vessel).
+    //   clip:   for each clip placed, the particles it squeezed (the ClipPick slab rule, taken from the first positions after the request).
+    //           FAIL reasons: empty_group (nothing squeezed); off_its_group (the pivot's distance to the nearest squeezed particle is over
+    //           1 mm more than at placement); torn (a squeezed particle is over twice as far from the group's centroid as at placement,
+    //           at least 0.5 mm). A group mostly bagged (with_specimen=1) is judged the same. drift_mm and turn_deg (the pivot's place
+    //           and the clip's turn in the group's best-fit frame) are information only. Not done: a group split in two by a cut.
     //   tip:    per instrument, the deepest a tip or jaw capsule (TipCapsule) lay in particles since the last report: FAIL over 1 mm.
     //           The capsules are those of the moment the position readback was asked for. An instrument that holds, is active or is
     //           engaged (at work on tissue) has no capsule: tissue grasped or clipped is meant to be inside its tool.
@@ -28,10 +30,12 @@ namespace Surgeo.Runtime
         {
             public string Name; public int Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach;
             public Transform Mark; public int[] Group; public int Version; public float FirstOffset = float.NaN;
+            public float[] D0; public float NearSq0 = float.NaN;      // each squeezed particle's distance from the group's centroid, and the pivot's from the nearest one, at placement
             public Vector3[] Axes, PrevAxes; public Vector3 Off0; public Quaternion Rel0; public bool Framed;
         }
         readonly List<ScClip> _scClips = new List<ScClip>();
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
+        readonly Dictionary<string, (float depth, string organ)> _scStatic = new Dictionary<string, (float depth, string organ)>();
         int _scVersion = -1, _scAskedStep = -100000;
         static readonly int SelfCheckEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-every", 20f));      // steps between forced position readbacks (not every step: it costs frame time)
         // the tips' capsules when each position readback was asked for (the positions are of that moment, not of the frame they arrive in)
@@ -55,6 +59,7 @@ namespace Surgeo.Runtime
         void SelfCheckTick()
         {
             if (!SelfCheck || !_built) return;
+            if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
             {
                 _scAskedStep = _step; _posAsked = Time.unscaledTime;
@@ -156,6 +161,51 @@ namespace Surgeo.Runtime
             if (Vector3.Dot(Vector3.Cross(ax[0], ax[1]), ax[2]) < 0f) ax[2] = -ax[2];
         }
 
+        /// <summary>
+        /// Check (e): how deep each instrument lies inside the static organs on the paper's surface (they have no particles, so nothing pushes
+        /// them): the tip and jaw points (the capsule when there is one, else the tip and 2, 4, 6 mm behind it) and the shaft from 5 mm past
+        /// its port to the tip every 5 mm, each deeper by the instrument's radius (the capsule's surface, not its axis). Every 10th step and at each
+        /// step end. For each tool, the organs its own trocar's axis pierces (on it or within 3 mm, outer end to inner end) are left out.
+        /// </summary>
+        void SelfCheckStaticDepth()
+        {
+            var pierced = new HashSet<string>();
+            foreach (LapInstrument li in LapInstrument.All)
+            {
+                if (li == null || !li.isActiveAndEnabled || li.Tip == null) continue;
+                var pts = new List<(Vector3 p, float r)>(24);
+                Vector3 fwd = li.transform.forward;
+                if (li.TipCapsule(out Vector3 c0, out Vector3 c1, out float cr))
+                {
+                    float len = (c1 - c0).magnitude; int ns = Mathf.Max(1, Mathf.CeilToInt(len / 0.002f));
+                    for (int i = 0; i <= ns; i++) pts.Add((Vector3.Lerp(c0, c1, i / (float)ns), cr));
+                }
+                else for (int i = 0; i < 4; i++) pts.Add((li.Tip.position - fwd * (0.002f * i), li.ShaftRadius));
+                // The organs this tool's own port pierces (the wall's muscles, the lining) are left out for it: any organ that lies on, or within 3 mm of,
+                // the trocar's axis from its outer end to its inner end. Decided by the geometry of the port, not by names.
+                pierced.Clear();
+                if (li.Port != null)
+                {
+                    Trocar tr = li.Port; Vector3 ta = tr.transform.forward, outer = tr.transform.position - ta * (tr.PivotDepth + 0.005f), inner = tr.transform.position + ta * (tr.Inside + 0.005f);
+                    for (float d = 0f; d <= 1.0001f; d += 0.05f) StaticSplatRenderer.StaticOrgansNear(Vector3.Lerp(outer, inner, d), 0.003f, pierced);
+                }
+                Vector3 from = li.Port != null ? li.Port.transform.position + (li.Tip.position - li.Port.transform.position).normalized * 0.005f : li.Tip.position - fwd * 0.2f;
+                float shaftLen = (li.Tip.position - from).magnitude;
+                if (shaftLen > 0.005f) for (float d = 0f; d < shaftLen; d += 0.005f) pts.Add((Vector3.Lerp(from, li.Tip.position, d / shaftLen), li.ShaftRadius));
+                float best = 0f; string bestOrgan = null;
+                foreach (var pr in pts)
+                {
+                    float depth = StaticSplatRenderer.StaticDepthAt(pr.p, out string organ, pierced);
+                    if (organ == null) continue;
+                    depth += pr.r;
+                    if (depth > best) { best = depth; bestOrgan = organ; }
+                }
+                _scStatic.TryGetValue(li.name, out var was);
+                if (best > was.depth) _scStatic[li.name] = (best, bestOrgan);
+                else if (!_scStatic.ContainsKey(li.name)) _scStatic[li.name] = (0f, null);
+            }
+        }
+
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
         public void SelfCheckReport(string step, Camera cam)
         {
@@ -246,13 +296,34 @@ namespace Surgeo.Runtime
                     turn = turnKnown ? Quaternion.Angle(rel, c.Rel0) : 0f;      // the clip's turn in that frame
                 }
                 for (int a = 0; a < _nodes; a++) if (og[a] == c.Organ) dNear = Mathf.Min(dNear, (x[a] - p).magnitude);
-                string reason = n == 0 ? " reason=empty_group" : "";
-                bool pass = n > 0 && drift <= SelfCheckLimit && turn <= SelfCheckTurnLimit;
+                // The verdict (FollowOwn moves the clip rigidly with its group, so the pivot's place in the group is constant by construction; the
+                // PCA drift and turn above are information only): the group must exist, the pivot must stay as near its squeezed particles as it
+                // was placed, and the group must not come apart.
+                bool withSpec = false;
+                if (n > 0) { int bg = 0; foreach (int a in c.Group) if ((_info[a] & BagBit) != 0) bg++; withSpec = bg * 2 > n; }
+                if (n > 0 && c.D0 == null)
+                {
+                    c.D0 = new float[n]; c.NearSq0 = dGroup;
+                    for (int i = 0; i < n; i++) c.D0[i] = (x[c.Group[i]] - mean).magnitude;
+                }
+                string fail = "";
+                if (n == 0) fail = "empty_group";
+                else if (dGroup > c.NearSq0 + SelfCheckLimit) fail = "off_its_group";
+                else for (int i = 0; i < n && c.D0 != null && i < c.D0.Length; i++)
+                    if ((x[c.Group[i]] - mean).magnitude > 2f * Mathf.Max(c.D0[i], 0.0005f)) { fail = "torn"; break; }
+                string reason = (fail != "" ? " reason=" + fail : "") + " with_specimen=" + (withSpec ? 1 : 0) + " d_nearest_squeezed_at_placement_mm=" + (float.IsNaN(c.NearSq0) ? "none" : (c.NearSq0 * 1000f).ToString("0.00"));
+                bool pass = fail == "";
                 Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? ((mean - p).magnitude * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + " turn_deg=" + (turnKnown ? turn.ToString("0.0") : "n/a") + reason + " " + (pass ? "PASS" : "FAIL"));
             }
             // (d) instruments
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));
             _scTip.Clear();
+            // (e) instruments in static organs
+            if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
+            if (StaticSplatRenderer.StaticDepthOrgans > 0)
+                foreach (var kv in _scStatic) Debug.Log(head + "static step='" + step + "' tool='" + kv.Key + "' organ='" + (kv.Value.organ ?? "none") + "' deepest_mm=" + (kv.Value.depth * 1000f).ToString("0.00") + " " + (kv.Value.depth <= SelfCheckLimit ? "PASS" : "FAIL"));
+            else Debug.Log(head + "static step='" + step + "' no static organ on the paper surface kept a depth grid INFO");
+            _scStatic.Clear();
             // (c) the bag, now
             Debug.Log(head + "bag step='" + step + "' bagged_particles=" + BaggedNow + " INFO");
         }

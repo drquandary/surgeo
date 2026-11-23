@@ -1632,7 +1632,41 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Plan (world): " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " % (radius " + (radius * 1000f).ToString("0.0") + " mm" + (on ? ")" : "; the world took no clip)") + ".");
             yield return Jaws(applier, 0.6f, 0.25f);
             yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
-            if (LapDirector.ClearView && on)
+            if (LapDirector.ClipView2 && on && Director != null)
+            {
+                // -surgeo-scope-clip-view 2: the eye taken from where the clip, seen from the cap round it, has a clear line (no shaft, no tissue between);
+                // the applier drawn back out of the frustum; then the picture
+                var corners = new List<Vector3>();
+                Vector3 pivotAt = centre;
+                if (placed != null)
+                {
+                    pivotAt = placed.position;
+                    foreach (Renderer rr in placed.GetComponentsInChildren<Renderer>())
+                    {
+                        Bounds bb = rr.bounds;
+                        for (int ci = 0; ci < 8; ci++) corners.Add(bb.center + Vector3.Scale(bb.extents, new Vector3((ci & 1) != 0 ? 1f : -1f, (ci & 2) != 0 ? 1f : -1f, (ci & 4) != 0 ? 1f : -1f)));
+                    }
+                }
+                bool found = Director.ClipViewPose(pivotAt, corners.ToArray(), applier, out Vector3 eyeAt, out Vector3 tipBack, out string viewInfo);
+                Debug.Log("[Surgeo] Scope clip view (" + s.Name + " clip " + _worldClips.Count + "): " + viewInfo + ".");
+                if (found)
+                {
+                    yield return MoveTip(applier, port, tipBack, 1.4f);
+                    Director.ForceLens(eyeAt);
+                    Scope(pivotAt, 0.04f);
+                    yield return Wait(2.4f);      // the scope turns and slides at a limited speed
+                    Moment("clipview_" + s.Name.Replace(' ', '_') + "_" + _worldClips.Count);
+                    Director.ClearForcedLens();
+                }
+                else
+                {
+                    yield return MoveTip(applier, port, centre - shaft * 0.06f, 1.4f);
+                    Scope(centre + Anterior * 0.003f, 0.05f);
+                    yield return Wait(0.6f);
+                    Moment("clipview_" + s.Name.Replace(' ', '_') + "_" + _worldClips.Count);
+                }
+            }
+            else if (LapDirector.ClearView && on)
             {
                 // -surgeo-scope-clear-view 1: the applier drawn well back, the scope aimed at the clip (the pose search keeps its shaft out of the line), and a picture of it
                 yield return MoveTip(applier, port, centre - shaft * 0.06f, 1.4f);
