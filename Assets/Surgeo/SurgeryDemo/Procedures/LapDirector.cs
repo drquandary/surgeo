@@ -599,8 +599,21 @@ namespace Surgeo.Demo
         bool _strictView; int _lastViewWon;
 
         // -surgeo-scope-free 1: the lens never goes inside or through tissue.
-        /// <summary>The least clearance (m) a lens place may have: 4 mm.</summary>
-        const float LensFloor = 0.004f;
+        /// <summary>The least clearance (m) a lens place may have: 15 mm (4 mm pressed the lens against the bowel in the first video).</summary>
+        const float LensFloor = 0.015f;
+        /// <summary>The free way wanted in front of the lens towards the target (m).</summary>
+        const float FrontWanted = 0.03f;
+
+        /// <summary>Free space in front of the lens: the way to the target, 30 mm of it (up to the target's own surface), is 4 mm clear of tissue at every 5 mm.</summary>
+        bool FrontFree(Vector3 lens, Vector3 target)
+        {
+            Vector3 d = target - lens; float len = d.magnitude;
+            if (len < 1e-4f) return true;
+            d /= len;
+            float reach = Mathf.Min(FrontWanted, len - 0.008f);
+            for (float t = 0.005f; t <= reach; t += 0.005f) if (LensClear(lens + d * t, out _) < 0.004f) return false;
+            return true;
+        }
         float _sfLog = -10f;
 
         /// <summary>The lens's clearance from tissue: the least of the static field, the particles' (LensDistance) and the world's own (hash of the latest readback, the static organs on the paper surface).</summary>
@@ -779,7 +792,7 @@ namespace Surgeo.Demo
             // near: the last part of the line of sight, where the target's own surface is (the organ looked at).
             // The line of sight is kept clear of the static surfaces (organs, the lining); the soft bodies round the
             // target are what the work is on, so the camera may come close past them.
-            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target)))) && (!DissectWorld.ScopeFree || LensClear(l, out _) >= LensFloor);
+            bool Sees(Vector3 l) => Clearance.Sees(l, target, SightMargin, near, false) && WorldBlockedAt(l, target, near) < 0f && (!ClearView || (ToolsClearOfSight(l, target) && (!_strictView || TissueClear(l, target)))) && (!DissectWorld.ScopeFree || (LensClear(l, out _) >= LensFloor && FrontFree(l, target)));
             if (LensDistance(lens, LensClearance) >= LensClearance && Sees(lens) && Mathf.Abs(Vector3.Distance(lens, target) - distance) < 0.02f) return;
             // The pose in use stays while it still serves: its lens clear, the target seen, within 3 cm of the wanted
             // distance and 15 to 45 degrees off the shaft (in the 30 degree view's picture, whichever way the post

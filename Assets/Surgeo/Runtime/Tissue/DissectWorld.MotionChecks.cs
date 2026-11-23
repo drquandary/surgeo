@@ -26,6 +26,7 @@ namespace Surgeo.Runtime
 
         // per step, since the last report
         float _mcLensWorst = float.MaxValue; string _mcLensOrgan; int _mcLensSamples, _mcLensUnder;
+        readonly List<float> _mcLensAll = new List<float>();      // every sample of the step: the distribution (min, median) the lens check logs
         readonly Dictionary<string, (int particles, float worst, int samples)> _mcStatic = new Dictionary<string, (int, float, int)>();
         readonly Dictionary<(int, int), (int count, float worst, int samples)> _mcPairs = new Dictionary<(int, int), (int, float, int)>();
         int _mcStaticSamples, _mcPairSamples, _mcPhase;
@@ -101,20 +102,27 @@ namespace Surgeo.Runtime
             {
                 Vector3 lens = _mcScope.Tip.position;
                 float c = ClearanceAt(lens, out string organ);
-                _mcLensSamples++;
+                _mcLensSamples++; _mcLensAll.Add(c);
                 if (c < 0.002f) _mcLensUnder++;
                 if (c < _mcLensWorst) { _mcLensWorst = c; _mcLensOrgan = organ; }
             }
+        }
+
+        static float Median(List<float> v)
+        {
+            if (v.Count == 0) return 0f;
+            var c = new List<float>(v); c.Sort();
+            return c[c.Count / 2];
         }
 
         void MotionChecksReport(string head, string step)
         {
             // (f)
             if (_mcLensSamples > 0)
-                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
+                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " median_mm=" + (Median(_mcLensAll) * 1000f).ToString("0.0") + " samples_under_15mm=" + _mcLensAll.FindAll(v => v < 0.015f).Count + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
                           " (one sample each " + SelfCheckEvery + " steps) " + (_mcLensWorst >= 0.002f ? "PASS" : "FAIL"));
             else Debug.Log(head + "lens step='" + step + "' no sample (the scope was not in view) INFO");
-            _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0;
+            _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0; _mcLensAll.Clear();
             // (g)
             // The particles of a world organ more than 1 mm deeper in a static organ than the clearance they had when first seen (the baseline of
             // -surgeo-static-solid, a CT mesh overlap at rest is not counted), measured on the GPU in the solid step after the projection (NodeShapes).

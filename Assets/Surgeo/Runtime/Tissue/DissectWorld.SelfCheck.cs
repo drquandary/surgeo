@@ -214,6 +214,7 @@ namespace Surgeo.Runtime
         bool _cdEndWait;
         int _cdLastFrame = -1000, _cdConvBase, _cdConvFramesBase;
         Endoscope _cdScope;
+        int _cdSelfNext;
         readonly HashSet<MeshRenderer> _cdAsked = new HashSet<MeshRenderer>();      // meshes RequestConvert was called for, until they are seen converted
 
         /// <summary>The plain tissue meshes in the scope's frustum that are drawn as meshes now (not the world's, not on the paper surface).</summary>
@@ -281,7 +282,8 @@ namespace Surgeo.Runtime
             {
                 if (kv.Key == null || kv.Value < CensusDepth.MinSamples) continue;
                 CensusDepth.NoteFirstSeen(kv.Key);
-                if (!_cdAsked.Contains(kv.Key)) { _cdAsked.Add(kv.Key); StaticSplatRenderer.RequestConvert(kv.Key); }      // on demand (-surgeo-static-levelset-ondemand 1; idempotent)
+                // only when the self-test showed the depth read works: a suspect test reads every mesh as seen
+                if (CensusDepth.SelfTestDone && !CensusDepth.Suspect && !CensusDepth.Broken && !_cdAsked.Contains(kv.Key)) { _cdAsked.Add(kv.Key); StaticSplatRenderer.RequestConvert(kv.Key); }      // on demand (-surgeo-static-levelset-ondemand 1; idempotent)
                 _cdSeenStep.TryGetValue(kv.Key, out int was);
                 if (kv.Value > was) _cdSeenStep[kv.Key] = kv.Value;
             }
@@ -305,14 +307,19 @@ namespace Surgeo.Runtime
                 while (_cdEnds.Count > 0) CensusUnavailable(_cdEnds.Dequeue(), "the depth dispatch did not run");
                 return;
             }
-            if (!CensusDepth.SelfTestDone)
+            if (!CensusDepth.SelfTestDone && Time.frameCount >= _cdSelfNext)
             {
                 // the first census of the run: which pixel row mapping puts surfaces that are certainly drawn on the depth buffer surface
                 Vector3[] stp = CensusSelfTestPoints(cam);
                 if (stp.Length >= CensusDepth.SelfTestMin)
                 {
-                    CensusDepth.RequestSelfTest(cam, mask, stp, (fa, fb, use) =>
-                        Debug.Log("[Surgeo] census self-test: on the visible surface as projected " + (fa * 100f).ToString("0.0") + " %, row flipped " + (fb * 100f).ToString("0.0") + " %, using " + (CensusDepth.Suspect ? "neither: the depth test looks broken (both under 10 %)" : (use == 1 ? "flipped" : "as projected")) + "."),
+                    CensusDepth.RequestSelfTest(cam, mask, stp, (f, best, diag) =>
+                    {
+                        Debug.Log("[Surgeo] census self-test (try " + CensusDepth.SelfTestTries + ", " + stp.Length + " points): on the visible surface: " + CensusDepth.CombinationNames[0] + " " + (f[0] * 100f).ToString("0.0") + " %, " + CensusDepth.CombinationNames[1] + " " + (f[1] * 100f).ToString("0.0") + " %, " +
+                                  CensusDepth.CombinationNames[2] + " " + (f[2] * 100f).ToString("0.0") + " %, " + CensusDepth.CombinationNames[3] + " " + (f[3] * 100f).ToString("0.0") + " %; using " + (CensusDepth.Suspect ? "none: the depth test looks broken (all under 10 %)" : CensusDepth.CombinationNames[best]) + ".");
+                        Debug.Log("[Surgeo] census self-test numbers: " + diag);
+                        _cdSelfNext = Time.frameCount + 90;      // a suspect test is tried again 90 frames on (3 tries)
+                    },
                         () => Debug.LogWarning("[Surgeo] census self-test: no answer (dispatch skipped or timed out)."));
                     return;
                 }

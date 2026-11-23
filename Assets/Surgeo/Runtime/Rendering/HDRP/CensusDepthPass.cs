@@ -33,25 +33,28 @@ namespace Surgeo.Runtime
             if (_cs == null) { Debug.LogWarning("[Surgeo] census depth: the compute shader Resources/Surgeo/CensusDepth is missing."); CensusDepth.Drop(); return; }
             int n = CensusDepth.Count;
             if (_points == null || _points.count < CensusDepth.Points.Length) { _points?.Release(); _points = new ComputeBuffer(CensusDepth.Points.Length, 16); }
-            if (_out == null || _out.count < CensusDepth.Points.Length) { _out?.Release(); _out = new ComputeBuffer(CensusDepth.Points.Length, 4); }
+            if (_out == null || _out.count < 6 * CensusDepth.Points.Length) { _out?.Release(); _out = new ComputeBuffer(6 * CensusDepth.Points.Length, 4); }
             _points.SetData(CensusDepth.Points, 0, 0, n);
             if (!_logged)
             {
                 _logged = true;
                 RenderTexture drt = ctx.cameraDepthBuffer.rt;
-                Debug.Log("[Surgeo] census depth: the camera depth buffer is " + (drt != null ? drt.dimension + " " + drt.width + " x " + drt.height + " (slices " + drt.volumeDepth + ")" : "not a render texture") + ", viewport " + ctx.hdCamera.actualWidth + " x " + ctx.hdCamera.actualHeight + ".");
+                RTHandle dh = ctx.cameraDepthBuffer;
+                Debug.Log("[Surgeo] census depth: the camera depth buffer is " + (drt != null ? drt.dimension + " " + drt.width + " x " + drt.height + " (slices " + drt.volumeDepth + ", colour format " + drt.graphicsFormat + ", depth stencil format " + drt.depthStencilFormat + ")" : "not a render texture") +
+                          ", RTHandle scaling " + dh.useScaling + " factor " + dh.scaleFactor + ", viewport " + ctx.hdCamera.actualWidth + " x " + ctx.hdCamera.actualHeight + ", RTHandles max size " + RTHandles.maxWidth + " x " + RTHandles.maxHeight + ".");
             }
             // a marker in every result word, written before the dispatch: a dispatch that did not run (the texture bind refused) leaves it, and the
             // read back says so, instead of reading as "nothing seen"
-            if (s_Sentinel.Length < n) { s_Sentinel = new uint[CensusDepth.Points.Length]; for (int i = 0; i < s_Sentinel.Length; i++) s_Sentinel[i] = 0xFFFFFFFFu; }
-            ctx.cmd.SetBufferData(_out, s_Sentinel, 0, 0, n);
+            if (s_Sentinel.Length < 6 * n) { s_Sentinel = new uint[6 * CensusDepth.Points.Length]; for (int i = 0; i < s_Sentinel.Length; i++) s_Sentinel[i] = 0xFFFFFFFFu; }
+            ctx.cmd.SetBufferData(_out, s_Sentinel, 0, 0, 6 * n);
             Camera cam = ctx.hdCamera.camera;
             Matrix4x4 view = cam.worldToCameraMatrix;
             Matrix4x4 proj = GL.GetGPUProjectionMatrix(cam.projectionMatrix, true);      // reversed Z, the flip baked in: what HDRP renders with
             float w = ctx.hdCamera.actualWidth, h = ctx.hdCamera.actualHeight;
+            CensusDepth.LinP22 = proj.m22; CensusDepth.LinP23 = proj.m23;
             ctx.cmd.SetComputeBufferParam(_cs, _kernel, "_CdPoints", _points);
             ctx.cmd.SetComputeBufferParam(_cs, _kernel, "_CdOut", _out);
-            ctx.cmd.SetComputeTextureParam(_cs, _kernel, "_CdDepth", ctx.cameraDepthBuffer);
+            ctx.cmd.SetComputeTextureParam(_cs, _kernel, "_CdDepth", ctx.cameraDepthBuffer, 0, RenderTextureSubElement.Depth);      // the depth plane of the depth stencil target (a default bind read zeros in the first run: every point "seen")
             ctx.cmd.SetComputeMatrixParam(_cs, "_CdView", view);
             ctx.cmd.SetComputeMatrixParam(_cs, "_CdProj", proj);
             ctx.cmd.SetComputeVectorParam(_cs, "_CdParams", new Vector4(w, h, 0.5f * CensusDepth.MaskDiameter * h, 0.0015f));
@@ -59,7 +62,7 @@ namespace Surgeo.Runtime
             ctx.cmd.SetComputeIntParam(_cs, "_CdCount", n);
             ctx.cmd.DispatchCompute(_cs, _kernel, (n + 63) / 64, 1, 1);
             ComputeBuffer outBuf = _out;
-            ctx.cmd.RequestAsyncReadback(outBuf, n * 4, 0, req =>
+            ctx.cmd.RequestAsyncReadback(outBuf, 6 * n * 4, 0, req =>
             {
                 if (req.hasError) { CensusDepth.Drop(); return; }
                 var data = req.GetData<uint>();
@@ -68,7 +71,7 @@ namespace Surgeo.Runtime
                 bool skipped = false;
                 for (int i = 0; i < res.Length; i++) if (res[i] == 0xFFFFFFFFu) { skipped = true; break; }
                 if (skipped) { Debug.LogWarning("[Surgeo] census depth: the dispatch did not run (results still hold the marker): the depth texture was not bound."); CensusDepth.DeliverSkipped(); }
-                else CensusDepth.Deliver(res, data.Length);
+                else CensusDepth.Deliver(res, n);
             });
             CensusDepth.Queued();
         }

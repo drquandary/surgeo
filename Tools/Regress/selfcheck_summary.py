@@ -167,8 +167,10 @@ def summary_lines(paths):
                 return 0.0
         worst = min(lens, key=lambda r: fl(r, "worst_mm"))
         under = sum(int(fl(r, "samples_under_2mm")) for r in lens)
-        out.append("  (f) scope lens clearance: worst %.1f mm (%s, step %s), %d samples under 2 mm over %d steps: %s"
-                   % (fl(worst, "worst_mm"), worst.get("organ", "?"), worst.get("step", "?"), under, len(lens), "PASS" if fl(worst, "worst_mm") >= 2.0 else "FAIL"))
+        meds = sorted(fl(r, "median_mm") for r in lens)
+        u15 = sum(int(fl(r, "samples_under_15mm")) for r in lens)
+        out.append("  (f) scope lens clearance: worst %.1f mm (%s, step %s), median of the step medians %.1f mm, %d samples under 2 mm and %d under 15 mm over %d steps: %s"
+                   % (fl(worst, "worst_mm"), worst.get("organ", "?"), worst.get("step", "?"), meds[len(meds) // 2], under, u15, len(lens), "PASS" if fl(worst, "worst_mm") >= 2.0 else "FAIL"))
     else:
         out.append("  (f) no lens samples (the scope was never in view, or -surgeo-selfcheck was off): n/a")
     so = {}
