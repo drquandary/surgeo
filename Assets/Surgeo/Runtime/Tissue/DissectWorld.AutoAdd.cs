@@ -67,7 +67,7 @@ namespace Surgeo.Runtime
                 float R = s_AutoR;
                 float hCoarse = Arg("-surgeo-dissect-world", 3f) * 1e-3f; int fineDiv = (int)Arg("-surgeo-dissect-world-fine", 0f); if (fineDiv < 2) fineDiv = 0;
                 int budget = (int)Arg("-surgeo-world-auto-add-budget", 300000f);
-                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>();
+                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>(); var isOpen = new List<bool>();
                 // a box round all the tool points, to skip organs far from every one at once
                 Bounds pb = new Bounds(); bool pbOk = false;
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
@@ -98,19 +98,31 @@ namespace Surgeo.Runtime
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but already has a static skin; left as it is."); continue; }
                     if (nameCount[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but its name is not unique among the organs; left out."); continue; }
-                    // thin or not, by geometry: 2 x volume / area of the crop's triangles is a sheet's thickness (a tube's radius); under two coarse
-                    // spacings the coarse lattice holds fewer than about two particles across it, so the organ takes the fine lattice. An open mesh
-                    // (a sheet with no inside) has no volume: thin.
+                    // thin or not, by geometry, of the WHOLE mesh (a crop of a closed organ is an open patch, whose volume depends on the origin):
+                    // 2 x volume / area is a sheet's thickness (a tube's radius, a ball's two thirds of it); under two coarse spacings the coarse lattice
+                    // holds fewer than about two particles across it, so the organ takes the fine lattice. A mesh with over 1 % of its edges used by
+                    // one triangle only (welded by position) is open, a sheet with no inside: thin.
                     int[] tr = m.triangles; double vol = 0, area = 0;
+                    var weld = new Dictionary<Vector3, int>(v.Length); var wid = new int[v.Length];
+                    for (int i = 0; i < v.Length; i++) { if (!weld.TryGetValue(v[i], out int wi)) { wi = weld.Count; weld[v[i]] = wi; } wid[i] = wi; }
+                    var edgeUse = new Dictionary<long, int>(tr.Length);
                     for (int t0 = 0; t0 + 2 < tr.Length; t0 += 3)
                     {
-                        if (!near3[tr[t0]] && !near3[tr[t0 + 1]] && !near3[tr[t0 + 2]]) continue;
                         Vector3 a = w3[tr[t0]], b = w3[tr[t0 + 1]], c = w3[tr[t0 + 2]];
                         vol += Vector3.Dot(a, Vector3.Cross(b, c)) / 6.0;
                         area += 0.5 * Vector3.Cross(b - a, c - a).magnitude;
+                        for (int e0 = 0; e0 < 3; e0++)
+                        {
+                            int i0 = wid[tr[t0 + e0]], i1 = wid[tr[t0 + (e0 + 1) % 3]];
+                            long key = i0 < i1 ? ((long)i0 << 32) | (uint)i1 : ((long)i1 << 32) | (uint)i0;
+                            edgeUse.TryGetValue(key, out int u0); edgeUse[key] = u0 + 1;
+                        }
                     }
-                    float thickness = area > 1e-9 ? (float)(2.0 * Mathf.Abs((float)vol) / area) : 0f;
-                    bool thin = thickness < 2f * hCoarse;
+                    int boundary = 0; foreach (var ev in edgeUse) if (ev.Value == 1) boundary++;
+                    bool open = edgeUse.Count > 0 && boundary > 0.01 * edgeUse.Count;
+                    float thickness = area > 1e-9 ? (float)(2.0 * System.Math.Abs(vol) / area) : 0f;
+                    bool thin = open || thickness < 2f * hCoarse;
+                    isOpen.Add(open);
                     // particles the crop would hold: its box (the vertices inside, a spacing out) over the lattice spacing, thinner things less full
                     float sp = thin && fineDiv > 0 ? hCoarse / fineDiv : hCoarse;
                     Vector3 ext = hi - lo + Vector3.one * (2f * sp);
