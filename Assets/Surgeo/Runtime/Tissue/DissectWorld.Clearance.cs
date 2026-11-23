@@ -52,16 +52,25 @@ namespace Surgeo.Runtime
             return i + _hx * (j + _hy * k);
         }
 
+        /// <summary>Clearances over this are not measured (a particle search of 5 hash cells, the depth grids' 31 mm): "30 mm or more".</summary>
+        public const float ClearanceCap = 0.03f;
+
+        /// <summary>True when the latest position readback is recent enough to measure against (under three read back intervals old).</summary>
+        public bool ClearanceKnown => _posVersion > 0 && _step - _posStep <= 3 * PosEvery;
+
         /// <summary>
-        /// The clearance (m) of a world point from the world's tissue (the particles of the latest readback) and the static organs on the paper
-        /// surface; negative inside; organ names what is nearest. 1 m when there is nothing near (or no readback yet). Asks for the readback
-        /// to go on (every -surgeo-dissect-world-positions-every steps).
+        /// The clearance (m) of a world point from the world's tissue (the particles of the latest readback, a ring search through a 6 mm hash,
+        /// so real distances up to 30 mm) and the static organs on the paper surface (the depth grids, to 31 mm; the solid field of
+        /// -surgeo-static-solid only where it is below its own 8 mm clamp, since at the clamp it says "8 mm or more"); negative inside; organ names
+        /// what is nearest; ClearanceCap (30 mm) when nothing is nearer. exclude: organs (by name) left out (the check of the lens in its port).
+        /// Asks for the readback to go on, at once when the last is stale.
         /// </summary>
-        public float ClearanceAt(Vector3 p, out string organ)
+        public float ClearanceAt(Vector3 p, out string organ, HashSet<string> exclude = null)
         {
             organ = null;
             _posAsked = Time.unscaledTime;
-            float best = 1f;
+            if (_posVersion <= 0 || _step - _posStep > 3 * PosEvery) _posStep = -100000;      // stale or none: the next step reads the positions back
+            float best = ClearanceCap;
             if (_posVersion > 0)
             {
                 Vector3[] x = _posX[_posVersion & 1];
@@ -69,31 +78,34 @@ namespace Surgeo.Runtime
                 {
                     if (_hashVersion != _posVersion) { ClearanceHashBuild(x); _hashVersion = _posVersion; }
                     int i = Mathf.FloorToInt((p.x - _hashOrigin.x) / HashCell), j = Mathf.FloorToInt((p.y - _hashOrigin.y) / HashCell), k = Mathf.FloorToInt((p.z - _hashOrigin.z) / HashCell);
-                    int bestA = -1;
-                    for (int dk = -1; dk <= 1; dk++) for (int dj = -1; dj <= 1; dj++) for (int di = -1; di <= 1; di++)
+                    int bestA = -1; float bestCentre = float.MaxValue;
+                    for (int ring = 0; ring <= 5; ring++)
                     {
-                        int ci = i + di, cj = j + dj, ck = k + dk;
-                        if (ci < 0 || cj < 0 || ck < 0 || ci >= _hx || cj >= _hy || ck >= _hz) continue;
-                        int c = ci + _hx * (cj + _hy * ck);
-                        for (int q = _hashStart[c]; q < _hashStart[c + 1]; q++)
+                        for (int dk = -ring; dk <= ring; dk++) for (int dj = -ring; dj <= ring; dj++) for (int di = -ring; di <= ring; di++)
                         {
-                            int a = _hashItems[q];
-                            float pr = (_info[a] & FineBit) != 0 && _fine != null ? 0.5f * _fine.H : _radius;
-                            float d = (x[a] - p).magnitude - pr;
-                            if (d < best) { best = d; bestA = a; }
+                            if (Mathf.Max(Mathf.Abs(di), Mathf.Max(Mathf.Abs(dj), Mathf.Abs(dk))) != ring) continue;
+                            int ci = i + di, cj = j + dj, ck = k + dk;
+                            if (ci < 0 || cj < 0 || ck < 0 || ci >= _hx || cj >= _hy || ck >= _hz) continue;
+                            int c = ci + _hx * (cj + _hy * ck);
+                            for (int q = _hashStart[c]; q < _hashStart[c + 1]; q++)
+                            {
+                                int a = _hashItems[q];
+                                if (exclude != null) { int ox = (_info[a] >> 16) & 0xFFF; if (ox < _organs.Count && exclude.Contains(_organs[ox].Name)) continue; }
+                                float centre = (x[a] - p).magnitude;
+                                float pr = (_info[a] & FineBit) != 0 && _fine != null ? 0.5f * _fine.H : _radius;
+                                if (centre - pr < best) { best = centre - pr; bestA = a; }
+                                if (centre < bestCentre) bestCentre = centre;
+                            }
                         }
+                        if (bestCentre <= ring * HashCell) break;      // nothing in a farther ring can be nearer
                     }
                     if (bestA >= 0) { int oi = (_info[bestA] >> 16) & 0xFFF; organ = oi < _organs.Count ? _organs[oi].Name : "organ " + oi; }
                 }
             }
-            if (StaticSolid.Active)
+            if (StaticSolid.Active && StaticSolid.Distance(p, out _, out float sd) && sd < 0.999f * StaticSolid.ClampM && sd < best) { best = sd; organ = "static organ (solid field)"; }
+            if (StaticSplatRenderer.StaticDepthOrgans > 0)
             {
-                // -surgeo-static-solid: the field of all the static level-set organs (negative inside, 8 mm at most), preferred to the depth grids
-                if (StaticSolid.Distance(p, out _, out float sd) && sd < best) { best = sd; organ = "static organ (solid field)"; }
-            }
-            else if (StaticSplatRenderer.StaticDepthOrgans > 0)
-            {
-                float depth = StaticSplatRenderer.StaticDepthAt(p, out string so);
+                float depth = StaticSplatRenderer.StaticDepthAt(p, out string so, exclude);
                 if (so != null && -depth < best) { best = -depth; organ = so; }
             }
             if (ExtraClearance != null) { float e = ExtraClearance(p); if (e < best) { best = e; organ = organ ?? "static anatomy"; } }

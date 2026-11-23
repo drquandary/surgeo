@@ -26,6 +26,8 @@ namespace Surgeo.Runtime
 
         // per step, since the last report
         float _mcLensWorst = float.MaxValue; string _mcLensOrgan; int _mcLensSamples, _mcLensUnder;
+        int _mcLensSaturated;
+        List<Trocar> _mcTrocars;
         readonly List<float> _mcLensAll = new List<float>();      // every sample of the step: the distribution (min, median) the lens check logs
         readonly Dictionary<string, (int particles, float worst, int samples)> _mcStatic = new Dictionary<string, (int, float, int)>();
         readonly Dictionary<(int, int), (int count, float worst, int samples)> _mcPairs = new Dictionary<(int, int), (int, float, int)>();
@@ -101,11 +103,38 @@ namespace Surgeo.Runtime
             if (_mcScope != null && _mcScope.InScope && _mcScope.Tip != null)
             {
                 Vector3 lens = _mcScope.Tip.position;
-                float c = ClearanceAt(lens, out string organ);
+                float c = ClearanceAt(lens, out string organ, TractExclusion(lens));
                 _mcLensSamples++; _mcLensAll.Add(c);
+                if (c >= ClearanceCap - 1e-4f) _mcLensSaturated++;
                 if (c < 0.002f) _mcLensUnder++;
                 if (c < _mcLensWorst) { _mcLensWorst = c; _mcLensOrgan = organ; }
             }
+        }
+
+        /// <summary>
+        /// The organs left out of the lens check while the lens sits in the tract of a port (within 10 mm of the cannula's axis, from its outer end to
+        /// 10 mm past its inner end): those the cannula pierces (the wall's layers, the lining): the organs found within 3 mm of the axis. Null elsewhere.
+        /// Decided by the geometry of the port, not by names.
+        /// </summary>
+        HashSet<string> TractExclusion(Vector3 lens)
+        {
+            if (_mcTrocars == null || Time.frameCount % 600 == 0) _mcTrocars = new List<Trocar>(UnityEngine.Object.FindObjectsByType<Trocar>(FindObjectsSortMode.None));
+            foreach (Trocar t in _mcTrocars)
+            {
+                if (t == null || !t.isActiveAndEnabled) continue;
+                Vector3 ax = t.transform.forward, outer = t.transform.position - ax * (t.PivotDepth + 0.005f), inner = t.transform.position + ax * (t.Inside + 0.01f);
+                Vector3 seg = inner - outer; float sl = Mathf.Max(1e-8f, seg.sqrMagnitude);
+                float u = Mathf.Clamp01(Vector3.Dot(lens - outer, seg) / sl);
+                if ((lens - (outer + seg * u)).magnitude > 0.010f) continue;
+                var set = new HashSet<string>();
+                for (float d = 0f; d <= 1.0001f; d += 0.05f)
+                {
+                    ClearanceAt(Vector3.Lerp(outer, inner, d), out string o, null);
+                    if (o != null && ClearanceAt(Vector3.Lerp(outer, inner, d), out _, null) < 0.003f) set.Add(o);
+                }
+                return set;
+            }
+            return null;
         }
 
         static float Median(List<float> v)
@@ -119,10 +148,10 @@ namespace Surgeo.Runtime
         {
             // (f)
             if (_mcLensSamples > 0)
-                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " median_mm=" + (Median(_mcLensAll) * 1000f).ToString("0.0") + " samples_under_15mm=" + _mcLensAll.FindAll(v => v < 0.015f).Count + " share_under_15mm=" + (100f * _mcLensAll.FindAll(v => v < 0.015f).Count / Mathf.Max(1, _mcLensAll.Count)).ToString("0") + "% (info)" + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
+                Debug.Log(head + "lens step='" + step + "' worst_mm=" + (_mcLensWorst * 1000f).ToString("0.0") + " median_mm=" + (Median(_mcLensAll) * 1000f).ToString("0.0") + (Median(_mcLensAll) >= ClearanceCap - 1e-4f ? " median_saturated=1" : "") + " samples_30mm_or_more=" + _mcLensSaturated + " samples_under_15mm=" + _mcLensAll.FindAll(v => v < 0.015f).Count + " share_under_15mm=" + (100f * _mcLensAll.FindAll(v => v < 0.015f).Count / Mathf.Max(1, _mcLensAll.Count)).ToString("0") + "% (info)" + " organ='" + (_mcLensOrgan ?? "none") + "' samples_under_2mm=" + _mcLensUnder + " of " + _mcLensSamples +
                           " (one sample each " + SelfCheckEvery + " steps) " + (_mcLensWorst >= 0.002f ? "PASS" : "FAIL"));
             else Debug.Log(head + "lens step='" + step + "' no sample (the scope was not in view) INFO");
-            _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0; _mcLensAll.Clear();
+            _mcLensWorst = float.MaxValue; _mcLensOrgan = null; _mcLensSamples = 0; _mcLensUnder = 0; _mcLensAll.Clear(); _mcLensSaturated = 0;
             // (g)
             // The particles of a world organ more than 1 mm deeper in a static organ than the clearance they had when first seen (the baseline of
             // -surgeo-static-solid, a CT mesh overlap at rest is not counted), measured on the GPU in the solid step after the projection (NodeShapes).
