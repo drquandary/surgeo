@@ -23,6 +23,144 @@ namespace Surgeo.Demo
         readonly Dictionary<string, int> _worldCuts = new Dictionary<string, int>();
         readonly Dictionary<string, Vector3> _worldCutRest = new Dictionary<string, Vector3>();      // where (rest, world) each tube was cut across
         /// <summary>A switch given with a value over 0.5 (as the Arg switches elsewhere): on.</summary>
+        int _strokeCount;
+
+        bool _bridgeThrough; string _bridgeNumbers = "";
+
+        /// <summary>
+        /// The bridges still joining the two sides of a division line, stroked: DissectWorld.FindBridges gives the blocks holding both sides; the
+        /// tool (lift, approach from the port's side of the sheet, stroke along the line, Engaged only around the stroke) goes along them, and
+        /// each stroke's own swept segment is sent as a cut quad across the sheet's thickness (the divide's quads, tied to where the tip went). Up to
+        /// budget strokes in at most 4 rounds; each round re-finds the bridges and re-tests "through". Sets _bridgeThrough and _bridgeNumbers.
+        /// </summary>
+        IEnumerator WorldDivideBridges(ProcedureAction x, PlanStructure s, LapInstrument tool, Trocar port, Vector3[] pts, WorldBaseline before, int budget)
+        {
+            ITissue t = s.World; var wt = (WorldTissue)t;
+            _bridgeThrough = false; _bridgeNumbers = "";
+            var restLine = new Vector3[pts.Length];
+            for (int k = 0; k < pts.Length; k++) restLine[k] = W(pts[k]);
+            float reach = 0.0035f;
+            if (tool.TipCapsule(out Vector3 cp0, out Vector3 cp1, out float cpr)) reach = Mathf.Max(0.002f, cpr);
+            int left = budget, madeTotal = 0;
+            _planTool = tool;
+            for (int round = 1; round <= 4 && left > 0; round++)
+            {
+                var means = new List<Vector3>();
+                int nb = DissectWorld.Instance != null ? DissectWorld.Instance.FindBridges(wt, restLine, reach, means) : 0;
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' bridges round " + round + ": " + nb + " blocks still hold both sides of the line (" + left + " strokes left of " + budget + ").");
+                if (nb == 0) break;
+                Vector3 portAt = port.transform.position;
+                var P = new List<Vector3>(); var O = new List<Vector3>(); var dirOf = new Dictionary<Vector3, Vector3>();
+                foreach (Vector3 rm in means)
+                {
+                    Vector3 now = t.Now(rm, 0.004f);
+                    int ki = 0; float bd = float.MaxValue;
+                    for (int k = 0; k < restLine.Length; k++) { float dd = (restLine[k] - rm).sqrMagnitude; if (dd < bd) { bd = dd; ki = k; } }
+                    Vector3 ld = WorldNow(s, pts[Mathf.Min(ki + 1, pts.Length - 1)], 0.004f) - WorldNow(s, pts[Mathf.Max(ki - 1, 0)], 0.004f);
+                    ld = ld.sqrMagnitude > 1e-10f ? ld.normalized : Vector3.right;
+                    Vector3 n = WorldNormal(t, now, 0.008f, ld, portAt);
+                    if (Vector3.Dot(n, portAt - now) < 0f) n = -n;      // the port's side of the sheet: the tool never goes through it
+                    Vector3 pt = now + n * 0.0005f;
+                    P.Add(pt); O.Add(n); dirOf[pt] = ld;
+                }
+                var chains = new List<List<Vector3>>(); var chainOut = new List<List<Vector3>>(); var chainOn = new List<ITissue>();
+                WorldChainPoints(P, O, reach, chains, chainOut, chainOn, t);
+                var singleDirs = new List<Vector3>();
+                foreach (List<Vector3> ch in chains) singleDirs.Add(dirOf.TryGetValue(ch[0], out Vector3 dv) ? dv : Vector3.right);
+                int cuts = 0;
+                yield return WorldStrokeChains(tool, port, chains, chainOut, singleDirs, reach, (ci, tipA, tipB) =>
+                {
+                    Vector3 a = tipA, b = tipB, sd = (b - a).sqrMagnitude > 1e-10f ? (b - a).normalized : singleDirs[ci];
+                    a -= sd * 0.0005f; b += sd * 0.0005f;
+                    Vector3 mid = (a + b) * 0.5f;
+                    Vector3 n = WorldNormal(t, mid, 0.008f, b - a, portAt);
+                    float thick = 0.0025f, midOff = 0f;
+                    if (!_worldNormalFell) thick = WorldThickness(t, mid, n, out midOff);
+                    a += n * midOff; b += n * midOff;
+                    float hd = thick + 0.001f;
+                    t.Cut(a - n * hd, a + n * hd, b - n * hd, b + n * hd);
+                    cuts++;
+                }, left);
+                left -= _strokeCount; madeTotal += _strokeCount;
+                yield return WorldCutsApplied(t);
+                _bridgeThrough = WorldThrough(t, before, out _bridgeNumbers);
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " '" + x.Line + "' bridges round " + round + ": " + _strokeCount + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm), " + cuts + " cut quads: " + _bridgeNumbers + (_bridgeThrough ? ": through." : ": not through."));
+                if (_bridgeThrough) break;
+            }
+            if (madeTotal > 0) Count(s.Name);
+            if (!_bridgeThrough && _bridgeNumbers.Length == 0) WorldThrough(t, before, out _bridgeNumbers);
+        }
+
+
+        /// <summary>
+        /// Chains points nearest neighbour into strokes' paths: a chain breaks where the next point lies over 2 reach away or faces the other way
+        /// (the outward directions disagree). Appends to chains / chainOut / chainOn (the tissue each chain's ends are mapped to rest on).
+        /// </summary>
+        static void WorldChainPoints(List<Vector3> pts, List<Vector3> outs, float reach, List<List<Vector3>> chains, List<List<Vector3>> chainOut, List<ITissue> chainOn, ITissue on)
+        {
+            var used = new bool[pts.Count];
+            for (int start = 0; start < pts.Count; start++)
+            {
+                if (used[start]) continue;
+                var cp = new List<Vector3>(); var co = new List<Vector3>();
+                int cur = start;
+                while (cur >= 0)
+                {
+                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
+                    int nxt = -1; float nd = 2f * reach;
+                    for (int j = 0; j < pts.Count; j++)
+                    {
+                        if (used[j]) continue;
+                        float dd = (pts[j] - pts[cur]).magnitude;
+                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
+                    }
+                    cur = nxt;
+                }
+                chains.Add(cp); chainOut.Add(co); chainOn.Add(on);
+            }
+        }
+
+        /// <summary>
+        /// The dissecting tool along chains of points: between chains the tip lifts 6 mm toward the port and comes in to the next chain's start
+        /// from 4 mm out along its outward direction (Engaged off: the tissue pushes it as any move); each stroke runs between consecutive points
+        /// (a single point: a short stroke of one reach along singleDirs[chain], or across the outward direction when none), Engaged only around it.
+        /// onStroke gets the chain index and the tip's actual swept segment. _strokeCount gets the strokes made; at most maxStrokes (0: all).
+        /// </summary>
+        IEnumerator WorldStrokeChains(LapInstrument dis, Trocar dport, List<List<Vector3>> chains, List<List<Vector3>> chainOut, List<Vector3> singleDirs, float reach, System.Action<int, Vector3, Vector3> onStroke, int maxStrokes = 0)
+        {
+            _strokeCount = 0;
+            bool dEnergy = dis.Tool == LapTool.Hook || dis.Tool == LapTool.Sealer;
+            Vector3 portAt = dport.transform.position;
+            for (int ci = 0; ci < chains.Count; ci++)
+            {
+                if (maxStrokes > 0 && _strokeCount >= maxStrokes) break;
+                List<Vector3> cp = chains[ci], co = chainOut[ci];
+                Vector3 tipNow = dis.Tip.position;
+                Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
+                dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
+                yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
+                yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
+                int nStr = Mathf.Max(1, cp.Count - 1);
+                for (int si = 0; si < nStr; si++)
+                {
+                    if (maxStrokes > 0 && _strokeCount >= maxStrokes) break;
+                    Vector3 sdir = singleDirs != null && ci < singleDirs.Count && singleDirs[ci].sqrMagnitude > 1e-8f ? singleDirs[ci].normalized : Vector3.Cross(co[si], Vector3.up).normalized;
+                    Vector3 sa = cp.Count > 1 ? cp[si] : cp[si] - sdir * (0.5f * reach), sb = cp.Count > 1 ? cp[si + 1] : cp[si] + sdir * (0.5f * reach);
+                    Scope((sa + sb) * 0.5f, 0.055f);
+                    dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the tissue's while it dissects
+                    yield return MoveTip(dis, dport, sa, 0.3f);
+                    Vector3 tipA = dis.Tip.position;
+                    if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
+                    yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
+                    if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
+                    dis.Engaged = false;
+                    onStroke(ci, tipA, dis.Tip.position);
+                    _strokeCount++;
+                }
+            }
+            dis.Engaged = false;
+        }
+
         /// <summary>The rest place (world) of the tissue's surface point now nearest a point (now): the swept tip taken back to rest.</summary>
         static Vector3 RestNearNow(ITissue t, Vector3 now)
         {
@@ -847,6 +985,14 @@ namespace Surgeo.Demo
                         Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "', pass " + (pass + 1) + ": " + numbers + (through ? ": through." : ": not through."));
                         if (through || !must) break;
                     }
+                    // -surgeo-world-divide-bridges N: still not through after its passes, the sheet is joined across the line by bridges (blocks that
+                    // hold particles of both sides); the same tool strokes along them, a cut quad from each stroke's own swept segment, up to N strokes
+                    int bridgeBudget = Mathf.RoundToInt(ArgN("-surgeo-world-divide-bridges"));
+                    if (!through && must && bridgeBudget > 0 && s.World is WorldTissue)
+                    {
+                        yield return WorldDivideBridges(x, s, tool, port, pts, before, bridgeBudget);
+                        through = _bridgeThrough; numbers = _bridgeNumbers;
+                    }
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     if (seamLine) Debug.Log("[Surgeo] Plan (world): seam step " + s.Name + " along '" + x.Line + "': pieces before " + before.Big + " (of at least " + before.Need + " particles), after: " + numbers + (through ? ": through." : ": not through."));
                     // a sheet that must come through (flagged Through, or named in a Frees) is divided only when measured so; any
@@ -1033,58 +1179,18 @@ namespace Surgeo.Demo
                                                 Vector3 outward = (now - specNow).sqrMagnitude > 1e-10f ? (now - specNow).normalized : Vector3.up;
                                                 pts.Add(now + outward * 0.001f); outs.Add(outward);
                                             }
-                                            var used = new bool[pts.Count];
-                                            for (int start = 0; start < pts.Count; start++)
-                                            {
-                                                if (used[start]) continue;
-                                                var cp = new List<Vector3>(); var co = new List<Vector3>();
-                                                int cur = start;
-                                                while (cur >= 0)
-                                                {
-                                                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
-                                                    int nxt = -1; float nd = 2f * reach;
-                                                    for (int j = 0; j < pts.Count; j++)
-                                                    {
-                                                        if (used[j]) continue;
-                                                        float dd = (pts[j] - pts[cur]).magnitude;
-                                                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
-                                                    }
-                                                    cur = nxt;
-                                                }
-                                                chains.Add(cp); chainOut.Add(co); chainOn.Add(os.World);
-                                            }
+                                            WorldChainPoints(pts, outs, reach, chains, chainOut, chainOn, os.World);
                                         }
                                         if (chains.Count == 0) break;
                                         int passBroke = 0, passSlivers = 0, passStrokes = 0;
-                                        Vector3 portAt = dport.transform.position;
-                                        for (int ci = 0; ci < chains.Count; ci++)
+                                        yield return WorldStrokeChains(dis, dport, chains, chainOut, null, reach, (ci, tipA, tipB) =>
                                         {
-                                            List<Vector3> cp = chains[ci], co = chainOut[ci]; ITissue on = chainOn[ci];
-                                            // off the specimen: a few mm back toward the port, then in to the chain's start from the staying side
-                                            Vector3 tipNow = dis.Tip.position;
-                                            Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
-                                            dis.Engaged = false;      // lifts and approaches are pushed by the tissue as any move is
-                                            yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
-                                            yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
-                                            int nStr = Mathf.Max(1, cp.Count - 1);
-                                            for (int si = 0; si < nStr; si++)
-                                            {
-                                                Vector3 sa = cp[si], sb = cp.Count > 1 ? cp[si + 1] : cp[si] + Vector3.Cross(co[si], Vector3.up).normalized * reach;
-                                                Scope((sa + sb) * 0.5f, 0.055f);
-                                                dis.Engaged = true;      // only the stroke itself: the tip pushes nothing of the specimen's while it dissects
-                                                yield return MoveTip(dis, dport, sa, 0.3f);
-                                                Vector3 tipA = dis.Tip.position;
-                                                if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
-                                                yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
-                                                if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
-                                                dis.Engaged = false;
-                                                Vector3 tipB = dis.Tip.position;
-                                                // the tip's actual swept segment, taken back to rest on this chain's own tissue
-                                                Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
-                                                passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
-                                                passStrokes++;
-                                            }
-                                        }
+                                            // the tip's actual swept segment, taken back to rest on this chain's own tissue
+                                            ITissue on = chainOn[ci];
+                                            Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
+                                            passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                        });
+                                        passStrokes = _strokeCount;
                                         totalStrokes += passStrokes;
                                         yield return WorldCutsApplied(t);
                                         int was = tears;
@@ -1356,9 +1462,110 @@ namespace Surgeo.Demo
         void Count(string name) { _worldCuts.TryGetValue(name, out int c); _worldCuts[name] = c + 1; }
 
         /// <summary>A clip across the tube at share t: the applier's jaws across it, closed, the world's squeezed group; the clip drawn follows the tissue.</summary>
+        // -surgeo-world-clip-snap 1: a clip whose jaws would squeeze too few of the vessel's own particles moves along the vessel to the nearest place
+        // that has enough. Enough: at least 3 and at least a quarter of what a clip across the whole tube there takes (slab thickness and
+        // cross-section over the particle spacing, DissectWorld.ClipSlabCount). A quarter: whole-tube clips of the adrenal's vein took 139 to 158
+        // particles (about 160 expected), the failed ones 0 and 9; a quarter (about 40) separates them, and a tube pinched by a neighbour or
+        // the lining still passes. The search keeps the planned order: it stays between the midpoints to the planned neighbours on the same
+        // structure (clips and the division), so clips keep their order and none crosses the cut.
+        static readonly bool s_ClipSnap = ArgN("-surgeo-world-clip-snap") > 0.5f;
+        Vector3[] _snapPos; int[] _snapOrg; float _snapShare; bool _snapHave;
+
+        /// <summary>The planned shares (structure's own 0..1) of the other clips and divisions on a structure that lie either side of share: the midpoints to them.</summary>
+        void WorldClipBounds(PlanStructure s, float share, out float lo, out float hi)
+        {
+            float prev = -1f, next = 2f;
+            foreach (ProcedureAction a in _planFlat)
+            {
+                if (a == null || a.Structure != s.Name) continue;
+                if (a.Verb == "clip" || a.Verb == "ligate") { foreach (float c in a.Shares) { if (Mathf.Abs(c - share) < 1e-4f) continue; if (c < share) prev = Mathf.Max(prev, c); else next = Mathf.Min(next, c); } }
+                else if (a.Verb == "divide") { float c = a.Share; if (Mathf.Abs(c - share) < 1e-4f) continue; if (c < share) prev = Mathf.Max(prev, c); else next = Mathf.Min(next, c); }
+            }
+            lo = prev < 0f ? 0f : 0.5f * (prev + share); hi = next > 1f ? 1f : 0.5f * (share + next);
+        }
+
+        /// <summary>Fresh particle positions of the world (the readback runs only while asked; it is asked now and waited for, 1.5 s at most).</summary>
+        IEnumerator WorldFreshPositions()
+        {
+            _snapHave = false;
+            DissectWorld w = DissectWorld.Instance;
+            if (w == null) yield break;
+            w.TryPositions(out _, out _, out int v0);
+            for (float waited = 0f; waited < 1.5f; waited += 0.1f)
+            {
+                yield return Tween(0.1f, u => { });
+                if (w.TryPositions(out Vector3[] pos, out int[] org, out int v) && v > v0 + 1) { _snapPos = pos; _snapOrg = org; _snapHave = true; yield break; }
+            }
+            if (w.TryPositions(out Vector3[] p2, out int[] o2, out _)) { _snapPos = p2; _snapOrg = o2; _snapHave = true; }
+        }
+
+        /// <summary>Counts the particles a clip would take at a structure share, and the across-axis move to their centroid (kept inside reach).</summary>
+        bool WorldSlabAt(PlanStructure s, float local, float reachScale, out int count, out int need, out Vector3 centre, out Vector3 axis)
+        {
+            count = 0; need = 3; centre = Vector3.zero; axis = Vector3.right;
+            DissectWorld w = DissectWorld.Instance;
+            centre = WorldPlanNow(s, local, out axis);
+            float radius = WorldRadius(s.World, centre, axis, 0.002f);
+            float reach = radius * 1.8f * reachScale;
+            if (w == null || !w.ClipSlabCount(s.World, _snapPos, _snapOrg, centre, axis, 0.0012f, reach, out count, out Vector3 cen, out int expected)) return false;
+            // the jaws' centre across the tube to the particles' centroid (the along part dropped: the share stays)
+            if (count > 0)
+            {
+                Vector3 ax = axis.normalized, mv = cen - centre; mv -= Vector3.Dot(mv, ax) * ax;
+                if (mv.magnitude <= reach) { centre += mv; w.ClipSlabCount(s.World, _snapPos, _snapOrg, centre, axis, 0.0012f, reach, out count, out _, out expected); }
+            }
+            need = Mathf.Max(3, Mathf.CeilToInt(0.25f * expected));
+            return true;
+        }
+
+        /// <summary>Sets _snapShare to the share a clip planned at `share` is placed at (the same when it has enough particles or nothing better is found).</summary>
+        IEnumerator WorldClipSnap(PlanStructure s, float share)
+        {
+            _snapShare = share;
+            if (!s_ClipSnap || s.World == null || s.Line == null || s.Line.Length < 2) yield break;
+            yield return WorldFreshPositions();
+            if (!_snapHave) yield break;
+            WorldClipBounds(s, share, out float lo, out float hi);
+            // only the vessel's own particles near the span the search may take (its box plus 12 mm), scanned for every candidate: not the whole world's
+            {
+                Vector3 bmin = Vector3.positiveInfinity, bmax = Vector3.negativeInfinity;
+                for (int k = 0; k <= 24; k++)
+                {
+                    Vector3 cc = WorldPlanNow(s, Mathf.Lerp(lo, hi, k / 24f), out _);
+                    bmin = Vector3.Min(bmin, cc); bmax = Vector3.Max(bmax, cc);
+                }
+                Vector3 m = Vector3.one * 0.012f;
+                if (DissectWorld.Instance != null && DissectWorld.Instance.ClipPrefilter(s.World, _snapPos, _snapOrg, bmin - m, bmax + m, out Vector3[] fp, out int[] fo)) { _snapPos = fp; _snapOrg = fo; }
+            }
+            if (!WorldSlabAt(s, share, 1f, out int count, out int need, out _, out _)) yield break;
+            if (count >= need) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at " + Pct(s.Share(share)) + " %: " + count + " particles in the jaws (need " + need + "); kept."); yield break; }
+            float lineLen = Mathf.Max(1e-4f, Length(s.Line)), span = Mathf.Max(1e-3f, Mathf.Abs(s.To - s.From));
+            float step = Mathf.Clamp(0.0006f / (lineLen * span), 1e-4f, 0.02f);      // 0.6 mm along the line
+            for (int k = 1; k * step <= 1f; k++)
+            {
+                bool any = false;
+                for (int dir = -1; dir <= 1; dir += 2)
+                {
+                    float c = share + dir * k * step;
+                    if (c < lo || c > hi) continue;
+                    any = true;
+                    if (WorldSlabAt(s, c, 1f, out int n2, out int need2, out _, out _) && n2 >= need2)
+                    {
+                        _snapShare = c;
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap: planned " + Pct(s.Share(share)) + " % has " + count + " particles (need " + need + "); moved to " + Pct(s.Share(c)) + " % with " + n2 + " (need " + need2 + "), " + (k * step * lineLen * span * 1000f).ToString("0.0") + " mm along, allowed " + Pct(s.Share(lo)) + " to " + Pct(s.Share(hi)) + " %.");
+                        yield break;
+                    }
+                }
+                if (!any) break;
+            }
+            Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip snap: planned " + Pct(s.Share(share)) + " % has " + count + " particles (need " + need + ") and none is better inside " + Pct(s.Share(lo)) + " to " + Pct(s.Share(hi)) + " %; placed as planned.");
+        }
+
         IEnumerator WorldClip(PlanStructure s, float share, LapInstrument applier, Trocar port)
         {
             ITissue t = s.World;
+            yield return WorldClipSnap(s, share);
+            share = _snapShare;
             Vector3 centre = WorldPlanNow(s, share, out Vector3 axis);
             WorldAim(s, "clip (first aim)", share, ref centre, ref axis);
             float radius = WorldRadius(t, centre, axis, 0.002f);
@@ -1374,6 +1581,17 @@ namespace Surgeo.Demo
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
             centre = WorldPlanNow(s, share, out axis);
             WorldAim(s, "clip (placing)", share, ref centre, ref axis);
+            if (s_ClipSnap && _snapHave && DissectWorld.Instance != null)
+            {
+                yield return WorldFreshPositions();      // the jaws took seconds to come in: the particles' places now
+                // the jaws' centre across the tube to the centroid of the vessel's own particles in the slab (the along part dropped)
+                float rr = WorldRadius(t, centre, axis, 0.002f) * 1.8f;
+                if (DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, rr, out int pc, out Vector3 pcen, out _) && pc > 0)
+                {
+                    Vector3 ax = axis.normalized, mv = pcen - centre; mv -= Vector3.Dot(mv, ax) * ax;
+                    if (mv.magnitude <= rr) { centre += mv; Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap: jaw centre moved " + (mv.magnitude * 1000f).ToString("0.0") + " mm across to the centroid of " + pc + " particles."); }
+                }
+            }
             squeeze = Vector3.Cross(shaft, axis);
             if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
             squeeze.Normalize();

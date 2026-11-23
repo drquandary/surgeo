@@ -70,5 +70,52 @@ namespace Surgeo.Runtime
             pts = cr.Pts;
             return pts != null;
         }
+
+        /// <summary>
+        /// -surgeo-world-clip-snap: the tissue's own particles a clip at this place would take (ClipPick's slab rule: within half of the
+        /// axis, and reach across it), from the latest position readback (pos, organ as <see cref="TryPositions"/> gives them), their count,
+        /// their centroid, and about how many a clip across the whole tube there would take (slab thickness and tube cross-section over the
+        /// organ's particle spacing). False when the tissue is not a live organ of the world.
+        /// </summary>
+        public bool ClipSlabCount(ITissue tissue, Vector3[] pos, int[] organ, Vector3 centre, Vector3 axis, float half, float reach, out int count, out Vector3 centroid, out int expected)
+        {
+            count = 0; centroid = centre; expected = 1;
+            var wt = tissue as WorldTissue;
+            int o = LiveOrgan(wt);
+            if (!_built || o < 0 || pos == null || organ == null) return false;
+            Vector3 ax = axis.normalized; float r2 = reach * reach; Vector3 sum = Vector3.zero;
+            for (int a = 0; a < pos.Length && a < organ.Length; a++)
+            {
+                if (organ[a] != o) continue;
+                Vector3 d = pos[a] - centre;
+                float u = Vector3.Dot(d, ax);
+                if (Mathf.Abs(u) > half) continue;
+                if ((d - u * ax).sqrMagnitude > r2) continue;
+                count++; sum += pos[a];
+            }
+            if (count > 0) centroid = sum / count;
+            float sp = _organs[o].Fine && _fine != null ? _fine.H : _h;
+            float tube = reach / 1.8f;      // the plan's clip reach is 1.8 tube radii
+            expected = Mathf.Max(1, Mathf.RoundToInt((2f * half / sp + 1f) * Mathf.PI * tube * tube / (sp * sp)));
+            return true;
+        }
+
+        /// <summary>Keeps only the tissue's own particles inside a box (world): what a search along the vessel needs to scan, not the whole world.</summary>
+        public bool ClipPrefilter(ITissue tissue, Vector3[] pos, int[] organ, Vector3 min, Vector3 max, out Vector3[] fpos, out int[] forg)
+        {
+            fpos = null; forg = null;
+            int o = LiveOrgan(tissue as WorldTissue);
+            if (!_built || o < 0 || pos == null || organ == null) return false;
+            var p = new List<Vector3>(); var g = new List<int>();
+            for (int a = 0; a < pos.Length && a < organ.Length; a++)
+            {
+                if (organ[a] != o) continue;
+                Vector3 q = pos[a];
+                if (q.x < min.x || q.y < min.y || q.z < min.z || q.x > max.x || q.y > max.y || q.z > max.z) continue;
+                p.Add(q); g.Add(o);
+            }
+            fpos = p.ToArray(); forg = g.ToArray();
+            return true;
+        }
     }
 }
