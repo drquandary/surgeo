@@ -44,6 +44,13 @@ namespace Surgeo.Runtime
         readonly HashSet<int> _lsDirty = new HashSet<int>();
         readonly Dictionary<string, long> _lsWho = new Dictionary<string, long>();
 
+        // -surgeo-world-levelset-thin 1: DEVIATION D-C2W (the world's counterpart of the static D-C2, StaticSplatRenderer.LevelSet.cs). A world organ that is a thin sheet
+        // (the surface voxels are over half of the label, or the mesh is open: no voxel inside by parity) has a label one or two voxels thick: after the paper's
+        // redistance (image_redist_3d_cs.glsl:100-177) a ridge whose central difference normals (:36-98) run along the sheet and whose band splats break up. So its label
+        // is made the surface voxels (voxelize_mesh_gs.glsl:79-104 test) plus one voxel on each side along the triangle's normal, before the redistance, and the splat
+        // normal is the nearest marking triangle's (D-C3). The band (quad_splat_ms.glsl:459-460), push (:259) and quad (:208-212, :264) maths are the paper's, unchanged.
+        static readonly bool s_ThinW = SurgeoCommandLine.RawValue("-surgeo-world-levelset-thin") == "1";
+
         void LevelSetBegin()
         {
             _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0; _lsExcluded = 0; _lsCarved = 0; _lsWho.Clear();
@@ -404,6 +411,66 @@ namespace Surgeo.Runtime
                 if (na2 < 0 || ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else { occ[c] = 2; excluded++; }      // 2: in the mesh, another organ cell; a cell no one owns stays inside
             }
             votes = null;      // occ: 0 outside the mesh (parity failed), 1 inside and owned, 2 inside the mesh but another organ cell (or no one)
+            Dictionary<int, long> thinTri = null; long thinAdded = 0, thinSurf = 0; long thinSeen = 0, thinAgree = 0; bool thinOrg = false;      // value: triangle * 4 + (side + 1)
+            if (s_ThinW)
+            {
+                var surfm = new byte[cells];
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    Vector3 A = vc[tris[t]] + Vector3.one * 0.5f, B = vc[tris[t + 1]] + Vector3.one * 0.5f, C = vc[tris[t + 2]] + Vector3.one * 0.5f;
+                    Vector3 tlo = Vector3.Min(A, Vector3.Min(B, C)), thi = Vector3.Max(A, Vector3.Max(B, C));
+                    int i0 = Mathf.Max(0, Mathf.FloorToInt(tlo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(thi.x + 0.501f));
+                    int j0 = Mathf.Max(0, Mathf.FloorToInt(tlo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(thi.y + 0.501f));
+                    int k0 = Mathf.Max(0, Mathf.FloorToInt(tlo.z - 0.501f)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt(thi.z + 0.501f));
+                    for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
+                    {
+                        int c = i + nx * j + nxy * k;
+                        if (surfm[c] != 0) continue;
+                        if (!StaticSplatRenderer.TriBox(A, B, C, new Vector3(i + 0.5f, j + 0.5f, k + 0.5f), 0.501f)) continue;
+                        surfm[c] = 1; thinSurf++;
+                    }
+                }
+                thinOrg = inMesh == 0 || thinSurf * 2 > inMesh;
+                if (thinOrg)
+                {
+                    thinTri = new Dictionary<int, long>();
+                    for (int t = 0; t + 2 < tris.Length; t += 3)
+                    {
+                        Vector3 A = vc[tris[t]] + Vector3.one * 0.5f, B = vc[tris[t + 1]] + Vector3.one * 0.5f, C = vc[tris[t + 2]] + Vector3.one * 0.5f;
+                        Vector3 nT = Vector3.Cross(B - A, C - A);
+                        if (nT.sqrMagnitude < 1e-20f) continue;
+                        nT.Normalize();
+                        Vector3 tlo = Vector3.Min(A, Vector3.Min(B, C)), thi = Vector3.Max(A, Vector3.Max(B, C));
+                        int i0 = Mathf.Max(0, Mathf.FloorToInt(tlo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(thi.x + 0.501f));
+                        int j0 = Mathf.Max(0, Mathf.FloorToInt(tlo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(thi.y + 0.501f));
+                        int k0 = Mathf.Max(0, Mathf.FloorToInt(tlo.z - 0.501f)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt(thi.z + 0.501f));
+                        for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
+                        {
+                            var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
+                            if (!StaticSplatRenderer.TriBox(A, B, C, ctr, 0.501f)) continue;
+                            int c = i + nx * j + nxy * k;
+                            if (!thinTri.ContainsKey(c)) thinTri[c] = (long)t / 3 * 4 + 1;
+                            for (int sd = -1; sd <= 1; sd += 2)
+                            {
+                                Vector3 p = ctr + sd * nT;
+                                int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
+                                if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
+                                int bc = bi + nx * bj + nxy * bk;
+                                if (surfm[bc] == 0 && !thinTri.ContainsKey(bc)) thinTri[bc] = (long)t / 3 * 4 + (sd + 1);
+                            }
+                        }
+                    }
+                    foreach (int c in thinTri.Keys)
+                    {
+                        if (occ[c] != 0) continue;
+                        int i = c % nx, j = (c / nx) % ny, k = c / nxy;
+                        int li = cellOf[0][i], lj = cellOf[1][j], lk = cellOf[2][k];
+                        int na2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
+                        if (na2 < 0 || ((_info[na2] >> 16) & 0xFFF) == organIndex) { occ[c] = 1; thinAdded++; } else occ[c] = 2;
+                    }
+                }
+                surfm = null;
+            }
             int R = Mathf.CeilToInt(band / s);
             // Where the PDE can be trusted: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step; the PDE leaves
             // voxels it has not reached near plus or minus one, which would read as a surface).
@@ -479,6 +546,18 @@ namespace Surgeo.Runtime
                 float gl = g.magnitude;
                 if (gl < 1e-9f) continue;
                 Vector3 n = -g / gl;      // outward: minus the gradient of the inside positive distance
+                if (thinTri != null && thinTri.TryGetValue(i + nx * j + nxy * k, out long thinV))
+                {
+                    // D-C2W / D-C3: a thin sheet's splat takes the marking triangle's normal, on the face its side of the mesh says (the middle layer: the triangle's own)
+                    int tt = (int)(thinV >> 2), tside = (int)(thinV & 3) - 1;
+                    Vector3 tn2 = Vector3.Cross(vc[tris[3 * tt + 1]] - vc[tris[3 * tt]], vc[tris[3 * tt + 2]] - vc[tris[3 * tt]]);
+                    if (tn2.sqrMagnitude > 1e-20f)
+                    {
+                        tn2.Normalize();
+                        thinSeen++; if (Mathf.Abs(Vector3.Dot(n, tn2)) > 0.866f) thinAgree++;
+                        n = tside < 0 ? -tn2 : tn2;
+                    }
+                }
                 Vector3 at = O + new Vector3(i, j, k) * s;
                 if (!Bind(at, o.Group, nb8, w8, 0, o.Class, o.Fine, organIndex, 0f))
                 {
@@ -527,6 +606,8 @@ namespace Surgeo.Runtime
                 if (_lsTotal + count > _lsBudget) { _lsUnbound += unbound; return count; }      // over the budget: no need to go on
             }
             _lsUnbound += unbound;
+            if (s_ThinW) Debug.Log("[Surgeo] levelset-thin: " + o.Name + ": thin " + (thinOrg ? "yes" : "no") + " (" + thinSurf + " surface voxels, " + inMesh + " inside by parity)" +
+                                   (thinOrg ? ", " + thinAdded + " voxels added to the label (one each side of the mesh), central-difference normals within 30 degrees of the triangle's: " + (thinSeen > 0 ? (100f * thinAgree / thinSeen).ToString("0.0") : "n/a") + " % (the triangle's normals are used)" : "") + ".");
             occ = null;
             return count;
         }
