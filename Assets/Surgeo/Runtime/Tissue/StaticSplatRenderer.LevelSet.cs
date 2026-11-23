@@ -476,7 +476,13 @@ namespace Surgeo.Runtime
             if (s_SolidOn && !Inward)
             {
                 if (!s_LsRegionKnown) { if (!s_SolidWarned) { s_SolidWarned = true; Debug.LogWarning("[Surgeo] static-solid: no operative region (no data tissues at attach): no combined field."); } }
-                else { Bounds sr = s_LsRegion; sr.Expand(0.06f); StaticSolid.Ensure(sr); StaticSolid.AddOrgan(name, dist, nx, ny, nz, O, s, transform); }
+                else
+                {
+                    Bounds sr = s_LsRegion; sr.Expand(0.06f); StaticSolid.Ensure(sr);
+                    // a radius-clipped organ (the world takes the part within clipR of the main tissue): the solid is only the remainder's own shape
+                    bool cropped = DissectWorld.AddClipped(name, out float solidClipR);
+                    StaticSolid.AddOrgan(name, dist, nx, ny, nz, O, s, transform, cropped ? (Func<Vector3, bool>)(pw => DissectWorld.AddInside(pw, solidClipR)) : null);
+                }
             }
 
             // 5 to 8: the kept voxels (0 <= d < 0.5 spacings), their normals and pushed places

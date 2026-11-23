@@ -12,6 +12,7 @@ namespace Surgeo.Runtime
         ComputeBuffer _gSolid, _gSolidBase, _gSolidDummy;
         float[] _solidFill;
         int _solidVer = -1;
+        Vector4 _solidReseedMin, _solidReseedMax; int _solidReseedSteps;
         long _solidHits; int _solidSteps;
 
         /// <summary>Binds the combined field to NodeShapes (dummy buffers and off when the switch is off or there is no field yet); uploads what changed.</summary>
@@ -30,9 +31,16 @@ namespace Surgeo.Runtime
             {
                 _gSolid?.Release(); _gSolid = new ComputeBuffer(StaticSolid.Packed.Length, 4);
                 cmd.SetBufferData(_gSolid, StaticSolid.Packed);
-                StaticSolid.TakeDirty(out _, out _);
+                StaticSolid.TakeDirty(out _, out _); StaticSolid.TakeDirtyBox(out _, out _);
                 _solidVer = StaticSolid.Version;
-                Debug.Log("[Surgeo] static-solid: field uploaded, " + ((long)StaticSolid.Packed.Length * 4 >> 20) + " MB.");
+                int outside = 0;
+                if (_rest != null)
+                    for (int a = 0; a < _nodes && a < _rest.Length; a++)
+                    {
+                        Vector3 g = (_rest[a] - StaticSolid.Origin) / StaticSolid.Cell;
+                        if (g.x < 0 || g.y < 0 || g.z < 0 || g.x > StaticSolid.Dims.x - 1 || g.y > StaticSolid.Dims.y - 1 || g.z > StaticSolid.Dims.z - 1) outside++;
+                    }
+                Debug.Log("[Surgeo] static-solid: field uploaded, " + ((long)StaticSolid.Packed.Length * 4 >> 20) + " MB; " + outside + " of " + _nodes + " world particles lie outside its grid (never projected).");
             }
             if (_gSolidBase == null || _gSolidBase.count != _nodes)
             {
@@ -42,11 +50,17 @@ namespace Surgeo.Runtime
             }
             if (_solidVer != StaticSolid.Version)
             {
-                // an organ was added (on-demand): the changed cells go up, and each particle takes the clearance it has now again (an organ it overlaps at rest does not throw it out)
+                // an organ was added (on-demand): the changed cells go up, and only the particles inside the changed cells' box take the clearance they have now
+                // again (an organ they overlap at rest does not throw them out); every other particle keeps its baseline
                 if (StaticSolid.TakeDirty(out int first, out int count)) cmd.SetBufferData(_gSolid, StaticSolid.Packed, first, first, count);
-                cmd.SetBufferData(_gSolidBase, _solidFill);
+                if (StaticSolid.TakeDirtyBox(out Vector3 rmin, out Vector3 rmax))
+                {
+                    _solidReseedMin = new Vector4(rmin.x, rmin.y, rmin.z, 1f); _solidReseedMax = new Vector4(rmax.x, rmax.y, rmax.z, 0f); _solidReseedSteps = 1;
+                }
                 _solidVer = StaticSolid.Version;
             }
+            if (_solidReseedSteps > 0) { cmd.SetComputeVectorParam(cs, "_SolidReseedMin", _solidReseedMin); cmd.SetComputeVectorParam(cs, "_SolidReseedMax", _solidReseedMax); _solidReseedSteps--; }
+            else cmd.SetComputeVectorParam(cs, "_SolidReseedMin", Vector4.zero);
             cmd.SetComputeBufferParam(cs, _kShapes, "_Solid", _gSolid); cmd.SetComputeBufferParam(cs, _kShapes, "_SolidBase", _gSolidBase);
             cmd.SetComputeVectorParam(cs, "_SolidOrigin", new Vector4(StaticSolid.Origin.x, StaticSolid.Origin.y, StaticSolid.Origin.z, StaticSolid.Cell));
             cmd.SetComputeIntParams(cs, "_SolidDims", StaticSolid.Dims.x, StaticSolid.Dims.y, StaticSolid.Dims.z, 1);
