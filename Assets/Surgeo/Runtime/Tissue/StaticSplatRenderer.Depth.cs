@@ -25,7 +25,7 @@ namespace Surgeo.Runtime
         /// <summary>Called from the level-set bake with the organ's distance (local units, positive inside) on its fine grid.</summary>
         private void StaticDepthKeep(Vector3 origin, float s, int nx, int ny, int nz, float[] dist, float scale)
         {
-            if (Inward || DissectWorld.SelfCheck == false) return;
+            if (Inward || !(DissectWorld.SelfCheck || DissectWorld.ScopeFree)) return;
             float cellL = DepthCellWorld / Mathf.Max(1e-6f, scale);
             int cx = Mathf.Max(1, Mathf.CeilToInt(nx * s / cellL)), cy = Mathf.Max(1, Mathf.CeilToInt(ny * s / cellL)), cz = Mathf.Max(1, Mathf.CeilToInt(nz * s / cellL));
             if ((long)cx * cy * cz > 40_000_000L) return;

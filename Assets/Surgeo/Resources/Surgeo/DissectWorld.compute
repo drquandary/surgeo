@@ -100,6 +100,8 @@ float4 _DriveW, _DriveK;
 float _BaseE;
 int _DriveCount, _FallOn;
 float _TiltA;
+RWStructuredBuffer<uint> _Pairs;           // -surgeo-selfcheck: 128 x 128 counts of pairs of particles of two organs closer than half a spacing, then their worst depths (micrometres)
+int _PairOn;
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 // Grasps on the particles (-surgeo-dissect-world-grasp): the paper's picked particle, for jaws. The particles of the
@@ -669,6 +671,17 @@ void Visit(int i, int k, float3 x, float3 ri, bool fineI, bool pinned, int gi, i
         if (depth > 1.0 * _Radius) InterlockedAdd(_Stats[2], 1);
         if (depth > 1.5 * _Radius) InterlockedAdd(_Stats[3], 1);
         InterlockedMax(_Stats[4], (uint)(depth * 1e6));
+    }
+    // two different organs, particles closer than half a spacing (depth over one radius): counted per organ pair
+    if (_PairOn != 0 && _StatsOn != 0 && i < k && fineI == fineK && gi != 3 && Group(k) != 3 && depth > _Radius)
+    {
+        uint oa = (_Info[i] >> 16) & 0xFFF, ob = (_Info[k] >> 16) & 0xFFF;
+        if (oa != ob)
+        {
+            uint lo = min(min(oa, ob), 127u), hi = min(max(oa, ob), 127u);
+            InterlockedAdd(_Pairs[lo * 128 + hi], 1);
+            InterlockedMax(_Pairs[128 * 128 + lo * 128 + hi], (uint)(depth * 1e6));
+        }
     }
 }
 

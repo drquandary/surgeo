@@ -833,7 +833,7 @@ namespace Surgeo.Runtime
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
-            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
             _regParentDirty.Clear(); _regOnDirty = false; _regBFullWarned = false; _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;
@@ -2539,6 +2539,7 @@ namespace Surgeo.Runtime
                 _gScan1 = new ComputeBuffer(1, 4); _gScan2 = new ComputeBuffer(1, 4); _gScan3 = new ComputeBuffer(1, 4);
             }
             _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
+            MotionChecksCreate();
             {
                 var none = new int[Mathf.Max(1, n)];
                 for (int a = 0; a < none.Length; a++) none[a] = -1;
@@ -4303,6 +4304,7 @@ namespace Surgeo.Runtime
                 }
             }
             cmd.SetBufferData(_gStats, _zero);
+            PairsClear(cmd, cs);
 
             float h = dt / _substeps;
             int nodes = _nodes;
@@ -4502,6 +4504,7 @@ namespace Surgeo.Runtime
                 _pending.Add(pend);
             }
             _shapeCount = shapeCount;
+            PairsReadback();
 
             _mainMs += _watch.Elapsed.TotalMilliseconds; _frames++;
             _partMs[7] += _watch.Elapsed.TotalMilliseconds;
