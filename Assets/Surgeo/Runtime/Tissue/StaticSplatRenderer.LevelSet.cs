@@ -706,7 +706,7 @@ namespace Surgeo.Runtime
         }
 
         // Triangle-box overlap by the separating axis test (Akenine-Moller): the box has half size h about c; the triangle's points a, b, c.
-        private static bool TriBox(Vector3 a0, Vector3 b0, Vector3 c0, Vector3 ctr, float h)
+        internal static bool TriBox(Vector3 a0, Vector3 b0, Vector3 c0, Vector3 ctr, float h)
         {
             Vector3 v0 = a0 - ctr, v1 = b0 - ctr, v2 = c0 - ctr;
             Vector3 e0 = v1 - v0, e1 = v2 - v1, e2 = v0 - v2;
