@@ -9,17 +9,20 @@ namespace Surgeo.Runtime
 {
     // Instruments push every tissue (-surgeo-lap-tip-colliders 2; 1 is the old tip capsules that spare the tissues operated on).
     // Mode 2, on top of 1 (DEEP1 finding 5):
-    //  - a tool shape (a tip capsule, or the collider of anything under a LapInstrument) has He.w = 2: it pushes every group,
-    //    not only group 2 and up (NodeShapes keeps skipping group 1 only for the line of sight's room, He.w = 1);
-    //  - it also pushes pinned particles (which ignored every shape): a pinned particle keeps the offset a tool pushed it by,
-    //    eased back to its place by -surgeo-lap-tip-pin-relax (default 0.8) a substep (Predict);
+    //  - a tip capsule has He.w = 2 and the shaft collider of an instrument (not the scope's, not the tool at work) He.w = 3: both push
+    //    every group, not only group 2 and up (NodeShapes keeps skipping group 1 only for the line of sight's room, He.w = 1);
+    //  - the tip capsules also push pinned particles (which ignored every shape; the shafts do not, where they pass the port in the wall):
+    //    a pinned particle keeps the offset a tool pushed it by, eased back to its place by -surgeo-lap-tip-pin-relax (default 0.8)
+    //    a substep (Predict);
     //  - shapes are swept across the substeps of a step: each shape's pose is the lerp of its pose last step and now by the
     //    substep's share (_SubT), so a fast tip does not step through a particle.
-    // A particle held in jaws is skipped as before (NodeShapes), and TipCapsule is false while the instrument holds or is
-    // active (clipping, burning), so a grasped or clipped particle is not pushed by its own tool.
+    // A particle held in jaws is skipped as before (NodeShapes). The tool at work has no tip capsule: LapInstrument.Holding is true
+    // while it holds tissue of the world (LapSurgeonBase.Update), LapInstrument.Engaged from the approach of a grasp, clip, tie or cut
+    // until the jaws have reopened and it has withdrawn (PlanActWorld), so it does not push the tissue it works on.
     // Deviation: the paper has no instruments, this is our own design.
     public sealed partial class DissectWorld
     {
+        public static int TipPushMode => TipMode;
         static readonly int TipMode = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "2" ? 2 : (SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1" ? 1 : 0);
         static readonly float TipPinRelax = Mathf.Clamp(Arg("-surgeo-lap-tip-pin-relax", 0.8f), 0.05f, 0.99f);
 

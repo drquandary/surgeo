@@ -4579,7 +4579,9 @@ namespace Surgeo.Runtime
                 Vector3 ls = t.lossyScale;
                 Vector3 sc = new Vector3(Mathf.Abs(ls.x), Mathf.Abs(ls.y), Mathf.Abs(ls.z));
                 ShapeKey(n, c.GetInstanceID());
-                float toolW = TipMode >= 2 && c.GetComponentInParent<LapInstrument>() != null ? 2f : 0f;      // an instrument's own collider (the shaft): pushes every group
+                // an instrument's shaft collider pushes every group but no pinned particle (3); not the scope's, and not the tool at work on tissue (as before)
+                LapInstrument toolLi = TipMode >= 2 ? c.GetComponentInParent<LapInstrument>() : null;
+                float toolW = toolLi != null && toolLi.Tool != LapTool.Scope && !toolLi.Engaged ? 3f : 0f;
                 if (c is SphereCollider sphere)
                 {
                     Vector3 w = t.TransformPoint(sphere.center);
@@ -4612,7 +4614,7 @@ namespace Surgeo.Runtime
                 int tips = 0;
                 foreach (LapInstrument li in LapInstrument.All)
                 {
-                    if (li == null || !li.isActiveAndEnabled || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
+                    if (li == null || !li.isActiveAndEnabled || (TipMode >= 2 && li.Engaged) || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
                     if (!box.Contains(q1) && !box.Contains(q0)) continue;
                     if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
                     ShapeKey(n, 1000003 * li.GetInstanceID());

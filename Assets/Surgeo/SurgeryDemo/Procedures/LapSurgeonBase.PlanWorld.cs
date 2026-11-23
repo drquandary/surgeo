@@ -592,7 +592,16 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The verbs on a structure the world holds alone (s.World set). The verbs without a structure stay with PlanAct.</summary>
+        /// <summary>The action, with its tool marked as at work (no tip capsule in the world, -surgeo-lap-tip-colliders 2) until the action is over: its jaws reopened and, unless kept, withdrawn.</summary>
         IEnumerator PlanActWorld(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)
+        {
+            bool engage = tool != null && x.Verb != "look";
+            if (engage) tool.Engaged = true;
+            yield return PlanActWorldBody(x, keep, s, tool);
+            if (engage && tool != null) tool.Engaged = false;
+        }
+
+        IEnumerator PlanActWorldBody(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)
         {
             ITissue t = s.World;
             switch (x.Verb)

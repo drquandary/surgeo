@@ -261,7 +261,7 @@ namespace Surgeo.Demo
                 else Paused = !Paused;
             }
             if (SurgeoInput.KeyDown(SurgeoKey.Backspace)) ResetScene();
-            foreach (LapInstrument i in Tools) if (i != null) i.Holding = Holding(i);
+            foreach (LapInstrument i in Tools) if (i != null) i.Holding = Holding(i) || (DissectWorld.TipPushMode >= 2 && WorldHolding(i));      // a tool holding world tissue has no tip capsule (-surgeo-lap-tip-colliders 2)
         }
 
         protected virtual void LateUpdate()
@@ -362,7 +362,7 @@ namespace Surgeo.Demo
             Paused = false;
             ReleaseAll();
             foreach (var kv in _rest) kv.Key.SetPositionAndRotation(kv.Value.position, kv.Value.rotation);
-            foreach (LapInstrument i in Tools) if (i != null) { i.Jaw = 0f; i.Active = false; i.Port = null; }
+            foreach (LapInstrument i in Tools) if (i != null) { i.Jaw = 0f; i.Active = false; i.Engaged = false; i.Port = null; }
             foreach (Trocar t in AllPorts())
                 if (t != null) { t.Insertion = 0f; t.ObturatorOut = 0f; t.Deeper = 0f; t.gameObject.SetActive(false); }
             foreach (GameObject g in Incisions) if (g != null) g.SetActive(false);

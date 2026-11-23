@@ -526,7 +526,7 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
         Shape sh = _Shapes[s];
         float hw = sh.he.w;
         if (hw > 0.5 && hw < 1.5 && (_Info[i] & 255) == 1) continue;      // the line of sight's room: not against the tissues operated on (a tool shape, He.w 2, is)
-        if (pinnedHere && hw < 1.5) continue;      // a pinned particle is pushed by tools only
+        if (pinnedHere && (hw < 1.5 || hw > 2.5)) continue;      // a pinned particle is pushed by the tip capsules only (He.w 2)
         if (_SweepOn != 0)
         {
             float4 qa = _ShapesPrev[2 * s], qb = _ShapesPrev[2 * s + 1];

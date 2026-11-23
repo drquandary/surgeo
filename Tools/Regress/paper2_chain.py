@@ -15,12 +15,14 @@ r = subprocess.run(["git", "-C", WT, "-c", "gc.auto=0", "merge", "--ff-only", "o
 print("ff:", r.returncode, r.stdout.strip()[-300:], r.stderr.strip()[-200:], flush=True)
 if r.returncode != 0:
     msg = (r.stderr.strip() or r.stdout.strip())[-300:]
-    open("D:/SurgeoArchive/paper2_summary.txt", "w", newline="\n").write("PAPER1 run J: ff-only merge FAILED (exit %d): %s\nNo runs were made.\n" % (r.returncode, msg))
+    open("D:/SurgeoArchive/paper2_summary.txt", "w", newline="\n").write("PAPER2 batch: ff-only merge FAILED (exit %d): %s\nNo runs were made.\n" % (r.returncode, msg))
     sys.exit(1)
 SX = "-surgeo-world-clean -surgeo-data-auto-ports"
 F4 = "-surgeo-world-fill-solid 1 -surgeo-world-contact-skin 1 -surgeo-world-fill-depth 1.0"
 CH = "data:cholecystectomy@s1233"
-RUNS = [("paper2_ls", CH, "build", SX, F4 + " -surgeo-world-rt-clean 1 -surgeo-world-paper-f 1 -surgeo-lap-tip-colliders 2 -surgeo-scope-clear-view 1 -surgeo-selfcheck 1 -surgeo-world-levelset 4 -surgeo-world-add Hepatic_artery_proper:r80+Common_hepatic_artery:r80+Trunk_of_right_hepatic_artery:r80+Trunk_of_left_hepatic_artery:r80+Right_hepatic_duct:r80+Left_hepatic_duct:r80+FJ1853:r80+gastroduodenal:coarse+Transverse_mesocolon:fine:r50 -surgeo-world-levelset-organs (CT+mesocolon+hepatic+portal+gastroduodenal+gall+cystic+calot -surgeo-world-levelset-cut 1 -surgeo-world-levelset-max 6000000 -surgeo-rt-skip reflections")]
+BATCH = F4 + " -surgeo-world-rt-clean 1 -surgeo-world-paper-f 1 -surgeo-lap-tip-colliders 2 -surgeo-scope-clear-view 1 -surgeo-selfcheck 1 -surgeo-static-levelset 1 -surgeo-world-clip-follow-group 1 -surgeo-world-add-hold-edge 1 -surgeo-world-bag-ignore-divided 1 -surgeo-world-cut-split 1 -surgeo-world-cut-region-b 1 -surgeo-world-levelset 4 -surgeo-world-add Hepatic_artery_proper:r80+Common_hepatic_artery:r80+Trunk_of_right_hepatic_artery:r80+Trunk_of_left_hepatic_artery:r80+Right_hepatic_duct:r80+Left_hepatic_duct:r80+FJ1853:r80+gastroduodenal:coarse+Transverse_mesocolon:fine:r50 -surgeo-world-levelset-organs (CT+mesocolon+hepatic+portal+gastroduodenal+gall+cystic+calot -surgeo-world-levelset-cut 1 -surgeo-world-levelset-max 6000000 -surgeo-rt-skip reflections"
+RUNS = [("paper2_ls", CH, "build", SX, BATCH),
+        ("paper2_adrenal", "data:left_adrenalectomy", "build", SX, BATCH)]
 DIAG = []
 lines = ["PAPER2 batch run (J + tip colliders 2, scope clear view, self-checks)"]
 for tag, cases, mode, sx, extra in RUNS:
