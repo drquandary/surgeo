@@ -398,6 +398,8 @@ namespace Surgeo.Runtime
         }
         /// <summary>Whether a world space point lies within the clip radius of the main tissue's box (one test for the world's part and the static skin's rest).</summary>
         public static bool AddInside(Vector3 worldPoint, float radius) => radius < 0f ? AutoNear(worldPoint, -radius) : s_AddMain.SqrDistance(worldPoint) <= radius * radius;
+        /// <summary>-surgeo-world-fine-box-max N: the most cells the fine lattice's box may have when an added organ would grow it (default 20 million, the old limit). The build's hard limits follow it.</summary>
+        public static readonly long FineBoxMax = (long)Arg("-surgeo-world-fine-box-max", 20_000_000f);
         static bool AddFine(string name)
         {
             int i = AddIndex(name);
@@ -1165,10 +1167,10 @@ namespace Surgeo.Runtime
                     foreach (Vector3 p in ao.V) { nlo = Vector3.Min(nlo, p); nhi = Vector3.Max(nhi, p); }
                     Vector3 ext = nhi - nlo;
                     long ac = (long)(Mathf.CeilToInt(ext.x / hfa) + 10) * (Mathf.CeilToInt(ext.y / hfa) + 10) * (Mathf.CeilToInt(ext.z / hfa) + 10);
-                    if (ac > 20_000_000)
+                    if (ac > FineBoxMax)
                     {
                         ao.Fine = false;
-                        Debug.LogWarning("[Surgeo] world-add: '" + ao.Name + "' would grow the fine lattice box to " + ac + " cells (limit 20000000): put on the world lattice instead.");
+                        Debug.LogWarning("[Surgeo] world-add: '" + ao.Name + "' would grow the fine lattice box to " + ac + " cells (limit " + FineBoxMax + ", -surgeo-world-fine-box-max): put on the world lattice instead.");
                     }
                     else { alo = nlo; ahi = nhi; }
                     Debug.Log("[Surgeo] world-add: '" + ao.Name + "': " + ao.V.Length + " vertices, fine box now " + ac + " cells" + (ao.Fine ? "" : " (over the limit: world lattice)") + ".");
@@ -1281,7 +1283,7 @@ namespace Surgeo.Runtime
                     fl.Nx = Mathf.CeilToInt((fhi.x - fl.Origin.x) / hf) + 4; fl.Ny = Mathf.CeilToInt((fhi.y - fl.Origin.y) / hf) + 4; fl.Nz = Mathf.CeilToInt((fhi.z - fl.Origin.z) / hf) + 4;
                     long fcells = (long)fl.Nx * fl.Ny * fl.Nz;
                     Debug.Log("[Surgeo] Dissect world: fine lattice box " + fl.Nx + " x " + fl.Ny + " x " + fl.Nz + " = " + fcells + " cells (" + (hf * 1e3f).ToString("0.###") + " mm).");
-                    if (fcells > 40_000_000) throw new InvalidOperationException("the fine lattice would have " + fcells + " cells; lower -surgeo-dissect-world-fine");
+                    if (fcells > Math.Max(40_000_000L, FineBoxMax + FineBoxMax / 4)) throw new InvalidOperationException("the fine lattice would have " + fcells + " cells; lower -surgeo-dissect-world-fine or raise -surgeo-world-fine-box-max");
                     fl.Owner = new int[fcells]; fl.NodeAt = new int[fcells];
                     Use(fl);
                     var fvotes = new byte[fcells];
@@ -2536,7 +2538,7 @@ namespace Surgeo.Runtime
                     _fgx = _fine.Nx + 2 * mc + 2; _fgy = _fine.Ny + 2 * mc + 2; _fgz = _fine.Nz + 2 * mc + 2;
                     if ((long)_fgx * _fgy * _fgz <= 8_000_000) break;
                 }
-                if ((long)_fgx * _fgy * _fgz > 24_000_000) throw new InvalidOperationException("the fine particles' grid would have " + (long)_fgx * _fgy * _fgz + " cells");
+                if ((long)_fgx * _fgy * _fgz > Math.Max(24_000_000L, FineBoxMax + FineBoxMax / 3)) throw new InvalidOperationException("the fine particles' grid would have " + (long)_fgx * _fgy * _fgz + " cells");
                 fineCells = _fgx * _fgy * _fgz;
             }
             _gridCompact = string.Equals(SurgeoCommandLine.RawValue("-surgeo-dissect-world-grid"), "count", StringComparison.OrdinalIgnoreCase);

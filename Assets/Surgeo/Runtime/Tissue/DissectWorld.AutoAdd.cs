@@ -313,10 +313,10 @@ namespace Surgeo.Runtime
                     {
                         Vector3 ulo = Vector3.Min(fbLo, fullLo[kv.Value]), uhi = Vector3.Max(fbHi, fullHi[kv.Value]);
                         long ac = cells(ulo, uhi);
-                        if (ac > 20_000_000)
+                        if (ac > FineBoxMax)
                         {
                             whole = false;
-                            Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet would grow the fine lattice box to " + ac + " cells (limit 20000000), which would put it on the coarse lattice (holes in a thin sheet): cropped on the fine lattice instead.");
+                            Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet would grow the fine lattice box to " + ac + " cells (limit " + FineBoxMax + "), which would put it on the coarse lattice (holes in a thin sheet): cropped on the fine lattice instead.");
                             if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet over the fine box limit, and a plain mesh cannot be cropped without -surgeo-static-levelset 1);"); continue; }
                         }
                     }
@@ -338,7 +338,7 @@ namespace Surgeo.Runtime
                     {
                         Vector3 blo = whole ? fullLo[kv.Value] : cropLo[kv.Value], bhi = whole ? fullHi[kv.Value] : cropHi[kv.Value];
                         Vector3 ulo = Vector3.Min(fbLo, blo), uhi = Vector3.Max(fbHi, bhi);
-                        if (!whole && cells(ulo, uhi) > 20_000_000)
+                        if (!whole && cells(ulo, uhi) > FineBoxMax)
                         { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (even the crop would pass the fine box limit);"); continue; }
                         fbLo = ulo; fbHi = uhi;
                     }
