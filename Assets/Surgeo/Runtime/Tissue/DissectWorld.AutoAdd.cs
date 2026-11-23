@@ -67,11 +67,14 @@ namespace Surgeo.Runtime
                 float R = s_AutoR;
                 float hCoarse = Arg("-surgeo-dissect-world", 3f) * 1e-3f; int fineDiv = (int)Arg("-surgeo-dissect-world-fine", 0f); if (fineDiv < 2) fineDiv = 0;
                 int budget = (int)Arg("-surgeo-world-auto-add-budget", 300000f);
-                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>();
+                var found = new List<KeyValuePair<float, int>>(); var cands = new List<MeshFilter>(); var est = new List<int>(); var inside = new List<int>(); var thinOf = new List<bool>(); var thick = new List<float>();
                 // a box round all the tool points, to skip organs far from every one at once
                 Bounds pb = new Bounds(); bool pbOk = false;
                 foreach (var kv in s_AutoCells) foreach (Vector3 q in kv.Value) { if (!pbOk) { pb = new Bounds(q, Vector3.zero); pbOk = true; } else pb.Encapsulate(q); }
                 pb.Expand(2f * R);
+                // names that occur more than once among the organs cannot be told apart by an entry (it matches by exact full name)
+                var nameCount = new Dictionary<string, int>();
+                foreach (MeshFilter f in give.Organs) if (f != null) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
                 foreach (MeshFilter f in give.Organs)
                 {
                     if (f == null || f.sharedMesh == null || f == give.Lining || ClassOf(f.name) > 0) continue;
@@ -81,22 +84,39 @@ namespace Surgeo.Runtime
                     if (mr != null && !pb.Intersects(mr.bounds)) continue;
                     Vector3[] v = m.vertices; Matrix4x4 l2w = f.transform.localToWorldMatrix;
                     float nearest = float.MaxValue; int n = 0; Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
+                    var w3 = new Vector3[v.Length]; var near3 = new bool[v.Length];
                     for (int i = 0; i < v.Length; i++)
                     {
-                        Vector3 w = l2w.MultiplyPoint3x4(v[i]);
-                        float dd = AutoDist(w, R);
+                        w3[i] = l2w.MultiplyPoint3x4(v[i]);
+                        float dd = AutoDist(w3[i], R);
                         if (dd > R) continue;
-                        n++; nearest = Mathf.Min(nearest, dd); lo = Vector3.Min(lo, w); hi = Vector3.Max(hi, w);
+                        near3[i] = true; n++; nearest = Mathf.Min(nearest, dd); lo = Vector3.Min(lo, w3[i]); hi = Vector3.Max(hi, w3[i]);
                     }
                     if (n == 0) continue;
-                    // particles the crop would hold: its box (the vertices inside, a radius out) over the lattice spacing, a thin sheet or tube about 40 % full
-                    string nm = f.name.Replace('_', ' ');
-                    bool thin = false; foreach (string k in new[] { "artery", "vein", "duct", "mesentery", "mesocolon", "mesoappendix", "omentum" }) if (nm.IndexOf(k, System.StringComparison.OrdinalIgnoreCase) >= 0) thin = true;
+                    // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
+                    if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null)
+                    { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but already has a static skin; left as it is."); continue; }
+                    if (nameCount[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
+                    { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but its name is not unique among the organs; left out."); continue; }
+                    // thin or not, by geometry: 2 x volume / area of the crop's triangles is a sheet's thickness (a tube's radius); under two coarse
+                    // spacings the coarse lattice holds fewer than about two particles across it, so the organ takes the fine lattice. An open mesh
+                    // (a sheet with no inside) has no volume: thin.
+                    int[] tr = m.triangles; double vol = 0, area = 0;
+                    for (int t0 = 0; t0 + 2 < tr.Length; t0 += 3)
+                    {
+                        if (!near3[tr[t0]] && !near3[tr[t0 + 1]] && !near3[tr[t0 + 2]]) continue;
+                        Vector3 a = w3[tr[t0]], b = w3[tr[t0 + 1]], c = w3[tr[t0 + 2]];
+                        vol += Vector3.Dot(a, Vector3.Cross(b, c)) / 6.0;
+                        area += 0.5 * Vector3.Cross(b - a, c - a).magnitude;
+                    }
+                    float thickness = area > 1e-9 ? (float)(2.0 * Mathf.Abs((float)vol) / area) : 0f;
+                    bool thin = thickness < 2f * hCoarse;
+                    // particles the crop would hold: its box (the vertices inside, a spacing out) over the lattice spacing, thinner things less full
                     float sp = thin && fineDiv > 0 ? hCoarse / fineDiv : hCoarse;
                     Vector3 ext = hi - lo + Vector3.one * (2f * sp);
                     float fill = thin ? 0.15f : 0.4f;
                     int e = (int)Mathf.Min(2e9f, ext.x * ext.y * ext.z * fill / (sp * sp * sp));
-                    found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n);
+                    found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
                 }
                 found.Sort((a, b) => a.Key.CompareTo(b.Key));
                 int used = 0, taken = 0, left = 0;
@@ -110,9 +130,9 @@ namespace Surgeo.Runtime
                         continue;
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
-                    names.Add(nm); fine.Add(0); rad.Add(R); used += e; taken++;
+                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(R); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm, crop radius " + (R * 1e3f).ToString("0") + " mm, about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm, crop radius " + (R * 1e3f).ToString("0") + " mm, thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm (" + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice), about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
                 int baseCount = s_AddNames.Length;
