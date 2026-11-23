@@ -29,6 +29,8 @@ namespace Surgeo.Runtime
     public sealed partial class StaticSplatRenderer
     {
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
+        // -surgeo-static-levelset-thin 1: thin organs (the flood leaked, or surface voxels > half the foreground) get a back: DEVIATION D-C2
+        static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "1";
         static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;
         static Bounds s_LsRegion; static bool s_LsRegionKnown;
         // the work arrays are pooled: grown when an organ needs more, kept for the next organ, dropped at the end of the attach pass
@@ -129,6 +131,8 @@ namespace Surgeo.Runtime
             }
 
             // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
+            bool thickened = false; long addedBack = 0;
+        refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
             {
@@ -156,6 +160,44 @@ namespace Surgeo.Runtime
             for (long c = 0; c < cells; c++) if ((st[c] & 2) == 0) fg++;
             bool leaked = fg == surf;      // nothing inside the surface voxels: an open mesh (or one the flood entered)
             if (fg == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no foreground voxels): old skin."); return false; }
+            if (s_Thin && !thickened && (leaked || surf * 2 > fg))
+            {
+                // DEVIATION D-C2 (label only; PAPER2 spec C2): a sheet's label is a shell one to two voxels thick, a ridge after the redistance whose
+                // central difference normal is noise. Every surface voxel also marks the two voxels behind it, centre - k s nT (k = 1, 2; plus for an
+                // Inward renderer: seen from its back), nT the unit normal of the triangle that marked it, so the paper's steps 3 to 9 run on a slab
+                // three voxels thick whose viewed face stays on the mesh. The paper has no such step.
+                thickened = true;
+                float sgn = Inward ? 1f : -1f;
+                long before = surf;
+                for (int t = 0; t < nt; t++)
+                {
+                    Vector3 A = (v[tris[3 * t]] - O) / s, B = (v[tris[3 * t + 1]] - O) / s, C = (v[tris[3 * t + 2]] - O) / s;
+                    Vector3 nT = Vector3.Cross(B - A, C - A);
+                    if (nT.sqrMagnitude < 1e-20f) continue;
+                    nT.Normalize();
+                    Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
+                    int i0 = Mathf.Max(0, Mathf.FloorToInt(lo.x - 0.501f)), i1 = Mathf.Min(nx - 1, Mathf.FloorToInt(hi.x + 0.501f));
+                    int j0 = Mathf.Max(0, Mathf.FloorToInt(lo.y - 0.501f)), j1 = Mathf.Min(ny - 1, Mathf.FloorToInt(hi.y + 0.501f));
+                    int k0 = Mathf.Max(0, Mathf.FloorToInt(lo.z - 0.501f)), k1 = Mathf.Min(nz - 1, Mathf.FloorToInt(hi.z + 0.501f));
+                    for (int k = k0; k <= k1; k++) for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++)
+                    {
+                        var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
+                        if (!TriBox(A, B, C, ctr, 0.501f)) continue;
+                        for (int kk = 1; kk <= 2; kk++)
+                        {
+                            Vector3 p = ctr + sgn * kk * nT;
+                            int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
+                            if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
+                            int bc = bi + nx * bj + nxy * bk;
+                            if ((st[bc] & 1) != 0) continue;
+                            st[bc] |= 1; surf++;
+                        }
+                    }
+                }
+                addedBack = surf - before;
+                for (long c = 0; c < cells; c++) st[c] &= 0xFD;      // the background again
+                goto refill;
+            }
 
             // 3 label, and the trusted mask: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step)
             byte[] mask = Pool(ref s_PoolMask, cells); Array.Clear(mask, 0, (int)cells);
@@ -252,7 +294,7 @@ namespace Surgeo.Runtime
             }
             LsPeak();
             if (cells > 10_000_000L) GC.Collect();
-            int unbound = 0;
+            int unbound = 0, agree = 0, counted = 0;
             for (int q = 0; q < nk; q++)
             {
                 int t = bestT[q];
@@ -261,6 +303,8 @@ namespace Surgeo.Runtime
                 Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = kPos[q] - baseP, N = kN[q], Rest = kPos[q] });
                 kept++;
+                Vector3 tn = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
+                if (tn.sqrMagnitude > 1e-20f) { counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn.normalized)) > 0.866f) agree++; }
             }
             if (kept == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (" + nk + " candidates, none within reach of a triangle): old skin."); return false; }
             _halfLocal = 0.35f * rad * 8f / nEff;      // = 1.4 s (quad_splat_ms.glsl:208-212, :264)
@@ -269,7 +313,9 @@ namespace Surgeo.Runtime
             s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
-                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") + ".");
+                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
+                      (thickened ? ", thin: thickened by 2 voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
+                      ", normals within 30 degrees of the nearest triangle's: " + (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
         }
 
