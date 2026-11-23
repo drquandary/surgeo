@@ -87,14 +87,21 @@ def summary_lines(paths):
                     if r.get(key) != "n/a":      # n/a: no turn to tell (a group with nearly equal spreads), not a failure
                         vals.append(float("inf"))
             return max(vals) if vals else float("inf")
-        worst_d = mm("drift_mm")
-        worst_t = mm("turn_deg")
-        empty = any(r.get("reason") == "empty_group" for r in rs)
+        reasons = {}
+        for r in rs:
+            if r["verdict"] != "PASS":
+                reasons[r.get("reason", "?")] = reasons.get(r.get("reason", "?"), 0) + 1
         fails = sum(1 for r in rs if r["verdict"] != "PASS")
         ok = fails == 0
         cb = cb or not ok
-        out.append("  (b) clip %s: pivot offset when placed %s mm, worst drift %s mm, worst turn %s deg, %d of %d steps fail (limits %.1f mm, 25 deg)%s: %s"
-                   % (k, rs[0].get("offset_when_placed_mm", "n/a"), "%.2f" % worst_d if worst_d != float("inf") else "n/a", "%.0f" % worst_t if worst_t != float("inf") else "n/a", fails, len(rs), LIMIT_MM, " EMPTY GROUP: no particle squeezed" if empty else "", "PASS" if ok else "FAIL"))
+        spec = any(r.get("with_specimen") == "1" for r in rs)
+        out.append("  (b) clip %s: squeezed %s, pivot to nearest squeezed particle at placement %s mm, worst now %s mm, %d of %d steps fail%s%s (info: PCA drift worst %s mm, turn worst %s deg): %s"
+                   % (k, rs[0].get("squeezed", "?"), rs[0].get("d_nearest_squeezed_at_placement_mm", "n/a"),
+                      "%.2f" % mm("d_nearest_squeezed_mm") if mm("d_nearest_squeezed_mm") != float("inf") else "n/a", fails, len(rs),
+                      " [" + ", ".join("%s x%d" % kv for kv in sorted(reasons.items())) + "]" if reasons else "",
+                      ", with the specimen from some step" if spec else "",
+                      "%.1f" % mm("drift_mm") if mm("drift_mm") != float("inf") else "n/a", "%.0f" % mm("turn_deg") if mm("turn_deg") != float("inf") else "n/a",
+                      "PASS" if ok else "FAIL"))
     if not clips:
         out.append("  (b) no clip placed or no clip lines: FAIL" if rows else "  (b) n/a")
     # (c)

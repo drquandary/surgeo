@@ -10,9 +10,11 @@ namespace Surgeo.Runtime
     // Tools/Regress/selfcheck_summary.py reads them back from the player log.
     //   census: organ renderers inside the scope's frustum (plus a margin) that are NOT drawn by the level-set path: drawn by a
     //           StaticSplatRenderer, by the world's old mesh skin, or as the plain mesh. PASS when none.
-    //   clip:   for each clip placed, its drawn pivot against the centroid of the particles it squeezed (the ClipPick slab rule, taken
-    //           from the first positions after the request) and against the nearest particle of its tissue: FAIL over 1 mm either way.
-    //           offset_when_placed_mm is the pivot's first offset from the centroid (is the model's pivot on the vessel).
+    //   clip:   for each clip placed, the particles it squeezed (the ClipPick slab rule, taken from the first positions after the request).
+    //           FAIL reasons: empty_group (nothing squeezed); off_its_group (the pivot's distance to the nearest squeezed particle is over
+    //           1 mm more than at placement); torn (a squeezed particle is over twice as far from the group's centroid as at placement,
+    //           at least 0.5 mm). A group mostly bagged (with_specimen=1) is judged the same. drift_mm and turn_deg (the pivot's place
+    //           and the clip's turn in the group's best-fit frame) are information only. Not done: a group split in two by a cut.
     //   tip:    per instrument, the deepest a tip or jaw capsule (TipCapsule) lay in particles since the last report: FAIL over 1 mm.
     //           The capsules are those of the moment the position readback was asked for. An instrument that holds, is active or is
     //           engaged (at work on tissue) has no capsule: tissue grasped or clipped is meant to be inside its tool.
@@ -28,6 +30,7 @@ namespace Surgeo.Runtime
         {
             public string Name; public int Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach;
             public Transform Mark; public int[] Group; public int Version; public float FirstOffset = float.NaN;
+            public float[] D0; public float NearSq0 = float.NaN;      // each squeezed particle's distance from the group's centroid, and the pivot's from the nearest one, at placement
             public Vector3[] Axes, PrevAxes; public Vector3 Off0; public Quaternion Rel0; public bool Framed;
         }
         readonly List<ScClip> _scClips = new List<ScClip>();
@@ -249,8 +252,23 @@ namespace Surgeo.Runtime
                     turn = turnKnown ? Quaternion.Angle(rel, c.Rel0) : 0f;      // the clip's turn in that frame
                 }
                 for (int a = 0; a < _nodes; a++) if (og[a] == c.Organ) dNear = Mathf.Min(dNear, (x[a] - p).magnitude);
-                string reason = n == 0 ? " reason=empty_group" : "";
-                bool pass = n > 0 && drift <= SelfCheckLimit && turn <= SelfCheckTurnLimit;
+                // The verdict (FollowOwn moves the clip rigidly with its group, so the pivot's place in the group is constant by construction; the
+                // PCA drift and turn above are information only): the group must exist, the pivot must stay as near its squeezed particles as it
+                // was placed, and the group must not come apart.
+                bool withSpec = false;
+                if (n > 0) { int bg = 0; foreach (int a in c.Group) if ((_info[a] & BagBit) != 0) bg++; withSpec = bg * 2 > n; }
+                if (n > 0 && c.D0 == null)
+                {
+                    c.D0 = new float[n]; c.NearSq0 = dGroup;
+                    for (int i = 0; i < n; i++) c.D0[i] = (x[c.Group[i]] - mean).magnitude;
+                }
+                string fail = "";
+                if (n == 0) fail = "empty_group";
+                else if (dGroup > c.NearSq0 + SelfCheckLimit) fail = "off_its_group";
+                else for (int i = 0; i < n && c.D0 != null && i < c.D0.Length; i++)
+                    if ((x[c.Group[i]] - mean).magnitude > 2f * Mathf.Max(c.D0[i], 0.0005f)) { fail = "torn"; break; }
+                string reason = (fail != "" ? " reason=" + fail : "") + " with_specimen=" + (withSpec ? 1 : 0) + " d_nearest_squeezed_at_placement_mm=" + (float.IsNaN(c.NearSq0) ? "none" : (c.NearSq0 * 1000f).ToString("0.00"));
+                bool pass = fail == "";
                 Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? ((mean - p).magnitude * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + " turn_deg=" + (turnKnown ? turn.ToString("0.0") : "n/a") + reason + " " + (pass ? "PASS" : "FAIL"));
             }
             // (d) instruments
