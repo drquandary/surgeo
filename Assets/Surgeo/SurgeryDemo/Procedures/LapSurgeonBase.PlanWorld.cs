@@ -1014,53 +1014,81 @@ namespace Surgeo.Demo
                                     int totalStrokes = 0;
                                     for (int pass = 1; pass <= dissectPasses && tears > allowed; pass++)
                                     {
-                                        // the shared blocks now: each staying divided tissue's torn blocks, its rest means taken to where that tissue is now,
-                                        // a little out from the specimen's middle (the staying side), then ordered along the specimen's line
+                                        // the shared blocks now, tissue by tissue: each staying divided tissue's torn blocks, their rest means taken to
+                                        // where that tissue is now, a little out from the specimen's middle (the staying side). Each tissue's points are
+                                        // chained nearest neighbour; a chain breaks where the next point lies over 2 reach away or faces the other way
+                                        // (outward directions disagree), so a stroke never crosses the specimen.
                                         var specNow = Vector3.zero; int specN = Mathf.Max(1, t.PointCount);
                                         for (int i = 0; i < t.PointCount; i++) specNow += t.PointNow(i);
                                         specNow /= specN;
-                                        var path = new List<Vector3>(); var restOf = new List<ITissue>();
+                                        var chains = new List<List<Vector3>>(); var chainOut = new List<List<Vector3>>(); var chainOn = new List<ITissue>();
                                         foreach (var kv in perTissue)
                                         {
                                             if (!_planDivided.Contains(kv.Key)) continue;
                                             PlanStructure os = PlanFindOf(kv.Key);
                                             if (os == null || os.World == null || DissectWorld.Instance == null || !DissectWorld.Instance.LastTearAt.TryGetValue(kv.Key, out List<Vector3> rests)) continue;
+                                            var pts = new List<Vector3>(); var outs = new List<Vector3>();
                                             foreach (Vector3 rm in rests)
                                             {
                                                 Vector3 now = os.World.Now(rm, 0.004f);
                                                 Vector3 outward = (now - specNow).sqrMagnitude > 1e-10f ? (now - specNow).normalized : Vector3.up;
-                                                path.Add(now + outward * 0.001f); restOf.Add(os.World);
+                                                pts.Add(now + outward * 0.001f); outs.Add(outward);
+                                            }
+                                            var used = new bool[pts.Count];
+                                            for (int start = 0; start < pts.Count; start++)
+                                            {
+                                                if (used[start]) continue;
+                                                var cp = new List<Vector3>(); var co = new List<Vector3>();
+                                                int cur = start;
+                                                while (cur >= 0)
+                                                {
+                                                    used[cur] = true; cp.Add(pts[cur]); co.Add(outs[cur]);
+                                                    int nxt = -1; float nd = 2f * reach;
+                                                    for (int j = 0; j < pts.Count; j++)
+                                                    {
+                                                        if (used[j]) continue;
+                                                        float dd = (pts[j] - pts[cur]).magnitude;
+                                                        if (dd < nd && Vector3.Dot(outs[j], outs[cur]) >= 0f) { nd = dd; nxt = j; }
+                                                    }
+                                                    cur = nxt;
+                                                }
+                                                chains.Add(cp); chainOut.Add(co); chainOn.Add(os.World);
                                             }
                                         }
-                                        if (path.Count == 0) break;
-                                        var order = new List<int>(); for (int i = 0; i < path.Count; i++) order.Add(i);
-                                        order.Sort((u, v) => Vector3.Dot(path[u], along).CompareTo(Vector3.Dot(path[v], along)));
+                                        if (chains.Count == 0) break;
                                         int passBroke = 0, passSlivers = 0, passStrokes = 0;
-                                        bool have = false; Vector3 last = Vector3.zero;
-                                        foreach (int oi in order)
+                                        Vector3 portAt = dport.transform.position;
+                                        for (int ci = 0; ci < chains.Count; ci++)
                                         {
-                                            Vector3 pt = path[oi];
-                                            if (have && (pt - last).magnitude < 0.5f * reach) continue;      // already under the last stroke's reach
-                                            Vector3 sa = have && (pt - last).magnitude < 0.012f ? last : pt, sb = pt;
-                                            Scope((sa + sb) * 0.5f, 0.055f);
-                                            yield return MoveTip(dis, dport, sa, 0.5f);
-                                            Vector3 tipA = dis.Tip.position;
-                                            if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
-                                            yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
-                                            if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
-                                            Vector3 tipB = dis.Tip.position;
-                                            // the tip's actual swept segment, taken back to rest by the nearest surface point of the tissue it lay on
-                                            ITissue on = restOf[oi];
-                                            Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
-                                            passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
-                                            last = pt; have = true; passStrokes++;
+                                            List<Vector3> cp = chains[ci], co = chainOut[ci]; ITissue on = chainOn[ci];
+                                            // off the specimen: a few mm back toward the port, then in to the chain's start from the staying side
+                                            Vector3 tipNow = dis.Tip.position;
+                                            Vector3 back = (portAt - tipNow).sqrMagnitude > 1e-8f ? (portAt - tipNow).normalized : Vector3.up;
+                                            yield return MoveTip(dis, dport, tipNow + back * 0.006f, 0.3f);
+                                            yield return MoveTip(dis, dport, cp[0] + co[0] * 0.004f, 0.5f);
+                                            int nStr = Mathf.Max(1, cp.Count - 1);
+                                            for (int si = 0; si < nStr; si++)
+                                            {
+                                                Vector3 sa = cp[si], sb = cp.Count > 1 ? cp[si + 1] : cp[si] + Vector3.Cross(co[si], Vector3.up).normalized * reach;
+                                                Scope((sa + sb) * 0.5f, 0.055f);
+                                                yield return MoveTip(dis, dport, sa, 0.3f);
+                                                Vector3 tipA = dis.Tip.position;
+                                                if (dEnergy) { dis.Active = true; if (Smoke != null) { Smoke.transform.position = dis.Tip.position; Smoke.Play(); } }
+                                                yield return Tween(0.4f, u => { Through(dis, dport, Vector3.Lerp(sa, sb, u), 0f); if (Smoke != null && dEnergy) Smoke.transform.position = dis.Tip.position; });
+                                                if (dEnergy) { dis.Active = false; if (Smoke != null) Smoke.Stop(); }
+                                                Vector3 tipB = dis.Tip.position;
+                                                // the tip's actual swept segment, taken back to rest on this chain's own tissue
+                                                Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
+                                                passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                                passStrokes++;
+                                            }
                                         }
                                         totalStrokes += passStrokes;
                                         yield return WorldCutsApplied(t);
                                         int was = tears;
                                         perTissue.Clear();
                                         tears = t.BagTears(perTissue, out bagJoins);
-                                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissect pass " + pass + " of " + dissectPasses + " with " + dis.name + ": " + passStrokes + " strokes of the tool (reach " + (reach * 1000f).ToString("0.0") + " mm), " + passBroke + " joins let go (" + passSlivers + " slivers); blocks that would tear " + was + " -> " + tears + " (joins " + bagJoins + ", allowed " + allowed + ").");
+                                        Debug.Log("[Surgeo] Plan (world): bag of " + s.Name + ": dissect pass " + pass + " of " + dissectPasses + " with " + dis.name + ": " + passStrokes + " strokes in " + chains.Count + " chains (reach " + (reach * 1000f).ToString("0.0") + " mm), " + passBroke + " joins let go (" + passSlivers + " slivers); blocks that would tear " + was + " -> " + tears + " (joins " + bagJoins + ", allowed " + allowed + ").");
                                         if (passBroke == 0) break;
                                     }
                                     dis.Engaged = false;
