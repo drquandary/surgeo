@@ -40,7 +40,16 @@ namespace Surgeo.Runtime
         static Bounds s_LsRegion; static bool s_LsRegionKnown;
         // the work arrays are pooled: grown when an organ needs more, kept for the next organ, dropped at the end of the attach pass
         static byte[] s_PoolSt, s_PoolMask; static float[] s_PoolPhi, s_PoolDist;
-        static long s_LsPeakBytes;
+        static long s_LsPeakBytes; static int s_LsOverCap;
+        // the redistance's two GPU buffers, pooled: a released buffer is freed only at the end of the frame, and the whole attach pass is one frame
+        static ComputeBuffer s_RdA, s_RdB;
+        static void PoolBuf(ref ComputeBuffer b, int count)
+        {
+            if (b != null && b.count >= count) return;
+            int cap = Mathf.Max(count, b != null ? b.count + b.count / 2 : 0);
+            b?.Release();
+            b = new ComputeBuffer(cap, 4);
+        }
 
         static T[] Pool<T>(ref T[] a, long need)
         {
@@ -52,7 +61,7 @@ namespace Surgeo.Runtime
         /// <summary>Reset at the start of an attach pass.</summary>
         private static void LevelSetBegin()
         {
-            s_LsOrgans = 0; s_LsFallback = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false; s_LsPeakBytes = 0;
+            s_LsOrgans = 0; s_LsFallback = 0; s_LsOverCap = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false; s_LsPeakBytes = 0;
             Bounds b = new Bounds(); bool any = false;
             foreach (WorldTissue t in WorldTissue.All)
             {
@@ -72,22 +81,96 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: " + s_LsOrgans + " organs on the paper surface, " + s_LsFallback + " organs left on the old skin, " + s_LsSplats + " splats (" +
                       (s_LsSplats * 64L / 1048576f).ToString("0") + " MB), " + s_LsMs + " ms in all; peak managed memory " + (s_LsPeakBytes >> 20) + " MB, work arrays " + (pool >> 20) + " MB (dropped now).");
             s_PoolSt = null; s_PoolMask = null; s_PoolPhi = null; s_PoolDist = null;
+            s_RdA?.Release(); s_RdA = null; s_RdB?.Release(); s_RdB = null;
             GC.Collect();
+            Debug.Log("[Surgeo] static-levelset: " + s_LsOverCap + " organs skipped for the total cap; bake " + (s_LsMs / 1000f).ToString("0.0") + " s; managed " + (GC.GetTotalMemory(false) >> 20) + " MB, Unity native allocated " +
+                      (UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() >> 20) + " MB, reserved " + (UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong() >> 20) + " MB.");
         }
 
-        /// <summary>The cavity for the 'every' pass: the lining's bounds plus 2 cm; false when the scene has no lining (everything counts).</summary>
-        internal static bool TryCavity(out Bounds cavity)
+        // The 'every' pass's selection (one rule for the attach and the census, via IsPlainTissueMesh): a mesh counts when
+        //  (a) some of it lies on the cavity side of the lining: a ray from the operative region's centre to up to 32 of its vertices crosses no
+        //      lining triangle (a temporary MeshCollider on the lining, backfaces counted, removed again), or
+        //  (b) it lies within 20 mm of a world tissue's mesh vertices (dissection can expose it: kidney, adrenal, pancreas, vessels beside the operation).
+        // Everything else is behind the lining: neither baked nor counted. With no lining every mesh counts. Meshes not classified (spawned later)
+        // count, which is the safe side for the census.
+        static readonly Dictionary<Renderer, byte> s_Cav = new Dictionary<Renderer, byte>();      // 0 left out, 1 cavity side, 2 near a world tissue
+        static bool s_CavActive;
+
+        private static void ClassifyCavity(List<MeshRenderer> cand)
         {
-            cavity = new Bounds(); bool any = false;
-            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
+            s_Cav.Clear(); s_CavActive = false;
+            var linings = new List<MeshFilter>();
+            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && g.Lining.sharedMesh != null && !linings.Contains(g.Lining)) linings.Add(g.Lining);
+            if (linings.Count == 0) { Debug.Log("[Surgeo] static-levelset-every: no lining: every tissue mesh counts (" + cand.Count + ")."); return; }
+            var watch = Stopwatch.StartNew();
+            // the world tissues' vertices in a hash of 20 mm cells
+            const float nearR = 0.02f;
+            var hash = new Dictionary<long, List<Vector3>>();
+            long Key(int x, int y, int z) => ((long)(x + 100000) << 40) | ((long)(y + 100000) << 20) | (long)(z + 100000);
+            foreach (WorldTissue wt in WorldTissue.All)
             {
-                if (g.Lining == null) continue;
-                Renderer r = g.Lining.GetComponent<Renderer>();
-                if (r == null) continue;
-                if (!any) { cavity = r.bounds; any = true; } else cavity.Encapsulate(r.bounds);
+                if (wt == null) continue;
+                MeshFilter wf = wt.GetComponent<MeshFilter>();
+                if (wf == null || wf.sharedMesh == null) continue;
+                Vector3[] wv = wf.sharedMesh.vertices; Matrix4x4 l2w = wf.transform.localToWorldMatrix;
+                foreach (Vector3 lv in wv)
+                {
+                    Vector3 p = l2w.MultiplyPoint3x4(lv);
+                    long k = Key(Mathf.FloorToInt(p.x / nearR), Mathf.FloorToInt(p.y / nearR), Mathf.FloorToInt(p.z / nearR));
+                    if (!hash.TryGetValue(k, out List<Vector3> l)) hash[k] = l = new List<Vector3>(4);
+                    l.Add(p);
+                }
             }
-            if (any) cavity.Expand(0.04f);
-            return any;
+            // the lining's temporary colliders
+            var cols = new List<MeshCollider>();
+            foreach (MeshFilter lf in linings) { var mc = lf.gameObject.AddComponent<MeshCollider>(); mc.sharedMesh = lf.sharedMesh; cols.Add(mc); }
+            bool oldBack = Physics.queriesHitBackfaces; Physics.queriesHitBackfaces = true;
+            Physics.SyncTransforms();
+            Vector3 origin;
+            if (s_LsRegionKnown) origin = s_LsRegion.center;
+            else { Bounds lb = cols[0].bounds; foreach (MeshCollider c in cols) lb.Encapsulate(c.bounds); origin = lb.center; }
+            int nIn = 0, nNear = 0, nOut = 0;
+            var namesIn = new List<string>(); var namesNear = new List<string>(); var namesOut = new List<string>();
+            var verts = new List<Vector3>();
+            foreach (MeshRenderer mr in cand)
+            {
+                Mesh m = mr.GetComponent<MeshFilter>().sharedMesh;
+                verts.Clear(); m.GetVertices(verts);
+                Matrix4x4 l2w = mr.transform.localToWorldMatrix;
+                byte cls = 0;
+                int stride = Mathf.Max(1, verts.Count / 32);
+                for (int i = 0; i < verts.Count && cls == 0; i += stride)
+                {
+                    Vector3 p = l2w.MultiplyPoint3x4(verts[i]);
+                    Vector3 d = p - origin; float dist = d.magnitude;
+                    if (dist < 1e-5f) { cls = 1; break; }
+                    var ray = new Ray(origin, d / dist);
+                    bool crossed = false;
+                    foreach (MeshCollider c in cols) if (c.Raycast(ray, out _, dist)) { crossed = true; break; }
+                    if (!crossed) cls = 1;
+                }
+                if (cls == 0 && hash.Count > 0)
+                {
+                    int stride2 = Mathf.Max(1, verts.Count / 512);
+                    for (int i = 0; i < verts.Count && cls == 0; i += stride2)
+                    {
+                        Vector3 p = l2w.MultiplyPoint3x4(verts[i]);
+                        int cx = Mathf.FloorToInt(p.x / nearR), cy = Mathf.FloorToInt(p.y / nearR), cz = Mathf.FloorToInt(p.z / nearR);
+                        for (int dz = -1; dz <= 1 && cls == 0; dz++) for (int dy = -1; dy <= 1 && cls == 0; dy++) for (int dx = -1; dx <= 1 && cls == 0; dx++)
+                            if (hash.TryGetValue(Key(cx + dx, cy + dy, cz + dz), out List<Vector3> l))
+                                foreach (Vector3 q in l) if ((q - p).sqrMagnitude <= nearR * nearR) { cls = 2; break; }
+                    }
+                }
+                s_Cav[mr] = cls;
+                if (cls == 1) { nIn++; if (namesIn.Count < 20) namesIn.Add(mr.name); }
+                else if (cls == 2) { nNear++; if (namesNear.Count < 20) namesNear.Add(mr.name); }
+                else { nOut++; if (namesOut.Count < 20) namesOut.Add(mr.name); }
+            }
+            Physics.queriesHitBackfaces = oldBack;
+            foreach (MeshCollider c in cols) Destroy(c);
+            s_CavActive = true;
+            Debug.Log("[Surgeo] static-levelset-every: of " + cand.Count + " tissue meshes, " + nIn + " lie on the cavity side of the lining, " + nNear + " more lie within 20 mm of a world tissue, " + nOut +
+                      " are behind the lining (left out) [" + watch.ElapsedMilliseconds + " ms]. Inside: " + string.Join(" | ", namesIn) + ". Near: " + string.Join(" | ", namesNear) + ". Left out: " + string.Join(" | ", namesOut) + ".");
         }
 
         /// <summary>
@@ -96,7 +179,7 @@ namespace Surgeo.Runtime
         /// not a splat or shadow draw object, not under an instrument, trocar or soft body, a mesh of at least 200 vertices (a bar or a marker is
         /// not an organ), and inside the cavity when there is one.
         /// </summary>
-        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool haveCavity, Bounds cavity, bool allMaterials)
+        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool useCavity, bool allMaterials)
         {
             if (mr == null || !mr.enabled || !mr.gameObject.activeInHierarchy) return false;
             string n = mr.name;
@@ -116,7 +199,7 @@ namespace Surgeo.Runtime
                 anyTissue |= t; allTissue &= t;
             }
             if (allMaterials ? !allTissue : !anyTissue) return false;
-            if (haveCavity && !cavity.Intersects(mr.bounds)) return false;
+            if (useCavity && s_CavActive && s_Cav.TryGetValue(mr, out byte cav) && cav == 0) return false;      // behind the lining
             return true;
         }
 
@@ -144,6 +227,14 @@ namespace Surgeo.Runtime
             area *= (double)scale * scale;
             int capB = (int)Arg("-surgeo-static-levelset-cap", 400000f);
             while (N > 1 && 0.5 * area * N * N * N / ((double)hW * hW) > capB) N--;
+            double expect = 0.5 * area * N * N * N / ((double)hW * hW);
+            if (s_Total + expect > s_Budget)
+            {
+                // before any voxel is made: an organ that cannot fit costs nothing
+                s_LsOverCap++;
+                Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' would pass the total cap (about " + (long)expect + " splats, " + s_Total + " in use of " + s_Budget + "): " + (Extra ? "it stays a plain mesh." : "old skin."));
+                return Extra;      // an 'every' organ stays as it is (true with no splats); an OrganGive one may still fit the old skin
+            }
 
             Vector3 vmin = v[0], vmax = v[0];
             foreach (Vector3 p in v) { vmin = Vector3.Min(vmin, p); vmax = Vector3.Max(vmax, p); }
@@ -389,8 +480,8 @@ namespace Surgeo.Runtime
             int gx = (nx + 7) / 8, gy = (ny + 7) / 8, gz = (nz + 7) / 8;
             int iter = iterations > 0 ? iterations : Mathf.Max(nx, Mathf.Max(ny, nz));
             int kIt = cs.FindKernel("PaperRedistance");
-            var a = new ComputeBuffer(count, 4); var b = new ComputeBuffer(count, 4);
-            try
+            PoolBuf(ref s_RdA, count); PoolBuf(ref s_RdB, count);
+            ComputeBuffer a = s_RdA, b = s_RdB;
             {
                 a.SetData(phi, 0, 0, count);
                 cs.SetInts("_RdDims", nx, ny, nz, 0);
@@ -402,7 +493,6 @@ namespace Surgeo.Runtime
                 }
                 a.GetData(distOut, 0, 0, count);
             }
-            finally { a.Release(); b.Release(); }
         }
 
         // Triangle-box overlap by the separating axis test (Akenine-Moller): the box has half size h about c; the triangle's points a, b, c.
