@@ -1,0 +1,116 @@
+"""Pass/fail lines for a run's summary, read from the player log's "[Surgeo] SELFCHECK" lines (-surgeo-selfcheck 1).
+
+Shared by the chain scripts (see paper2_chain.py):
+    import selfcheck_summary
+    lines += selfcheck_summary.summary_lines(glob.glob(d + "/lprobe_*.log"))
+
+Checks (generic; each per step in the log, one verdict here):
+  (a) organs in the scope frustum not drawn by the level-set path: every step must read 0.
+  (b) each placed clip: its drawn place within 1 mm of its squeezed particles and of the nearest particle of its tissue.
+  (c) the specimen is in the bag by the end: the last "particles of X and what is joined to it in the bag" line must count > 0
+      and no "still held ... none bagged" note may follow.
+  (d) each instrument: the deepest tip/jaw capsule penetration into particles, at most 1 mm.
+"""
+import re
+import sys
+
+LIMIT_MM = 1.0
+KV = re.compile(r"(\w+)=('[^']*'|\S+)")
+
+
+def _kv(line):
+    return {k: v.strip("'") for k, v in KV.findall(line)}
+
+
+def parse(paths):
+    rows = []
+    bag_now = []
+    for p in paths:
+        try:
+            f = open(p, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for ln in f:
+                if "SELFCHECK" in ln:
+                    m = re.search(r"SELFCHECK (\w+) (.*)$", ln.rstrip())
+                    if m:
+                        d = _kv(m.group(2))
+                        d["kind"] = m.group(1)
+                        d["verdict"] = "PASS" if m.group(2).endswith("PASS") else ("FAIL" if m.group(2).endswith("FAIL") else "INFO")
+                        d["raw"] = m.group(2)
+                        rows.append(d)
+                m = re.search(r"Plan \(world\): (\d+) particles of (.+?) and what is joined to it in the bag", ln)
+                if m:
+                    bag_now.append((int(m.group(1)), m.group(2), "none bagged" in ln))
+                if "the specimen is still held" in ln or "not bagged" in ln:
+                    bag_now.append((0, ln.strip()[:120], True))
+    return rows, bag_now
+
+
+def summary_lines(paths):
+    rows, bag_now = parse(paths)
+    out = ["", "self-checks (-surgeo-selfcheck 1):"]
+    if not rows:
+        out.append("  no SELFCHECK lines in the player log (switch off, or the player never reached a step end)")
+    # (a)
+    cen = [r for r in rows if r["kind"] == "census"]
+    bad = [r for r in cen if r["verdict"] != "PASS"]
+    names = {}
+    for r in bad:
+        m = re.search(r"\[(.*)\]", r["raw"])
+        for n in (m.group(1).split(" | ") if m else []):
+            names[n] = names.get(n, 0) + 1
+    out.append("  (a) organs in view not on the level-set path: %s  (%d of %d steps fail)" % ("PASS" if cen and not bad else "FAIL", len(bad), len(cen)))
+    for n, c in sorted(names.items(), key=lambda t: -t[1])[:12]:
+        out.append("        %3d steps  %s" % (c, n))
+    # (b)
+    clips = {}
+    for r in rows:
+        if r["kind"] == "clip":
+            k = r.get("clip", "?")
+            clips.setdefault(k, []).append(r)
+    cb = False
+    for k, rs in clips.items():
+        def mm(key):
+            vals = []
+            for r in rs:
+                try:
+                    vals.append(float(r[key]))
+                except (KeyError, ValueError):
+                    vals.append(float("inf"))
+            return max(vals) if vals else float("inf")
+        worst_g, worst_n = mm("d_squeezed_mm"), mm("d_nearest_particle_mm")
+        fails = sum(1 for r in rs if r["verdict"] != "PASS")
+        ok = fails == 0
+        cb = cb or not ok
+        out.append("  (b) clip %s: worst to squeezed %s mm, worst to nearest particle %s mm, %d of %d steps fail (limit %.1f mm): %s"
+                   % (k, "%.2f" % worst_g if worst_g != float("inf") else "n/a", "%.2f" % worst_n if worst_n != float("inf") else "n/a", fails, len(rs), LIMIT_MM, "PASS" if ok else "FAIL"))
+    if not clips:
+        out.append("  (b) no clip placed or no clip lines: FAIL" if rows else "  (b) n/a")
+    # (c)
+    if bag_now:
+        last = bag_now[-1]
+        ok = last[0] > 0 and not last[2]
+        out.append("  (c) specimen in the bag by the end: %s (last bag line: %d particles of %s)" % ("PASS" if ok else "FAIL", last[0], last[1]))
+    else:
+        out.append("  (c) specimen in the bag by the end: FAIL (no bag line in the log)")
+    # (d)
+    tools = {}
+    for r in rows:
+        if r["kind"] == "tip":
+            try:
+                v = float(r.get("deepest_mm", "0"))
+            except ValueError:
+                v = 0.0
+            t = r.get("tool", "?")
+            tools[t] = max(tools.get(t, 0.0), v)
+    for t, v in sorted(tools.items()):
+        out.append("  (d) %s deepest tip/jaw penetration %.2f mm (limit %.1f): %s" % (t, v, LIMIT_MM, "PASS" if v <= LIMIT_MM else "FAIL"))
+    if not tools:
+        out.append("  (d) no tip capsule was ever in the world (-surgeo-lap-tip-colliders off, or no tool in view): n/a")
+    return out
+
+
+if __name__ == "__main__":
+    print("\n".join(summary_lines(sys.argv[1:])))

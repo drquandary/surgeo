@@ -29,6 +29,8 @@ namespace Surgeo.Runtime
         public bool Active;
         [Tooltip("The jaws hold tissue (set by the surgeon script): the organs do not give way round the jaws, the held tissue lies between them.")]
         public bool Holding;
+        /// <summary>The scripted surgeon is working on tissue with this tool (grasp, clip, tie, cut: from its approach until its jaws reopen and it withdraws): with -surgeo-lap-tip-colliders 2 it pushes none of the world's particles then.</summary>
+        [System.NonSerialized] public bool Engaged;
 
         Quaternion _restA, _restB;
         bool _haveRest;

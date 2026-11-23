@@ -118,6 +118,7 @@ namespace Surgeo.Runtime
             if (sq.sqrMagnitude < 0.5f) return false;
             LastClipSlot = _clips + _clipReqs.Count;      // the slot this clip takes (-surgeo-world-clip-follow-group reads its particles back)
             _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
+            SelfCheckNoteClip(organ, name, centre, ax, sq, half, reach);
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
         }
@@ -831,7 +832,7 @@ namespace Surgeo.Runtime
             void R(ref ComputeBuffer b) { b?.Release(); b = null; }
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
-            R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gDistA); R(ref _gDistB);
+            R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
@@ -2334,8 +2335,8 @@ namespace Surgeo.Runtime
             for (int oi = B; oi < _organs.Count; oi++)
             {
                 Organ o = _organs[oi];
-                if (o.Lining) continue;
-                if (!LevelSetPrepare(o, oi)) BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
+                if (o.Lining && !_lsLining) continue;
+                if (!LevelSetPrepare(o, oi) && !o.Lining) BakeShell(o, _splatMm * 1e-3f, Arg("-surgeo-static-splat-band", 1.5f), 3);
                 o.Half = Arg("-surgeo-static-splat-size", 1.0f) * _splatMm * 1e-3f;
                 // a splat inside the body's cells, or on a face that lies against another part of the same organ, is not drawn
                 int keep = 0;
@@ -4056,6 +4057,7 @@ namespace Surgeo.Runtime
 
         void PositionsUpkeep()
         {
+            SelfCheckTick();
             DumpUpkeep();
             if (_posReading && _posRead.done)
             {
@@ -4105,6 +4107,7 @@ namespace Surgeo.Runtime
             if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
             float e = _sightEase * _sightEase * (3f - 2f * _sightEase);
             // He.w = 1: not against the bodies (NodeShapes)
+            ShapeKey(n, -7);
             _shapes[n++] = new GpuShape { A = new float4(_sightA.x, _sightA.y, _sightA.z, 1f), B = new float4(_sightB.x, _sightB.y, _sightB.z, _sightR * e), He = new float4(0f, 0f, 0f, 1f), Rot = new float4(0, 0, 0, 1) };
             if (_gShapes.count < _shapes.Length) { _gShapes.Release(); _gShapes = new ComputeBuffer(_shapes.Length, 96); }
             return n;
@@ -4192,6 +4195,7 @@ namespace Surgeo.Runtime
             double m0 = _watch.Elapsed.TotalMilliseconds;
             int shapeCount = GatherShapes();
             shapeCount = SightShape(shapeCount);
+            ShapePrevPrepare(shapeCount);
             double m1 = _watch.Elapsed.TotalMilliseconds;
             FieldUpkeep();
             UploadField(_others, ref _gDistA, ref _othersVersion);
@@ -4219,6 +4223,7 @@ namespace Surgeo.Runtime
             if (na > 0) { cmd.SetBufferData(_gAtt, _att, 0, 0, na); cmd.SetBufferData(_gAttItems, _attItems, 0, 0, na); }
             cmd.SetBufferData(_gAttStart, _attStart, 0, 0, P + 1);
             if (shapeCount > 0) cmd.SetBufferData(_gShapes, _shapes, 0, 0, shapeCount);
+            ShapePrevUpload(cmd, cs, shapeCount);
             {
                 bool moved = false;
                 if (_driveBase != null && _baseEase < 1f) { _baseEase = Mathf.Min(1f, _baseEase + dt / 1.5f); moved = true; }
@@ -4344,7 +4349,7 @@ namespace Surgeo.Runtime
             B(_kEmbed, "_EmbInvW2", _gEmbInvW2); B(_kEmbed, "_Dp", _gDp); B(_kEmbed, "_EmbN", _gEmbN); B(_kEmbed, "_EmbW", _gEmbW); B(_kEmbed, "_X", _gX); B(_kEmbed, "_Kind", _gKind);
             B(_kEmbed, "_Kin", _gKin); B(_kEmbed, "_AttStart", _gAttStart); B(_kEmbed, "_Att", _gAtt); B(_kEmbed, "_AttItems", _gAttItems); B(_kEmbed, "_NodeFRead", _gNodeF); B(_kEmbed, "_PtOff", _gPtOff);
             B(_kGather, "_NodePtStart", _gNodePtStart); B(_kGather, "_NodePtItems", _gNodePtItems); B(_kGather, "_Dp", _gDp); B(_kGather, "_EmbW", _gEmbW); B(_kGather, "_X", _gX); B(_kGather, "_Info", _gInfo);
-            B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
+            B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); ShapePrevBind(cmd, cs); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
             B(_kClear, "_GridCount", _gGridCount); B(_kClear, "_GridStart", _gGridStart); B(_kClear, "_GridFill", _gGridFill);
             B(_kInsert, "_X", _gX); B(_kInsert, "_Info", _gInfo); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats); B(_kInsert, "_GridStart", _gGridStart);
             B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
@@ -4679,10 +4684,14 @@ namespace Surgeo.Runtime
                 if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
                 Vector3 ls = t.lossyScale;
                 Vector3 sc = new Vector3(Mathf.Abs(ls.x), Mathf.Abs(ls.y), Mathf.Abs(ls.z));
+                ShapeKey(n, c.GetInstanceID());
+                // an instrument's shaft collider pushes every group but no pinned particle (3); not the scope's, and not the tool at work on tissue (as before)
+                LapInstrument toolLi = TipMode >= 2 ? c.GetComponentInParent<LapInstrument>() : null;
+                float toolW = toolLi != null && toolLi.Tool != LapTool.Scope && !toolLi.Engaged ? 3f : 0f;
                 if (c is SphereCollider sphere)
                 {
                     Vector3 w = t.TransformPoint(sphere.center);
-                    _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 0f), B = new float4(0, 0, 0, sphere.radius * Mathf.Max(sc.x, Mathf.Max(sc.y, sc.z))), Rot = new float4(0, 0, 0, 1) };
+                    _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 0f), B = new float4(0, 0, 0, sphere.radius * Mathf.Max(sc.x, Mathf.Max(sc.y, sc.z))), He = new float4(0f, 0f, 0f, toolW), Rot = new float4(0, 0, 0, 1) };
                 }
                 else if (c is CapsuleCollider cap)
                 {
@@ -4694,14 +4703,14 @@ namespace Surgeo.Runtime
                     float radius = cap.radius * radial;
                     float half = Mathf.Max(0f, 0.5f * cap.height * axisScale - radius);
                     Vector3 p0 = w - axis * half, p1 = w + axis * half;
-                    _shapes[n++] = new GpuShape { A = new float4(p0.x, p0.y, p0.z, 1f), B = new float4(p1.x, p1.y, p1.z, radius), Rot = new float4(0, 0, 0, 1) };
+                    _shapes[n++] = new GpuShape { A = new float4(p0.x, p0.y, p0.z, 1f), B = new float4(p1.x, p1.y, p1.z, radius), He = new float4(0f, 0f, 0f, toolW), Rot = new float4(0, 0, 0, 1) };
                 }
                 else if (c is BoxCollider bc)
                 {
                     Vector3 w = t.TransformPoint(bc.center);
                     Vector3 he = Vector3.Scale(bc.size * 0.5f, sc);
                     Quaternion q = t.rotation;
-                    _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 2f), He = new float4(he.x, he.y, he.z, 0f), Rot = new float4(q.x, q.y, q.z, q.w) };
+                    _shapes[n++] = new GpuShape { A = new float4(w.x, w.y, w.z, 2f), He = new float4(he.x, he.y, he.z, toolW), Rot = new float4(q.x, q.y, q.z, q.w) };
                 }
             }
             if (TipColliders)
@@ -4711,10 +4720,11 @@ namespace Surgeo.Runtime
                 int tips = 0;
                 foreach (LapInstrument li in LapInstrument.All)
                 {
-                    if (li == null || !li.isActiveAndEnabled || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
+                    if (li == null || !li.isActiveAndEnabled || (TipMode >= 2 && li.Engaged) || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
                     if (!box.Contains(q1) && !box.Contains(q0)) continue;
                     if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
-                    _shapes[n++] = new GpuShape { A = new float4(q0.x, q0.y, q0.z, 1f), B = new float4(q1.x, q1.y, q1.z, qr), He = new float4(0f, 0f, 0f, 1f), Rot = new float4(0, 0, 0, 1) };
+                    ShapeKey(n, 1000003 * li.GetInstanceID());
+                    _shapes[n++] = new GpuShape { A = new float4(q0.x, q0.y, q0.z, 1f), B = new float4(q1.x, q1.y, q1.z, qr), He = new float4(0f, 0f, 0f, TipMode >= 2 ? 2f : 1f), Rot = new float4(0, 0, 0, 1) };
                     tips++;
                 }
                 if (tips > _tipShapesMax)
@@ -4728,7 +4738,7 @@ namespace Surgeo.Runtime
         }
 
         // -surgeo-lap-tip-colliders 1
-        static readonly bool TipColliders = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1";
+        static readonly bool TipColliders = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1" || SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "2";
         int _tipShapesMax;
 
         /// <summary>The bed's bands released so far break the blocks the body shares with the other organs there: each organ's part goes on alone.</summary>

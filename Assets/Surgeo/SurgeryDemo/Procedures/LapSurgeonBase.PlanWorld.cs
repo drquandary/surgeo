@@ -599,7 +599,16 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The verbs on a structure the world holds alone (s.World set). The verbs without a structure stay with PlanAct.</summary>
+        /// <summary>The action, with its tool marked as at work (no tip capsule in the world, -surgeo-lap-tip-colliders 2) until the action is over: its jaws reopened and, unless kept, withdrawn.</summary>
         IEnumerator PlanActWorld(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)
+        {
+            bool engage = tool != null && x.Verb != "look";
+            if (engage) tool.Engaged = true;
+            yield return PlanActWorldBody(x, keep, s, tool);
+            if (engage && tool != null) tool.Engaged = false;
+        }
+
+        IEnumerator PlanActWorldBody(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)
         {
             ITissue t = s.World;
             switch (x.Verb)
@@ -1260,11 +1269,20 @@ namespace Surgeo.Demo
                 follow.Tissue = t; follow.Rest = t.PointCount > 0 ? RestNear(t, centre) : centre; follow.Radius = Mathf.Max(0.003f, radius * 1.5f);
                 follow.UseGroup = on; follow.ClipSlot = on && DissectWorld.Instance != null ? DissectWorld.Instance.LastClipSlot : -1; follow.GroupCentre = centre; follow.GroupAxis = axis; follow.GroupSqueeze = squeeze; follow.GroupHalf = 0.0012f; follow.GroupReach = radius * 1.8f;
                 _worldClips.Add(placed);
+                if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckClipPlaced(placed);
             }
             yield return Tween(0.5f, u => applier.Jaw = 1f - u);
             Debug.Log("[Surgeo] Plan (world): " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " % (radius " + (radius * 1000f).ToString("0.0") + " mm" + (on ? ")" : "; the world took no clip)") + ".");
             yield return Jaws(applier, 0.6f, 0.25f);
             yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+            if (LapDirector.ClearView && on)
+            {
+                // -surgeo-scope-clear-view 1: the applier drawn well back, the scope aimed at the clip (the pose search keeps its shaft out of the line), and a picture of it
+                yield return MoveTip(applier, port, centre - shaft * 0.06f, 1.4f);
+                Scope(centre + Anterior * 0.003f, 0.05f);
+                yield return Wait(0.6f);
+                Moment("clipview_" + s.Name.Replace(' ', '_') + "_" + _worldClips.Count);
+            }
             if (clip) model.gameObject.SetActive(true);
         }
 
