@@ -833,6 +833,7 @@ namespace Surgeo.Runtime
             R(ref _gX); R(ref _gPrev); R(ref _gV); R(ref _gDx); R(ref _gRest); R(ref _gInfo); R(ref _gNodeReg); R(ref _gRegNodes); R(ref _gRegRestMean); R(ref _gRegMass);
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
+            SolidRelease();
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
@@ -4352,6 +4353,7 @@ namespace Surgeo.Runtime
             B(_kEmbed, "_Kin", _gKin); B(_kEmbed, "_AttStart", _gAttStart); B(_kEmbed, "_Att", _gAtt); B(_kEmbed, "_AttItems", _gAttItems); B(_kEmbed, "_NodeFRead", _gNodeF); B(_kEmbed, "_PtOff", _gPtOff);
             B(_kGather, "_NodePtStart", _gNodePtStart); B(_kGather, "_NodePtItems", _gNodePtItems); B(_kGather, "_Dp", _gDp); B(_kGather, "_EmbW", _gEmbW); B(_kGather, "_X", _gX); B(_kGather, "_Info", _gInfo);
             B(_kShapes, "_X", _gX); B(_kShapes, "_Stats", _gStats); B(_kShapes, "_Info", _gInfo); B(_kShapes, "_Shapes", _gShapes); ShapePrevBind(cmd, cs); B(_kShapes, "_DistA", _gDistA); B(_kShapes, "_DistB", _gDistB); B(_kShapes, "_BaseA", _gBaseA); B(_kShapes, "_BaseB", _gBaseB);
+            SolidBind(cmd, cs);      // -surgeo-static-solid (DissectWorld.Solid.cs): the static level-set organs' combined distance, bound to NodeShapes
             B(_kClear, "_GridCount", _gGridCount); B(_kClear, "_GridStart", _gGridStart); B(_kClear, "_GridFill", _gGridFill);
             B(_kInsert, "_X", _gX); B(_kInsert, "_Info", _gInfo); B(_kInsert, "_GridCount", _gGridCount); B(_kInsert, "_GridSlots", _gGridSlots); B(_kInsert, "_Stats", _gStats); B(_kInsert, "_GridStart", _gGridStart);
             B(_kCollide, "_X", _gX); B(_kCollide, "_Drive", _gDrive); B(_kCollide, "_Rest", _gRest); B(_kCollide, "_Info", _gInfo); B(_kCollide, "_GridCount", _gGridCount); B(_kCollide, "_GridSlots", _gGridSlots); B(_kCollide, "_Dx", _gDx); B(_kCollide, "_Stats", _gStats);
@@ -5234,7 +5236,7 @@ namespace Surgeo.Runtime
                         if (s[4] > _deepestEver) _deepestEver = s[4];
                         _overfull += s[5];
                         if (s.Length >= 8) { if (s[6] > _farStatic) _farStatic = s[6]; if (s[7] > _farBody) _farBody = s[7]; }
-                        if (s.Length >= 12) { if (s[8] > _nan) _nan = s[8]; _pushA += s[9]; _pushB += s[10]; }
+                        if (s.Length >= 12) { if (s[8] > _nan) _nan = s[8]; _pushA += s[9]; _pushB += s[10]; SolidCount(s[11]); }
                         _statSteps++;
                     }
                 }
