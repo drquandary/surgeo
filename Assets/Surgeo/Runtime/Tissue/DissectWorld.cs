@@ -117,6 +117,7 @@ namespace Surgeo.Runtime
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             if (sq.sqrMagnitude < 0.5f) return false;
             _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
+            SelfCheckNoteClip(organ, name, centre, ax, sq, half, reach);
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
         }
@@ -3951,6 +3952,7 @@ namespace Surgeo.Runtime
 
         void PositionsUpkeep()
         {
+            SelfCheckTick();
             DumpUpkeep();
             if (_posReading && _posRead.done)
             {

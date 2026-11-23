@@ -2593,6 +2593,7 @@ namespace Surgeo.Demo
             if (Recogniser != null) Recogniser.Measure();
             if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
             if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
+            if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
             Milestone?.Invoke(milestone);
         }

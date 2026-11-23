@@ -1230,6 +1230,7 @@ namespace Surgeo.Demo
                 var follow = placed.gameObject.AddComponent<WorldClipFollow>();
                 follow.Tissue = t; follow.Rest = t.PointCount > 0 ? RestNear(t, centre) : centre; follow.Radius = Mathf.Max(0.003f, radius * 1.5f);
                 _worldClips.Add(placed);
+                if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckClipPlaced(placed);
             }
             yield return Tween(0.5f, u => applier.Jaw = 1f - u);
             Debug.Log("[Surgeo] Plan (world): " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " % (radius " + (radius * 1000f).ToString("0.0") + " mm" + (on ? ")" : "; the world took no clip)") + ".");
