@@ -96,17 +96,26 @@ namespace Surgeo.Runtime
         /// not a splat or shadow draw object, not under an instrument, trocar or soft body, a mesh of at least 200 vertices (a bar or a marker is
         /// not an organ), and inside the cavity when there is one.
         /// </summary>
-        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool haveCavity, Bounds cavity)
+        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool haveCavity, Bounds cavity, bool allMaterials)
         {
             if (mr == null || !mr.enabled || !mr.gameObject.activeInHierarchy) return false;
             string n = mr.name;
             if (n.EndsWith("(splats)") || n.EndsWith("(world splats)") || n.EndsWith("(shadow)")) return false;
             if (mr.GetComponentInParent<LapInstrument>() != null || mr.GetComponentInParent<Trocar>() != null || mr.GetComponentInParent<SoftBodyObject>() != null) return false;
+            // what the world owns or will own: a data tissue (the world builds from it and draws it), a CT organ's own splat draw
+            if (mr.GetComponentInParent<WorldTissue>() != null || mr.GetComponent<CtSplatOrgan>() != null) return false;
             var mf = mr.GetComponent<MeshFilter>();
             if (mf == null || mf.sharedMesh == null || mf.sharedMesh.vertexCount < 200) return false;
             Material[] mats = mr.sharedMaterials;
             if (mats.Length == 0) return false;
-            foreach (Material m in mats) if (m == null || m.shader == null || !m.shader.name.Contains("TissueHDRP") || m.name.EndsWith("_Splat")) return false;
+            // the census asks for ANY tissue material (a mixed organ must show as a failure, not vanish); the attach needs ALL (one splat material per submesh)
+            bool anyTissue = false, allTissue = true;
+            foreach (Material m in mats)
+            {
+                bool t = m != null && m.shader != null && m.shader.name.Contains("TissueHDRP") && !m.name.EndsWith("_Splat");
+                anyTissue |= t; allTissue &= t;
+            }
+            if (allMaterials ? !allTissue : !anyTissue) return false;
             if (haveCavity && !cavity.Intersects(mr.bounds)) return false;
             return true;
         }

@@ -215,7 +215,7 @@ namespace Surgeo.Runtime
                 foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
                     if (mr.forceRenderingOff || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
-                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, cavityKnown, cavityB)) continue;
+                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, cavityKnown, cavityB, false)) continue;
                     if (InView(mr)) names.Add("oldmesh:" + mr.name);
                 }
             }

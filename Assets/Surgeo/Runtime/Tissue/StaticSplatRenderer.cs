@@ -169,10 +169,11 @@ namespace Surgeo.Runtime
                 int found = 0, unreadable = 0;
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
-                    if (!IsPlainTissueMesh(r, haveCavity, cavity)) continue;
+                    if (!IsPlainTissueMesh(r, haveCavity, cavity, false)) continue;
                     MeshFilter f = r.GetComponent<MeshFilter>();
                     if (f == null || seen.Contains(f) || f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null) continue;
                     if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) continue;      // a world organ
+                    if (!IsPlainTissueMesh(r, haveCavity, cavity, true)) { Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' has a mixed material set: it stays a plain mesh."); continue; }
                     if (!f.sharedMesh.isReadable) { unreadable++; Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' mesh is not readable: it stays a plain mesh."); continue; }
                     seen.Add(f); targets.Add(f); extras.Add(f); found++;
                 }
