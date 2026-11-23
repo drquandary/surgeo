@@ -20,12 +20,12 @@ if r.returncode != 0:
 SX = "-surgeo-world-clean -surgeo-data-auto-ports"
 F4 = "-surgeo-world-fill-solid 1 -surgeo-world-contact-skin 1 -surgeo-world-fill-depth 1.0"
 CH = "data:cholecystectomy@s1233"
-BATCH = F4 + " -surgeo-world-rt-clean 1 -surgeo-world-paper-f 1 -surgeo-lap-tip-colliders 2 -surgeo-scope-clear-view 1 -surgeo-selfcheck 1 -surgeo-static-levelset 1 -surgeo-static-levelset-thin 1 -surgeo-static-levelset-every 1 -surgeo-world-clip-snap 1 -surgeo-scope-clip-view 2 -surgeo-world-divide-bridges 30 -surgeo-world-bag-dissect-joins 4 -surgeo-plan-stable-names 1 -surgeo-world-clip-follow-group 1 -surgeo-world-add-hold-edge 1 -surgeo-world-bag-ignore-divided 1 -surgeo-world-cut-split 1 -surgeo-world-levelset 4 -surgeo-world-levelset-organs all -surgeo-world-levelset-cut 1 -surgeo-world-levelset-max 6000000 -surgeo-rt-skip reflections"
+BATCH = F4 + " -surgeo-world-rt-clean 1 -surgeo-world-paper-f 1 -surgeo-lap-tip-colliders 2 -surgeo-scope-clear-view 1 -surgeo-selfcheck 1 -surgeo-static-levelset 1 -surgeo-static-levelset-thin 1 -surgeo-world-clip-snap 1 -surgeo-scope-clip-view 2 -surgeo-world-divide-bridges 30 -surgeo-world-bag-dissect-joins 4 -surgeo-plan-stable-names 1 -surgeo-world-clip-follow-group 1 -surgeo-world-add-hold-edge 1 -surgeo-world-bag-ignore-divided 1 -surgeo-world-cut-split 1 -surgeo-world-levelset 4 -surgeo-world-levelset-organs all -surgeo-world-levelset-cut 1 -surgeo-world-levelset-max 6000000 -surgeo-rt-skip reflections"
 ADD_CHOLE = " -surgeo-world-add Hepatic_artery_proper:r80+Common_hepatic_artery:r80+Trunk_of_right_hepatic_artery:r80+Trunk_of_left_hepatic_artery:r80+Right_hepatic_duct:r80+Left_hepatic_duct:r80+FJ1853:r80+gastroduodenal:coarse"
 RUNS = [("paper4_ls", CH, "build", SX, BATCH + ADD_CHOLE),
         ("paper4_adrenal", "data:left_adrenalectomy", "build", SX, BATCH)]
 DIAG = []
-lines = ["PAPER2 batch 3 run (batch 2 - region B + every tissue mesh on the static level set, clip snap, clip view 2, divide bridges, bag dissect, checks b/e)"]
+lines = ["PAPER2 batch 3 run (batch 2 - region B + clip snap, clip view 2, divide bridges, bag dissect, checks b/e)"]
 for tag, cases, mode, sx, extra in RUNS:
     a = [sys.executable, "-u", RR, tag, cases, mode, "", "--busy", "paper4", "--scene-extra", sx, "--extra=" + extra]
     print("start", tag, flush=True)
