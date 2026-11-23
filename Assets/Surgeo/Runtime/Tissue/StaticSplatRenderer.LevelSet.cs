@@ -31,6 +31,11 @@ namespace Surgeo.Runtime
         static readonly bool s_LevelSet = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
         // -surgeo-static-levelset-thin 1: thin organs (the flood leaked, or surface voxels > half the foreground) get a back: DEVIATION D-C2
         static readonly bool s_Thin = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "1";
+        // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
+        static readonly bool s_Every = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-every") == "1";
+        internal static bool EveryOn => s_Every;
+        /// <summary>Set on the organs the 'every' pass added (outside OrganGive.Organs).</summary>
+        internal bool Extra;
         static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;
         static Bounds s_LsRegion; static bool s_LsRegionKnown;
         // the work arrays are pooled: grown when an organ needs more, kept for the next organ, dropped at the end of the attach pass
@@ -70,6 +75,42 @@ namespace Surgeo.Runtime
             GC.Collect();
         }
 
+        /// <summary>The cavity for the 'every' pass: the lining's bounds plus 2 cm; false when the scene has no lining (everything counts).</summary>
+        internal static bool TryCavity(out Bounds cavity)
+        {
+            cavity = new Bounds(); bool any = false;
+            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
+            {
+                if (g.Lining == null) continue;
+                Renderer r = g.Lining.GetComponent<Renderer>();
+                if (r == null) continue;
+                if (!any) { cavity = r.bounds; any = true; } else cavity.Encapsulate(r.bounds);
+            }
+            if (any) cavity.Expand(0.04f);
+            return any;
+        }
+
+        /// <summary>
+        /// The ONE rule for "a plain tissue mesh in view that the paper's surface must draw": used by TryAttach ('every') and by the self-check
+        /// census (DissectWorld.SelfCheck.cs), so the two cannot disagree. Enabled and active, every material Surgeo/TissueHDRP (none a _Splat copy),
+        /// not a splat or shadow draw object, not under an instrument, trocar or soft body, a mesh of at least 200 vertices (a bar or a marker is
+        /// not an organ), and inside the cavity when there is one.
+        /// </summary>
+        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool haveCavity, Bounds cavity)
+        {
+            if (mr == null || !mr.enabled || !mr.gameObject.activeInHierarchy) return false;
+            string n = mr.name;
+            if (n.EndsWith("(splats)") || n.EndsWith("(world splats)") || n.EndsWith("(shadow)")) return false;
+            if (mr.GetComponentInParent<LapInstrument>() != null || mr.GetComponentInParent<Trocar>() != null || mr.GetComponentInParent<SoftBodyObject>() != null) return false;
+            var mf = mr.GetComponent<MeshFilter>();
+            if (mf == null || mf.sharedMesh == null || mf.sharedMesh.vertexCount < 200) return false;
+            Material[] mats = mr.sharedMaterials;
+            if (mats.Length == 0) return false;
+            foreach (Material m in mats) if (m == null || m.shader == null || !m.shader.name.Contains("TissueHDRP") || m.name.EndsWith("_Splat")) return false;
+            if (haveCavity && !cavity.Intersects(mr.bounds)) return false;
+            return true;
+        }
+
         /// <summary>The level-set bake; false (with the reason logged) leaves the old bake to run.</summary>
         private bool LevelSetBake(Vector3[] v, int[] tris, int[] triSub, List<StaticSplat>[] bySub, bool[] inWorld, out int kept)
         {
@@ -78,6 +119,9 @@ namespace Surgeo.Runtime
             int nt = tris.Length / 3;
             float scale = Mathf.Max(1e-6f, (transform.lossyScale.x + transform.lossyScale.y + transform.lossyScale.z) / 3f);
             float hW = Arg("-surgeo-dissect-world", 3f) * 1e-3f;      // the world's lattice spacing: the paper's particle spacing here
+            // DEVIATION D-E (off unless -surgeo-static-levelset-far-h F > 1): an organ the 'every' pass added, outside the operative region, takes a particle
+            // spacing F times the world's (voxel, band 0.5 h and quad all scale with it; the maths of quad_splat_ms.glsl:208-212, :259, :459-460 is unchanged)
+            if (Extra && !(s_LsRegionKnown && s_LsRegion.Intersects(_renderer.bounds))) hW *= Mathf.Max(1f, Arg("-surgeo-static-levelset-far-h", 1f));
             float hL = hW / scale;
             ComputeShader rcs = Resources.Load<ComputeShader>("Surgeo/DissectWorld");
             if (rcs == null || !SystemInfo.supportsComputeShaders) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no compute shader): old skin."); return false; }
@@ -294,17 +338,23 @@ namespace Surgeo.Runtime
             }
             LsPeak();
             if (cells > 10_000_000L) GC.Collect();
-            int unbound = 0, agree = 0, counted = 0;
+            int unbound = 0, agree = 0, counted = 0, skippedWorld = 0;
             for (int q = 0; q < nk; q++)
             {
                 int t = bestT[q];
                 if (t < 0) { unbound++; continue; }
-                if (inWorld != null && inWorld[t]) continue;      // the world draws this part (-surgeo-world-add radius clip)
+                if (inWorld != null && inWorld[t]) { skippedWorld++; continue; }      // the world draws this part (-surgeo-world-add radius clip)
                 Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = kPos[q] - baseP, N = kN[q], Rest = kPos[q] });
                 kept++;
                 Vector3 tn = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
                 if (tn.sqrMagnitude > 1e-20f) { counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn.normalized)) > 0.866f) agree++; }
+            }
+            if (kept == 0 && skippedWorld > 0)
+            {
+                // the world piece covers all of it (a radius-clipped organ inside the clip): the world draws this organ, nothing is left to bake
+                Debug.Log("[Surgeo] static-levelset: '" + name + "': the static remainder is empty (" + skippedWorld + " candidates all inside the world piece); the world draws it.");
+                return true;
             }
             if (kept == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (" + nk + " candidates, none within reach of a triangle): old skin."); return false; }
             _halfLocal = 0.35f * rad * 8f / nEff;      // = 1.4 s (quad_splat_ms.glsl:208-212, :264)
@@ -313,7 +363,7 @@ namespace Surgeo.Runtime
             s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
-                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
+                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
                       (thickened ? ", thin: thickened by 2 voxels behind the surface (D-C2, +" + addedBack + " voxels)" : "") +
                       ", normals within 30 degrees of the nearest triangle's: " + (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;

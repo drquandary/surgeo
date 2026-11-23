@@ -209,17 +209,14 @@ namespace Surgeo.Runtime
                     if (smr == null || worldOrgan.Contains(smr) || !smr.gameObject.activeInHierarchy || !InView(smr)) continue;
                     names.Add("static:" + smr.name);
                 }
+                // the one rule shared with StaticSplatRenderer.TryAttach ('every'): IsPlainTissueMesh; the cavity applies only when 'every' is on
+                bool cavityKnown = false; Bounds cavityB = new Bounds();
+                if (StaticSplatRenderer.EveryOn) cavityKnown = StaticSplatRenderer.TryCavity(out cavityB);
                 foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
-                    if (!mr.enabled || mr.forceRenderingOff || !mr.gameObject.activeInHierarchy || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
-                    string n = mr.name;
-                    if (n.EndsWith("(splats)") || n.EndsWith("(world splats)") || n.EndsWith("(shadow)")) continue;
-                    if (mr.GetComponentInParent<LapInstrument>() != null || mr.GetComponentInParent<Trocar>() != null) continue;
-                    var mfc = mr.GetComponent<MeshFilter>();
-                    if (mfc == null || mfc.sharedMesh == null || mfc.sharedMesh.vertexCount < 200) continue;      // a bar or a marker, not an organ
-                    bool tissue = false;
-                    foreach (Material m in mr.sharedMaterials) if (m != null && m.shader != null && m.shader.name.Contains("TissueHDRP")) { tissue = true; break; }
-                    if (tissue && InView(mr)) names.Add("oldmesh:" + n);
+                    if (mr.forceRenderingOff || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
+                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, cavityKnown, cavityB)) continue;
+                    if (InView(mr)) names.Add("oldmesh:" + mr.name);
                 }
             }
             var sbn = new System.Text.StringBuilder();

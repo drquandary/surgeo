@@ -151,7 +151,8 @@ namespace Surgeo.Runtime
 
         private static void TryAttach()
         {
-            s_Budget = (int)Arg("-surgeo-static-splat-max", 1_500_000f);
+            s_Budget = (int)Arg("-surgeo-static-splat-max", s_Every ? 4_000_000f : 1_500_000f);
+            if (s_Every) Debug.Log("[Surgeo] static-levelset-every: total splat cap " + s_Budget + " (raised from 1500000 unless -surgeo-static-splat-max is given).");
             var targets = new List<MeshFilter>();
             var seen = new HashSet<MeshFilter>();
             var linings = new HashSet<MeshFilter>();
@@ -160,6 +161,23 @@ namespace Surgeo.Runtime
             // the wall's lining too (it was the last thing left drawn as a mesh): its splats ride its triangles, so they go with the gas and the dents
             if (SurgeoCommandLine.RawValue("-surgeo-static-splat-lining") != "0")
                 foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null && seen.Add(g.Lining)) { targets.Add(g.Lining); linings.Add(g.Lining); }
+            var extras = new HashSet<MeshFilter>();
+            if (s_Every)
+            {
+                // -surgeo-static-levelset-every 1: every plain tissue mesh in the cavity (the census's rule, IsPlainTissueMesh), not only OrganGive's
+                bool haveCavity = TryCavity(out Bounds cavity);
+                int found = 0, unreadable = 0;
+                foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+                {
+                    if (!IsPlainTissueMesh(r, haveCavity, cavity)) continue;
+                    MeshFilter f = r.GetComponent<MeshFilter>();
+                    if (f == null || seen.Contains(f) || f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null) continue;
+                    if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) continue;      // a world organ
+                    if (!f.sharedMesh.isReadable) { unreadable++; Debug.LogWarning("[Surgeo] static-levelset-every: '" + f.name + "' mesh is not readable: it stays a plain mesh."); continue; }
+                    seen.Add(f); targets.Add(f); extras.Add(f); found++;
+                }
+                Debug.Log("[Surgeo] static-levelset-every: " + found + " more tissue meshes taken" + (haveCavity ? " inside the lining's bounds + 2 cm each side" : " (no lining: everywhere)") + (unreadable > 0 ? ", " + unreadable + " not readable" : "") + ".");
+            }
             if (targets.Count == 0)
             {
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
@@ -193,6 +211,7 @@ namespace Surgeo.Runtime
                 var r = f.gameObject.AddComponent<StaticSplatRenderer>();
                 r.SpacingWorld = mm * 1e-3f;
                 r.Inward = linings.Contains(f);
+                r.Extra = extras.Contains(f);
                 r.SplatSize = Arg("-surgeo-static-splat-size", 1.0f);
                 r.Band = Arg("-surgeo-static-splat-band", 1.5f);
                 r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
