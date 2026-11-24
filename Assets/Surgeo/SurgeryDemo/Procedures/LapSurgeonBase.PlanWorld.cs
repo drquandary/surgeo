@@ -1647,6 +1647,13 @@ namespace Surgeo.Demo
                     yield return WorldFreshPositions();
                     if (!_snapHave) break;
                     if (!DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 1.8f, out int vc, out _, out int vexp)) break;
+                    if (DissectWorld.ClipOpenOn)
+                    {
+                        // ClipPick gathers what lies in the open jaws too: the count it will find is the larger of the two
+                        int openN = DissectWorld.Instance.ClipOpenCount(t, _snapPos, _snapOrg, centre, axis, squeeze, 0.0012f, radius * 1.8f);
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick: " + openN + " particles gathered with the open span (" + (DissectWorld.ClipOpenGapHalf * 2e3f).ToString("0.0") + " mm gap, " + (DissectWorld.ClipOpenLenHalf * 2e3f).ToString("0.0") + " mm long) against " + vc + " in the closed slab.");
+                        vc = Mathf.Max(vc, openN);
+                    }
                     int vneed = Mathf.Max(3, Mathf.CeilToInt(0.25f * vexp));
                     if (vc >= vneed) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: " + vc + " particles in the jaws (need " + vneed + (fix > 0 ? ", after re-aiming" : "") + ")."); break; }
                     if (!WorldSlabAt(s, share, 1f, out int rc, out int rneed, out Vector3 c2, out Vector3 a2) || rc < rneed)
