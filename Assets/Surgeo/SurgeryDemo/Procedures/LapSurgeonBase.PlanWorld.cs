@@ -1207,6 +1207,9 @@ namespace Surgeo.Demo
                                             // the tip's actual swept segment, taken back to rest on this chain's own tissue
                                             Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
                                             passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                            // and the blocks the dry run found, by where their specimen-side particles lie: whichever tissues the two sides are (a staying
+                                            // ligament can share a block with an attachment sheet that goes in the bag, which ReleaseJoins of the gland alone never finds)
+                                            if (DissectWorld.Instance != null) { passBroke += DissectWorld.Instance.ReleaseTearBlocksAlong(new[] { ra, rb }, reach + 0.0015f, out int svt); passSlivers += svt; }
                                             // and when the tip really got to the blocks it was sent to (within 1.5 reach at both ends: not blocked, not pushed off),
                                             // along those blocks' own rest places: the nearest surface point of a whole tissue can lie on another piece of it
                                             // The radius shrinks by the miss: the tip was `miss` off the blocks, so only joins within reach + 1.5 mm - miss of their
@@ -1217,6 +1220,7 @@ namespace Surgeo.Demo
                                                 reached++;
                                                 if ((qa - qb).sqrMagnitude < 1e-10f) qb = qa + new Vector3(1e-4f, 0f, 0f);
                                                 passBroke += t.ReleaseJoins(on, new[] { qa, qb }, relRadius, out int sv2); passSlivers += sv2;
+                                                if (DissectWorld.Instance != null) { passBroke += DissectWorld.Instance.ReleaseTearBlocksAlong(new[] { qa, qb }, relRadius, out int svt2); passSlivers += svt2; }
                                             }
                                         });
                                         passStrokes = _strokeCount;
