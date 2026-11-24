@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Debug = UnityEngine.Debug;
@@ -5,94 +6,201 @@ using Debug = UnityEngine.Debug;
 namespace Surgeo.Runtime
 {
     /// <summary>
-    /// -surgeo-static-follow-mm R (default 0: off). A static SHEET follows the world organs it lies against.
-    /// DEVIATION D-FW (not from the paper: the paper's tissue is all particles; here the sheets stay static, variants 3-4 of FAST_PILOT_LOG.md,
-    /// while the bowel and the colon they hold are world organs that the tilt gravity, the gas gap and the dissection move). In final2 and the
-    /// shadow runs the mesentery's pleated frill and the mesocolon's edges were left hanging where the atlas put them once the bowel had moved
-    /// (chole step 16, adrenal steps 8-13). With the switch, once the world is built, each splat of a static organ that is a sheet
-    /// (OrganGive.IsSheet, the auto-add shape test) is bound to the nearest world particle within R of its rest place (DissectWorld.NearestMoving:
-    /// not the lining, not pinned), weight smoothstep(1 - d / R); SkinStatic (DissectSplat.compute) adds weight * (x - rest - drive) of that
-    /// particle in the organ's frame: how far the particle went from where the tilt's blend puts it (the sheet's own blend already moves it with
-    /// the tilt). Generic: by shape and distance, no names.
+    /// -surgeo-static-follow-mm R (default 0: off). A static SHEET follows the world organs it lies against, as one surface.
+    /// DEVIATION D-FW (not from the paper: its tissue is all particles; here the sheets stay static, variants 3-4 of FAST_PILOT_LOG.md, while the
+    /// bowel and the colon they hold are world organs that the tilt gravity, the gas gap and the dissection move). Without it the mesentery's
+    /// pleated frill and the mesocolon's edges were left hanging where the atlas put them (chole step 16, adrenal steps 8-13; confirmed by
+    /// grav0_adrenal). A first version moved each splat by its own nearest particle and shredded the sheets (follow_ls): here the sheet's mesh
+    /// corners move by a smooth field and SkinStatic adds it at the triangle corners, so the splats ride a continuous surface.
+    /// Once the world is built, for a static organ that is a sheet (OrganGive.IsSheet), its corners (welded by position) are sorted:
+    ///   FOLLOW: a movable world particle within R (DissectWorld.NearestMovingK: not the lining, not pinned, not a worked tissue): it takes the
+    ///           inverse-distance mean of its (up to 4) particles' x - rest - drive (how far they went from where the tilt's blend puts them; the
+    ///           sheet's own blend already carries the tilt), at most 6 cm;
+    ///   FIXED:  no movable particle within 4 R: it stays (the sheet's root on the still organs and the wall);
+    ///   FREE:   the rest: a membrane between them, by Jacobi iterations of the mesh graph's mean (warm started, FollowIters an update).
+    /// The world's positions are read back for all following sheets together every FollowEvery frames. Generic: by shape and distance, no names.
     /// </summary>
     public sealed partial class StaticSplatRenderer
     {
         static readonly float s_FollowM = Arg("-surgeo-static-follow-mm", 0f) / 1000f;
-        static ComputeBuffer s_FollowDummyB, s_FollowDummyV;
-        Vector3[] _followRest;          // the splats' rest places (local), kept only with the switch on, until they are bound
-        ComputeBuffer _followBind;
+        const int FollowK = 4, FollowEvery = 3, FollowIters = 24;
+        const float FollowCap = 0.06f;
+        static ComputeBuffer s_FollowDummy;
+        // the world's positions and drives as last read back (all following sheets share them)
+        static Vector3[] s_FX, s_FD;
+        static int s_FVersion, s_FAskedAt = -100, s_FWaiting;
+        static bool s_FollowAny;
+        static int s_FBindFrame = -1;
+
         bool _followOn, _followDone;
-        float _followMost;
+        ComputeBuffer _followDisp;
+        int _followVersion = -1;
+        // welded corners: per source vertex its welded id; per welded id: neighbours, kind (0 free, 1 follow, 2 fixed), particles and weights
+        int[] _fWeld, _fNbStart, _fNb;
+        byte[] _fKind;
+        int[] _fP;
+        float[] _fW;
+        Vector3[] _fU, _fU2, _fLocal;
 
-        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-        struct FollowB { public int P; public float W; }
-
-        /// <summary>At the build: the kernel's follow buffers are always bound (dummies while off); with the switch on the rest places are kept for the binding.</summary>
-        void FollowRegister(StaticSplat[] all)
+        /// <summary>At the build: the kernel's follow buffer is always bound (a dummy while off).</summary>
+        void FollowRegister()
         {
-            if (s_FollowDummyB == null) { s_FollowDummyB = new ComputeBuffer(1, 8); s_FollowDummyB.SetData(new FollowB[] { new FollowB { P = -1 } }); }
-            if (s_FollowDummyV == null) { s_FollowDummyV = new ComputeBuffer(1, 12); s_FollowDummyV.SetData(new Vector3[1]); }
-            _cs.SetBuffer(_kStatic, "_FollowBind", s_FollowDummyB);
-            _cs.SetBuffer(_kStatic, "_FollowX", s_FollowDummyV); _cs.SetBuffer(_kStatic, "_FollowRest", s_FollowDummyV); _cs.SetBuffer(_kStatic, "_FollowDrive", s_FollowDummyV);
+            if (s_FollowDummy == null) { s_FollowDummy = new ComputeBuffer(1, 12); s_FollowDummy.SetData(new Vector3[1]); }
+            _cs.SetBuffer(_kStatic, "_FollowDisp", s_FollowDummy);
             _cs.SetInt("_FollowOn", 0);
-            if (s_FollowM <= 0f || Inward) { _followDone = true; return; }
-            _followRest = new Vector3[all.Length];
-            for (int i = 0; i < all.Length; i++) _followRest[i] = all[i].Rest;
+            if (s_FollowM <= 0f || Inward) _followDone = true;
         }
 
-        /// <summary>Each frame: binds once the world is built (sheets only); true while this organ follows (it is skinned every frame then).</summary>
+        /// <summary>Once a frame for all organs: asks the world's positions back every FollowEvery frames while any sheet follows.</summary>
+        static void FollowPoll()
+        {
+            if (!s_FollowAny || s_FWaiting > 0 || Time.frameCount - s_FAskedAt < FollowEvery) return;
+            DissectWorld w = DissectWorld.Instance;
+            if (w == null || !w.FollowReady) return;
+            s_FAskedAt = Time.frameCount;
+            s_FWaiting = 2;
+            AsyncGPUReadback.Request(w.FollowX, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FX == null || s_FX.Length != d.Length) s_FX = new Vector3[d.Length]; d.CopyTo(s_FX); } FollowGot(); });
+            AsyncGPUReadback.Request(w.FollowDrive, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FD == null || s_FD.Length != d.Length) s_FD = new Vector3[d.Length]; d.CopyTo(s_FD); } FollowGot(); });
+        }
+
+        static void FollowGot() { if (--s_FWaiting <= 0) { s_FWaiting = 0; if (s_FX != null && s_FD != null) s_FVersion++; } }
+
+        /// <summary>Each frame: sorts the corners once the world is built (sheets only); true when a new field was uploaded (skin this frame).</summary>
         bool FollowPrepare()
         {
-            if (_followOn) return DissectWorld.Instance != null && DissectWorld.Instance.FollowReady;
-            if (_followDone) return false;
-            DissectWorld w = DissectWorld.Instance;
-            if (w == null || !w.FollowReady) return false;
-            _followDone = true;
-            Mesh m = _filter.sharedMesh;
-            if (m == null || !m.isReadable || _followRest == null) { _followRest = null; return false; }
-            Vector3[] lv = m.vertices;
-            var wv = new Vector3[lv.Length];
-            for (int i = 0; i < lv.Length; i++) wv[i] = transform.TransformPoint(lv[i]);
-            if (!OrganGive.IsSheet(m, wv, out string why)) { _followRest = null; return false; }
-            var bind = new FollowB[_followRest.Length];
-            int bound = 0;
-            float sum = 0f;
-            for (int i = 0; i < bind.Length; i++)
+            if (!_followOn)
             {
-                Vector3 p = transform.TransformPoint(_followRest[i]);
-                int a = w.NearestMoving(p, s_FollowM, out float d);
-                if (a < 0) { bind[i] = new FollowB { P = -1 }; continue; }
-                float k = Mathf.Clamp01(1f - d / s_FollowM);
-                bind[i] = new FollowB { P = a, W = k * k * (3f - 2f * k) };
-                bound++; sum += d;
+                if (_followDone) return false;
+                DissectWorld w = DissectWorld.Instance;
+                if (w == null || !w.FollowReady) return false;
+                if (s_FBindFrame == Time.frameCount) return false;      // one organ looked at a frame (the shape test reads the whole mesh)
+                s_FBindFrame = Time.frameCount;
+                _followDone = true;
+                if (!FollowBind(w)) return false;
+                _followOn = true;
+                s_FollowAny = true;
             }
-            _followRest = null;
-            if (bound == 0) { Debug.Log("[Surgeo] static-follow: '" + name + "' is a sheet (" + why + ") but no world particle lies within " + (s_FollowM * 1e3f).ToString("0") + " mm of it: it stays as it is."); return false; }
-            _followBind = new ComputeBuffer(bind.Length, 8);
-            _followBind.SetData(bind);
-            _followOn = true;
-            _followMost = 0.08f;      // the bounds' margin while following (m)
-            Debug.Log("[Surgeo] static-follow: '" + name + "' (" + why + "): " + bound + " of " + bind.Length + " splats follow the world particle they lie against (within " +
-                      (s_FollowM * 1e3f).ToString("0") + " mm, mean " + (sum / bound * 1e3f).ToString("0.0") + " mm).");
+            if (s_FVersion == _followVersion || s_FX == null || s_FD == null) return false;
+            _followVersion = s_FVersion;
+            FollowSolve();
             return true;
         }
 
-        void FollowParams(CommandBuffer cmd, bool on)
+        bool FollowBind(DissectWorld w)
         {
-            if (!on) { cmd.SetComputeIntParam(_cs, "_FollowOn", 0); return; }
-            DissectWorld w = DissectWorld.Instance;
-            cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowBind", _followBind);
-            cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowX", w.FollowX);
-            cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowRest", w.FollowRest);
-            cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowDrive", w.FollowDrive);
-            cmd.SetComputeMatrixParam(_cs, "_FollowW2L", transform.worldToLocalMatrix);
+            Mesh m = _filter.sharedMesh;
+            if (m == null || !m.isReadable) return false;
+            Vector3[] lv = m.vertices;
+            var wv = new Vector3[lv.Length];
+            for (int i = 0; i < lv.Length; i++) wv[i] = transform.TransformPoint(lv[i]);
+            if (!OrganGive.IsSheet(m, wv, out string why)) return false;
+            // weld by position
+            var weldOf = new Dictionary<Vector3, int>(lv.Length);
+            _fWeld = new int[lv.Length];
+            var reps = new List<int>(lv.Length);
+            for (int i = 0; i < lv.Length; i++)
+            {
+                if (!weldOf.TryGetValue(lv[i], out int id)) { id = reps.Count; weldOf[lv[i]] = id; reps.Add(i); }
+                _fWeld[i] = id;
+            }
+            int n = reps.Count;
+            // neighbours from the triangles
+            var nb = new List<int>[n];
+            for (int i = 0; i < n; i++) nb[i] = new List<int>(6);
+            int[] tris = m.triangles;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = _fWeld[tris[t + e]], b = _fWeld[tris[t + (e + 1) % 3]];
+                    if (a == b) continue;
+                    if (!nb[a].Contains(b)) nb[a].Add(b);
+                    if (!nb[b].Contains(a)) nb[b].Add(a);
+                }
+            _fNbStart = new int[n + 1];
+            var flat = new List<int>(n * 6);
+            for (int i = 0; i < n; i++) { _fNbStart[i] = flat.Count; flat.AddRange(nb[i]); }
+            _fNbStart[n] = flat.Count;
+            _fNb = flat.ToArray();
+            // sort the corners
+            _fKind = new byte[n];
+            _fP = new int[n * FollowK];
+            _fW = new float[n * FollowK];
+            var idx = new int[FollowK];
+            var dist = new float[FollowK];
+            var one = new int[1];
+            var oneD = new float[1];
+            int follow = 0, fixedN = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Vector3 p = wv[reps[i]];
+                for (int k = 0; k < FollowK; k++) _fP[i * FollowK + k] = -1;
+                int c = w.NearestMovingK(p, s_FollowM, s_FollowM, idx, dist);
+                if (c > 0)
+                {
+                    float sw = 0f;
+                    for (int k = 0; k < c; k++) { float wk = 1f / Mathf.Max(0.0005f, dist[k]); _fP[i * FollowK + k] = idx[k]; _fW[i * FollowK + k] = wk; sw += wk; }
+                    for (int k = 0; k < c; k++) _fW[i * FollowK + k] /= sw;
+                    _fKind[i] = 1; follow++;
+                    continue;
+                }
+                if (w.NearestMovingK(p, s_FollowM, 4f * s_FollowM, one, oneD) == 0) { _fKind[i] = 2; fixedN++; }
+            }
+            if (follow == 0) { Debug.Log("[Surgeo] static-follow: '" + name + "' is a sheet (" + why + ") but no corner lies within " + (s_FollowM * 1e3f).ToString("0") + " mm of a movable world particle: it stays as it is."); return false; }
+            _fU = new Vector3[n]; _fU2 = new Vector3[n]; _fLocal = new Vector3[lv.Length];
+            _followDisp = new ComputeBuffer(lv.Length, 12);
+            _followDisp.SetData(_fLocal);
+            Debug.Log("[Surgeo] static-follow: '" + name + "' (" + why + "): " + n + " corners, " + follow + " follow the world (within " + (s_FollowM * 1e3f).ToString("0") +
+                      " mm), " + fixedN + " fixed (no moving organ within " + (4f * s_FollowM * 1e3f).ToString("0") + " mm), " + (n - follow - fixedN) + " between them as a membrane.");
+            return true;
+        }
+
+        void FollowSolve()
+        {
+            Vector3[] rest = DissectWorld.Instance != null ? DissectWorld.Instance.FollowRestCpu : null;
+            if (rest == null) return;
+            int n = _fKind.Length;
+            for (int i = 0; i < n; i++)
+            {
+                if (_fKind[i] != 1) { if (_fKind[i] == 2) _fU[i] = Vector3.zero; continue; }
+                Vector3 d = Vector3.zero;
+                for (int k = 0; k < FollowK; k++)
+                {
+                    int a = _fP[i * FollowK + k];
+                    if (a < 0 || a >= s_FX.Length || a >= s_FD.Length || a >= rest.Length) continue;
+                    d += _fW[i * FollowK + k] * (s_FX[a] - rest[a] - s_FD[a]);
+                }
+                float L = d.magnitude;
+                if (L > FollowCap) d *= FollowCap / L;
+                _fU[i] = transform.InverseTransformVector(d);
+            }
+            for (int it = 0; it < FollowIters; it++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (_fKind[i] != 0) { _fU2[i] = _fU[i]; continue; }
+                    int s0 = _fNbStart[i], s1 = _fNbStart[i + 1];
+                    if (s1 <= s0) { _fU2[i] = _fU[i]; continue; }
+                    Vector3 sum = Vector3.zero;
+                    for (int j = s0; j < s1; j++) sum += _fU[_fNb[j]];
+                    _fU2[i] = sum / (s1 - s0);
+                }
+                var tmp = _fU; _fU = _fU2; _fU2 = tmp;
+            }
+            for (int v = 0; v < _fLocal.Length; v++) _fLocal[v] = _fU[_fWeld[v]];
+            _followDisp.SetData(_fLocal);
+        }
+
+        void FollowParams(CommandBuffer cmd)
+        {
+            if (!_followOn) { cmd.SetComputeIntParam(_cs, "_FollowOn", 0); return; }
+            cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowDisp", _followDisp);
             cmd.SetComputeIntParam(_cs, "_FollowOn", 1);
         }
 
         void FollowRelease()
         {
-            if (_cs != null && s_FollowDummyB != null) _cs.SetBuffer(_kStatic, "_FollowBind", s_FollowDummyB);      // the kernel never holds a released buffer
-            _followBind?.Release(); _followBind = null; _followOn = false;
+            if (_cs != null && s_FollowDummy != null) _cs.SetBuffer(_kStatic, "_FollowDisp", s_FollowDummy);      // the kernel never holds a released buffer
+            _followDisp?.Release(); _followDisp = null; _followOn = false;
         }
     }
 }

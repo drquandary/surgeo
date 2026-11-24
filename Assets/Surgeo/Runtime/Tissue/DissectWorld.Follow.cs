@@ -8,22 +8,26 @@ namespace Surgeo.Runtime
     {
         internal bool FollowReady => _built && _gX != null && _gRest != null && _gDrive != null && _rest != null && _info != null;
         internal ComputeBuffer FollowX => _gX;
-        internal ComputeBuffer FollowRest => _gRest;
         internal ComputeBuffer FollowDrive => _gDrive;
+        /// <summary>The particles' rest places (world, as built; the same order as the GPU buffers).</summary>
+        internal Vector3[] FollowRestCpu => _rest;
 
         Dictionary<long, List<int>> _followHash;
         float _followCell;
 
         static long FollowKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        /// <summary>The particle (rest place, world) nearest p within r that the world may move (not the lining's, not pinned); -1 when none.</summary>
-        internal int NearestMoving(Vector3 p, float r, out float dist)
+        /// <summary>
+        /// Up to idx.Length particles nearest p within maxDist (rest places, world) that the world may move: not the lining's, not pinned, not a
+        /// worked tissue (the specimen and its group: a sheet bound to them went to the bag with it). Sorted nearest first; returns the count.
+        /// The hash is made once, in cells of the first call's cell size.
+        /// </summary>
+        internal int NearestMovingK(Vector3 p, float cell, float maxDist, int[] idx, float[] dist)
         {
-            dist = float.MaxValue;
-            if (!FollowReady || r <= 0f) return -1;
-            if (_followHash == null || _followCell != r)
+            if (!FollowReady || cell <= 0f || idx.Length == 0) return 0;
+            if (_followHash == null)
             {
-                _followCell = r;
+                _followCell = cell;
                 _followHash = new Dictionary<long, List<int>>();
                 int n = Mathf.Min(_nodes, Mathf.Min(_rest.Length, _info.Length));
                 for (int a = 0; a < n; a++)
@@ -31,27 +35,37 @@ namespace Surgeo.Runtime
                     if ((_info[a] & PinBit) != 0) continue;
                     int oi = (_info[a] >> 16) & 0xFFF;
                     if (oi < 0 || oi >= _organs.Count || _organs[oi].Lining) continue;
-                    // not the tissues the surgeon works on (the specimen, its vessels, the group it is bagged with): a sheet bound
-                    // to them was dragged to the bag with the specimen (review of 0062cb74)
                     if (_organs[oi].IsTissue || _organs[oi].Group == 1) continue;
                     Vector3 q = _rest[a];
-                    long k = FollowKey(Mathf.FloorToInt(q.x / r), Mathf.FloorToInt(q.y / r), Mathf.FloorToInt(q.z / r));
+                    long k = FollowKey(Mathf.FloorToInt(q.x / cell), Mathf.FloorToInt(q.y / cell), Mathf.FloorToInt(q.z / cell));
                     if (!_followHash.TryGetValue(k, out List<int> l)) _followHash[k] = l = new List<int>(8);
                     l.Add(a);
                 }
             }
-            int cx = Mathf.FloorToInt(p.x / r), cy = Mathf.FloorToInt(p.y / r), cz = Mathf.FloorToInt(p.z / r);
-            float best = r * r;
-            int found = -1;
-            for (int x = cx - 1; x <= cx + 1; x++)
-                for (int y = cy - 1; y <= cy + 1; y++)
-                    for (int z = cz - 1; z <= cz + 1; z++)
+            float c = _followCell;
+            int rings = Mathf.Max(1, Mathf.CeilToInt(maxDist / c));
+            int cx = Mathf.FloorToInt(p.x / c), cy = Mathf.FloorToInt(p.y / c), cz = Mathf.FloorToInt(p.z / c);
+            float max2 = maxDist * maxDist;
+            int count = 0;
+            for (int x = cx - rings; x <= cx + rings; x++)
+                for (int y = cy - rings; y <= cy + rings; y++)
+                    for (int z = cz - rings; z <= cz + rings; z++)
                     {
                         if (!_followHash.TryGetValue(FollowKey(x, y, z), out List<int> l)) continue;
-                        foreach (int a in l) { float d2 = (_rest[a] - p).sqrMagnitude; if (d2 < best) { best = d2; found = a; } }
+                        foreach (int a in l)
+                        {
+                            float d2 = (_rest[a] - p).sqrMagnitude;
+                            if (d2 > max2) continue;
+                            float d = Mathf.Sqrt(d2);
+                            // insertion into the sorted short list
+                            int at = count < idx.Length ? count : idx.Length - 1;
+                            if (count == idx.Length && d >= dist[at]) continue;
+                            while (at > 0 && dist[at - 1] > d) { idx[at] = idx[at - 1]; dist[at] = dist[at - 1]; at--; }
+                            idx[at] = a; dist[at] = d;
+                            if (count < idx.Length) count++;
+                        }
                     }
-            if (found >= 0) dist = Mathf.Sqrt(best);
-            return found;
+            return count;
         }
     }
 }
