@@ -16,19 +16,21 @@ namespace Surgeo.Runtime
     ///   FOLLOW: a movable world particle within R (DissectWorld.NearestMovingK: not the lining, not pinned, not a worked tissue): it takes the
     ///           inverse-distance mean of its (up to 4) particles' x - rest - drive (how far they went from where the tilt's blend puts them; the
     ///           sheet's own blend already carries the tilt), at most 6 cm;
-    ///   FIXED:  no movable particle within 4 R: it stays (the sheet's root on the still organs and the wall);
-    ///   FREE:   the rest: a membrane between them, by Jacobi iterations of the mesh graph's mean (warm started, FollowIters an update).
+    ///   FIXED:  over 10 R along the sheet (shortest paths over its edges) from every following corner: it stays (the sheet's root);
+    ///   FREE:   the rest: a membrane between them, by Jacobi iterations of the mesh graph's mean (warm started, FollowIters an update; none while the corners stay put).
     /// The world's positions are read back for all following sheets together every FollowEvery frames. Generic: by shape and distance, no names.
     /// </summary>
     public sealed partial class StaticSplatRenderer
     {
         static readonly float s_FollowM = Arg("-surgeo-static-follow-mm", 0f) / 1000f;
-        const int FollowK = 4, FollowEvery = 3, FollowIters = 24;
+        const int FollowK = 4, FollowEvery = 3, FollowIters = 8;
+        const float FollowFixedR = 10f;      // FIXED beyond this many R along the sheet (geodesic) from the following corners
         const float FollowCap = 0.06f;
         static ComputeBuffer s_FollowDummy;
         // the world's positions and drives as last read back (all following sheets share them)
         static Vector3[] s_FX, s_FD;
         static int s_FVersion, s_FAskedAt = -100, s_FWaiting;
+        static bool s_FOkX, s_FOkD;
         static bool s_FollowAny;
         static int s_FBindFrame = -1;
 
@@ -58,12 +60,12 @@ namespace Surgeo.Runtime
             DissectWorld w = DissectWorld.Instance;
             if (w == null || !w.FollowReady) return;
             s_FAskedAt = Time.frameCount;
-            s_FWaiting = 2;
-            AsyncGPUReadback.Request(w.FollowX, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FX == null || s_FX.Length != d.Length) s_FX = new Vector3[d.Length]; d.CopyTo(s_FX); } FollowGot(); });
-            AsyncGPUReadback.Request(w.FollowDrive, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FD == null || s_FD.Length != d.Length) s_FD = new Vector3[d.Length]; d.CopyTo(s_FD); } FollowGot(); });
+            s_FWaiting = 2; s_FOkX = s_FOkD = false;
+            AsyncGPUReadback.Request(w.FollowX, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FX == null || s_FX.Length != d.Length) s_FX = new Vector3[d.Length]; d.CopyTo(s_FX); s_FOkX = true; } FollowGot(); });
+            AsyncGPUReadback.Request(w.FollowDrive, req => { if (!req.hasError) { var d = req.GetData<Vector3>(); if (s_FD == null || s_FD.Length != d.Length) s_FD = new Vector3[d.Length]; d.CopyTo(s_FD); s_FOkD = true; } FollowGot(); });
         }
 
-        static void FollowGot() { if (--s_FWaiting <= 0) { s_FWaiting = 0; if (s_FX != null && s_FD != null) s_FVersion++; } }
+        static void FollowGot() { if (--s_FWaiting <= 0) { s_FWaiting = 0; if (s_FOkX && s_FOkD) s_FVersion++; } }      // both read this round, or no new field
 
         /// <summary>Each frame: sorts the corners once the world is built (sheets only); true when a new field was uploaded (skin this frame).</summary>
         bool FollowPrepare()
@@ -82,8 +84,7 @@ namespace Surgeo.Runtime
             }
             if (s_FVersion == _followVersion || s_FX == null || s_FD == null) return false;
             _followVersion = s_FVersion;
-            FollowSolve();
-            return true;
+            return FollowSolve();
         }
 
         bool FollowBind(DissectWorld w)
@@ -127,8 +128,6 @@ namespace Surgeo.Runtime
             _fW = new float[n * FollowK];
             var idx = new int[FollowK];
             var dist = new float[FollowK];
-            var one = new int[1];
-            var oneD = new float[1];
             int follow = 0, fixedN = 0;
             for (int i = 0; i < n; i++)
             {
@@ -141,24 +140,45 @@ namespace Surgeo.Runtime
                     for (int k = 0; k < c; k++) { float wk = 1f / Mathf.Max(0.0005f, dist[k]); _fP[i * FollowK + k] = idx[k]; _fW[i * FollowK + k] = wk; sw += wk; }
                     for (int k = 0; k < c; k++) _fW[i * FollowK + k] /= sw;
                     _fKind[i] = 1; follow++;
-                    continue;
                 }
-                if (w.NearestMovingK(p, s_FollowM, 4f * s_FollowM, one, oneD) == 0) { _fKind[i] = 2; fixedN++; }
             }
+            // FIXED: farther than FollowFixedR * R along the sheet (shortest paths over its edges, from the following corners) or not reached
+            // (a wide band, so the membrane between them stretches little: splats keep their size and part above about 1.4x, review of 00dc648c)
+            var gd = new float[n];
+            var inQ = new bool[n];
+            var q = new Queue<int>();
+            for (int i = 0; i < n; i++) { gd[i] = _fKind[i] == 1 ? 0f : float.MaxValue; if (_fKind[i] == 1) { q.Enqueue(i); inQ[i] = true; } }
+            while (q.Count > 0)
+            {
+                int i = q.Dequeue(); inQ[i] = false;
+                Vector3 pi = wv[reps[i]];
+                for (int j = _fNbStart[i]; j < _fNbStart[i + 1]; j++)
+                {
+                    int o = _fNb[j];
+                    float nd = gd[i] + (wv[reps[o]] - pi).magnitude;
+                    if (nd < gd[o]) { gd[o] = nd; if (!inQ[o]) { q.Enqueue(o); inQ[o] = true; } }
+                }
+            }
+            for (int i = 0; i < n; i++) if (_fKind[i] == 0 && gd[i] > FollowFixedR * s_FollowM) { _fKind[i] = 2; fixedN++; }
             if (follow == 0) { Debug.Log("[Surgeo] static-follow: '" + name + "' is a sheet (" + why + ") but no corner lies within " + (s_FollowM * 1e3f).ToString("0") + " mm of a movable world particle: it stays as it is."); return false; }
             _fU = new Vector3[n]; _fU2 = new Vector3[n]; _fLocal = new Vector3[lv.Length];
             _followDisp = new ComputeBuffer(lv.Length, 12);
             _followDisp.SetData(_fLocal);
             Debug.Log("[Surgeo] static-follow: '" + name + "' (" + why + "): " + n + " corners, " + follow + " follow the world (within " + (s_FollowM * 1e3f).ToString("0") +
-                      " mm), " + fixedN + " fixed (no moving organ within " + (4f * s_FollowM * 1e3f).ToString("0") + " mm), " + (n - follow - fixedN) + " between them as a membrane.");
+                      " mm), " + fixedN + " fixed (over " + (FollowFixedR * s_FollowM * 1e3f).ToString("0") + " mm along the sheet from them), " + (n - follow - fixedN) + " between them as a membrane.");
             return true;
         }
 
-        void FollowSolve()
+        int _fQuiet;
+        bool _fSettled;
+
+        /// <summary>The new field: the following corners from the read-back positions, then the membrane; false (nothing uploaded) when they moved under 0.5 mm for a while.</summary>
+        bool FollowSolve()
         {
             Vector3[] rest = DissectWorld.Instance != null ? DissectWorld.Instance.FollowRestCpu : null;
-            if (rest == null) return;
+            if (rest == null) return false;
             int n = _fKind.Length;
+            float most = 0f;
             for (int i = 0; i < n; i++)
             {
                 if (_fKind[i] != 1) { if (_fKind[i] == 2) _fU[i] = Vector3.zero; continue; }
@@ -171,10 +191,16 @@ namespace Surgeo.Runtime
                 }
                 float L = d.magnitude;
                 if (L > FollowCap) d *= FollowCap / L;
-                _fU[i] = transform.InverseTransformVector(d);
+                Vector3 u = transform.InverseTransformVector(d);
+                most = Mathf.Max(most, (u - _fU[i]).sqrMagnitude);
+                _fU[i] = u;
             }
+            float scale = Mathf.Max(1e-6f, transform.lossyScale.x);
+            if (Mathf.Sqrt(most) * scale < 0.0005f) { if (++_fQuiet > 3 && _fSettled) return false; } else { _fQuiet = 0; _fSettled = false; }
+            float sweep = 0f;      // the largest change in the last sweep: the membrane has settled when it is under 0.1 mm
             for (int it = 0; it < FollowIters; it++)
             {
+                sweep = 0f;
                 for (int i = 0; i < n; i++)
                 {
                     if (_fKind[i] != 0) { _fU2[i] = _fU[i]; continue; }
@@ -182,12 +208,16 @@ namespace Surgeo.Runtime
                     if (s1 <= s0) { _fU2[i] = _fU[i]; continue; }
                     Vector3 sum = Vector3.zero;
                     for (int j = s0; j < s1; j++) sum += _fU[_fNb[j]];
-                    _fU2[i] = sum / (s1 - s0);
+                    Vector3 nu = sum / (s1 - s0);
+                    sweep = Mathf.Max(sweep, (nu - _fU[i]).sqrMagnitude);
+                    _fU2[i] = nu;
                 }
                 var tmp = _fU; _fU = _fU2; _fU2 = tmp;
             }
+            _fSettled = Mathf.Sqrt(sweep) * scale < 0.0001f;
             for (int v = 0; v < _fLocal.Length; v++) _fLocal[v] = _fU[_fWeld[v]];
             _followDisp.SetData(_fLocal);
+            return true;
         }
 
         void FollowParams(CommandBuffer cmd)
