@@ -200,7 +200,15 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     }
     float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
     float3 n = r.n;
-    if (r.pad > 0.5 && _FillEye.w > 0) { float3 te = _FillEye.xyz - x; float tl = length(te); if (tl > 1e-9) n = te / tl; }
+    // -surgeo-static-fill-shade 1 (_FillEye.w 2): an interior splat still faces the eye (it covers), but is lit with the stored surface normal turned
+    // to the eye; lit with the eye direction itself every one caught the coaxial scope lamp's highlight and the sheets' cut faces sparkled like glass
+    // (fillnograv frames 1860-2160)
+    bool fillShade = false; float3 sn = r.n;
+    if (r.pad > 0.5 && _FillEye.w > 0)
+    {
+        float3 te = _FillEye.xyz - x; float tl = length(te);
+        if (tl > 1e-9) { n = te / tl; if (_FillEye.w > 1.5) { fillShade = true; sn = dot(r.n, n) < 0 ? -r.n : r.n; } }
+    }
     else if (_FaceEye.w > 0)
     {
         // the lining rises and turns with the gas: with the facing it had as built, and that outward, it was lit from
@@ -227,6 +235,7 @@ void SkinStatic(uint id : SV_DispatchThreadID)
             x += rh * (Rp + W * h - dist);
             float q = dd - 1.0;
             n = normalize(n - q / dd * dot(n, rh) * rh);      // n' ~ J^-T n, J = I + q r r^T
+            if (fillShade) sn = normalize(sn - q / dd * dot(sn, rh) * rh);
         }
         float disp = length(x - x0);
         if (disp > 1e-7)
@@ -241,10 +250,11 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     float3 th = t * (_Half * grow), bh = bt * (_Half * grow);
     g_Col = 0xBF4080FFu;
     if (_ProbeEye.w > 0 && dot(n, _ProbeEye.xyz - x) < 0) { bh = -bh; n = -n; g_Col = 0x01FF00FFu; }
+    if (!fillShade) sn = n;
     float3 r0 = r.rest - th - bh, r1 = r.rest + th - bh, r2 = r.rest + th + bh, r3 = r.rest - th + bh;
     uint q = (uint)(_StaticFirst + s);
-    WriteVertex(4 * q + 0, x - th - bh, n, float2(-1, -1), float2(r0.z, n.z), r0.xy, n.xy);
-    WriteVertex(4 * q + 1, x + th - bh, n, float2(1, -1), float2(r1.z, n.z), r1.xy, n.xy);
-    WriteVertex(4 * q + 2, x + th + bh, n, float2(1, 1), float2(r2.z, n.z), r2.xy, n.xy);
-    WriteVertex(4 * q + 3, x - th + bh, n, float2(-1, 1), float2(r3.z, n.z), r3.xy, n.xy);
+    WriteVertex(4 * q + 0, x - th - bh, sn, float2(-1, -1), float2(r0.z, sn.z), r0.xy, sn.xy);
+    WriteVertex(4 * q + 1, x + th - bh, sn, float2(1, -1), float2(r1.z, sn.z), r1.xy, sn.xy);
+    WriteVertex(4 * q + 2, x + th + bh, sn, float2(1, 1), float2(r2.z, sn.z), r2.xy, sn.xy);
+    WriteVertex(4 * q + 3, x - th + bh, sn, float2(-1, 1), float2(r3.z, sn.z), r3.xy, sn.xy);
 }

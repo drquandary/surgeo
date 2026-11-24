@@ -43,6 +43,8 @@ namespace Surgeo.Runtime
         static readonly float s_SheetM = Arg("-surgeo-static-sheet-mm", 0f) / 1000f;
         // -surgeo-static-fill 1: the organ's inside filled with interior splats (FILL1 phase 2, below after the band's splats); FillDepth deep under a thick organ's skin
         static readonly bool s_Fill = SurgeoCommandLine.RawValue("-surgeo-static-fill") == "1";
+        // -surgeo-static-fill-shade 1 (with -surgeo-static-fill): the interior splats face the eye but are lit with the nearest surface normal (DissectSplat.compute SkinStatic)
+        static readonly bool s_FillShade = SurgeoCommandLine.RawValue("-surgeo-static-fill-shade") == "1";
         const float FillDepth = 0.008f;
         int _fillCount;
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live

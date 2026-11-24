@@ -557,7 +557,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(_cs, "_FaceEye", new Vector4(eyeL.x, eyeL.y, eyeL.z, 1f));
             }
             else cmd.SetComputeVectorParam(_cs, "_FaceEye", Vector4.zero);
-            cmd.SetComputeVectorParam(_cs, "_FillEye", _fillCount > 0 && s_FillEyeOk ? new Vector4(_fillEyeL.x, _fillEyeL.y, _fillEyeL.z, 1f) : Vector4.zero);
+            cmd.SetComputeVectorParam(_cs, "_FillEye", _fillCount > 0 && s_FillEyeOk ? new Vector4(_fillEyeL.x, _fillEyeL.y, _fillEyeL.z, s_FillShade ? 2f : 1f) : Vector4.zero);
             if (s_HollowProbe)
             {
                 // -surgeo-hollow-probe 1: the eye in this mesh's space, so SkinStatic can find the skin splats facing away from it
