@@ -406,10 +406,11 @@ namespace Surgeo.Runtime
                 SightPushing = false;
                 _drop.Clear();
                 bool anyChanged = false;
+                foreach (var kv in _pushed) Follow(kv.Value.Contacts, dt, false, out bool _, kv.Value.Filter != null ? kv.Value.Filter.name : "?");
+                if (s_SightShared && _sightKey != null) { long cu = FrameCost.Begin(); SightShared(); FrameCost.End("OrganGive sight shared", cu); }
                 foreach (var kv in _pushed)
                 {
                     Pushed p = kv.Value;
-                    Follow(p.Contacts, dt, false, out bool any, p.Filter != null ? p.Filter.name : "?");
                     p.Changed = p.Contacts.Count != p.ShownCount;
                     if (!p.Changed) foreach (Contact c in p.Contacts.Values) if (c.MovedSinceShown() > WriteStep) { p.Changed = true; break; }
                     if (p.Changed) { anyChanged = true; foreach (Contact c in p.Contacts.Values) c.Shown(); p.ShownCount = p.Contacts.Count; }
@@ -464,9 +465,11 @@ namespace Surgeo.Runtime
             }
             _seamAdd.Clear();
             foreach (Pushed o in _owners)
-                foreach (Contact c in o.Contacts.Values)
+                foreach (var kc in o.Contacts)
                 {
+                    Contact c = kc.Value;
                     if (c.Push.sqrMagnitude <= 1e-12f) continue;
+                    if (s_SightShared && kc.Key == _sightKey) continue;     // the shared sight field already moves every organ in its column (a seam would add it twice)
                     Bounds box = ColumnBox(c);
                     foreach (MeshFilter f in Organs)
                     {
@@ -1920,6 +1923,55 @@ namespace Surgeo.Runtime
         }
 
         public void ClearSight() => _sightOn = false;
+
+        // -surgeo-give-sight-shared 1 (default off). Not from the paper (OrganGive is Surgeo's give of the static meshes; the paper has no
+        // static tissue). Each organ across the line of sight was pushed its own way by its own need, and its neighbours went along only
+        // within SeamFade (6 mm) of it, adding their own pushes on top: in final2_adrenal (steps 8-13) the mesentery went 46 mm, the jejunum
+        // segments 16-20 mm, the transverse mesocolon 36 mm, so the 4 mm seam bands tore (ragged bowel ends, a hollow look, the mesocolon
+        // edge shown from below) and touching pieces passed through each other. With the switch, the largest sight push (after its easing)
+        // is the one field of the line of sight: every organ whose bounds meet that column gets the same push, so the field is continuous
+        // across touching organs (they move as one body, the way a held loop takes its mesentery with it); the sight takes no seams.
+        static readonly bool s_SightShared = SurgeoCommandLine.RawValue("-surgeo-give-sight-shared") == "1";
+        int _sightSharedLogs;
+        int _sightSharedLast = -1;
+
+        void SightShared()
+        {
+            Contact lead = null;
+            Pushed leadOf = null;
+            foreach (Pushed p in _pushed.Values)
+                if (p.Contacts.TryGetValue(_sightKey, out Contact c) && c.Push.sqrMagnitude > 1e-12f && (lead == null || c.Push.sqrMagnitude > lead.Push.sqrMagnitude)) { lead = c; leadOf = p; }
+            if (lead == null) return;     // no sight push: the copies ease back by themselves (Follow, Relax)
+            // The column is the whole line of sight, not the lead organ's pressed stretch: an organ across the line elsewhere
+            // (a loop near the lens while the lead lies near the target) must still be cleared by the one field.
+            lead.From = _sightA; lead.To = _sightB;
+            Bounds box = ColumnBox(lead);
+            int moved = 0;
+            foreach (MeshFilter f in Organs)
+            {
+                if (f == null || !f.gameObject.activeInHierarchy) continue;
+                if (!_pushed.TryGetValue(f, out Pushed p))
+                {
+                    if (!Near(f, box)) continue;
+                    Basis b = BasisOf(f);
+                    if (b == null || !b.Bounds.Intersects(box)) continue;
+                    p = Take(f, b);
+                    if (p == null) continue;
+                }
+                else if (!p.Basis.Bounds.Intersects(box) && !p.Contacts.ContainsKey(_sightKey)) continue;
+                if (!p.Contacts.TryGetValue(_sightKey, out Contact c)) { c = new Contact(); p.Contacts[_sightKey] = c; }
+                moved++;
+                if (c == lead) continue;
+                c.Push = lead.Push; c.From = lead.From; c.To = lead.To; c.Ahead = lead.Ahead; c.TargetDir = lead.TargetDir;
+                c.Target = lead.Target; c.Need = lead.Need; c.LastNeed = lead.LastNeed; c.Pressing = lead.Pressing; c.Seen = true;
+            }
+            if (moved != _sightSharedLast && _sightSharedLogs < 40)
+            {
+                _sightSharedLogs++;
+                Debug.Log("[Surgeo] Organ give: sight shared: " + moved + " organs under one line-of-sight push of " + (lead.Push.magnitude * 1000f).ToString("0.0") + " mm (lead " + (leadOf.Filter != null ? leadOf.Filter.name : "?") + ").");
+            }
+            _sightSharedLast = moved;
+        }
 
         /// <summary>The most an organ or the lining needs to give way to the instrument now (m; 0: none).</summary>
         public float NeedOf(LapInstrument tool)
