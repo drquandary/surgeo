@@ -25,7 +25,7 @@ namespace Surgeo.Runtime
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Organ Give")]
     [DefaultExecutionOrder(200)]
-    public sealed class OrganGive : MonoBehaviour, WallDent.IMeshPush
+    public sealed partial class OrganGive : MonoBehaviour, WallDent.IMeshPush
     {
         public List<MeshFilter> Organs = new List<MeshFilter>();
         [Tooltip("The lining of the cavity (it faces into it).")]
@@ -290,6 +290,7 @@ namespace Surgeo.Runtime
             // The clearance field is made from the meshes as built, not as pushed (made again after the table tilted
             // while the cannulas pushed the liver, it put the lining and the liver where the pushes had them).
             if (Clearance != null) Clearance.MeshOf = BuiltMesh;
+            AttachSheets();     // -surgeo-sheet-attach-mm (OrganGive.Attach.cs; nothing when off)
         }
 
         /// <summary>Writes that eased a mesh back before giving it back (it was still drawn pushed).</summary>
@@ -535,22 +536,26 @@ namespace Surgeo.Runtime
                 near.Expand(2f * SeamFade);
                 string name = owner.Filter.name;
                 bool inside = Clearance != null && Clearance.GasKnown;
+                float[] ownerS = _ownScale.Count > 0 && _ownScale.TryGetValue(owner.Filter, out float[] osw) && osw.Length == ob.World.Length ? osw : null;
                 for (int i = 0; i < mb.World.Length; i++)
                 {
                     Vector3 v = mb.World[i];
                     if (!near.Contains(v)) continue;
                     float d2 = SeamFade * SeamFade;
+                    int jBest = -1;
                     int cx = Mathf.FloorToInt(v.x / SeamCell), cy = Mathf.FloorToInt(v.y / SeamCell), cz = Mathf.FloorToInt(v.z / SeamCell);
                     for (int x = cx - 1; x <= cx + 1; x++)
                         for (int y = cy - 1; y <= cy + 1; y++)
                             for (int z = cz - 1; z <= cz + 1; z++)
                             {
                                 if (!ob.Fine.TryGetValue(Key3(x, y, z), out List<int> list)) continue;
-                                foreach (int j in list) d2 = Mathf.Min(d2, (ob.World[j] - v).sqrMagnitude);
+                                foreach (int j in list) { float e2 = (ob.World[j] - v).sqrMagnitude; if (e2 < d2) { d2 = e2; jBest = j; } }
                             }
                     float d = Mathf.Sqrt(d2);
                     float k = d <= SeamTouch ? 1f : d >= SeamFade ? 0f : 1f - (d - SeamTouch) / (SeamFade - SeamTouch);
                     if (k < 1f && inside && Clearance.OrganAt(v) == name) k = 1f;
+                    // the owner is an attached sheet: its seams onto others carry only its unpinned part (-surgeo-sheet-attach-mm)
+                    if (ownerS != null && jBest >= 0 && jBest < ownerS.Length) k *= ownerS[jBest];
                     if (k <= 0f) continue;
                     if (w == null) w = new float[mb.World.Length];
                     w[i] = k * k * (3f - 2f * k);
@@ -1641,7 +1646,9 @@ namespace Surgeo.Runtime
             Matrix4x4 toLocal = p.Filter.transform.worldToLocalMatrix;
             float grow = 0f;
             _mark = p.Mark;
-            foreach (Contact c in p.Contacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet));
+            // an attached sheet's own pushes leave its pinned rim (-surgeo-sheet-attach-mm; null when off)
+            float[] ownS = _ownScale.Count > 0 && _ownScale.TryGetValue(p.Filter, out float[] os) && os.Length == basis.World.Length ? os : null;
+            foreach (Contact c in p.Contacts.Values) grow = Mathf.Max(grow, Field(basis, c, toLocal, null, p.Current, p.Touched, p.TouchedSet, ownS));
             if (p.IsLining || p.Lined)
             {
                 bool[] only = p.IsLining ? null : (Behind(basis) ? basis.Behind : null);

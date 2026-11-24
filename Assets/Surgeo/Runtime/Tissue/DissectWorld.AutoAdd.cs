@@ -360,8 +360,8 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The extents (m) of a point set along its principal axes, largest first (power iteration on the covariance, then in the plane across).</summary>
-        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3) { Extents3(pts, out e1, out e2, out e3, out _, out _); }
-        static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3, out Vector3 meanOut, out Vector3 axisOut)
+        internal static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3) { Extents3(pts, out e1, out e2, out e3, out _, out _); }
+        internal static void Extents3(Vector3[] pts, out float e1, out float e2, out float e3, out Vector3 meanOut, out Vector3 axisOut)
         {
             Vector3 mean = Vector3.zero; foreach (Vector3 p in pts) mean += p; mean /= Mathf.Max(1, pts.Length);
             double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
