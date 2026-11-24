@@ -31,6 +31,9 @@ namespace Surgeo.Runtime
                     if ((_info[a] & PinBit) != 0) continue;
                     int oi = (_info[a] >> 16) & 0xFFF;
                     if (oi < 0 || oi >= _organs.Count || _organs[oi].Lining) continue;
+                    // not the tissues the surgeon works on (the specimen, its vessels, the group it is bagged with): a sheet bound
+                    // to them was dragged to the bag with the specimen (review of 0062cb74)
+                    if (_organs[oi].IsTissue || _organs[oi].Group == 1) continue;
                     Vector3 q = _rest[a];
                     long k = FollowKey(Mathf.FloorToInt(q.x / r), Mathf.FloorToInt(q.y / r), Mathf.FloorToInt(q.z / r));
                     if (!_followHash.TryGetValue(k, out List<int> l)) _followHash[k] = l = new List<int>(8);

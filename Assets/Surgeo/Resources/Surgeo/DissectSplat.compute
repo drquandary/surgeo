@@ -193,7 +193,13 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     if (_FollowOn != 0)
     {
         FollowB fb = _FollowBind[s];
-        if (fb.p >= 0) x += mul((float3x3)_FollowW2L, _FollowX[fb.p] - _FollowRest[fb.p] - _FollowDrive[fb.p]) * fb.w;
+        if (fb.p >= 0)
+        {
+            float3 dw = _FollowX[fb.p] - _FollowRest[fb.p] - _FollowDrive[fb.p];
+            float L = length(dw);
+            if (L > 0.06) dw *= 0.06 / L;      // at most 6 cm (the draw bounds' margin is 8 cm)
+            x += mul((float3x3)_FollowW2L, dw) * fb.w;
+        }
     }
     if (_FaceEye.w > 0)
     {

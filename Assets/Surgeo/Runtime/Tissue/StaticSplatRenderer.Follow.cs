@@ -89,6 +89,10 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(_cs, "_FollowOn", 1);
         }
 
-        void FollowRelease() { _followBind?.Release(); _followBind = null; }
+        void FollowRelease()
+        {
+            if (_cs != null && s_FollowDummyB != null) _cs.SetBuffer(_kStatic, "_FollowBind", s_FollowDummyB);      // the kernel never holds a released buffer
+            _followBind?.Release(); _followBind = null; _followOn = false;
+        }
     }
 }
