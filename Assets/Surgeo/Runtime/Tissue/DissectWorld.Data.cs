@@ -377,21 +377,107 @@ namespace Surgeo.Runtime
         /// <summary>Per staying tissue's name: the rest places (world) of the blocks the last BagTears found would tear, and the size of a block (m).</summary>
         public readonly Dictionary<string, List<Vector3>> LastTearAt = new Dictionary<string, List<Vector3>>();
         public float BlockSize => 4f * _h;
+        /// <summary>
+        /// A block the last BagTears found would tear: the particles on the specimen's side (bagged: of the specimen's tissue or of any data tissue
+        /// that goes with it) and where each side lies at rest. The release is of THESE particles from THIS block, not of one tissue's (a staying
+        /// ligament can share a block with an attachment sheet that goes in the bag, not with the gland itself).
+        /// </summary>
+        public sealed class TearBlock { public int Region; public List<int> Bagged = new List<int>(); public Vector3 BagCen, StayCen; }
+        public readonly List<TearBlock> LastTearBlocks = new List<TearBlock>();
+        readonly Dictionary<int, KeyValuePair<Vector3, int>> _tearStaySums = new Dictionary<int, KeyValuePair<Vector3, int>>();
+
         void NoteTearAt(int r)
         {
-            _tearOwnersTmp.Clear();
+            var tb = new TearBlock { Region = r };
+            Vector3 bagSum = Vector3.zero; int bagN = 0, stayN = 0; Vector3 staySum = Vector3.zero;
+            _tearStaySums.Clear();
             for (int q = 0; q < 64; q++)
             {
                 int a = _regNodesA[r * 64 + q];
-                if (a < 0 || (_info[a] & Loose) != 0 || _bagged[a] || !IsDataParticle(a)) continue;
+                if (a < 0 || (_info[a] & Loose) != 0 || !IsDataParticle(a)) continue;
+                if (_bagged[a]) { tb.Bagged.Add(a); bagSum += _rest[a]; bagN++; continue; }
                 int ob = (_info[a] >> 16) & 0xFFF;
-                if (_tearOwnersTmp.Contains(ob)) continue;
-                _tearOwnersTmp.Add(ob);
-                string nm = TissueLabel(ob);
+                _tearStaySums.TryGetValue(ob, out KeyValuePair<Vector3, int> cur);
+                _tearStaySums[ob] = new KeyValuePair<Vector3, int>(cur.Key + _rest[a], cur.Value + 1);
+                staySum += _rest[a]; stayN++;
+            }
+            if (bagN == 0 || stayN == 0) return;
+            tb.BagCen = bagSum / bagN; tb.StayCen = staySum / stayN;
+            LastTearBlocks.Add(tb);
+            // per staying tissue: the block's interface, midway between the specimen's particles and that tissue's (where a tool has to come)
+            foreach (var kv in _tearStaySums)
+            {
+                string nm = TissueLabel(kv.Key);
                 if (nm == null) continue;
                 if (!LastTearAt.TryGetValue(nm, out List<Vector3> l)) LastTearAt[nm] = l = new List<Vector3>();
-                l.Add(_regRestMeanA[r]);
+                l.Add(0.5f * (tb.BagCen + kv.Value.Key / kv.Value.Value));
             }
+        }
+
+        /// <summary>
+        /// Lets go of the joins the last BagTears found that lie under a tool's swept segment (rest, world): of each such block, within radius of
+        /// the segment by where its specimen-side particles are, the specimen-side particles leave the block (as a cut takes a tissue out of one),
+        /// the block is refitted and flushed. A particle left in no block is a sliver taken away. The blocks are the dry run's own list, so what is
+        /// let go is exactly what would have torn, whichever tissues the two sides are. Returns the blocks let go.
+        /// </summary>
+        public int ReleaseTearBlocksAlong(Vector3[] restLine, float radius, out int slivers)
+        {
+            slivers = 0;
+            if (!_built || !_dataMode || restLine == null || restLine.Length < 2 || radius <= 0f || LastTearBlocks.Count == 0) return 0;
+            float r2 = radius * radius; int broke = 0;
+            var touched = new List<int>();
+            for (int bi = LastTearBlocks.Count - 1; bi >= 0; bi--)
+            {
+                TearBlock tb = LastTearBlocks[bi];
+                float best = float.MaxValue;
+                for (int k = 0; k + 1 < restLine.Length; k++)
+                {
+                    Vector3 ab = restLine[k + 1] - restLine[k];
+                    float u = Mathf.Clamp01(Vector3.Dot(tb.BagCen - restLine[k], ab) / Mathf.Max(1e-12f, ab.sqrMagnitude));
+                    best = Mathf.Min(best, (restLine[k] + ab * u - tb.BagCen).sqrMagnitude);
+                }
+                if (best > r2) continue;
+                int reg = tb.Region;
+                TakeParticlesOut(reg, tb.Bagged, touched);
+                for (int part = 0; part < 2; part++) { int alt = _regAltA[2 * reg + part]; if (alt >= 0) TakeParticlesOut(alt, tb.Bagged, touched); }
+                LastTearBlocks.RemoveAt(bi); broke++;
+            }
+            if (broke == 0) return 0;
+            foreach (int a in touched)
+            {
+                if ((_info[a] & Loose) != 0) continue;
+                bool any = false;
+                for (int sl = 0; sl < NR && !any; sl++) any = _nodeRegA[NR * a + sl] >= 0;
+                if (!any) { _info[a] |= Loose; _dirtyInfo.Add(a); _cutLoose++; slivers++; }
+            }
+            if (_sweeps.Count == 0 && !_cutReading) FlushCut();
+            return broke;
+        }
+
+        /// <summary>Takes the listed particles out of region reg (their slot in it too), refits the block and marks it dirty.</summary>
+        void TakeParticlesOut(int reg, List<int> parts, List<int> touched)
+        {
+            bool any = false;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[reg * 64 + q];
+                if (a < 0 || !parts.Contains(a)) continue;
+                _regNodesA[reg * 64 + q] = -1; touched.Add(a); any = true;
+                for (int sl = 0; sl < NR; sl++) if (_nodeRegA[NR * a + sl] == reg) { _nodeRegA[NR * a + sl] = -1; _dirtyNodes.Add(a); }
+            }
+            if (!any) return;
+            Vector3 mean = Vector3.zero; int left = 0;
+            for (int q = 0; q < 64; q++) { int a = _regNodesA[reg * 64 + q]; if (a >= 0) { mean += _rest[a]; left++; } }
+            if (left > 0) mean /= left;
+            float3x3 aqq = float3x3.zero;
+            for (int q = 0; q < 64; q++)
+            {
+                int a = _regNodesA[reg * 64 + q]; if (a < 0) continue;
+                float3 dd = _rest[a] - mean;
+                aqq += new float3x3(dd * dd.x, dd * dd.y, dd * dd.z);
+            }
+            _regRestMeanA[reg] = mean; _regMassA[reg] = Mathf.Max(1, left); _regInvAqqA[reg] = PseudoInverse(aqq);
+            _dirtyRegions.Add(reg);
         }
 
         void AddTearOwners(int r, Dictionary<int, int> by)
@@ -450,7 +536,7 @@ namespace Surgeo.Runtime
             int tears = 0;
             var by = new Dictionary<int, int>();
             var tornRegs = new List<int>();
-            LastBagStays.Clear(); DryCrumbPieces = 0; DryCrumbParticles = 0; LastTearAt.Clear();
+            LastBagStays.Clear(); DryCrumbPieces = 0; DryCrumbParticles = 0; LastTearAt.Clear(); LastTearBlocks.Clear();
             try
             {
                 _bagDry = true;
