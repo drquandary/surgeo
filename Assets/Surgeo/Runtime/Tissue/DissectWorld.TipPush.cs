@@ -26,6 +26,9 @@ namespace Surgeo.Runtime
         static readonly int TipMode = SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "2" ? 2 : (SurgeoCommandLine.RawValue("-surgeo-lap-tip-colliders") == "1" ? 1 : 0);
         static readonly float TipPinRelax = Mathf.Clamp(Arg("-surgeo-lap-tip-pin-relax", 0.8f), 0.05f, 0.99f);
 
+        // -surgeo-world-gas-gap MM (0 off): the organs kept this far from the lining above them (DissectWorld.compute NodeShapes); -surgeo-world-gas-step UM a substep (default 100)
+        static readonly float GasGap = Arg("-surgeo-world-gas-gap", 0f) * 1e-3f, GasStep = Arg("-surgeo-world-gas-step", 100f) * 1e-6f;
+
         int[] _shapeKeys = new int[64];
         Dictionary<int, (float4 a, float4 b)> _shapePose = new Dictionary<int, (float4 a, float4 b)>(), _shapePoseNext = new Dictionary<int, (float4 a, float4 b)>();
         float4[] _shapesPrevA = new float4[128];
@@ -61,6 +64,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_SweepOn", TipMode >= 2 ? 1 : 0);
             cmd.SetComputeIntParam(cs, "_TipPinned", TipMode >= 2 ? 1 : 0);
             cmd.SetComputeFloatParam(cs, "_PinRelax", TipPinRelax);
+            cmd.SetComputeFloatParam(cs, "_GasGap", GasGap); cmd.SetComputeFloatParam(cs, "_GasStep", GasStep);
             if (TipMode >= 2 && count > 0 && _gShapesPrev != null) cmd.SetBufferData(_gShapesPrev, _shapesPrevA, 0, 0, 2 * count);
         }
 
