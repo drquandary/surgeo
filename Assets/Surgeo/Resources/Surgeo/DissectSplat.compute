@@ -187,7 +187,16 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     StaticSplat r = _Static[s];
     int ia = _SrcTris[3 * r.tri], ib = _SrcTris[3 * r.tri + 1], ic = _SrcTris[3 * r.tri + 2];
     float3 a = SrcPos(ia), b = SrcPos(ib), c = SrcPos(ic);
-    if (_FollowOn != 0) { a += _FollowDisp[ia]; b += _FollowDisp[ib]; c += _FollowDisp[ic]; }
+    float grow = 1.0;
+    if (_FollowOn != 0)
+    {
+        // the splats of a triangle the field stretches grow with it (by the square root of its area's ratio, at most 3x): of fixed size they
+        // parted into stripes where the membrane stretched (follow2, review of 00dc648c)
+        float area0 = length(cross(b - a, c - a));
+        a += _FollowDisp[ia]; b += _FollowDisp[ib]; c += _FollowDisp[ic];
+        float area1 = length(cross(b - a, c - a));
+        grow = area0 > 1e-20 ? clamp(sqrt(area1 / area0), 1.0, 3.0) : 1.0;
+    }
     float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
     float3 n = r.n;
     if (_FaceEye.w > 0)
@@ -227,7 +236,7 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     float3 ax = abs(n.x) < 0.9 ? float3(1, 0, 0) : float3(0, 1, 0);
     float3 t = normalize(cross(n, ax));
     float3 bt = cross(n, t);
-    float3 th = t * _Half, bh = bt * _Half;
+    float3 th = t * (_Half * grow), bh = bt * (_Half * grow);
     g_Col = 0xBF4080FFu;
     if (_ProbeEye.w > 0 && dot(n, _ProbeEye.xyz - x) < 0) { bh = -bh; n = -n; g_Col = 0x01FF00FFu; }
     float3 r0 = r.rest - th - bh, r1 = r.rest + th - bh, r2 = r.rest + th + bh, r3 = r.rest - th + bh;
