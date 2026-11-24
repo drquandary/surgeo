@@ -841,7 +841,7 @@ namespace Surgeo.Runtime
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
             SolidRelease();
-            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gPairsDummy); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
+            R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gPairsDummy); R(ref _gGasBase); R(ref _gGasOrg); R(ref _gGasDummy); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
             _regParentDirty.Clear(); _regOnDirty = false; _regBFullWarned = false; _regBMade = _regBParticles = _regBWouldLoose = _regBUnmade = 0;

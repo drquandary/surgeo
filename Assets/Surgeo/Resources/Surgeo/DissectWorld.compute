@@ -102,7 +102,9 @@ int _DriveCount, _FallOn;
 float _TiltA;
 RWStructuredBuffer<uint> _Pairs;           // -surgeo-selfcheck: 128 x 128 counts of pairs of particles of two organs closer than half a spacing, then their worst depths (micrometres)
 int _PairOn;
-float _GasGap, _GasStep;      // -surgeo-world-gas-gap (m, 0 off), -surgeo-world-gas-step (m a substep)
+StructuredBuffer<uint> _GasOrg;           // 4096: 1 for an organ the gas gap may push (free of pins)
+RWStructuredBuffer<float> _GasBase;       // per particle: its clearance to the lining when first seen; 1e9 = not yet
+float _GasGap, _GasStep, _GasFloor;      // -surgeo-world-gas-gap (m, 0 off), -surgeo-world-gas-step (m a substep)
 RWStructuredBuffer<uint> _Stats;           // 0-3 pairs of two organs overlapping past 0.25, 0.5, 1, 1.5 r; 4 deepest, micrometres; 5 cells over full
 RWStructuredBuffer<float3> _Out;           // positions 0..n-1, velocities n..2n-1
 // Grasps on the particles (-surgeo-dissect-world-grasp): the paper's picked particle, for jaws. The particles of the
@@ -580,17 +582,21 @@ void NodeShapes(uint3 id : SV_DispatchThreadID)
     bool pa = false, pb = false;
     if (_HasA != 0) pa = Push(0, _OriginA.xyz, _DimsA.xyz, _OriginA.w, -(_BaseA[i] + _TolA), _MaxStepA, y);
     if (_HasB != 0) pb = Push(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, -(_BaseB[i] + _TolB), _MaxStepB, y);
-    // -surgeo-world-gas-gap MM: the gas under the wall. A particle of an organ (not the lining's own, not held) lying within _GasGap of the lining on the
-    // cavity side, with the lining above it (the field's outward gradient along gravity: the wall the gas lifts, not the floor the bowel rests on), is
-    // eased away from it, at most _GasStep a substep, so the cavity under the port is as deep as the insufflation leaves it (the first replays
-    // had the bowel 25 mm under the port)
-    if (_GasGap > 0 && _HasB != 0 && Group(i) != 3 && !held)
+    // -surgeo-world-gas-gap MM: the gas under the wall. A particle of a FREE organ (_GasOrg: no pinned particle, not the lining, not a tissue worked on)
+    // lying within _GasGap of the lining on the cavity side, with the lining above it (the field's outward gradient along gravity: the wall the gas
+    // lifts, not the floor the bowel rests on), is eased away from it, at most _GasStep a substep, so the cavity under the port is as deep as the
+    // insufflation leaves it (the first replays had the bowel 25 mm under the port). A particle that lay against the wall before the gas (its
+    // clearance when first seen, _GasBase, under _GasFloor) is pushed only once the wall has moved away from it by _GasFloor (the lifted wall): tissue
+    // lying on the wall stays. The liver's dome (pins, rim anchors) is not in a free organ, so it is not pulled down.
+    if (_GasGap > 0 && _HasB != 0 && Group(i) != 3 && !held && _GasOrg[(_Info[i] >> 16) & 0xFFF] != 0)
     {
         float dg; float3 gg;
         if (SampleGradient(1, _OriginB.xyz, _DimsB.xyz, _OriginB.w, y, dg, gg))
         {
+            float c0 = _GasBase[i];
+            if (c0 > 1e8) { c0 = dg; _GasBase[i] = c0; }      // first seen: the wall's clearance before the gas
             float gl2 = length(gg), gh = length(_GravityH);
-            if (gl2 > 1e-4 && gh > 1e-9 && dg > 0 && dg < _GasGap)
+            if (gl2 > 1e-4 && gh > 1e-9 && dg > 0 && dg < _GasGap && (c0 >= _GasFloor || dg - c0 >= _GasFloor))
             {
                 float3 gn = gg / gl2;
                 if (dot(gn, _GravityH / gh) > 0.3) y += gn * min(_GasStep, 0.25 * (_GasGap - dg));
