@@ -33,7 +33,7 @@ namespace Surgeo.Runtime
 
         static long AKey(Vector3 p, float cell) => Key3(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell), Mathf.FloorToInt(p.z / cell));
 
-        static bool IsSheet(Mesh m, Vector3[] w, out string why)
+        internal static bool IsSheet(Mesh m, Vector3[] w, out string why)
         {
             int[] tr = m.triangles;
             double vol = 0, area = 0;

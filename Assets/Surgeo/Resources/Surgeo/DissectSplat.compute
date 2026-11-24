@@ -171,6 +171,14 @@ float4 _DentA[16], _DentB[16];
 int _DentCount, _DentSlot;
 RWStructuredBuffer<uint> _DentStat;      // per organ slot: [2 s] splats moved, [2 s + 1] deepest push in micro-units of the organ's space
 
+// -surgeo-static-follow-mm (StaticSplatRenderer.Follow.cs): a static sheet's splat goes with the world particle it lies against: weight * (x - rest - drive)
+// of that particle (world), in the organ's frame (deviation D-FW: the paper has no static tissue next to moving tissue). Always bound (dummies while off).
+struct FollowB { int p; float w; };
+StructuredBuffer<FollowB> _FollowBind;
+StructuredBuffer<float3> _FollowX, _FollowRest, _FollowDrive;
+float4x4 _FollowW2L;
+int _FollowOn;
+
 float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
 
 [numthreads(128, 1, 1)]
@@ -182,6 +190,11 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     float3 a = SrcPos(_SrcTris[3 * r.tri]), b = SrcPos(_SrcTris[3 * r.tri + 1]), c = SrcPos(_SrcTris[3 * r.tri + 2]);
     float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
     float3 n = r.n;
+    if (_FollowOn != 0)
+    {
+        FollowB fb = _FollowBind[s];
+        if (fb.p >= 0) x += mul((float3x3)_FollowW2L, _FollowX[fb.p] - _FollowRest[fb.p] - _FollowDrive[fb.p]) * fb.w;
+    }
     if (_FaceEye.w > 0)
     {
         // the lining rises and turns with the gas: with the facing it had as built, and that outward, it was lit from

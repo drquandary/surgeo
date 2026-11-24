@@ -365,6 +365,7 @@ namespace Surgeo.Runtime
             _cs = Instantiate(cs);
             _kStatic = _cs.FindKernel("SkinStatic");
             DentRegister();
+            FollowRegister(all);      // -surgeo-static-follow-mm (StaticSplatRenderer.Follow.cs): buffers always bound
             _splats = new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, 64); _splats.SetData(all);
             _tris = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tris.Length, 4); _tris.SetData(tris);
             if (!_levelSet) _halfLocal = SplatSize * h;
@@ -538,7 +539,8 @@ namespace Surgeo.Runtime
             if (!BindSource()) return false;
             int version = MeshBlend.VersionOf(m);
             int nDent = DentPrepare();      // -surgeo-static-dent: the instruments' capsules that touch this organ (0: no cost)
-            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented) return false;
+            bool follow = FollowPrepare();  // -surgeo-static-follow-mm: a sheet that follows the world is skinned every frame
+            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented && !follow) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
             if (Inward && !_levelSet)
@@ -564,15 +566,16 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(_cs, "_SrcStride", _srcStride); cmd.SetComputeIntParam(_cs, "_SrcPosOff", _srcPosOff);
             cmd.SetComputeBufferParam(_cs, _kStatic, "_SrcVerts", _srcVb);
             bool dented = DentParams(cmd, nDent);
+            FollowParams(cmd, follow);
             cmd.DispatchCompute(_cs, _kStatic, (_count + 127) / 128, 1, 1);
-            Bounds bb = m.bounds; bb.Expand(_halfLocal * 4f + (dented || _wasDented ? 0.03f : 0.01f) / Mathf.Max(1e-6f, transform.lossyScale.x));
+            Bounds bb = m.bounds; bb.Expand(_halfLocal * 4f + (follow ? _followMost : dented || _wasDented ? 0.03f : 0.01f) / Mathf.Max(1e-6f, transform.lossyScale.x));
             _mesh.bounds = bb;
             return true;
         }
 
         private void OnDestroy()
         {
-            _splats?.Dispose(); _tris?.Dispose(); _vb?.Dispose(); _srcVb?.Dispose();
+            _splats?.Dispose(); _tris?.Dispose(); _vb?.Dispose(); _srcVb?.Dispose(); FollowRelease();
             if (_drawObject != null) Destroy(_drawObject);
             if (_shadowObject != null) Destroy(_shadowObject);
             if (_mesh != null) Destroy(_mesh);
