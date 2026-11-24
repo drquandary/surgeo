@@ -39,6 +39,8 @@ namespace Surgeo.Runtime
         // Why that much is enough: each face is its own continuous layer of overlapping quads (half size 1.4 s, spacing s), so a grazing ray cannot pass between them; the
         // normals come from the triangles, so no empty interior is needed for a gradient.
         static readonly bool s_Thin2 = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "2";
+        // -surgeo-static-sheet-mm T (with the thin rule): a sheet is drawn as a slab T thick (DEVIATION D-C4, below at the thin rule)
+        static readonly float s_SheetM = Arg("-surgeo-static-sheet-mm", 0f) / 1000f;
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
         static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
         // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
@@ -401,6 +403,44 @@ namespace Surgeo.Runtime
                 thickened = true;
                 thickK = Inward ? 2 : 1;      // voxels per side marked: the lining 2 away from the cavity, a sheet 1 each side of the mesh
                 long before = surf;
+                // -surgeo-static-sheet-mm T (default 0: off). DEVIATION D-C4 (not from the paper): a SHEET (OrganGive.IsSheet, the auto-add shape test)
+                // is drawn as a slab T thick with a rounded rim: its surface voxels are dilated by round(T / 2 / s) layers (26 neighbours) before the
+                // fill, so the paper's steps 3 to 9 run on that slab. The atlas sheets are 0.8 to 1.2 mm skins (the mesentery, the mesocolon: fatty
+                // sheets several mm thick in the body); drawn at that thickness every edge and fold showed as a paper flap with a saw-tooth rim
+                // (final2_adrenal frames 800 and 1060, "still hollow"). Not for the lining, and only for sheets (thin vessels keep the 1 voxel rule).
+                int dil = 0;
+                if (!Inward && s_SheetM > 0f)
+                {
+                    var wv = new Vector3[v.Length];
+                    for (int i = 0; i < v.Length; i++) wv[i] = transform.TransformPoint(v[i]);
+                    if (OrganGive.IsSheet(tris, v, wv, out string sheetWhy)) dil = Mathf.Max(1, Mathf.RoundToInt(0.5f * s_SheetM / scale / s));
+                }
+                if (dil > 0)
+                {
+                    var frontD = new List<int>();
+                    for (long c = 0; c < cells; c++) if ((st[c] & 1) != 0) frontD.Add((int)c);
+                    for (int layer = 0; layer < dil; layer++)
+                    {
+                        var nextD = new List<int>(frontD.Count);
+                        foreach (int c in frontD)
+                        {
+                            int ck = c / nxy, cj = (c - ck * nxy) / nx, ci = c - ck * nxy - cj * nx;
+                            for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                            {
+                                int xi = ci + dx, yj = cj + dy, zk = ck + dz;
+                                if (xi < 0 || yj < 0 || zk < 0 || xi >= nx || yj >= ny || zk >= nz) continue;
+                                int c2 = xi + nx * yj + nxy * zk;
+                                if ((st[c2] & 1) != 0) continue;
+                                st[c2] |= 1; surf++; nextD.Add(c2);
+                            }
+                        }
+                        frontD = nextD;
+                    }
+                    thickK = dil;
+                    addedBack = surf - before;
+                    for (long c = 0; c < cells; c++) st[c] &= 0xFD;      // the background again
+                    goto refill;
+                }
                 for (int t = 0; t < nt; t++)
                 {
                     Vector3 A = (v[tris[3 * t]] - O) / s, B = (v[tris[3 * t + 1]] - O) / s, C = (v[tris[3 * t + 2]] - O) / s;

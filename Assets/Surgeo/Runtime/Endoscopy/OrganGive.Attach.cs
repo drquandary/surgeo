@@ -33,13 +33,14 @@ namespace Surgeo.Runtime
 
         static long AKey(Vector3 p, float cell) => Key3(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell), Mathf.FloorToInt(p.z / cell));
 
-        internal static bool IsSheet(Mesh m, Vector3[] w, out string why)
+        internal static bool IsSheet(Mesh m, Vector3[] w, out string why) => IsSheet(m.triangles, m.vertices, w, out why);
+
+        /// <summary>The auto-add shape test on triangles and their vertices (local for the welding, w for the geometry).</summary>
+        internal static bool IsSheet(int[] tr, Vector3[] local, Vector3[] w, out string why)
         {
-            int[] tr = m.triangles;
             double vol = 0, area = 0;
             var weld = new Dictionary<Vector3, int>(w.Length);
             var wid = new int[w.Length];
-            Vector3[] local = m.vertices;
             for (int i = 0; i < local.Length; i++) { if (!weld.TryGetValue(local[i], out int wi)) { wi = weld.Count; weld[local[i]] = wi; } wid[i] = wi; }
             var edgeUse = new Dictionary<long, int>(tr.Length);
             for (int t = 0; t + 2 < tr.Length; t += 3)
