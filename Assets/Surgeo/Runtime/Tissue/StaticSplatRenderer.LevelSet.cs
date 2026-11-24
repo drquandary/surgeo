@@ -599,6 +599,11 @@ namespace Surgeo.Runtime
             }
             if (kept == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (" + nk + " candidates, none within reach of a triangle): old skin."); return false; }
             _halfLocal = 0.35f * rad * 8f / nEff;      // = 1.4 s (quad_splat_ms.glsl:208-212, :264)
+            // -surgeo-static-quad-scale K (default 1, the paper's size): DEVIATION D-Q1 from quad_splat_ms.glsl:208-212. The quads are squares
+            // 2.8 s across on a one-voxel band; at a silhouette or a sheet's rim their corners stick out as saw teeth up to about 2 s long
+            // (final2_adrenal, the transverse mesocolon's rim and the jejunum's outline at 20-30 mm from the lens). K < 1 shrinks them;
+            // K >= 0.55 keeps 1.5 s across, still past the s * sqrt 2 a diagonal gap in the band needs.
+            _halfLocal *= Mathf.Clamp(Arg("-surgeo-static-quad-scale", 1f), 0.55f, 1f);
             _levelSet = true;
             int ms = (int)watch.ElapsedMilliseconds;
             s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
