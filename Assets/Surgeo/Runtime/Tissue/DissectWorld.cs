@@ -117,7 +117,8 @@ namespace Surgeo.Runtime
             Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
             if (sq.sqrMagnitude < 0.5f) return false;
             LastClipSlot = _clips + _clipReqs.Count;      // the slot this clip takes (-surgeo-world-clip-follow-group reads its particles back)
-            _clipReqs.Add(new ClipReq { Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
+            _clipReqs.Add(new ClipReq { Open = _nextClipOpen, Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
+            _nextClipOpen = Vector4.zero;      // used once
             SelfCheckNoteClip(organ, name, centre, ax, sq, half, reach);
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
@@ -144,7 +145,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(r.At.x, r.At.y, r.At.z, r.Reach));
                 cmd.SetComputeVectorParam(cs, "_ClipAxis", new Vector4(r.Axis.x, r.Axis.y, r.Axis.z, r.Half));
                 cmd.SetComputeVectorParam(cs, "_ClipSqueeze", new Vector4(r.Squeeze.x, r.Squeeze.y, r.Squeeze.z, ClipLeft));
-                cmd.SetComputeVectorParam(cs, "_ClipOpen", ClipOpenOn ? new Vector4(ClipOpenGapHalf, ClipOpenLenHalf, 0f, 0f) : Vector4.zero);
+                cmd.SetComputeVectorParam(cs, "_ClipOpen", r.Open);      // per clip: the open span only where the plan asked for it (ClipOpenNext)
                 cmd.DispatchCompute(cs, _kClipPick, groups, 1, 1);
                 if (r.Slot >= 0 && r.Slot < ClipMax) _clipStepAt[r.Slot] = _step;
             }
@@ -669,7 +670,7 @@ namespace Surgeo.Runtime
         int _kClipGather;
         static readonly bool s_ClipGather = Arg("-surgeo-world-clip-follow-group", 0f) > 0.5f;
         int _clips;
-        struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; }
+        struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; public Vector4 Open; }
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
         public static readonly bool ClipsOnParticles = SurgeoCommandLine.Has("-surgeo-dissect-world-clip-squeeze");
         static readonly float ClipLeft = Mathf.Clamp(Arg("-surgeo-dissect-world-clip-squeeze", 0.1f), 0.02f, 1f);

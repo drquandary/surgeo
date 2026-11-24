@@ -1636,6 +1636,7 @@ namespace Surgeo.Demo
             squeeze.Normalize();
             radius = WorldRadius(t, centre, axis, 0.002f);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
+            float openGap = 0f, openLen = 0f;      // set when this clip gathers from its open jaws (-surgeo-world-clip-open-pick, a fallback only)
             if (s_ClipSnap && DissectWorld.Instance != null)
             {
                 // The vessel can move while the jaws come in (the held gland, the tilt: the slab is 2.4 mm thick), and the GPU takes the particles
@@ -1644,17 +1645,24 @@ namespace Surgeo.Demo
                 // (adrenal): clips counted 81 and 294 at the snap took 0 and 20.
                 for (int fix = 0; fix < 2; fix++)
                 {
+                    openGap = 0f; openLen = 0f;
                     yield return WorldFreshPositions();
                     if (!_snapHave) break;
                     if (!DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 1.8f, out int vc, out _, out int vexp)) break;
-                    if (DissectWorld.ClipOpenOn)
-                    {
-                        // ClipPick gathers what lies in the open jaws too: the count it will find is the larger of the two
-                        int openN = DissectWorld.Instance.ClipOpenCount(t, _snapPos, _snapOrg, centre, axis, squeeze, 0.0012f, radius * 1.8f);
-                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick: " + openN + " particles gathered with the open span (" + (DissectWorld.ClipOpenGapHalf * 2e3f).ToString("0.0") + " mm gap, " + (DissectWorld.ClipOpenLenHalf * 2e3f).ToString("0.0") + " mm long) against " + vc + " in the closed slab.");
-                        vc = Mathf.Max(vc, openN);
-                    }
                     int vneed = Mathf.Max(3, Mathf.CeilToInt(0.25f * vexp));
+                    if (vc < vneed && DissectWorld.ClipOpenOn)
+                    {
+                        // The closed slab is short (the vessel moved while the jaws came in): this clip, and only this one, gathers what lies between its open
+                        // jaws as they close. The open gap follows the vessel: 2 radii + 2 mm, never more than the jaws open.
+                        float gapHalf = Mathf.Min(radius + 0.001f, DissectWorld.ClipOpenGapHalf), lenHalf = DissectWorld.ClipOpenLenHalf;
+                        int openN = DissectWorld.Instance.ClipOpenCount(t, _snapPos, _snapOrg, centre, axis, squeeze, 0.0012f, radius * 1.8f, gapHalf, lenHalf);
+                        if (openN >= vneed)
+                        {
+                            Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick FALLBACK: the closed slab has " + vc + " particles (need " + vneed + "), the open span (" + (gapHalf * 2e3f).ToString("0.0") + " mm gap, " + (lenHalf * 2e3f).ToString("0.0") + " mm long) " + openN + ".");
+                            openGap = gapHalf; openLen = lenHalf; break;
+                        }
+                        Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick: the open span (" + (gapHalf * 2e3f).ToString("0.0") + " mm gap) has " + openN + " (need " + vneed + "), the closed slab " + vc + "; not enough either.");
+                    }
                     if (vc >= vneed) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: " + vc + " particles in the jaws (need " + vneed + (fix > 0 ? ", after re-aiming" : "") + ")."); break; }
                     if (!WorldSlabAt(s, share, 1f, out int rc, out int rneed, out Vector3 c2, out Vector3 a2) || rc < rneed)
                     { Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: only " + vc + " particles in the jaws (need " + vneed + ") and " + (rc > 0 ? rc + " when re-aimed" : "none when re-aimed") + "; placed as aimed."); break; }
@@ -1667,6 +1675,7 @@ namespace Surgeo.Demo
                     yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 0.8f);
                 }
             }
+            if (openGap > 0f && DissectWorld.Instance != null) DissectWorld.Instance.ClipOpenNext(openGap, openLen);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
             _worldClipOn = on;
             if (s.Line != null && s.Line.Length >= 2)
