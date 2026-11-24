@@ -27,7 +27,37 @@ namespace Surgeo.Runtime
         static readonly float TipPinRelax = Mathf.Clamp(Arg("-surgeo-lap-tip-pin-relax", 0.8f), 0.05f, 0.99f);
 
         // -surgeo-world-gas-gap MM (0 off): the organs kept this far from the lining above them (DissectWorld.compute NodeShapes); -surgeo-world-gas-step UM a substep (default 100)
-        static readonly float GasGap = Arg("-surgeo-world-gas-gap", 0f) * 1e-3f, GasStep = Arg("-surgeo-world-gas-step", 100f) * 1e-6f;
+        static readonly float GasGap = Arg("-surgeo-world-gas-gap", 0f) * 1e-3f, GasStep = Arg("-surgeo-world-gas-step", 100f) * 1e-6f, GasFloor = Arg("-surgeo-world-gas-floor", 3f) * 1e-3f;
+        ComputeBuffer _gGasBase, _gGasOrg, _gGasDummy;
+
+        /// <summary>The gas gap's buffers: which organs may be pushed (no pinned particle, not the lining, not a tissue worked on) and each particle's first-seen clearance; dummies when it is off (the kernel is skipped for an unset buffer).</summary>
+        void GasBind(CommandBuffer cmd, ComputeShader cs)
+        {
+            if (GasGap <= 0f || _nodes <= 0)
+            {
+                if (_gGasDummy == null) _gGasDummy = new ComputeBuffer(1, 4);
+                cmd.SetComputeBufferParam(cs, _kShapes, "_GasOrg", _gGasDummy); cmd.SetComputeBufferParam(cs, _kShapes, "_GasBase", _gGasDummy);
+                return;
+            }
+            if (_gGasBase == null || _gGasBase.count != _nodes)
+            {
+                _gGasBase?.Release(); _gGasBase = new ComputeBuffer(_nodes, 4);
+                var fill = new float[_nodes]; for (int i = 0; i < fill.Length; i++) fill[i] = 1e9f;
+                cmd.SetBufferData(_gGasBase, fill);
+                var pinned = new bool[4096];
+                for (int a = 0; a < _nodes; a++) if ((_info[a] & PinBit) != 0) pinned[(_info[a] >> 16) & 0xFFF] = true;
+                var ok = new uint[4096]; int free = 0, held = 0;
+                for (int o = 0; o < _organs.Count && o < 4096; o++)
+                {
+                    Organ og = _organs[o];
+                    bool eligible = !pinned[o] && !og.Lining && !og.IsTissue && og.Group != 1;
+                    ok[o] = eligible ? 1u : 0u; if (eligible) free++; else held++;
+                }
+                _gGasOrg?.Release(); _gGasOrg = new ComputeBuffer(4096, 4); cmd.SetBufferData(_gGasOrg, ok);
+                Debug.Log("[Surgeo] gas gap: " + (GasGap * 1e3f).ToString("0") + " mm: " + free + " free organs may be pushed from the lining above them, " + held + " left (pinned or anchored, the lining, the tissue worked on); a particle lying within " + (GasFloor * 1e3f).ToString("0") + " mm of the wall before the gas moves only once the wall has lifted away from it.");
+            }
+            cmd.SetComputeBufferParam(cs, _kShapes, "_GasOrg", _gGasOrg); cmd.SetComputeBufferParam(cs, _kShapes, "_GasBase", _gGasBase);
+        }
 
         int[] _shapeKeys = new int[64];
         Dictionary<int, (float4 a, float4 b)> _shapePose = new Dictionary<int, (float4 a, float4 b)>(), _shapePoseNext = new Dictionary<int, (float4 a, float4 b)>();
@@ -64,7 +94,7 @@ namespace Surgeo.Runtime
             cmd.SetComputeIntParam(cs, "_SweepOn", TipMode >= 2 ? 1 : 0);
             cmd.SetComputeIntParam(cs, "_TipPinned", TipMode >= 2 ? 1 : 0);
             cmd.SetComputeFloatParam(cs, "_PinRelax", TipPinRelax);
-            cmd.SetComputeFloatParam(cs, "_GasGap", GasGap); cmd.SetComputeFloatParam(cs, "_GasStep", GasStep);
+            cmd.SetComputeFloatParam(cs, "_GasGap", GasGap); cmd.SetComputeFloatParam(cs, "_GasStep", GasStep); cmd.SetComputeFloatParam(cs, "_GasFloor", GasFloor);
             if (TipMode >= 2 && count > 0 && _gShapesPrev != null) cmd.SetBufferData(_gShapesPrev, _shapesPrevA, 0, 0, 2 * count);
         }
 
@@ -72,6 +102,7 @@ namespace Surgeo.Runtime
         {
             if (_gShapesPrev == null) _gShapesPrev = new ComputeBuffer(2, 16);
             cmd.SetComputeBufferParam(cs, _kShapes, "_ShapesPrev", _gShapesPrev);
+            GasBind(cmd, cs);
         }
     }
 }
