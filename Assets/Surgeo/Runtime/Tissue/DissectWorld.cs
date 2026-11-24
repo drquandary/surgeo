@@ -119,7 +119,7 @@ namespace Surgeo.Runtime
             LastClipSlot = _clips + _clipReqs.Count;      // the slot this clip takes (-surgeo-world-clip-follow-group reads its particles back)
             _clipReqs.Add(new ClipReq { Open = _nextClipOpen, Slot = _clips + _clipReqs.Count, Organ = organ, At = centre, Axis = ax, Squeeze = sq, Half = half, Reach = reach });
             _nextClipOpen = Vector4.zero;      // used once
-            SelfCheckNoteClip(organ, name, centre, ax, sq, half, reach);
+            SelfCheckNoteClip(organ, name, centre, ax, sq, half, reach, _clipReqs[_clipReqs.Count - 1].Open);
             Debug.Log("[Surgeo] Dissect world: clip " + (_clips + _clipReqs.Count - 1) + " on " + name + " at " + centre.ToString("F4") + " (" + (half * 2e3f).ToString("0.0") + " mm wide, reach " + (reach * 1e3f).ToString("0.0") + " mm, closed to " + (ClipLeft * 100f).ToString("0") + " % of its depth).");
             return true;
         }

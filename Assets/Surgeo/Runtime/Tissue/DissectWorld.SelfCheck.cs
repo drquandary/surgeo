@@ -29,6 +29,7 @@ namespace Surgeo.Runtime
         sealed class ScClip
         {
             public string Name; public int Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach;
+            public Vector4 Open;      // the open jaws' span ClipPick also took (x half gap along the closing way, y half length; 0 = none)
             public Transform Mark; public int[] Group; public int Version; public float FirstOffset = float.NaN;
             public float[] D0; public float NearSq0 = float.NaN;      // each squeezed particle's distance from the group's centroid, and the pivot's from the nearest one, at placement
             public Vector3[] Axes, PrevAxes; public Vector3 Off0; public Quaternion Rel0; public bool Framed;
@@ -42,10 +43,10 @@ namespace Surgeo.Runtime
         readonly List<(string name, Vector3 p0, Vector3 p1, float r)>[] _scSnap = { new List<(string, Vector3, Vector3, float)>(), new List<(string, Vector3, Vector3, float)>() };
         // each clip's first offset from its group's centroid (the clip model's pivot against the vessel)
 
-        void SelfCheckNoteClip(int organ, string name, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        void SelfCheckNoteClip(int organ, string name, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach, Vector4 open)
         {
             if (!SelfCheck) return;
-            _scClips.Add(new ScClip { Name = name, Organ = organ, At = centre, Axis = axis, Squeeze = squeeze, Half = half, Reach = reach, Version = _posVersion });
+            _scClips.Add(new ScClip { Name = name, Organ = organ, At = centre, Axis = axis, Squeeze = squeeze, Half = half, Reach = reach, Open = open, Version = _posVersion });
         }
 
         /// <summary>The clip just placed (its model drawn): the latest request without one belongs to it.</summary>
@@ -80,7 +81,10 @@ namespace Surgeo.Runtime
             foreach (ScClip c in _scClips)
             {
                 if (c.Group != null || _posVersion <= c.Version) continue;
-                // ClipPick's rule (DissectWorld.compute): the organ's particles in a slab Half either side of the centre along the axis, within Reach
+                // ClipPick's rule (DissectWorld.compute): the organ's particles in a slab Half either side of the centre along the axis, within Reach,
+                // or in the open jaws' span when the plan asked for it (-surgeo-world-clip-open-pick). Without the open span here, a clip that took
+                // only open-span particles (the plan's FALLBACK) was checked against an empty group: empty_group though it held 44 to 87 particles
+                // (fillshade_ls cystic artery clip 3, fillshade_adrenal middle suprarenal artery clip 3)
                 Vector3 ax = c.Axis.normalized, sq = Vector3.ProjectOnPlane(c.Squeeze, ax).normalized;
                 var list = new List<int>(64);
                 for (int a = 0; a < _nodes && list.Count < ClipCap; a++)
@@ -91,7 +95,8 @@ namespace Surgeo.Runtime
                     if (Mathf.Abs(u) > c.Half) continue;
                     float w = Vector3.Dot(d, sq);
                     Vector3 v = d - u * ax - w * sq;
-                    if (v.sqrMagnitude + w * w > c.Reach * c.Reach) continue;
+                    bool inOpen = c.Open.x > 0f && Mathf.Abs(w) <= c.Open.x && v.magnitude <= c.Open.y;
+                    if (v.sqrMagnitude + w * w > c.Reach * c.Reach && !inOpen) continue;
                     list.Add(a);
                 }
                 c.Group = list.ToArray();
