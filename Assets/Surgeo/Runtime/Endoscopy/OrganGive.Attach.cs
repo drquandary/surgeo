@@ -68,7 +68,7 @@ namespace Surgeo.Runtime
         }
 
         /// <summary>The rim of a sheet: vertices whose neighbours within RimR lie off to one side in the local plane.</summary>
-        static bool[] RimOf(Vector3[] w)
+        internal static bool[] RimOf(Vector3[] w)
         {
             var hash = new Dictionary<long, List<int>>();
             for (int i = 0; i < w.Length; i++) { long k = AKey(w[i], RimR); if (!hash.TryGetValue(k, out var l)) hash[k] = l = new List<int>(8); l.Add(i); }

@@ -164,6 +164,7 @@ ByteAddressBuffer _SrcVerts;
 int _SrcStride, _SrcPosOff, _StaticCount, _StaticFirst;
 float4 _ProbeEye;     // w > 0 (-surgeo-hollow-probe 1): xyz = the eye in the mesh's space; a skin splat facing away from it is turned to it and drawn pure magenta
 float4 _FaceEye;      // w > 0: a sheet seen from inside (the wall's lining): each splat takes its triangle's facing as it is now, turned to the eye at xyz (the mesh's own space)
+float4 _FillEye;      // w > 0 (-surgeo-static-fill): an interior splat (pad > 0.5) faces the eye at xyz (the mesh's own space), as the world's insides do
 
 // -surgeo-static-dent (StaticSplatRenderer.Dent.cs): the instruments' capsules in the organ's local space; a splat near one is pushed out radially through a C1 map
 // (deviation D-G: the paper's static scene does not deform). A: xyz p0, w = radius + 0.5 mm; B: xyz p1, w = falloff width (>= the radius).
@@ -199,7 +200,8 @@ void SkinStatic(uint id : SV_DispatchThreadID)
     }
     float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
     float3 n = r.n;
-    if (_FaceEye.w > 0)
+    if (r.pad > 0.5 && _FillEye.w > 0) { float3 te = _FillEye.xyz - x; float tl = length(te); if (tl > 1e-9) n = te / tl; }
+    else if (_FaceEye.w > 0)
     {
         // the lining rises and turns with the gas: with the facing it had as built, and that outward, it was lit from
         // behind and the whole picture went dark (run dw24, half the brightness of dw25 where it was a mesh)

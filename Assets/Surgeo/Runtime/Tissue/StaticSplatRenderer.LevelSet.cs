@@ -41,6 +41,10 @@ namespace Surgeo.Runtime
         static readonly bool s_Thin2 = SurgeoCommandLine.RawValue("-surgeo-static-levelset-thin") == "2";
         // -surgeo-static-sheet-mm T (with the thin rule): a sheet is drawn as a slab T thick (DEVIATION D-C4, below at the thin rule)
         static readonly float s_SheetM = Arg("-surgeo-static-sheet-mm", 0f) / 1000f;
+        // -surgeo-static-fill 1: the organ's inside filled with interior splats (FILL1 phase 2, below after the band's splats); FillDepth deep under a thick organ's skin
+        static readonly bool s_Fill = SurgeoCommandLine.RawValue("-surgeo-static-fill") == "1";
+        const float FillDepth = 0.008f;
+        int _fillCount;
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
         static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
         // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
@@ -631,6 +635,59 @@ namespace Surgeo.Runtime
                 bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = pUse - baseP, N = nUse, Rest = pUse });
                 kept++;
             }
+            // -surgeo-static-fill 1 (default off): FILL1 phase 2 (FILL1_codex_brief.md), the paper's filled volume for the organs outside the world
+            // (DissectWorld's -surgeo-dissect-world-fill does it for the world's). The organ's inside is grown from its surface voxels (26
+            // neighbours, through voxels with d > 0) for at most L layers (a thickened sheet: its half thickness + 1; else FillDepth); every voxel
+            // reached keeps the surface splat it grew from, and on a grid of 2 voxels those deeper than the band become interior splats: bound to that
+            // splat's triangle point (they follow the mesh like it), Pad = 1, turned to the eye by SkinStatic. Hidden behind the skin unless there
+            // is a gap: then the inside shows tissue, not an empty shell.
+            int filled = 0;
+            if (s_Fill && !Inward && kept > 0)
+            {
+                int L = thickened ? thickK + 1 : Mathf.Max(1, Mathf.CeilToInt(FillDepth / scale / s));
+                var src = keptIdx;      // surface voxels hold their kept index; the grown inside takes its source's
+                var frontF = new List<int>(nk);
+                for (int q = 0; q < nk; q++)
+                {
+                    Vector3 g = (kCentre[q] - O) / s;
+                    int c = Mathf.FloorToInt(g.x) + nx * Mathf.FloorToInt(g.y) + nxy * Mathf.FloorToInt(g.z);
+                    if (c >= 0 && c < cells && bestT[q] >= 0) frontF.Add(c);
+                }
+                var fillList = new List<int>();
+                for (int layer = 0; layer < L && frontF.Count > 0; layer++)
+                {
+                    var nextF = new List<int>(frontF.Count);
+                    foreach (int c in frontF)
+                    {
+                        int ck = c / nxy, cj = (c - ck * nxy) / nx, ci = c - ck * nxy - cj * nx;
+                        int q = src[c];
+                        for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int xi = ci + dx, yj = cj + dy, zk = ck + dz;
+                            if (xi < 0 || yj < 0 || zk < 0 || xi >= nx || yj >= ny || zk >= nz) continue;
+                            int c2 = xi + nx * yj + nxy * zk;
+                            if (src[c2] >= 0 || dist[c2] <= 0f) continue;
+                            src[c2] = q; nextF.Add(c2);
+                            if ((xi & 1) == 0 && (yj & 1) == 0 && (zk & 1) == 0 && dist[c2] / hL >= 0.5f) fillList.Add(c2);
+                        }
+                    }
+                    frontF = nextF;
+                }
+                if (s_Total + kept + fillList.Count > s_Budget) Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' fill left out (" + fillList.Count + " interior splats would pass the total cap " + s_Budget + ").");
+                else
+                    foreach (int c in fillList)
+                    {
+                        int q = src[c], t = bestT[q];
+                        if (t < 0 || (inWorld != null && inWorld[t])) continue;
+                        int ck = c / nxy, cj = (c - ck * nxy) / nx, ci = c - ck * nxy - cj * nx;
+                        Vector3 centre = O + new Vector3(ci + 0.5f, cj + 0.5f, ck + 0.5f) * s;
+                        Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
+                        bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = centre - baseP, Pad = 1f, N = kN[q], Rest = centre });
+                        filled++;
+                    }
+                kept += filled;
+                _fillCount = filled;
+            }
             if (kept == 0 && skippedWorld > 0)
             {
                 // the world piece covers all of it (a radius-clipped organ inside the clip): the world draws this organ, nothing is left to bake
@@ -647,7 +704,7 @@ namespace Surgeo.Runtime
             _levelSet = true;
             int ms = (int)watch.ElapsedMilliseconds;
             s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
-            Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
+            Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats" + (filled > 0 ? " (" + filled + " of them interior fill)" : "") + " (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
                       (thickened ? ", pockets: " + pockets + " interior cells deeper than " + pocketVox.ToString("0.0") + " voxels reclassified as outside" : "") + (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +

@@ -122,6 +122,7 @@ namespace Surgeo.Runtime
             CommandBuffer cmd = null;
             int dispatched = 0;
             DentGather();
+            FillEyeGather();   // -surgeo-static-fill: the eye the interior splats face (no cost when off)
             FollowPoll();      // -surgeo-static-follow-mm: the world's positions read back for the following sheets (no cost when none follows)
             if (s_SolidOn) StaticSolid.Follow();      // -surgeo-static-solid: an organ OrganGive moved is placed again in the combined field
             for (int i = 0; i < s_All.Count; i++)
@@ -541,7 +542,8 @@ namespace Surgeo.Runtime
             int version = MeshBlend.VersionOf(m);
             int nDent = DentPrepare();      // -surgeo-static-dent: the instruments' capsules that touch this organ (0: no cost)
             bool follow = FollowPrepare();  // -surgeo-static-follow-mm: a following sheet is skinned when its field changed
-            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented && !follow) return false;
+            bool eyeMoved = FillEyeMoved(); // -surgeo-static-fill: the interior splats turn with the eye
+            if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented && !follow && !eyeMoved) return false;
             _lastVersion = version;
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
             if (Inward && !_levelSet)
@@ -555,6 +557,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(_cs, "_FaceEye", new Vector4(eyeL.x, eyeL.y, eyeL.z, 1f));
             }
             else cmd.SetComputeVectorParam(_cs, "_FaceEye", Vector4.zero);
+            cmd.SetComputeVectorParam(_cs, "_FillEye", _fillCount > 0 && s_FillEyeOk ? new Vector4(_fillEyeL.x, _fillEyeL.y, _fillEyeL.z, 1f) : Vector4.zero);
             if (s_HollowProbe)
             {
                 // -surgeo-hollow-probe 1: the eye in this mesh's space, so SkinStatic can find the skin splats facing away from it

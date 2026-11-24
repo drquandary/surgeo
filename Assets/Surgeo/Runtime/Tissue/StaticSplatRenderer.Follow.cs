@@ -26,6 +26,7 @@ namespace Surgeo.Runtime
         const int FollowK = 4, FollowEvery = 3, FollowIters = 8;
         const float FollowFixedR = 10f;      // FIXED beyond this many R along the sheet (geodesic) from the following corners
         const float FollowCap = 0.06f;
+        const float FollowRimR = 0.03f;      // a rim corner joins the nearest moving organ within this (m), past R
         static ComputeBuffer s_FollowDummy;
         // the world's positions and drives as last read back (all following sheets share them)
         static Vector3[] s_FX, s_FD;
@@ -142,6 +143,22 @@ namespace Surgeo.Runtime
                     _fKind[i] = 1; follow++;
                 }
             }
+            // the sheet's RIM (OrganGive.RimOf: the corners whose neighbours lie to one side in the local plane) is joined to the moving organ
+            // nearest it even past R (up to FollowRimR): a rim left loose stood as a free plank edge when the bowel moved away (user, slab run)
+            var repW = new Vector3[n];
+            for (int i = 0; i < n; i++) repW[i] = wv[reps[i]];
+            bool[] rim = OrganGive.RimOf(repW);
+            int rimJoined = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (!rim[i] || _fKind[i] == 1) continue;
+                int c = w.NearestMovingK(repW[i], s_FollowM, FollowRimR, idx, dist);
+                if (c == 0) continue;
+                float sw = 0f;
+                for (int k = 0; k < c; k++) { float wk = 1f / Mathf.Max(0.0005f, dist[k]); _fP[i * FollowK + k] = idx[k]; _fW[i * FollowK + k] = wk; sw += wk; }
+                for (int k = 0; k < c; k++) _fW[i * FollowK + k] /= sw;
+                _fKind[i] = 1; follow++; rimJoined++;
+            }
             // FIXED: farther than FollowFixedR * R along the sheet (shortest paths over its edges, from the following corners) or not reached
             // (a wide band, so the membrane between them stretches little: splats keep their size and part above about 1.4x, review of 00dc648c)
             var gd = new float[n];
@@ -165,7 +182,7 @@ namespace Surgeo.Runtime
             _followDisp = new ComputeBuffer(lv.Length, 12);
             _followDisp.SetData(_fLocal);
             Debug.Log("[Surgeo] static-follow: '" + name + "' (" + why + "): " + n + " corners, " + follow + " follow the world (within " + (s_FollowM * 1e3f).ToString("0") +
-                      " mm), " + fixedN + " fixed (over " + (FollowFixedR * s_FollowM * 1e3f).ToString("0") + " mm along the sheet from them), " + (n - follow - fixedN) + " between them as a membrane.");
+                      " mm; " + rimJoined + " of them rim corners joined from up to " + (FollowRimR * 1e3f).ToString("0") + " mm), " + fixedN + " fixed (over " + (FollowFixedR * s_FollowM * 1e3f).ToString("0") + " mm along the sheet from them), " + (n - follow - fixedN) + " between them as a membrane.");
             return true;
         }
 
@@ -225,6 +242,32 @@ namespace Surgeo.Runtime
             if (!_followOn) { cmd.SetComputeIntParam(_cs, "_FollowOn", 0); return; }
             cmd.SetComputeBufferParam(_cs, _kStatic, "_FollowDisp", _followDisp);
             cmd.SetComputeIntParam(_cs, "_FollowOn", 1);
+        }
+
+        // -surgeo-static-fill (StaticSplatRenderer.LevelSet.cs): the eye the interior splats face, found once a frame (the top active camera)
+        static Vector3 s_FillEyeW;
+        static bool s_FillEyeOk;
+        Vector3 _fillEyeL = new Vector3(float.MaxValue, 0f, 0f);
+
+        static void FillEyeGather()
+        {
+            s_FillEyeOk = false;
+            if (!s_Fill) return;
+            Camera best = null; float top = float.NegativeInfinity;
+            foreach (Camera c in Camera.allCameras) if (c.isActiveAndEnabled && c.depth > top) { top = c.depth; best = c; }
+            if (best == null) return;
+            s_FillEyeW = best.transform.position; s_FillEyeOk = true;
+        }
+
+        /// <summary>True when this organ has interior splats and the eye moved over 1 mm in its frame since they were last turned (the new eye is kept).</summary>
+        bool FillEyeMoved()
+        {
+            if (_fillCount <= 0 || !s_FillEyeOk) return false;
+            Vector3 e = transform.InverseTransformPoint(s_FillEyeW);
+            float scale = Mathf.Max(1e-6f, transform.lossyScale.x);
+            if ((e - _fillEyeL).sqrMagnitude * scale * scale < 1e-6f) return false;
+            _fillEyeL = e;
+            return true;
         }
 
         void FollowRelease()
