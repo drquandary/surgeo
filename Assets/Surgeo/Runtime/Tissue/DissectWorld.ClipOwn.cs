@@ -117,5 +117,33 @@ namespace Surgeo.Runtime
             fpos = p.ToArray(); forg = g.ToArray();
             return true;
         }
+
+        // ---- -surgeo-world-clip-open-pick 1: the clip takes what lies between its open jaws (ClipPick's _ClipOpen), not only its closed slab.
+        public static readonly bool ClipOpenOn = Arg("-surgeo-world-clip-open-pick", 0f) > 0.5f;
+        /// <summary>Half the jaws' open gap (m; -surgeo-world-clip-open-gap mm, default 10) and half their length (-surgeo-world-clip-open-len mm, default 8).</summary>
+        public static readonly float ClipOpenGapHalf = Arg("-surgeo-world-clip-open-gap", 10f) * 0.5e-3f, ClipOpenLenHalf = Arg("-surgeo-world-clip-open-len", 8f) * 0.5e-3f;
+
+        /// <summary>ClipPick's rule with the open jaws (same as ClipSlabCount's, plus the open span along the closing way and the jaws' length): the count it will find.</summary>
+        public int ClipOpenCount(ITissue tissue, Vector3[] pos, int[] organ, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach)
+        {
+            var wt = tissue as WorldTissue;
+            int o = LiveOrgan(wt);
+            if (!_built || o < 0 || pos == null || organ == null) return 0;
+            Vector3 ax = axis.normalized, sq = Vector3.ProjectOnPlane(squeeze, ax).normalized;
+            float r2 = reach * reach; int n = 0;
+            for (int a = 0; a < pos.Length && a < organ.Length; a++)
+            {
+                if (organ[a] != o) continue;
+                Vector3 d = pos[a] - centre;
+                float u = Vector3.Dot(d, ax);
+                if (Mathf.Abs(u) > half) continue;
+                float w = Vector3.Dot(d, sq);
+                Vector3 v = d - u * ax - w * sq;
+                bool inBall = v.sqrMagnitude + w * w <= r2;
+                bool inOpen = ClipOpenOn && Mathf.Abs(w) <= ClipOpenGapHalf && v.magnitude <= ClipOpenLenHalf;
+                if (inBall || inOpen) n++;
+            }
+            return n;
+        }
     }
 }

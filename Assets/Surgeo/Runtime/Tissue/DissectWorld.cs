@@ -144,6 +144,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(r.At.x, r.At.y, r.At.z, r.Reach));
                 cmd.SetComputeVectorParam(cs, "_ClipAxis", new Vector4(r.Axis.x, r.Axis.y, r.Axis.z, r.Half));
                 cmd.SetComputeVectorParam(cs, "_ClipSqueeze", new Vector4(r.Squeeze.x, r.Squeeze.y, r.Squeeze.z, ClipLeft));
+                cmd.SetComputeVectorParam(cs, "_ClipOpen", ClipOpenOn ? new Vector4(ClipOpenGapHalf, ClipOpenLenHalf, 0f, 0f) : Vector4.zero);
                 cmd.DispatchCompute(cs, _kClipPick, groups, 1, 1);
                 if (r.Slot >= 0 && r.Slot < ClipMax) _clipStepAt[r.Slot] = _step;
             }

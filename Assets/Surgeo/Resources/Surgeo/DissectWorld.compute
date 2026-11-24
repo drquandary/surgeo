@@ -1350,6 +1350,9 @@ RWStructuredBuffer<float3> _ClipRef;       // their squeezed places about the cl
 RWStructuredBuffer<float4> _ClipQ;         // each clip's turn, warm started
 float4 _ClipAxis;                          // the tube's axis; w half the jaws' width along it
 float4 _ClipSqueeze;                       // the jaws' closing way; w what is left of the tube's depth (0.1: closed flat)
+// -surgeo-world-clip-open-pick 1: a real clip takes what lies between its OPEN jaws as they close. x half the open gap (along the closing way), y half the
+// jaws' length (along the third direction); 0: only the closed slab's ball (the rule before). A particle inside either is taken, and squeezed to the closed slab.
+float4 _ClipOpen;
 float _ClipK;                              // how far a particle goes to its place an iteration (0..1)
 // -surgeo-dissect-world-clip-turn-max DEG: the most a clip's turn may change in one match (the cosine of half of it; -1:
 // any). A clip's shape is its tube squeezed to a tenth of its depth, all but flat: half a turn about an axis in its plane
@@ -1371,7 +1374,9 @@ void ClipPick(uint3 id : SV_DispatchThreadID)
     if (abs(u) > _ClipAxis.w) return;
     float w = dot(d, _ClipSqueeze.xyz);
     float3 v = d - u * _ClipAxis.xyz - w * _ClipSqueeze.xyz;
-    if (dot(v, v) + w * w > _PickAt.w * _PickAt.w) return;
+    bool inBall = dot(v, v) + w * w <= _PickAt.w * _PickAt.w;
+    bool inOpen = _ClipOpen.x > 0 && abs(w) <= _ClipOpen.x && length(v) <= _ClipOpen.y;
+    if (!inBall && !inOpen) return;
     uint at;
     InterlockedAdd(_ClipCount[_PickSlot], 1, at);
     if (at >= CLIP_CAP) return;
