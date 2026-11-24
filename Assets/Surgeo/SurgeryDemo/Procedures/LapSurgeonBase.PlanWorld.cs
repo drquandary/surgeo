@@ -162,10 +162,14 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The rest place (world) of the tissue's surface point now nearest a point (now): the swept tip taken back to rest.</summary>
-        static Vector3 RestNearNow(ITissue t, Vector3 now)
+        static Vector3 RestNearNow(ITissue t, Vector3 now) => RestNearNow(t, now, out _);
+
+        /// <summary>As above, and how far (m) the nearest surface point lay from the point: a tip that stopped short of the tissue must not release what is that far from it.</summary>
+        static Vector3 RestNearNow(ITissue t, Vector3 now, out float dist)
         {
             int best = -1; float bd = float.MaxValue;
             for (int i = 0; i < t.PointCount; i++) { float d = (t.PointNow(i) - now).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+            dist = best >= 0 ? Mathf.Sqrt(bd) : float.MaxValue;
             return best >= 0 ? t.RestPoint(best) : now;
         }
 
@@ -1205,11 +1209,13 @@ namespace Surgeo.Demo
                                             float miss = Mathf.Max((tipA - sa).magnitude, (tipB - sb).magnitude);
                                             missSum += miss; missMax = Mathf.Max(missMax, miss);
                                             // the tip's actual swept segment, taken back to rest on this chain's own tissue
-                                            Vector3 ra = RestNearNow(on, tipA), rb = RestNearNow(on, tipB);
-                                            passBroke += t.ReleaseJoins(on, new[] { ra, rb }, reach + 0.0015f, out int sv); passSlivers += sv;
+                                            Vector3 ra = RestNearNow(on, tipA, out float distA), rb = RestNearNow(on, tipB, out float distB);
+                                            // the radius shrinks by how far the tip lay from the tissue it was taken back onto (none when it stopped further short than that)
+                                            float nearRadius = reach + 0.0015f - Mathf.Max(distA, distB);
+                                            if (nearRadius > 0f) { passBroke += t.ReleaseJoins(on, new[] { ra, rb }, nearRadius, out int sv); passSlivers += sv; }
                                             // and the blocks the dry run found, by where their specimen-side particles lie: whichever tissues the two sides are (a staying
                                             // ligament can share a block with an attachment sheet that goes in the bag, which ReleaseJoins of the gland alone never finds)
-                                            if (DissectWorld.Instance != null) { passBroke += DissectWorld.Instance.ReleaseTearBlocksAlong(new[] { ra, rb }, reach + 0.0015f, out int svt); passSlivers += svt; }
+                                            if (DissectWorld.Instance != null) { passBroke += nearRadius > 0f ? DissectWorld.Instance.ReleaseTearBlocksAlong(new[] { ra, rb }, nearRadius, out int svt) : (svt = 0); passSlivers += svt; }
                                             // and when the tip really got to the blocks it was sent to (within 1.5 reach at both ends: not blocked, not pushed off),
                                             // along those blocks' own rest places: the nearest surface point of a whole tissue can lie on another piece of it
                                             // The radius shrinks by the miss: the tip was `miss` off the blocks, so only joins within reach + 1.5 mm - miss of their
