@@ -478,6 +478,19 @@ namespace Surgeo.Runtime
             LsPeak();
             const float far = 1e9f;
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
+            // A thin organ's inside is its own slab: the flood fill also marks the pockets between its folds as foreground (a closed sheet enclosing air), and a cell farther
+            // than half the slab's thickness + 1 voxel from the drawn surface is not inside. Those cells are made outside here, before the depth grid and the static solid take
+            // the field (a pocket there read the tools as inside the organ and would push world particles out of empty space). The splat bake is unchanged: its band is within
+            // 0.5 h of the surface.
+            long pockets = 0; float pocketVox = 0f;
+            if (thickened)
+            {
+                float halfThick = Inward ? (thickK + 1) * 0.5f : thickK + 0.5f;
+                pocketVox = halfThick + 1f;
+                float thr = pocketVox * s;
+                for (long c = 0; c < cells; c++)
+                    if (dist[c] > thr) { dist[c] = dist[c] > 1e8f ? -far : thr - dist[c]; pockets++; }
+            }
             StaticDepthKeep(O, s, nx, ny, nz, dist, scale);      // -surgeo-selfcheck: a coarse copy of the distance (StaticSplatRenderer.Depth.cs)
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
             if (s_SolidOn && !Inward)
@@ -592,7 +605,7 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
-                      (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
+                      (thickened ? ", pockets: " + pockets + " interior cells deeper than " + pocketVox.ToString("0.0") + " voxels reclassified as outside" : "") + (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
                       (newAgree > 0 ? ", thin 2 (D-C3): normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
                       (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
