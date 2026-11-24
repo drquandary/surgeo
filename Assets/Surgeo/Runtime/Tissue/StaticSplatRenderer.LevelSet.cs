@@ -479,7 +479,7 @@ namespace Surgeo.Runtime
             const float far = 1e9f;
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : ((st[c] & 2) == 0 ? far : -far);      // voxels to local units, positive inside
             // A thin organ's inside is its own slab: the flood fill also marks the pockets between its folds as foreground (a closed sheet enclosing air), and a cell farther
-            // than half the slab's thickness + 1 voxel from the drawn surface is not inside. Those cells are made outside here, before the depth grid and the static solid take
+            // than half the slab's thickness + 1 voxel from the drawn surface is not inside. Those cells are made outside here (a taper: dist' = 2 thr - dist, so the field stays continuous), before the depth grid and the static solid take
             // the field (a pocket there read the tools as inside the organ and would push world particles out of empty space). The splat bake is unchanged: its band is within
             // 0.5 h of the surface.
             long pockets = 0; float pocketVox = 0f;
@@ -489,7 +489,7 @@ namespace Surgeo.Runtime
                 pocketVox = halfThick + 1f;
                 float thr = pocketVox * s;
                 for (long c = 0; c < cells; c++)
-                    if (dist[c] > thr) { dist[c] = dist[c] > 1e8f ? -far : thr - dist[c]; pockets++; }
+                    if (dist[c] > thr) { dist[c] = dist[c] > 1e8f ? -far : 2f * thr - dist[c]; pockets++; }      // a taper, not a step: continuous at thr, zero at 2 thr, so no fake surface and sane gradients
             }
             StaticDepthKeep(O, s, nx, ny, nz, dist, scale);      // -surgeo-selfcheck: a coarse copy of the distance (StaticSplatRenderer.Depth.cs)
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
