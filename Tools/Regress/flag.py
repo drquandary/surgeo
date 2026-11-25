@@ -26,6 +26,9 @@ import re
 
 from PIL import Image, ImageDraw, ImageFont
 
+# the lines that say what changed: tissue pushed aside, cut, clipped, grasped, torn, a static organ moved, the camera re-placed
+EVENTS = re.compile(r"Organ give: push|Organ give: the lining off|re-merged .* moved up to (\d{2,}|[5-9])\.\d mm|cut across|blade sweeps|"
+                    r"Dissect world: clip \d|clip snap|Clip follow|grasp|hold (on|off|slot)|torn|tear|let go|Scope clear view|far from rest")
 NOISE = re.compile(r"long step \d+ before the GPU|main thread by part|\[Surgeo\] REC frame|\[Surgeo\] MC (lens|sample)|^\s*$|"
                    r"UnityEngine\.|^\(Filename:|Debug:Log")
 
@@ -166,10 +169,17 @@ def main():
         md.append("- world step %s (window %d to %d), game time %s s" % (m["world_step"], ws0, ws1, m["game_s"]))
         cam = [float(m[k]) for k in ("cam_x", "cam_y", "cam_z")]
         md.append("- camera at (%.4f, %.4f, %.4f) facing (%s, %s, %s)" % (cam[0], cam[1], cam[2], m["fwd_x"], m["fwd_y"], m["fwd_z"]))
+        parked = 0
         for t in filter(None, m.get("tips", "").split("|")):
             name, xyz = t.split("@")
             p = [float(v) for v in xyz.split(",")]
-            md.append("  - %s tip at (%.4f, %.4f, %.4f), %.0f mm from the camera" % (name, p[0], p[1], p[2], 1000 * math.dist(p, cam)))
+            dist = 1000 * math.dist(p, cam)
+            if dist > 300:
+                parked += 1
+                continue
+            md.append("  - %s tip at (%.4f, %.4f, %.4f), %.0f mm from the camera" % (name, p[0], p[1], p[2], dist))
+        if parked:
+            md.append("  - (%d more instruments over 300 mm away: parked outside)" % parked)
     else:
         md.append("- no frames_meta.tsv (recorded without -surgeo-record-meta 1): no world step, camera or tips")
     md += ["", "## Organs inside each other"]
@@ -189,12 +199,17 @@ def main():
     if lens:
         worst = min(lens)
         md += ["", "Lens clearance in the window: least %.1f mm (%s), %d samples." % (worst[0], worst[1], len(lens))]
+    events = [ln for ln in excerpt if EVENTS.search(ln)]
+    md += ["", "## Key events in the window (%d)" % len(events), ""]
+    md += ["- " + ln.replace("[Surgeo] ", "")[:300] for ln in events[:40]] or ["- none"]
     md += ["", "## Log (%s, %d lines, timing noise left out)" % (cut, len(excerpt)), "", "```"]
     md += excerpt[:150] + (["... %d more lines" % (len(excerpt) - 150)] if len(excerpt) > 150 else []) + ["```", ""]
     with open(os.path.join(out, "dossier.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(md))
     print(os.path.join(out, "dossier.md"))
     print("step:", step, "| frame", frame, "| log:", cut)
+    for ln in events[:12]:
+        print("  event:", ln.replace("[Surgeo] ", "")[:200])
 
 
 if __name__ == "__main__":
