@@ -55,6 +55,18 @@ namespace Surgeo.Runtime
             string v = SurgeoCommandLine.Value("-surgeo-give-sight-mm");
             return v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) ? f / 1000f : -1f;
         }
+
+        // "-surgeo-give-lining-max-mm N" (default off): the most the lining is pushed for a shaft (m), under LiningMaxPush.
+        // At 60 mm a sealer's shaft planned 58 to 112 mm behind the lining pushed it 30.6 mm aside in a fraction of a
+        // second, the fat and vessels behind it showing until it came back (meta_adrenal, step 8, frame 756); held to
+        // N the rest of the shaft stays under the lining (LargestLiningLeft) instead.
+        static readonly float s_LiningShaftMax = LiningShaftMm();
+
+        static float LiningShaftMm()
+        {
+            string v = SurgeoCommandLine.Value("-surgeo-give-lining-max-mm");
+            return v != null && float.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float f) && f > 0f ? f / 1000f : -1f;
+        }
         [Tooltip("How much more (m) a way that carries the surface into tissue (over a soft body; for the lining, out into the cavity) counts than its push: 1 m takes it only when every way would; with the laparoscopy's static boundary, which puts back the soft bodies a surface is pushed over, the surgeon sets 5 mm (the free ways round the hilum needed 15 to 18 mm more than the shafts could be given, c67).")]
         public float TissuePenalty = 1f;
         [Tooltip("How fast the push grows and comes back (per second; Grow 0: it grows at once).")]
@@ -1238,7 +1250,7 @@ namespace Surgeo.Runtime
             Vector3 ab = b - a;
             float l2 = Mathf.Max(1e-10f, ab.sqrMagnitude), len = Mathf.Sqrt(l2);
             Vector3 axis = ab / len;
-            float most = lining ? LiningMaxPush : tool == _sightKey && SightMaxPush >= 0f ? SightMaxPush : MaxPush;
+            float most = lining ? (s_LiningShaftMax > 0f ? Mathf.Min(LiningMaxPush, s_LiningShaftMax) : LiningMaxPush) : tool == _sightKey && SightMaxPush >= 0f ? SightMaxPush : MaxPush;
             float lim = r + most + 0.005f;
             float t0 = lining ? Mathf.Clamp01(LiningSkip / len) : 0f;
             if (t0 >= 1f) { NoPress(f, tool, c, a, b, lining); return; }

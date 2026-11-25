@@ -168,18 +168,59 @@ namespace Surgeo.Demo
             return places;
         }
 
-        /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue plus half the longest, and the organ of the longest.</summary>
+        // "-surgeo-plan-lining 1" (default off): a port's site (PlanSitePort) and the port for a tool (PlanPort) count the straight
+        // shaft's length behind the lining too (the static clearance field, as Way counts it for "it passes ... behind the lining"),
+        // a millimetre of it as PlanLiningWeight of particles: particles give way to a shaft, the lining is pushed aside for it
+        // (OrganGive) and what lies behind it shows. Without it the left lower port was sited and then chosen "clear" for a sealer
+        // whose shaft ran 58 to 112 mm behind the lining to its goals; the lining went 30.6 mm aside (meta_adrenal step 8, frame 756).
+        static readonly bool PlanLining = SurgeoCommandLine.RawValue("-surgeo-plan-lining") == "1";
+        const float PlanLiningWeight = 2f;
+
+        /// <summary>
+        /// -surgeo-plan-lining: the length (m) of a straight shaft from a pivot to a point (the last spare not counted) that lies
+        /// behind the lining where no organ is, past the shaft's first point in the gas (the port's own way through the wall left
+        /// out), sampled every step; 0 when off or the cavity is not known.
+        /// </summary>
+        float PlanBehindLining(Vector3 pivot, Vector3 tip, float spare, float step = 0.002f)
+        {
+            ScopeClearance clear = PlanLining && Director != null ? Director.Clearance : null;
+            if (clear == null || !clear.GasKnown) return 0f;
+            Vector3 dir = tip - pivot;
+            float len = dir.magnitude - spare;
+            if (len <= 0f) return 0f;
+            dir.Normalize();
+            float margin = _pathSettings.Margin, behind = 0f;
+            bool inGas = false;
+            for (float s = 0f; s < len; s += step)
+            {
+                Vector3 q = pivot + dir * s;
+                float c = clear.ToolClearance(q, 0.004f);
+                if (!inGas) { if (c > margin) inGas = true; continue; }
+                if (c > margin || clear.ToolClearance(q, 0.004f, false) > margin) continue;
+                if (clear.Where(q) == 2 && clear.OrganAt(q).Length == 0) behind += step;
+            }
+            return behind;
+        }
+
+        /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue plus half the longest, and the organ of the longest
+        /// (-surgeo-plan-lining: and PlanLiningWeight times the same for their length behind the lining).</summary>
         float PlanSiteCost(Vector3 pivot, List<Vector3> places, out string organ)
         {
             organ = "";
-            float sum = 0f, most = 0f;
+            float sum = 0f, most = 0f, lsum = 0f, lmost = 0f;
             foreach (Vector3 place in places)
             {
                 float m = WorldShaftIn(pivot, place, 0.012f, 0.005f, out string o);
                 sum += m;
                 if (m > most) { most = m; organ = o; }
+                if (!PlanLining) continue;
+                float l = PlanBehindLining(pivot, place, 0.012f, 0.004f);
+                lsum += l;
+                lmost = Mathf.Max(lmost, l);
             }
-            return places.Count > 0 ? sum / places.Count + 0.5f * most : 0f;
+            if (places.Count == 0) return 0f;
+            if (PlanLiningWeight * lmost > most) organ = "behind the lining";
+            return sum / places.Count + 0.5f * most + PlanLiningWeight * (lsum / places.Count + 0.5f * lmost);
         }
 
         /// <summary>
