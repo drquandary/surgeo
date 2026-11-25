@@ -49,10 +49,12 @@ namespace Surgeo.Demo
 
         string[] MakeTitles()
         {
+            // the scene's camera port: the umbilical one, or the case's own (-surgeo-data-camera-port 1 at the scene build names it after the case's CameraPort)
+            bool navel = CameraPort == null || CameraPort.name.StartsWith("Umbilical", StringComparison.Ordinal);
             var t = new List<string>
             {
-                "Ready (P to start)", "Skin incision at the umbilicus", "Veress needle in, abdomen filled with gas (12 mmHg)",
-                "Umbilical 12 mm port", "Laparoscope in, survey of the abdomen", WorkingPortsTitle,
+                "Ready (P to start)", navel ? "Skin incision at the umbilicus" : "Skin incision at the camera port's site", "Veress needle in, abdomen filled with gas (12 mmHg)",
+                navel ? "Umbilical 12 mm port" : CameraPort.name, "Laparoscope in, survey of the abdomen", WorkingPortsTitle,
             };
             ProcedureScript p = Description();
             if (p != null && p.Steps != null) foreach (ProcedureScriptStep s in p.Steps) t.Add(s.Title);

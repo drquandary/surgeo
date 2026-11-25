@@ -27,6 +27,11 @@ namespace Surgeo.Editor.BodyParts3D
         /// <summary>The case's other organ moves (-surgeo-data-moves 1), each a procedure effect of its Label.</summary>
         public DataMoveSpec[] Moves = Array.Empty<DataMoveSpec>();
         public DataPortSpec[] Ports = Array.Empty<DataPortSpec>();
+        /// <summary>
+        /// The scope's port (-surgeo-data-camera-port 1, scene build): its name, skin site and size, as a working port's. No Name (the default): the
+        /// umbilical 12 mm port. With -surgeo-data-auto-ports the working ports keep 6 cm from it and take sides of its line to the target.
+        /// </summary>
+        public DataPortSpec CameraPort = new DataPortSpec { Name = "" };
         public DataStructureSpec[] Structures = Array.Empty<DataStructureSpec>();
         /// <summary>
         /// The bed of the main tissue: the static parts it lies on (part ids, or catalog names, found among the static organs
@@ -562,6 +567,14 @@ namespace Surgeo.Editor.BodyParts3D
 
             LapPortSpec[] _auto;
 
+            /// <summary>-surgeo-data-camera-port 1: the case's CameraPort, if it names one (its sites as the working ports': catalog x, y on the skin).</summary>
+            public override LapPortSpec? CameraPortSpec(LapContext x)
+            {
+                DataPortSpec p = _f.CameraPort;
+                if (!LapDataCamera || p == null || string.IsNullOrEmpty(p.Name)) return null;
+                return new LapPortSpec(p.Name, p.Skin != null && p.Skin.Length > 0 ? p.Skin[0] : 0f, p.Skin != null && p.Skin.Length > 1 ? p.Skin[1] : 0.9f, p.DiameterMm * 1e-3f) { Incision = p.DiameterMm * 1e-3f + 0.002f };
+            }
+
             /// <summary>
             /// The working ports' sites chosen against the anatomy as it lies for the work (the organs that are not soft in
             /// their tilted shape): over the domed lining's front (its most anterior point in each 1 cm column, within 17 cm
@@ -579,7 +592,8 @@ namespace Surgeo.Editor.BodyParts3D
             {
                 if (x.StaticParts == null || x.Root == null || _f.Ports.Length == 0) return null;
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                Vector3 target = TargetCentre(x), umb = x.Umbilicus;
+                // umb: the camera port's skin point (the umbilicus unless -surgeo-data-camera-port moved it): the sites keep 6 cm from it and take sides of its line to the target
+                Vector3 target = TargetCentre(x), umb = x.CameraSite;
                 var goals = new List<(string name, Vector3 at, float weight)>();
                 foreach (DataStructureSpec st in _f.Structures) goals.Add((st.Name, CentreOf(x, st.Name), st.Name == _f.Target ? 2f : 1f));
                 if (goals.Count == 0) goals.Add((_f.Target, target, 1f));

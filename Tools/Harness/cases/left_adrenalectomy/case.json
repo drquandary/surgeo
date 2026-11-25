@@ -13,6 +13,8 @@
   {"Name": "Left lower port 12 mm", "Skin": [0.045, 0.905], "DiameterMm": 12},
   {"Name": "Left lateral port 5 mm", "Skin": [0.100, 0.910], "DiameterMm": 5}
  ],
+ "CameraPortNote": "Used with -surgeo-data-camera-port 1 (scene build). The scope goes in below the left costal margin, as in the lateral transperitoneal approach, not at the navel: from the navel the line to the gland runs through the stomach, pancreas and duodenum (10 % of the view's centre on the adrenal or kidney, 183 mm away). Site scored offline on the built meshes (2026-11-25): 33 mm below the lowest rib or cartilage point at this x, nearest rib 31 mm from the way in, 49 % of the view's centre on the adrenal or kidney at 102 mm. Sites 1.01 to 1.05 high see more (55 to 63 %) but sit 13 mm under to 27 mm over the margin, through or by the ribs.",
+ "CameraPort": {"Name": "Left subcostal port 12 mm (camera)", "Skin": [0.120, 0.990], "DiameterMm": 12},
  "Bed": ["FJ3145", "FJ1431M"],
  "Structures": [
   {"Name": "adrenal_gland", "Builder": "organ", "Parts": ["FJ3129"], "Compliance": 0.04},

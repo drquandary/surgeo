@@ -153,6 +153,13 @@ namespace Surgeo.Editor.BodyParts3D
             public Pneumoperitoneum Dome;
             /// <summary>The umbilicus on the flat and on the gas filled abdomen (catalog frame).</summary>
             public Vector3 Umbilicus, UmbilicusDomed;
+            /// <summary>
+            /// The camera port's skin point on the flat and on the gas filled abdomen (catalog frame), its trocar's name, diameter and incision (m):
+            /// the umbilicus and the 12 mm umbilical port unless the case sets its own site (<see cref="LapCase.CameraPortSpec"/>, -surgeo-data-camera-port 1).
+            /// </summary>
+            public Vector3 CameraSite, CameraSiteDomed;
+            public string CameraName = "Umbilical port 12 mm (camera)";
+            public float CameraDiameter = 0.012f, CameraIncision = 0.014f;
             public List<(BodyPartEntry part, GameObject go)> StaticParts;
             public MeshBlend Insufflation, Tilt;
             /// <summary>The case's other organ moves by label (<see cref="LapCase.Moves"/>).</summary>
@@ -225,6 +232,8 @@ namespace Surgeo.Editor.BodyParts3D
             /// <summary>Points in the gas filled cavity (catalog frame) the lining's flood starts from, besides under the umbilicus.</summary>
             public abstract IEnumerable<Vector3> CavitySeeds(LapContext x);
             public abstract LapPortSpec[] WorkingPorts(LapContext x);
+            /// <summary>The camera port's own site (skin x, y on the flat abdomen), or null: at the umbilicus (the default, every case so far).</summary>
+            public virtual LapPortSpec? CameraPortSpec(LapContext x) => null;
             /// <summary>Where the ports point (catalog frame): the middle of the work.</summary>
             public abstract Vector3 PortAim(LapContext x);
             /// <summary>
@@ -333,7 +342,7 @@ namespace Surgeo.Editor.BodyParts3D
             var lo = pts[0]; var hi = pts[0];
             foreach (Vec3 q in pts) { lo = Vec3.Min(lo, q); hi = Vec3.Max(hi, q); }
             float pad = radius + reach;
-            Vec3 eye = CoreConvert.ToVec3(x.UmbilicusDomed);
+            Vec3 eye = CoreConvert.ToVec3(x.CameraSiteDomed);      // the scope's port (the umbilicus unless the case sets its camera port)
             var moving = new HashSet<MeshFilter>(new[] { x.Insufflation, x.Tilt }.Concat(x.Moves.Values).Where(b => b != null).SelectMany(b => b.Entries).Select(e => e.Filter));
             // The wall parts' triangles round the points (in the lining's final shape: domed and tilted).
             var tris = new List<(Vec3 a, Vec3 b, Vec3 c)>();
@@ -576,6 +585,25 @@ namespace Surgeo.Editor.BodyParts3D
             }
             x.UmbilicusDomed = x.Umbilicus + CoreConvert.ToVector3(dome.Displacement(umb, 0f));
             Debug.Log("Surgeo: insufflation: " + domedParts + " wall parts, " + domedVertices + " vertices move, up to " + (maxLift * 1000f).ToString("0") + " mm; the umbilicus rises to " + x.UmbilicusDomed.ToString("F3") + ".");
+            // The camera port's site: the umbilicus, or the case's own (-surgeo-data-camera-port 1, a data case's CameraPort: the lateral approach puts the scope
+            // below the costal margin, where the line to the target is not through the stomach, pancreas and duodenum as it is from the navel; run colonfall_adrenal).
+            // Its skin points are made as the working ports' are (DomedFront, FrontHeight.At).
+            x.CameraSite = x.Umbilicus; x.CameraSiteDomed = x.UmbilicusDomed;
+            LapPortSpec? camSpec = c.CameraPortSpec(x);
+            if (camSpec.HasValue)
+            {
+                LapPortSpec cs = camSpec.Value;
+                float cz = front.At(cs.Skin.x, cs.Skin.y);
+                if (float.IsNaN(cz)) Debug.LogWarning("Surgeo: camera port '" + cs.Name + "' at (" + cs.Skin.x.ToString("0.000") + ", " + cs.Skin.y.ToString("0.000") + ") is off the skin's front: it stays at the umbilicus.");
+                else
+                {
+                    x.CameraSite = new Vector3(cs.Skin.x, cs.Skin.y, cz);
+                    x.CameraSiteDomed = DomedFront(front, dome, cs.Skin.x, cs.Skin.y);
+                    x.CameraName = cs.Name; x.CameraDiameter = cs.Diameter; x.CameraIncision = cs.Incision;
+                    Debug.Log("Surgeo: camera port '" + cs.Name + "' at " + x.CameraSite.ToString("F3") + " (catalog, flat), " + x.CameraSiteDomed.ToString("F3") + " domed, " +
+                              (Vector2.Distance(new Vector2(x.CameraSite.x, x.CameraSite.y), new Vector2(x.Umbilicus.x, x.Umbilicus.y)) * 1000f).ToString("0") + " mm from the umbilicus (-surgeo-data-camera-port).");
+                }
+            }
 
             // ---- the organs that slide when the table is tilted for the operation (MeshBlend "Table tilt"), and the
             // case's other organ moves (a part moves in one blend only: the first that takes it)
@@ -639,7 +667,7 @@ namespace Surgeo.Editor.BodyParts3D
             if (targets.Length > 0 && Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-corridors") >= 0)
             {
                 ways = new OrganCorridors { Fallback = c.TiltFor(x).Direction, Radius = 0.02f };
-                var skins = new List<Vector3> { x.UmbilicusDomed };
+                var skins = new List<Vector3> { x.CameraSiteDomed };
                 foreach (LapPortSpec spec in c.WorkingPorts(x)) skins.Add(DomedFront(x.Front, x.Dome, spec.Skin.x, spec.Skin.y));
                 foreach (Vector3 skinPoint in skins)
                     foreach (Vector3 target in targets)
@@ -775,7 +803,7 @@ namespace Surgeo.Editor.BodyParts3D
             director.Insufflation = insufflation;
             director.TableTilt = tilt;
             director.Moves = organBlends.Skip(1).ToArray();
-            director.CameraPortSite = x.UmbilicusDomed;
+            director.CameraPortSite = x.CameraSiteDomed;
             director.Shots = c.Shots(x);
             x.Director = director;
             // The lens keeps clear of the lining, the organs and the soft bodies, and sees its target (ScopeClearance).
@@ -934,10 +962,10 @@ namespace Surgeo.Editor.BodyParts3D
             var domedSkin = new Vector3[specs.Length + 1];
             var restSkin = new Vector3[specs.Length + 1];
             var lengths = new float[specs.Length + 1];
-            domedSkin[0] = x.UmbilicusDomed;
-            restSkin[0] = x.Umbilicus;
-            lengths[0] = 0.014f;
-            set.Camera = Port("Umbilical port 12 mm (camera)", x.UmbilicusDomed, 0.012f, true);
+            domedSkin[0] = x.CameraSiteDomed;
+            restSkin[0] = x.CameraSite;
+            lengths[0] = x.CameraIncision;
+            set.Camera = Port(x.CameraName, x.CameraSiteDomed, x.CameraDiameter, true);
             set.Working = new Trocar[specs.Length];
             for (int i = 0; i < specs.Length; i++)
             {
@@ -1227,6 +1255,8 @@ namespace Surgeo.Editor.BodyParts3D
         static float s_LiningFlatClear;
         /// <summary>"-surgeo-data-moves 1" (scene build; default off): a data case's organ moves (case.json Moves) are built, before the tilt.</summary>
         internal static readonly bool LapDataMoves = SurgeoCommandLine.RawValue("-surgeo-data-moves") == "1";
+        /// <summary>"-surgeo-data-camera-port 1" (scene build; default off): a data case's CameraPort (case.json) is the scope's port, in place of the umbilicus.</summary>
+        internal static readonly bool LapDataCamera = SurgeoCommandLine.RawValue("-surgeo-data-camera-port") == "1";
         static List<MeshData> s_SoftDeepRest;
 
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
