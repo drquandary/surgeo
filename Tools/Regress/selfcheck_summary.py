@@ -177,9 +177,11 @@ def summary_lines(paths):
         out.append("  (f) no lens samples (the scope was never in view, or -surgeo-selfcheck was off): n/a")
     so = {}
     for r in rows:
-        if r["kind"] == "static_overlap" and "organ" in r:
+        # the log names it world_organ= (DissectWorld.MotionChecks.cs); keyed on organ= only, (g) read PASS whatever the log said
+        on = r.get("world_organ", r.get("organ"))
+        if r["kind"] == "static_overlap" and on is not None:
             try:
-                so[r["organ"]] = max(so.get(r["organ"], 0.0), float(r.get("worst_depth_mm", "0")))
+                so[on] = max(so.get(on, 0.0), float(r.get("worst_depth_mm", "0")))
             except ValueError:
                 pass
     if so:

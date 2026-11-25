@@ -24,6 +24,9 @@ namespace Surgeo.Runtime
     ///                                 plays at real speed however long a frame takes to save. The main camera renders
     ///                                 each frame again at the record size (no panels or HUD). frames.txt lists the step
     ///                                 the procedure was in at every frame.
+    ///   -surgeo-record-meta 1         with -surgeo-record: frames_meta.tsv beside frames.txt (each frame's game time, the world's step, the
+    ///                                 camera's place and facing, the instruments' tips) and a "REC frame" line in the log each second of
+    ///                                 video, so a moment seen in the video maps to its step and log lines (Tools/Regress/flag.py)
     ///   -surgeo-record-fps n          frames per second of the recording (default 30)
     ///   -surgeo-record-every k        with -surgeo-fixed-fps N: the game keeps the fixed 1/N s a frame (the run plays exactly as without recording) and every
     ///                                 k-th frame is saved, so the video is N/k frames a second (30 and 3: 10 fps). Without it the record fps sets the game's frame time.
@@ -138,6 +141,29 @@ namespace Surgeo.Runtime
         int _turnLogs;
         double _turnOver = -1.0;
 
+        /// <summary>-surgeo-record-meta 1: one line of frames_meta.tsv for recorded frame f (game time, the world's step, the camera, the active
+        /// instruments' tips), and a "REC frame" marker in the log once a second of video, so flag.py can cut the log at a moment of the video.</summary>
+        static void RecordMeta(System.Text.StringBuilder meta, int f, Camera cam, int perSecond)
+        {
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            int ws = DissectWorld.Instance != null ? DissectWorld.Instance.ProbeSteps : -1;
+            Vector3 p = cam.transform.position, d = cam.transform.forward;
+            meta.Append(f).Append('\t').Append(Time.time.ToString("0.000", ic)).Append('\t').Append(ws);
+            meta.Append('\t').Append(p.x.ToString("0.0000", ic)).Append('\t').Append(p.y.ToString("0.0000", ic)).Append('\t').Append(p.z.ToString("0.0000", ic));
+            meta.Append('\t').Append(d.x.ToString("0.000", ic)).Append('\t').Append(d.y.ToString("0.000", ic)).Append('\t').Append(d.z.ToString("0.000", ic)).Append('\t');
+            bool first = true;
+            foreach (LapInstrument li in LapInstrument.All)
+            {
+                if (li == null || !li.isActiveAndEnabled || li.Tip == null) continue;
+                Vector3 t = li.Tip.position;
+                if (!first) meta.Append('|');
+                meta.Append(li.name).Append('@').Append(t.x.ToString("0.0000", ic)).Append(',').Append(t.y.ToString("0.0000", ic)).Append(',').Append(t.z.ToString("0.0000", ic));
+                first = false;
+            }
+            meta.Append('\n');
+            if (f % perSecond == 0) Debug.Log("[Surgeo] REC frame " + f + " game_s " + Time.time.ToString("0.00", ic) + " world_step " + ws);
+        }
+
         /// <summary>
         /// Saves every frame as a JPG while the scripted run plays (see -surgeo-record). Time.captureFramerate makes each
         /// frame advance the game by exactly 1 / fps, so saving does not slow the video down.
@@ -166,6 +192,8 @@ namespace Surgeo.Runtime
             rt.Create();
             var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
             var steps = new System.Text.StringBuilder("frame\tstep\n");
+            bool recMeta = SurgeoCommandLine.RawValue("-surgeo-record-meta") == "1";
+            var meta = recMeta ? new System.Text.StringBuilder("frame\tgame_s\tworld_step\tcam_x\tcam_y\tcam_z\tfwd_x\tfwd_y\tfwd_z\ttips\n") : null;
             int oldCapture = Time.captureFramerate;
             // -surgeo-record-every k: the game's frame time stays the -surgeo-fixed-fps one; only every k-th frame is saved
             int every = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-record-every"), out int ev) && ev >= 1 ? ev : 1;
@@ -193,6 +221,7 @@ namespace Surgeo.Runtime
                     string st = run.StatusLine ?? "";
                     int sc = st.IndexOf(';');
                     steps.Append(frame).Append('\t').Append(st.StartsWith("step ") && sc > 5 ? st.Substring(5, sc - 5) : st).Append('\n');
+                    if (meta != null) RecordMeta(meta, frame, cam, Mathf.Max(1, Mathf.RoundToInt(_recordFps)));
                     frame++;
                     continue;
                 }
@@ -208,10 +237,12 @@ namespace Surgeo.Runtime
                 string status = run.StatusLine ?? "";
                 int semi = status.IndexOf(';');
                 steps.Append(frame).Append('\t').Append(status.StartsWith("step ") && semi > 5 ? status.Substring(5, semi - 5) : status).Append('\n');
+                if (meta != null) RecordMeta(meta, frame, cam, Mathf.Max(1, Mathf.RoundToInt(_recordFps)));
                 frame++;
             }
             Time.captureFramerate = oldCapture;
             File.WriteAllText(Path.Combine(folder, "frames.txt"), steps.ToString());
+            if (meta != null) File.WriteAllText(Path.Combine(folder, "frames_meta.tsv"), meta.ToString());
             rt.Release();
             Destroy(rt);
             Destroy(tex);

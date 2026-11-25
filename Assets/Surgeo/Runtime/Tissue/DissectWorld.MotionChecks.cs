@@ -23,6 +23,10 @@ namespace Surgeo.Runtime
         ComputeBuffer _gPairs, _gPairsDummy;      // the dummy: the kernels that name _Pairs need a buffer bound also without the self-check
         uint[] _zeroPairs;
         AsyncGPUReadbackRequest _pairRead; bool _pairReading;
+        // -surgeo-record-meta 1 (with -surgeo-selfcheck): every sample also logged on its own ("MC sample", "MC lens") with the world's step it
+        // was taken at, so Tools/Regress/flag.py can tell which organs were inside each other at a moment of the video, not only per step
+        static readonly bool s_RecMeta = Arg("-surgeo-record-meta", 0f) > 0.5f;
+        int _pairReadStep;
 
         // per step, since the last report
         float _mcLensWorst = float.MaxValue; string _mcLensOrgan; int _mcLensSamples, _mcLensUnder;
@@ -70,6 +74,7 @@ namespace Surgeo.Runtime
                 {
                     NativeArray<uint> d = _pairRead.GetData<uint>();
                     _mcPairSamples++; _mcStaticSamples++;
+                    if (s_RecMeta) LogSample(d);
                     for (int o = 0; o < PairN; o++)
                     {
                         uint cnt = d[2 * PairN * PairN + o];
@@ -91,8 +96,36 @@ namespace Surgeo.Runtime
             }
             if (!_pairReading && _step % SelfCheckEvery == 0)
             {
-                _pairRead = AsyncGPUReadback.Request(_gPairs); _pairReading = true;
+                _pairRead = AsyncGPUReadback.Request(_gPairs); _pairReading = true; _pairReadStep = _step;
             }
+        }
+
+        /// <summary>-surgeo-record-meta: one sample's organ pairs inside each other (the 6 with the most particle pairs) and the world organs
+        /// deeper in static organs than their baseline, on one log line with the step the sample was asked at.</summary>
+        void LogSample(NativeArray<uint> d)
+        {
+            var top = new List<(int a, int b, uint n, float mm)>();
+            for (int a = 0; a < PairN; a++) for (int b = a + 1; b < PairN; b++)
+            {
+                uint n = d[a * PairN + b];
+                if (n > 0) top.Add((a, b, n, d[PairN * PairN + a * PairN + b] * 1e-3f));
+            }
+            top.Sort((p, q) => q.n.CompareTo(p.n));
+            var sb = new System.Text.StringBuilder("[Surgeo] MC sample world_step=").Append(_pairReadStep).Append(" pairs=");
+            for (int i = 0; i < top.Count && i < 6; i++)
+                sb.Append(i > 0 ? "; " : "").Append(OrganName(top[i].a) ?? ("organ " + top[i].a)).Append(" | ").Append(OrganName(top[i].b) ?? ("organ " + top[i].b))
+                  .Append(" n=").Append(top[i].n).Append(" mm=").Append(top[i].mm.ToString("0.00"));
+            if (top.Count == 0) sb.Append("none");
+            sb.Append(" static=");
+            int ns = 0;
+            for (int o = 0; o < PairN; o++)
+            {
+                uint cnt = d[2 * PairN * PairN + o];
+                if (cnt == 0) continue;
+                sb.Append(ns++ > 0 ? "; " : "").Append(OrganName(o) ?? ("organ " + o)).Append(" n=").Append(cnt).Append(" mm=").Append((d[2 * PairN * PairN + PairN + o] * 1e-3f).ToString("0.00"));
+            }
+            if (ns == 0) sb.Append("none");
+            Debug.Log(sb.ToString());
         }
 
         /// <summary>With the new positions (SelfCheckTick): the lens, and the particles in static organs.</summary>
@@ -108,6 +141,7 @@ namespace Surgeo.Runtime
                 if (c >= ClearanceCap - 1e-4f) _mcLensSaturated++;
                 if (c < 0.002f) _mcLensUnder++;
                 if (c < _mcLensWorst) { _mcLensWorst = c; _mcLensOrgan = organ; }
+                if (s_RecMeta) Debug.Log("[Surgeo] MC lens world_step=" + _step + " mm=" + (c * 1000f).ToString("0.0") + " organ='" + (organ ?? "none") + "'");
             }
         }
 
