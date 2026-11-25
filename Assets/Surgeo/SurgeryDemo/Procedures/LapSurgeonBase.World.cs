@@ -207,7 +207,7 @@ namespace Surgeo.Demo
         }
 
         /// <summary>The mean length (m) of the straight shafts from a pivot to the places that lies in particle tissue plus half the longest, and the organ of the longest
-        /// (-surgeo-plan-lining: and PlanLiningWeight times the same for their length behind the lining).</summary>
+        /// (-surgeo-plan-lining 2: and PlanLiningWeight times the same for their length behind the lining).</summary>
         float PlanSiteCost(Vector3 pivot, List<Vector3> places, out string organ)
         {
             organ = "";
@@ -217,7 +217,7 @@ namespace Surgeo.Demo
                 float m = WorldShaftIn(pivot, place, 0.012f, 0.005f, out string o);
                 sum += m;
                 if (m > most) { most = m; organ = o; }
-                if (!PlanLining) continue;
+                if (!PlanLiningSite) continue;
                 float l = PlanBehindLining(pivot, place, 0.012f, 0.004f);
                 lsum += l;
                 lmost = Mathf.Max(lmost, l);
