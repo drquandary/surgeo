@@ -772,7 +772,10 @@ namespace Surgeo.Runtime
                 Vector3 c = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
                 area[t] = 0.5f * c.magnitude;
                 // -surgeo-static-lining-mm: by the length itself; c.normalized is zero below 1e-5, i.e. for 99 % of the lining's triangles (see s_LiningM)
-                nrm[t] = s_LiningM > 0f ? UnitOf(c) : c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
+                // and a sliver (smallest angle under about 0.006 degrees: |c| < 1e-4 of its longest edge squared) has no direction: its cross product is rounding noise and
+                // would mark a column T deep any way, maybe into the cavity (review of 730c5303; the adrenal's lining has none under 0.6 degrees)
+                float lmax2 = Mathf.Max((v[tris[3 * t + 1]] - v[tris[3 * t]]).sqrMagnitude, Mathf.Max((v[tris[3 * t + 2]] - v[tris[3 * t]]).sqrMagnitude, (v[tris[3 * t + 2]] - v[tris[3 * t + 1]]).sqrMagnitude));
+                nrm[t] = s_LiningM > 0f ? (c.sqrMagnitude > 1e-8f * lmax2 * lmax2 ? UnitOf(c) : Vector3.zero) : c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
             }
             var comp = new int[nt]; for (int i = 0; i < nt; i++) comp[i] = -1;
             var flip = new bool[nt]; var away = new Vector3[nt];

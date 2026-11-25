@@ -252,7 +252,7 @@ namespace Surgeo.Runtime
         static void FillEyeGather()
         {
             s_FillEyeOk = false;
-            if (!s_Fill) return;
+            if (!s_Fill && s_LiningM <= 0f) return;      // -surgeo-static-lining-mm fills the lining's slab on its own switch (review of 730c5303)
             Camera best = null; float top = float.NegativeInfinity;
             foreach (Camera c in Camera.allCameras) if (c.isActiveAndEnabled && c.depth > top) { top = c.depth; best = c; }
             if (best == null) return;

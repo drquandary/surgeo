@@ -62,7 +62,7 @@ def parse(paths):
 
 
 LINING = re.compile(r"static-levelset: '([^']*lining[^']*)': (\d+) splats(?: \((\d+) of them interior fill\))?.*?, (\d+) surface of (\d+) foreground voxels.*?"
-                    r"the lining thickened (\d+) voxels AWAY from the cavity only( \(-surgeo-static-lining-mm [^)]*\))? \(D-C2, \+(\d+) voxels\).*?: ([\d.]+|n/a) %")
+                    r"the lining thickened (\d+) voxels AWAY from the cavity only( \(-surgeo-static-lining-mm [^)]*\))? \(D-C2, \+(\d+) voxels\).*?(?::|agreed in) ([\d.]+|n/a) %")
 ORIENT = re.compile(r"static-levelset: '[^']*lining[^']*' lining orientation, component (\d+): (\d+) triangles, vote margin ([\d.]+) %")
 
 
