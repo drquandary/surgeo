@@ -20,10 +20,12 @@ ap.add_argument("--limit", type=int, default=900)
 ap.add_argument("--mode", default="build")
 ap.add_argument("--add", default="")
 ap.add_argument("--drop", default="")
+ap.add_argument("--scene-add", default="", help="more switches for the scene's build only (editor side, e.g. -surgeo-data-moves 1); --add reaches the player")
 a = ap.parse_args()
 
 src = open(os.path.join(HERE, a.chain), encoding="utf-8").read()
 SX = re.search(r'^SX = "([^"]*)"', src, re.M).group(1)
+SX = (SX + " " + a.scene_add).strip()
 batch = re.search(r'^BATCH = (F4 \+ )?"([^"]*)"', src, re.M)
 F4 = re.search(r'^F4 = "([^"]*)"', src, re.M)
 flags = ((F4.group(1) if F4 and batch.group(1) else "") + batch.group(2)).split()
@@ -37,7 +39,7 @@ vid = out + "/video"
 t0 = time.time()
 cmd = [sys.executable, "-u", os.path.join(HERE, "regress_run.py"), a.tag, a.case, a.mode, "", "--busy", a.tag, "--quick", "--limit", str(a.limit),
        "--scene-extra", SX, "--extra=" + " ".join(flags), "--probe-extra=-surgeo-record " + vid + " -surgeo-record-every 3 -surgeo-record-size 960x540"]
-print("fast replay:", a.tag, a.case, "limit", a.limit, "s; flags:", " ".join(flags), flush=True)
+print("fast replay:", a.tag, a.case, "limit", a.limit, "s; flags:", " ".join(flags), "| scene:", SX, flush=True)
 rc = subprocess.run(cmd).returncode
 lines = ["fast replay %s (%s), regress_run exit %d, %.1f min" % (a.tag, a.case, rc, (time.time() - t0) / 60.0), "flags: " + " ".join(flags)]
 if os.path.isdir(vid):

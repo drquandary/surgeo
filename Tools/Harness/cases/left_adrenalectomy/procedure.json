@@ -2,6 +2,7 @@
  "Name": "Laparoscopic left adrenalectomy (data only)",
  "Steps": [
   {"Title": "Table tilted, right side down: the colon and the bowel fall away", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Splenic flexure freed: the colon falls down and medially, out of the field", "Actions": [{"Verb": "effect", "Effect": "colon_falls"}]},
   {"Title": "Lower pole of the spleen grasped and lifted", "Actions": [
     {"Verb": "grasp", "Tool": "grasper_1", "Structure": "spleen", "Share": 0.15},
     {"Verb": "retract", "Tool": "grasper_1", "Move": [12, 18, 10]}]},

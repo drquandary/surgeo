@@ -24,6 +24,11 @@ Case: left transperitoneal adrenalectomy. `case_check.py left_adrenalectomy --cl
    with the tilt does it in reality). Workaround: spleen grasped and lifted for the ligament, released only at the end.
    Wanted: `release` with `Fall: true` or a tilt effect that moves a named organ (Tilt.Slides is a name list, not per-case
    organ list of the case's own structures).
+   Done behind -surgeo-data-moves 1 (scene build: fast_replay --scene-add; play: --add): case.json `Moves` (label
+   colon_falls: the transverse colon and its mesocolon, 90 mm down and to the patient's right), taken from the tilt, run by the
+   step "Splenic flexure freed" after the tilt. Why: in run lining_adrenal the transverse colon filled the view of steps 9-15;
+   with the camera's logged lens and target points of steps 9-13 the tilt alone left 191 (15 degree cone) and 1654 (30 degree)
+   colon and mesocolon vertices in view, a slide to the right only more, this move none.
 7. Check: case_check cannot say whether a `seam_<structure>` line exists for a sheet that touches nothing of that
    structure ("seam_suprarenal_vein" on the attachments sheet is accepted for any earlier structure; measured only at
    the build). Wanted: a catalog-box test (sheet part box must overlap the named structure's box).

@@ -24,6 +24,8 @@ namespace Surgeo.Editor.BodyParts3D
         /// <summary>The structure the ports aim at and the views look at first.</summary>
         public string Target = "";
         public DataTiltSpec Tilt = new DataTiltSpec();
+        /// <summary>The case's other organ moves (-surgeo-data-moves 1), each a procedure effect of its Label.</summary>
+        public DataMoveSpec[] Moves = Array.Empty<DataMoveSpec>();
         public DataPortSpec[] Ports = Array.Empty<DataPortSpec>();
         public DataStructureSpec[] Structures = Array.Empty<DataStructureSpec>();
         /// <summary>
@@ -53,6 +55,23 @@ namespace Surgeo.Editor.BodyParts3D
         public float RightFull = -0.02f, RightNone = 0.06f, LowFull = 0.90f, LowNone = 1.0f;
         /// <summary>What slides: small_bowel, or words a part's name contains (transverse colon, descending colon, ...).</summary>
         public string[] Slides = { "small_bowel" };
+    }
+
+    /// <summary>
+    /// An organ move of the case (-surgeo-data-moves 1, scene build and play): a group of organs slid between two places by its own
+    /// MeshBlend, run by the procedure's {"Verb": "effect", "Effect": Label} (a freed colon falling away from the field; the case's
+    /// WANTED.md item 6). Same fields as the tilt's slide; with the switch its parts are taken before the tilt's (a part moves in one
+    /// blend only), so the tilt no longer slides them.
+    /// </summary>
+    [Serializable]
+    public sealed class DataMoveSpec
+    {
+        public string Label = "";
+        public float[] Direction = { 0.75f, 0.6f, 0.1f };
+        public float DistanceMm = 50f;
+        public float RightFull = -0.02f, RightNone = 0.06f, LowFull = 0.90f, LowNone = 1.0f;
+        /// <summary>What moves: small_bowel, or words a part's name contains, as the tilt's Slides.</summary>
+        public string[] Slides = Array.Empty<string>();
     }
 
     [Serializable]
@@ -174,15 +193,38 @@ namespace Surgeo.Editor.BodyParts3D
                 return s;
             }
 
-            public override bool Tilts(BodyPartEntry p)
+            public override bool Tilts(BodyPartEntry p) => SlidesOf(p, (_f.Tilt ?? new DataTiltSpec()).Slides);
+
+            static bool SlidesOf(BodyPartEntry p, string[] slides)
             {
                 string n = (p.Name ?? "").ToLowerInvariant();
-                foreach (string s in (_f.Tilt ?? new DataTiltSpec()).Slides ?? Array.Empty<string>())
+                foreach (string s in slides ?? Array.Empty<string>())
                 {
                     if (s == "small_bowel") { if (LapIsSmallBowel(p)) return true; }
                     else if (!string.IsNullOrEmpty(s) && n.Contains(s.ToLowerInvariant())) return true;
                 }
                 return false;
+            }
+
+            /// <summary>The case's organ moves from data, with -surgeo-data-moves 1 (none without it: the build as before).</summary>
+            public override LapOrganMove[] Moves(LapContext x)
+            {
+                if (!LapDataMoves || _f.Moves == null) return Array.Empty<LapOrganMove>();
+                var list = new List<LapOrganMove>();
+                foreach (DataMoveSpec m in _f.Moves)
+                {
+                    if (m == null || string.IsNullOrEmpty(m.Label)) continue;
+                    Vec3 d = m.Direction != null && m.Direction.Length == 3 ? new Vec3(m.Direction[0], m.Direction[1], m.Direction[2]).Normalized : new Vec3(0.75f, 0.6f, 0.1f).Normalized;
+                    string[] slides = m.Slides;
+                    list.Add(new LapOrganMove
+                    {
+                        Label = m.Label,
+                        Slide = new OrganSlide { Direction = d, Distance = m.DistanceMm * 1e-3f, RightFull = m.RightFull, RightNone = m.RightNone, LowFull = m.LowFull, LowNone = m.LowNone },
+                        Parts = p => SlidesOf(p, slides)
+                    });
+                    Debug.Log("Surgeo: data case '" + _f.Key + "': organ move '" + m.Label + "' (" + string.Join(", ", slides ?? Array.Empty<string>()) + "), " + m.DistanceMm.ToString("0") + " mm.");
+                }
+                return list.ToArray();
             }
 
             // What BuildSoft made (catalog frame), for the ports, the views and the surgeon.

@@ -66,7 +66,22 @@ namespace Surgeo.Demo
                 while (Time.time - t0 < 6f) { float s = Mathf.Clamp01((Time.time - t0) / 6f); tilt.SetWeight(Mathf.Lerp(w0, 1f, s * s * (3f - 2f * s))); yield return null; }
                 tilt.SetWeight(1f);
             }
+            else if (PlanDataMoves && Director != null)
+            {
+                // -surgeo-data-moves 1 (default off): an organ move of the scene by its label (a data case's Moves, built with the same
+                // switch), eased in over 6 s like the tilt: the freed colon falls away from the field (the case's WANTED.md item 6).
+                MeshBlend move = null;
+                foreach (MeshBlend m in Director.Moves) if (m != null && string.Equals(m.Label, name, StringComparison.OrdinalIgnoreCase)) { move = m; break; }
+                if (move == null) { Debug.LogWarning("[Surgeo] Plan: effect '" + name + "': no organ move of that label in the scene; nothing moves."); yield break; }
+                float w0 = move.Weight, t0 = Time.time;
+                while (Time.time - t0 < 6f) { float s = Mathf.Clamp01((Time.time - t0) / 6f); move.SetWeight(Mathf.Lerp(w0, 1f, s * s * (3f - 2f * s))); yield return null; }
+                move.SetWeight(1f);
+                if (Director.Clearance != null) Director.Clearance.Invalidate();
+                Debug.Log("[Surgeo] Plan: organ move '" + name + "' done (" + move.Entries.Count + " parts).");
+            }
         }
+        /// <summary>"-surgeo-data-moves 1" (default off): PlanEffect runs the scene's organ moves by label.</summary>
+        static readonly bool PlanDataMoves = SurgeoCommandLine.RawValue("-surgeo-data-moves") == "1";
         /// <summary>The working ports go in (the steps before the description's first); returns through its last step's Done.</summary>
         protected virtual IEnumerator PlanAccess()
         {

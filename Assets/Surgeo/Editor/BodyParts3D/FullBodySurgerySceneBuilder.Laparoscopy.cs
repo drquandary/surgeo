@@ -651,11 +651,24 @@ namespace Surgeo.Editor.BodyParts3D
                         ways.Ways.Add((CoreConvert.ToVec3(skinPoint + d * 0.03f), CoreConvert.ToVec3(target - d * 0.015f)));
                     }
             }
+            // -surgeo-data-moves 1: the case's organ moves take their parts before the tilt (a part moves in one blend only), so a group
+            // the procedure moves on its own (a freed colon) does not slide with the table; without it, the tilt first as before.
+            LapOrganMove[] caseMoves = c.Moves(x);
+            var movesFirst = new List<MeshBlend>();
+            if (LapDataMoves)
+                foreach (LapOrganMove move in caseMoves)
+                {
+                    MeshBlend b = OrganBlend(move.Label, move.Slide, move.Parts);
+                    x.Moves[move.Label] = b;
+                    movesFirst.Add(b);
+                    Debug.Log("Surgeo: organ move '" + move.Label + "': " + b.Entries.Count + " parts, before the table tilt (-surgeo-data-moves).");
+                }
             MeshBlend tilt = OrganBlend("Table tilt", c.TiltFor(x), c.Tilts, ways);
             if (ways != null) Debug.Log("Surgeo: table tilt: " + corridorParts + " organ parts (" + corridorVertices + " vertices) moved out of the " + ways.Ways.Count + " ways from the ports to the work, up to " + (corridorMost * 1000f).ToString("0") + " mm.");
             x.Tilt = tilt;
             var organBlends = new List<MeshBlend> { tilt };
-            foreach (LapOrganMove move in c.Moves(x))
+            organBlends.AddRange(movesFirst);
+            if (!LapDataMoves) foreach (LapOrganMove move in caseMoves)
             {
                 MeshBlend b = OrganBlend(move.Label, move.Slide, move.Parts);
                 x.Moves[move.Label] = b;
@@ -1212,6 +1225,8 @@ namespace Surgeo.Editor.BodyParts3D
         static float s_LiningSoftReach = 0.004f;
         static float s_LiningDeepReach;
         static float s_LiningFlatClear;
+        /// <summary>"-surgeo-data-moves 1" (scene build; default off): a data case's organ moves (case.json Moves) are built, before the tilt.</summary>
+        internal static readonly bool LapDataMoves = SurgeoCommandLine.RawValue("-surgeo-data-moves") == "1";
         static List<MeshData> s_SoftDeepRest;
 
         static GameObject BuildLining(List<(BodyPartEntry part, GameObject go)> parts, MeshBlend insufflation, List<MeshBlend> organBlends, List<MeshData> softRest, MeshData skinRest, Pneumoperitoneum dome, VoxelSpace depthSpace, float[] skinDepth, Vector3 umbilicusDomed, List<Vector3> seedPoints, Transform parent, string exportObj, out string note)
