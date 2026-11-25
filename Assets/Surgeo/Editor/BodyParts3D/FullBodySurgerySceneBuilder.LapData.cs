@@ -609,7 +609,7 @@ namespace Surgeo.Editor.BodyParts3D
                 var tests = new List<(MeshInsideTest t, string name)>();
                 foreach (var (part, go) in x.StaticParts)
                 {
-                    if (part == null || go == null || !LapIsOrgan(part)) continue;
+                    if (part == null || go == null || !LapIsOrganOrMoved(part)) continue;
                     Renderer r = go.GetComponent<Renderer>();
                     MeshFilter f = go.GetComponent<MeshFilter>();
                     if (r == null || !r.enabled || f == null) continue;

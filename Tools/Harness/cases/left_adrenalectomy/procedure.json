@@ -8,7 +8,9 @@
     {"Verb": "retract", "Tool": "grasper_1", "Move": [12, 18, 10]}]},
   {"Title": "Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open", "Actions": [
     {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "splenorenal_ligament", "Line": "line_1"},
-    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "splenorenal_ligament", "Line": "line_2"}]},
+    {"Verb": "divide_sheet", "Tool": "sealer_1", "Structure": "splenorenal_ligament", "Line": "line_2"},
+    {"Verb": "effect", "Effect": "pancreas_tail_rolls"},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [-30, 0, 15]}]},
   {"Title": "Adrenal gland found above the kidney", "Actions": [
     {"Verb": "look", "Structure": "adrenal_gland", "Share": 0.5, "Distance": 80, "Seconds": 2}]},
   {"Title": "Adrenal gently held by its fat and lifted", "Actions": [

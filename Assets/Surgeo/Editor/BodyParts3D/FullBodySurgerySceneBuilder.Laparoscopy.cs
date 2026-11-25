@@ -265,6 +265,15 @@ namespace Surgeo.Editor.BodyParts3D
         static readonly string[] LapOrganVessels = { "superior mesenteric", "sigmoid", "colic", "ileal", "jejunal", "ileocolic", "appendicular", "gastric", "gastro", "epiploic", "hepatic", "portal", "cystic", "marginal" };
 
         /// <summary>True for a part that lies in the peritoneal cavity (has its own surface there), false for the wall and what lies behind the lining.</summary>
+        /// <summary>
+        /// -surgeo-data-moves 1: the parts the case's organ moves carry (ids; found by BuildLaparoscopic before the insufflation), which count as cavity organs
+        /// although LapIsOrgan says no: a retroperitoneal part the operation frees and rolls aside (the pancreatic tail of the lateral adrenalectomy, behind the
+        /// stomach as built) lies in the cavity, not under the lining, so the space it leaves opens; it is in the scope's clearance, the organs' give and the
+        /// moves' blends. Empty without the switch (every scene as before).
+        /// </summary>
+        static readonly HashSet<string> s_CaseMoved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public static bool LapIsOrganOrMoved(BodyPartEntry p) => LapIsOrgan(p) || (p != null && p.Id != null && s_CaseMoved.Contains(p.Id));
+
         public static bool LapIsOrgan(BodyPartEntry p)
         {
             string n = (p.Name ?? "").ToLowerInvariant();
@@ -356,7 +365,7 @@ namespace Surgeo.Editor.BodyParts3D
             foreach (var (part, go) in x.StaticParts)
             {
                 if (part == null || go == null || part.Look == "Hair") continue;
-                if (LapIsOrgan(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()))) continue;
+                if (LapIsOrganOrMoved(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()))) continue;
                 Mesh m = Final(go);
                 if (m == null) continue;
                 Vector3[] v = m.vertices;
@@ -545,6 +554,21 @@ namespace Surgeo.Editor.BodyParts3D
             foreach (var (part, go) in staticParts)
                 if (part.Id == SkinId && prepped != null) go.GetComponent<MeshRenderer>().sharedMaterial = prepped;
 
+            // -surgeo-data-moves 1: the parts the case's moves carry that are not cavity organs (a part some vertex of which the move's slide shifts)
+            s_CaseMoved.Clear();
+            if (LapDataMoves)
+            {
+                foreach (LapOrganMove mv in c.Moves(x))
+                    foreach (var (part, go) in staticParts)
+                    {
+                        if (part == null || go == null || LapIsOrgan(part) || s_CaseMoved.Contains(part.Id) || !mv.Parts(part)) continue;
+                        MeshFilter mf = go.GetComponent<MeshFilter>();
+                        if (mf == null || mf.sharedMesh == null) continue;
+                        foreach (Vector3 v in mf.sharedMesh.vertices) if (mv.Slide.Weight(CoreConvert.ToVec3(v)) > 0f) { s_CaseMoved.Add(part.Id); break; }
+                    }
+                if (s_CaseMoved.Count > 0) Debug.Log("Surgeo: the case's moves carry " + s_CaseMoved.Count + " parts that are not cavity organs; they count as cavity organs (-surgeo-data-moves): " + string.Join(", ", s_CaseMoved) + ".");
+            }
+
             // ---- insufflation: the wall parts get a domed copy (MeshBlend "Insufflation")
             EditorUtility.DisplayProgressBar("Surgeo", "The gas filled abdomen", 0.2f);
             Pneumoperitoneum dome = x.Dome;
@@ -558,7 +582,7 @@ namespace Surgeo.Editor.BodyParts3D
             float maxLift = 0f;
             foreach (var (part, go) in staticParts)
             {
-                if (LapIsOrgan(part) || part.Look == "Bone" || part.Look == "Cartilage" || part.Look == "Hair" || part.Look == "Tooth") continue;
+                if (LapIsOrganOrMoved(part) || part.Look == "Bone" || part.Look == "Cartilage" || part.Look == "Hair" || part.Look == "Tooth") continue;
                 var filter = go.GetComponent<MeshFilter>();
                 Mesh from = filter.sharedMesh;
                 Vector3[] v = from.vertices;
@@ -619,7 +643,7 @@ namespace Surgeo.Editor.BodyParts3D
                 string folder = c.AssetFolder + "/" + label.Replace(' ', '_');
                 foreach (var (part, go) in staticParts)
                 {
-                    if (!LapIsOrgan(part) || !moves(part)) continue;
+                    if (!LapIsOrganOrMoved(part) || !moves(part)) continue;
                     var filter = go.GetComponent<MeshFilter>();
                     if (movedFilters.Contains(filter)) continue;
                     Mesh from = filter.sharedMesh;
@@ -810,7 +834,7 @@ namespace Surgeo.Editor.BodyParts3D
             var clearance = directorGo.AddComponent<ScopeClearance>();
             if (lining != null && lining.GetComponent<MeshFilter>() != null) clearance.Static.Add(lining.GetComponent<MeshFilter>());
             foreach (var (part, go) in staticParts)
-                if (LapIsOrgan(part) && go.GetComponent<MeshFilter>() != null) clearance.Static.Add(go.GetComponent<MeshFilter>());
+                if (LapIsOrganOrMoved(part) && go.GetComponent<MeshFilter>() != null) clearance.Static.Add(go.GetComponent<MeshFilter>());
             clearance.Soft.AddRange(x.SoftBodies.Where(b => b != null));
             clearance.Layered.AddRange(x.LayeredBodies.Where(b => b != null));
             director.Clearance = clearance;
@@ -852,7 +876,7 @@ namespace Surgeo.Editor.BodyParts3D
                 near.Expand(0.04f);
                 foreach (var (part, go) in staticParts)
                 {
-                    if (LapIsOrgan(part) || part.Look == "Hair") continue;
+                    if (LapIsOrganOrMoved(part) || part.Look == "Hair") continue;
                     MeshFilter f = go.GetComponent<MeshFilter>();
                     MeshRenderer r = go.GetComponent<MeshRenderer>();
                     if (f == null || f.sharedMesh == null || r == null || !r.bounds.Intersects(near)) continue;
@@ -1298,7 +1322,7 @@ namespace Surgeo.Editor.BodyParts3D
                 int[] tris = m.triangles;
                 // The peritoneum covers the vessels and ducts of the hepatoduodenal ligament (LapCovered) and the flat fat
                 // sheets the operation does not move (LapCoveredSheet).
-                bool isOrgan = LapIsOrgan(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()));
+                bool isOrgan = LapIsOrganOrMoved(part) && !LapCovered(part) && !(LapCoveredSheet(part) && !moving.Contains(go.GetComponent<MeshFilter>()));
                 MeshVoxels.MarkInside(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k, out int oc);
                 MeshVoxels.MarkSurface(pos, tris, s, isOrgan ? organ : wall, isOrgan ? null : label, k);
                 odd += oc;
