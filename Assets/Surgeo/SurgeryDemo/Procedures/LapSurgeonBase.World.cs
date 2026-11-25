@@ -168,12 +168,16 @@ namespace Surgeo.Demo
             return places;
         }
 
-        // "-surgeo-plan-lining 1" (default off): a port's site (PlanSitePort) and the port for a tool (PlanPort) count the straight
-        // shaft's length behind the lining too (the static clearance field, as Way counts it for "it passes ... behind the lining"),
-        // a millimetre of it as PlanLiningWeight of particles: particles give way to a shaft, the lining is pushed aside for it
-        // (OrganGive) and what lies behind it shows. Without it the left lower port was sited and then chosen "clear" for a sealer
-        // whose shaft ran 58 to 112 mm behind the lining to its goals; the lining went 30.6 mm aside (meta_adrenal step 8, frame 756).
-        static readonly bool PlanLining = SurgeoCommandLine.RawValue("-surgeo-plan-lining") == "1";
+        // "-surgeo-plan-lining 1" (default off): the port for a tool (PlanPort) counts the straight shaft's length behind the lining
+        // too (the static clearance field, as Way counts it for "it passes ... behind the lining"), a millimetre of it as
+        // PlanLiningWeight of particles: particles give way to a shaft, the lining is pushed aside for it (OrganGive) and what lies
+        // behind it shows. Without it the left lower port was chosen "clear" for a sealer whose shaft ran 58 to 112 mm behind the
+        // lining to its goals; the lining went 30.6 mm aside (meta_adrenal step 8, frame 756). "2": a port's site (PlanSitePort)
+        // counts it as well; in lining_adrenal that moved the 12 mm port 105 mm, its tools came 11 to 13 degrees off the camera's
+        // line (22 to 37 before) and its cannula hung in the view from step 12 on, so 1 is the one to use.
+        static readonly string PlanLiningArg = SurgeoCommandLine.RawValue("-surgeo-plan-lining");
+        static readonly bool PlanLining = PlanLiningArg == "1" || PlanLiningArg == "2";
+        static readonly bool PlanLiningSite = PlanLiningArg == "2";
         const float PlanLiningWeight = 2f;
 
         /// <summary>
