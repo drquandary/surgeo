@@ -160,9 +160,18 @@ namespace Surgeo.Runtime
                 }
                 Physics.queriesHitBackfaces = true;
                 var behind = new System.Text.StringBuilder();
+                // -surgeo-data-moves 1: a mesh a case's organ move carries (a blend other than the gas and the table tilt) is left static: its blend moves
+                // it, and a copy the world cropped round the tool paths has other vertices than the blend's meshes, so the world would hold it where it was
+                // built (view2_adrenal: the freed pancreatic tail stayed in front of the gland while its static remainder rolled away)
+                var caseMoved = new HashSet<MeshFilter>();
+                if (SurgeoCommandLine.RawValue("-surgeo-data-moves") == "1")
+                    foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
+                        if (bl != null && bl.Label != "Insufflation" && bl.Label != "Table tilt")
+                            foreach (MeshBlend.Entry e in bl.Entries) if (e.Filter != null) caseMoved.Add(e.Filter);
                 foreach (MeshFilter f in allC)
                 {
                     if (f == null || f.sharedMesh == null || f == give.Lining || ClassOf(f.name) > 0) continue;
+                    if (caseMoved.Contains(f)) { Debug.Log("[Surgeo] world auto-add: '" + f.name + "' is carried by a case's organ move: left static, its blend moves it (-surgeo-data-moves)."); continue; }
                     Mesh m = f.sharedMesh;
                     if (!m.isReadable) continue;
                     MeshRenderer mr = f.GetComponent<MeshRenderer>();
