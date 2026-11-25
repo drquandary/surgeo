@@ -12,5 +12,5 @@
    "FromNear": "Abdominal aorta", "NeedsClosure": true, "HalfWidthMm": 1.0, "ReachMm": 4},
   {"Name": "adrenal_attachments", "Kind": "sheet", "Body": "Adrenal peritoneal attachments", "SheetLines": 2}
  ],
- "Effects": ["table_tilt", "colon_falls"]
+ "Effects": ["table_tilt", "colon_falls", "pancreas_tail_rolls"]
 }
