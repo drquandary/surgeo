@@ -222,6 +222,13 @@ namespace Surgeo.Core.Processing
 
         public bool Oriented => _oriented;
 
+        /// <summary>
+        /// Takes the other side of the lining as the cavity (ScopeClearance's -surgeo-clearance-smaller-side). The side Orient finds is the side ONE
+        /// lining voxel faces, the one nearest the point; where that voxel faces the wrong way the whole grid turns: the cavity reads as tissue and the
+        /// outside of the body as gas (run camwall_adrenal: 24.4 l of gas from the second build on, against 2.3 to 2.7 l with the scope at the navel).
+        /// </summary>
+        public void FlipSide() { if (_oriented) _side = -_side; }
+
         /// <summary>Gas, OnSurface or Tissue (inside an organ, or behind the lining: the wall and the outside of the body); Unknown out of the grid or before Orient.</summary>
         public int Where(Vec3 p)
         {

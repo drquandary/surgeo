@@ -97,6 +97,7 @@ namespace Surgeo.Runtime
             public float[] Field;
             public bool Oriented;
             public int Gas;
+            public int GasOther = -1; public bool Flipped;      // -surgeo-clearance-smaller-side: the other side's count, and whether it was taken
             public double GatherMs, MakeMs, GridMs, DistanceMs, OrientMs;
         }
 
@@ -189,7 +190,7 @@ namespace Surgeo.Runtime
             if (b.Orient)
             {
                 b.Oriented = grid.Orient(b.Seed);
-                if (b.Oriented) b.Gas = grid.Count(CavityGrid.Gas);
+                if (b.Oriented) b.Gas = GasOfSmallerSide(grid, out b.GasOther, out b.Flipped);
                 b.OrientMs = clock.Elapsed.TotalMilliseconds - b.GridMs - b.DistanceMs;
             }
             b.MakeMs = clock.Elapsed.TotalMilliseconds;
@@ -218,7 +219,7 @@ namespace Surgeo.Runtime
                 GasVoxels = b.Gas;
                 Version++;
                 float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
-                Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue).");
+                Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue)." + SideNote(b.GasOther, b.Flipped));
             }
         }
 
@@ -340,6 +341,30 @@ namespace Surgeo.Runtime
             return Mathf.Sqrt(best);
         }
 
+        // -surgeo-clearance-smaller-side 1 (default off): the gas is the smaller of the lining's two sides. The cavity is closed and a few litres; the
+        // other side is the wall and the outside of the body within the grid (about 24 l). The side found from the lens alone turned the grid with the
+        // scope at the left flank (camwall_adrenal): the cavity read as tissue, the probe measured every world point against the wall (330 ms a frame,
+        // the run did not finish) and the plan's lining costs read the cavity as behind the lining.
+        static readonly bool s_SmallerSide = SurgeoCommandLine.RawValue("-surgeo-clearance-smaller-side") == "1";
+
+        /// <summary>The gas voxels on the side Orient found, or with the switch on the smaller side's (the other side's count out; flipped when it was taken). Any thread.</summary>
+        static int GasOfSmallerSide(CavityGrid g, out int other, out bool flipped)
+        {
+            int first = g.Count(CavityGrid.Gas);
+            other = -1; flipped = false;
+            if (!s_SmallerSide) return first;
+            g.FlipSide();
+            int second = g.Count(CavityGrid.Gas);
+            if (second < first) { flipped = true; other = first; return second; }
+            g.FlipSide();
+            other = second;
+            return first;
+        }
+
+        static string SideNote(int other, bool flipped) => other < 0 ? "" : flipped
+            ? " The lens's side gave " + other + " voxels: the smaller side was taken (-surgeo-clearance-smaller-side)."
+            : " The other side has " + other + " voxels (-surgeo-clearance-smaller-side).";
+
         /// <summary>A point in the gas (the lens): the lining's side is found from it (again after the field is made again).</summary>
         public void SeedGas(Vector3 p)
         {
@@ -360,10 +385,10 @@ namespace Surgeo.Runtime
                 FrameCost.End("ScopeClearance cavity", cost);
                 return;
             }
-            GasVoxels = _grid.Count(CavityGrid.Gas);
+            GasVoxels = GasOfSmallerSide(_grid, out int gasOther, out bool flipped);
             Version++;
             float litres = GasVoxels * Voxel * Voxel * Voxel * 1000f;
-            Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue); found on the main thread in " + clock.Elapsed.TotalMilliseconds.ToString("0") + " ms.");
+            Debug.Log("[Surgeo] Scope clearance: gas " + litres.ToString("0.00") + " l (" + GasVoxels + " voxels), " + _grid.ClosedOrgans + " of " + _grid.Organs + " organs closed (their insides count as tissue); found on the main thread in " + clock.Elapsed.TotalMilliseconds.ToString("0") + " ms." + SideNote(gasOther, flipped));
             FrameCost.End("ScopeClearance cavity", cost);
         }
 

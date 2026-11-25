@@ -101,10 +101,35 @@ def lining_lines(paths):
     return out
 
 
+GAS = re.compile(r"\[Surgeo\] Scope clearance: gas ([\d.]+) l")
+
+
+def gas_lines(paths):
+    """(v) the scope clearance grid's gas: every build at most 5 l (the cavity is 2 to 3 l; 20 l and more is the outside of the body: the
+    lining's side turned, and the probe, the scope's free pose and the plan's lining costs read the cavity as tissue)."""
+    vals = []
+    for p in paths:
+        try:
+            f = open(p, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for ln in f:
+                m = GAS.search(ln)
+                if m:
+                    vals.append(float(m.group(1)))
+    if not vals:
+        return []
+    big = [v for v in vals if v > 5.0]
+    return ["  (v) scope clearance gas: %d builds, %s l%s: %s" % (len(vals), " ".join("%.2f" % v for v in vals[:12]), " ..." if len(vals) > 12 else "",
+                                                               "PASS" if not big else "FAIL (%d over 5 l: the lining's side turned)" % len(big))]
+
+
 def summary_lines(paths):
     rows, bag_now = parse(paths)
     out = ["", "self-checks (-surgeo-selfcheck 1):"]
     out += lining_lines(paths)
+    out += gas_lines(paths)
     if not rows:
         out.append("  no SELFCHECK lines in the player log (switch off, or the player never reached a step end)")
     # (a)
