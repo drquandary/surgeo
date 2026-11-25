@@ -47,6 +47,21 @@ namespace Surgeo.Runtime
         static readonly bool s_FillShade = SurgeoCommandLine.RawValue("-surgeo-static-fill-shade") == "1";
         const float FillDepth = 0.008f;
         int _fillCount;
+        // -surgeo-static-lining-mm T (default 0: off; with -surgeo-static-levelset-thin): the lining (Inward) drawn as a solid wall T mm deep behind its face.
+        // Found 2026-11-25 (run colonfall_adrenal, the wall's pinholes and dashes): the D-C2 thickening of the lining never happened. OrientAway took each
+        // triangle's normal with Vector3.normalized, which returns zero below a length of 1e-5; the lining's cross products (2.4 mm triangles, in metres)
+        // are about 5e-6, so 99.1 % of its triangles had no direction (offline copy of these steps on the lining's OBJ: 68128 of 68730), the thickening
+        // added 9649 voxels instead of about 326000, and the orientation vote ran on the other 1 % and turned the main component (61836 triangles) the
+        // wrong way (margin 6.5 %; 65.8 % the other way with every triangle). The lining stayed a shell one to two voxels thick: no inside, so the paper's
+        // central difference normals were a ridge's noise (2.7 % within 30 degrees of the triangles; that figure was itself zero-normal noise) and every
+        // parting showed the shell's other side. With the switch: (1) unit normals by the length itself (UnitOf), so the thickening and the vote see every
+        // triangle; (2) the slab T deep away from the cavity (DEVIATION D-C2 as before, now with a chosen depth; the paper has no thin tissue: its steps 3
+        // to 9 then run on a slab with a real inside); (3) its inside filled with interior splats as -surgeo-static-fill does for organs (FILL1 phase 2;
+        // with -surgeo-static-fill-shade 1 they are lit with their face's normal turned to the eye), so a parting shows wall, not the back face.
+        // T up to about 2 R voxels deep (R = the trusted band, 5 voxels at N 2: 10 mm at the lining's 1 mm voxel); deeper, the slab's middle is untrusted and made outside.
+        static readonly float s_LiningM = Arg("-surgeo-static-lining-mm", 0f) / 1000f;
+        /// <summary>The unit vector along c by its own length (zero only for a zero vector): Vector3.normalized returns zero below 1e-5.</summary>
+        static Vector3 UnitOf(Vector3 c) { float m = c.magnitude; return m > 1e-30f ? c / m : Vector3.zero; }
         // -surgeo-static-solid 1 (with the level set): each organ's distance is merged into StaticSolid's combined field while it is live
         static readonly bool s_SolidOn = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-solid") == "1";
         // -surgeo-static-levelset-every 1 (with -surgeo-static-levelset 1): every plain tissue mesh in the cavity, not only OrganGive's list
@@ -408,6 +423,9 @@ namespace Surgeo.Runtime
                 // three voxels thick whose viewed face stays on the mesh. The paper has no such step.
                 thickened = true;
                 thickK = Inward ? 2 : 1;      // voxels per side marked: the lining 2 away from the cavity, a sheet 1 each side of the mesh
+                // -surgeo-static-lining-mm T: the lining T deep (at least the 2 voxels above), marked in half-voxel steps so a slanted column has no gaps
+                bool liningSlab = Inward && s_LiningM > 0f;
+                if (liningSlab) thickK = Mathf.Max(2, Mathf.RoundToInt(s_LiningM / scale / s));
                 long before = surf;
                 // -surgeo-static-sheet-mm T (default 0: off). DEVIATION D-C4 (not from the paper): a SHEET (OrganGive.IsSheet, the auto-add shape test)
                 // is drawn as a slab T thick with a rounded rim: its surface voxels are dilated by round(T / 2 / s) layers (26 neighbours) before the
@@ -463,10 +481,11 @@ namespace Surgeo.Runtime
                     {
                         var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
                         if (!TriBox(A, B, C, ctr, 0.501f)) continue;
-                        for (int kk = 1; kk <= thickK; kk++)
+                        int steps = liningSlab ? 2 * thickK : thickK; float stepLen = liningSlab ? 0.5f : 1f;
+                        for (int kk = 1; kk <= steps; kk++)
                             for (int sd = 0; sd < (Inward ? 1 : 2); sd++)
                             {
-                                Vector3 p = Inward ? ctr + kk * away[t] : ctr + (sd == 0 ? 1f : -1f) * kk * nT;
+                                Vector3 p = Inward ? ctr + kk * stepLen * away[t] : ctr + (sd == 0 ? 1f : -1f) * kk * nT;
                                 int bi = Mathf.FloorToInt(p.x), bj = Mathf.FloorToInt(p.y), bk = Mathf.FloorToInt(p.z);
                                 if (bi < 0 || bj < 0 || bk < 0 || bi >= nx || bj >= ny || bk >= nz) continue;
                                 int bc = bi + nx * bj + nxy * bk;
@@ -611,7 +630,8 @@ namespace Surgeo.Runtime
                 Vector3 nUse = kN[q], pUse = kPos[q];
                 if (tn.sqrMagnitude > 1e-20f)
                 {
-                    tn.Normalize();
+                    if (Inward && s_LiningM > 0f) tn = UnitOf(tn);      // -surgeo-static-lining-mm: by its length (Normalize zeroes the lining's small triangles)
+                    else tn.Normalize();
                     counted++; if (Mathf.Abs(Vector3.Dot(kN[q], tn)) > 0.866f) agree++;
                     if (thickened && s_Thin2)
                     {
@@ -644,7 +664,8 @@ namespace Surgeo.Runtime
             // splat's triangle point (they follow the mesh like it), Pad = 1, turned to the eye by SkinStatic. Hidden behind the skin unless there
             // is a gap: then the inside shows tissue, not an empty shell.
             int filled = 0;
-            if (s_Fill && !Inward && kept > 0)
+            // -surgeo-static-lining-mm: the lining's slab is filled too (with its own switch; the organs' fill stays -surgeo-static-fill's)
+            if ((Inward ? s_LiningM > 0f && thickened : s_Fill) && kept > 0)
             {
                 int L = thickened ? thickK + 1 : Mathf.Max(1, Mathf.CeilToInt(FillDepth / scale / s));
                 var src = keptIdx;      // surface voxels hold their kept index; the grown inside takes its source's
@@ -709,7 +730,7 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats" + (filled > 0 ? " (" + filled + " of them interior fill)" : "") + " (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
                       ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
-                      (thickened ? ", pockets: " + pockets + " interior cells deeper than " + pocketVox.ToString("0.0") + " voxels reclassified as outside" : "") + (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
+                      (thickened ? ", pockets: " + pockets + " interior cells deeper than " + pocketVox.ToString("0.0") + " voxels reclassified as outside" : "") + (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" + (s_LiningM > 0f ? " (-surgeo-static-lining-mm " + (s_LiningM * 1e3f).ToString("0.#") + ", half-voxel steps)" : "") : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
                       (newAgree > 0 ? ", thin 2 (D-C3): normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
                       (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");
             return true;
@@ -749,7 +770,9 @@ namespace Surgeo.Runtime
             for (int t = 0; t < nt; t++)
             {
                 Vector3 c = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
-                area[t] = 0.5f * c.magnitude; nrm[t] = c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
+                area[t] = 0.5f * c.magnitude;
+                // -surgeo-static-lining-mm: by the length itself; c.normalized is zero below 1e-5, i.e. for 99 % of the lining's triangles (see s_LiningM)
+                nrm[t] = s_LiningM > 0f ? UnitOf(c) : c.sqrMagnitude > 1e-24f ? c.normalized : Vector3.zero;
             }
             var comp = new int[nt]; for (int i = 0; i < nt; i++) comp[i] = -1;
             var flip = new bool[nt]; var away = new Vector3[nt];

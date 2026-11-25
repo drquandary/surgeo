@@ -61,9 +61,50 @@ def parse(paths):
     return rows, bag_now
 
 
+LINING = re.compile(r"static-levelset: '([^']*lining[^']*)': (\d+) splats(?: \((\d+) of them interior fill\))?.*?, (\d+) surface of (\d+) foreground voxels.*?"
+                    r"the lining thickened (\d+) voxels AWAY from the cavity only( \(-surgeo-static-lining-mm [^)]*\))? \(D-C2, \+(\d+) voxels\).*?: ([\d.]+|n/a) %")
+ORIENT = re.compile(r"static-levelset: '[^']*lining[^']*' lining orientation, component (\d+): (\d+) triangles, vote margin ([\d.]+) %")
+
+
+def lining_lines(paths):
+    """(w) the wall's lining as a solid slab (-surgeo-static-lining-mm): read from its static-levelset bake line. PASS when the thickening added at
+    least as many voxels as the surface had (a slab, not a shell), the drawn normals agree with the triangles' in 70 % or more, the inside is filled,
+    and every orientation component over 1000 triangles had a vote margin of 20 % or more (else the slab may grow into the cavity)."""
+    out, bake, orient = [], None, []
+    for p in paths:
+        try:
+            f = open(p, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with f:
+            for ln in f:
+                m = LINING.search(ln)
+                if m:
+                    bake = m
+                m = ORIENT.search(ln)
+                if m:
+                    orient.append((int(m.group(1)), int(m.group(2)), float(m.group(3))))
+    if bake is None:
+        return out
+    splats, fill, surf, k, switch, added, agree = int(bake.group(2)), int(bake.group(3) or 0), int(bake.group(4)), int(bake.group(6)), bake.group(7), int(bake.group(8)), bake.group(9)
+    base = max(1, surf - added)
+    agree_v = float(agree) if agree != "n/a" else 0.0
+    big = [o for o in orient if o[1] > 1000]
+    margin = min((o[2] for o in big), default=0.0)
+    text = "  (w) wall lining: %d splats (%d interior fill), thickened %d voxels away: +%d voxels on %d surface (x%.2f), normals agree %s %%, orientation margin min %.1f %% over %d big components" % (
+        splats, fill, k, added, base, added / base, agree, margin, len(big))
+    if not switch:
+        out.append(text + ": INFO (-surgeo-static-lining-mm off)")
+    else:
+        ok = added >= base and agree_v >= 70.0 and fill > 0 and margin >= 20.0
+        out.append(text + ": " + ("PASS" if ok else "FAIL"))
+    return out
+
+
 def summary_lines(paths):
     rows, bag_now = parse(paths)
     out = ["", "self-checks (-surgeo-selfcheck 1):"]
+    out += lining_lines(paths)
     if not rows:
         out.append("  no SELFCHECK lines in the player log (switch off, or the player never reached a step end)")
     # (a)
