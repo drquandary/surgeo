@@ -43,6 +43,11 @@ namespace Surgeo.Runtime
         private UnityEngine.Experimental.Rendering.RayTracingMode _rtOld;
         static readonly bool s_HollowProbe = SurgeoCommandLine.RawValue("-surgeo-hollow-probe") is "1" or "2";
         public int SmoothPasses = 3;
+        // -surgeo-static-lining-grow 1 (default off): the lining's splats grow with the stretch of their triangle (DissectSplat.compute SkinStatic). The
+        // follow growth (commit 62df3498) is only for -surgeo-static-follow-mm sheets and the lining is never one (Follow.cs: Inward), so on the lining,
+        // which the gas, the table tilt and OrganGive stretch a lot, fixed-size splats parted and the dark background showed through as pinholes and
+        // hairline dashes (run lining_adrenal, frames 330 / 700 / 1000 / 1200 / 1500, the wall at the top). The build stores each splat's rest triangle area in Pad2.
+        static readonly bool s_LiningGrow = SurgeoCommandLine.RawValue("-surgeo-static-lining-grow") == "1";
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
         private struct StaticSplat
@@ -363,6 +368,15 @@ namespace Surgeo.Runtime
             int at = 0; var starts = new int[subCount + 1];
             for (int sm = 0; sm < subCount; sm++) { starts[sm] = at; bySub[sm].CopyTo(all, at); at += bySub[sm].Count; }
             starts[subCount] = at;
+            if (s_LiningGrow && Inward)
+            {
+                // the rest area (twice, a cross product's length) of each splat's triangle, for the growth in SkinStatic
+                for (int si = 0; si < count; si++)
+                {
+                    int tt = all[si].Tri;
+                    all[si].Pad2 = Vector3.Cross(v[tris[3 * tt + 1]] - v[tris[3 * tt]], v[tris[3 * tt + 2]] - v[tris[3 * tt]]).magnitude;
+                }
+            }
 
             _cs = Instantiate(cs);
             _kStatic = _cs.FindKernel("SkinStatic");
@@ -494,6 +508,7 @@ namespace Surgeo.Runtime
             _cs.SetInt("_OffUV3", _mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord3));
             _cs.SetInt("_StaticCount", _count); _cs.SetInt("_StaticFirst", 0);
             _cs.SetFloat("_Half", _halfLocal);
+            _cs.SetInt("_GrowRest", s_LiningGrow && Inward ? 1 : 0);
             _cs.SetBuffer(_kStatic, "_Static", _splats);
             _cs.SetBuffer(_kStatic, "_SrcTris", _tris);
             _cs.SetBuffer(_kStatic, "_Vertices", _vb);

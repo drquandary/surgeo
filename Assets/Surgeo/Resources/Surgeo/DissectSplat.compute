@@ -177,6 +177,7 @@ RWStructuredBuffer<uint> _DentStat;      // per organ slot: [2 s] splats moved, 
 // surface (deviation D-FW: the paper has no static tissue next to moving tissue). Organ-local displacement per source vertex; always bound.
 StructuredBuffer<float3> _FollowDisp;
 int _FollowOn;
+int _GrowRest;      // -surgeo-static-lining-grow 1: grow splats by the stretch against the rest triangle area stored in pad2
 
 float3 SrcPos(int i) { return asfloat(_SrcVerts.Load3((uint)i * (uint)_SrcStride + (uint)_SrcPosOff)); }
 
@@ -197,6 +198,12 @@ void SkinStatic(uint id : SV_DispatchThreadID)
         a += _FollowDisp[ia]; b += _FollowDisp[ib]; c += _FollowDisp[ic];
         float area1 = length(cross(b - a, c - a));
         grow = area0 > 1e-20 ? clamp(sqrt(area1 / area0), 1.0, 3.0) : 1.0;
+    }
+    else if (_GrowRest != 0 && r.pad2 > 1e-20)
+    {
+        // -surgeo-static-lining-grow 1: the same growth against the triangle's area as built (pad2), for the lining, which no field follows but the
+        // gas, the tilt and the pushes stretch; of fixed size its splats parted into pinholes and dashes (run lining_adrenal)
+        grow = clamp(sqrt(length(cross(b - a, c - a)) / r.pad2), 1.0, 3.0);
     }
     float3 x = a * (1.0 - r.u - r.v) + b * r.u + c * r.v + r.off;
     float3 n = r.n;
