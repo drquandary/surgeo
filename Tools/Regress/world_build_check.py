@@ -3106,7 +3106,7 @@ def check_scene(target, opts):
         scene_name = target
     else:
         scene_name = "FullBodyLapData_%s%s" % (target, ("_CT_" + opts.patient) if opts.patient else "")
-    m = re.match(r"FullBodyLapData_([A-Za-z0-9]+)(?:_CT_(.*))?$", scene_name)
+    m = re.match(r"FullBodyLapData_([A-Za-z0-9_]+?)(?:_CT_(.*))?$", scene_name)
     case_key, patient = (m.group(1), m.group(2)) if m else (None, None)
     project = find_project(scene_name, opts) if not target.endswith(".unity") else opts.project or os.path.abspath(os.path.join(os.path.dirname(target), "..", ".."))
     path = target if target.endswith(".unity") else os.path.join(project, "Assets", "Surgeo", "Scenes", scene_name + ".unity")
