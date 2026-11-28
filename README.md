@@ -272,4 +272,6 @@ attribution with any redistribution of those files.
 
 ## License
 
-The code is released under the MIT License (see `LICENSE`). The BodyParts3D sample models keep their own license.
+The code is released under the MIT License (see `LICENSE`), except the parts derived from the Dissectible Anatomy
+code (McGraw and Myers 2026), which keep their authors' copyright: see `NOTICE`. The BodyParts3D sample models
+keep their own license.
