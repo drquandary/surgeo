@@ -1,0 +1,51 @@
+NOTICE
+
+Surgeo is released under the MIT License (see LICENSE), except for the parts
+listed below. This notice applies to every branch of this repository.
+
+
+Code derived from Dissectible Anatomy
+-------------------------------------
+
+Surgeo's particle solver, level-set cutting and splat drawing follow the
+source code of:
+
+    McGraw and Myers (2026), "Real-Time Dissectible Deformable Models Using
+    High-Performance Breakable Shape Constraints", doi:10.1145/3820013.
+    Code: https://github.com/temcgraw/dissectible_anatomy
+
+These parts translate that code (C++ and GLSL) into C# and HLSL, and their
+comments cite it file by file and line by line. The original repository does
+not state a licence. The MIT License does NOT apply to the parts derived from
+it: their copyright stays with the original authors, and permission to reuse
+them must come from those authors.
+
+The derived parts are the files that cite the original's source files (its
+*.glsl shaders, ComputeDist.h, sdf_3d.h). On the one-world branch they are:
+
+    Assets/Surgeo/Resources/Surgeo/DissectWorld.compute
+    Assets/Surgeo/Resources/Surgeo/LsmSolver.compute
+    Assets/Surgeo/Runtime/DeformablePhysics/LsmSolverBackend.cs
+    Assets/Surgeo/Runtime/Tissue/DissectSplatRenderer.cs
+    Assets/Surgeo/Runtime/Tissue/DissectWorld.cs
+    Assets/Surgeo/Runtime/Tissue/DissectWorld.CutSplit.cs
+    Assets/Surgeo/Runtime/Tissue/DissectWorld.LevelSet.cs
+    Assets/Surgeo/Runtime/Tissue/DissectWorld.Redist.cs
+    Assets/Surgeo/Runtime/Tissue/DissectWorld.Solid.cs
+    Assets/Surgeo/Runtime/Tissue/StaticSolid.cs
+    Assets/Surgeo/Runtime/Tissue/StaticSplatRenderer.Dent.cs
+    Assets/Surgeo/Runtime/Tissue/StaticSplatRenderer.LevelSet.cs
+
+On other branches, any file that cites those sources is covered the same way.
+
+If you are one of the original authors and want this handled differently,
+please open an issue on this repository.
+
+
+Data
+----
+
+* BodyParts3D, (c) The Database Center for Life Science, licensed under
+  CC Attribution 4.0 International. See SampleModels/BodyParts3D/ATTRIBUTION.txt.
+* CT case s1086 comes from the TotalSegmentator dataset (Wasserthal et al.),
+  CC BY 4.0. See Docs/CtPatients.md.
