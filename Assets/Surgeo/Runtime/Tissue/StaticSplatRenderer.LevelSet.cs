@@ -419,6 +419,7 @@ namespace Surgeo.Runtime
         internal static bool IsPlainTissueMesh(MeshRenderer mr, bool useCavity, bool allMaterials, bool sizeFloor)
         {
             if (mr == null || !mr.enabled || !mr.gameObject.activeInHierarchy) return false;
+            if (DissectWorld.DroppedDuplicate(mr)) return false;      // -surgeo-world-drop-duplicates: a twin left out (DissectWorld.Duplicates.cs)
             string n = mr.name;
             if (n.EndsWith("(splats)") || n.EndsWith("(world splats)") || n.EndsWith("(shadow)")) return false;
             if (mr.GetComponentInParent<LapInstrument>() != null || mr.GetComponentInParent<Trocar>() != null || mr.GetComponentInParent<SoftBodyObject>() != null) return false;

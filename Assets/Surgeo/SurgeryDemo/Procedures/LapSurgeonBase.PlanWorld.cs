@@ -1508,7 +1508,23 @@ namespace Surgeo.Demo
         // the lining still passes. The search keeps the planned order: it stays between the midpoints to the planned neighbours on the same
         // structure (clips and the division), so clips keep their order and none crosses the cut.
         static readonly bool s_ClipSnap = ArgN("-surgeo-world-clip-snap") > 0.5f;
+        // -surgeo-world-clip-recount 1 (default off): a clip is never placed on nothing. Off, a re-aim in the clip-time loop's last pass was
+        // placed uncounted: clipcheck_ls cystic duct clip 5 was re-aimed "6.6 mm to 172" and its slot held 0 particles. With it:
+        // - with -surgeo-world-clip-snap: snap's two passes as before, and the count is made after the LAST re-aim too. After a re-aim the
+        //   count and the clip keep the reach the re-aim counted with (WorldSlabAt's): WorldRadius is the mean distance of the tube's points
+        //   round a centre, so it read 3.15 mm at the first aim (the "8.3 mm gap" = 2 (r + 1 mm)) and about 1.3 mm at the re-aimed centroid,
+        //   and the count there (need 184 -> 33) was not the count the re-aim reported. A short count that is already the whole tube (at
+        //   least 90 % of the tissue's particles in the slab within twice the reach, and at least half the need) is kept, not re-aimed: the
+        //   first re-aim there came from that radius (need 184 while the duct's whole slab held 151). Past snap's two passes only an EMPTY
+        //   clip is re-aimed, up to ClipRecountAims re-aims in all. After a re-aim the positions are waited for (bounded); none, no clip.
+        // - without snap: one count at clip time, no re-aim and no open pick (the plan's place stays); empty, no clip.
+        // A refused clip: the world takes none and the caller's "Plan: NOT DONE" line says so.
+        // Deviation: the paper has no surgical clip and no planner (its "clip" is clip space); this is the scripted surgeon's rule, not its
+        // maths. The 90 %, twice the reach and half the need are this rule's own numbers.
+        static readonly bool s_ClipRecount = ArgN("-surgeo-world-clip-recount") > 0.5f;
+        const int ClipRecountAims = 3;
         Vector3[] _snapPos; int[] _snapOrg; float _snapShare; bool _snapHave;
+        float _slabReach;      // the reach WorldSlabAt counted with last (-surgeo-world-clip-recount keeps it after a re-aim)
 
         /// <summary>The planned shares (structure's own 0..1) of the other clips and divisions on a structure that lie either side of share: the midpoints to them.</summary>
         void WorldClipBounds(PlanStructure s, float share, out float lo, out float hi)
@@ -1546,6 +1562,7 @@ namespace Surgeo.Demo
             centre = WorldPlanNow(s, local, out axis);
             float radius = WorldRadius(s.World, centre, axis, 0.002f);
             float reach = radius * 1.8f * reachScale;
+            _slabReach = reach;
             if (w == null || !w.ClipSlabCount(s.World, _snapPos, _snapOrg, centre, axis, 0.0012f, reach, out count, out Vector3 cen, out int expected)) return false;
             // the jaws' centre across the tube to the particles' centroid (the along part dropped: the share stays)
             if (count > 0)
@@ -1637,18 +1654,22 @@ namespace Surgeo.Demo
             radius = WorldRadius(t, centre, axis, 0.002f);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             float openGap = 0f, openLen = 0f;      // set when this clip gathers from its open jaws (-surgeo-world-clip-open-pick, a fallback only)
+            int aimCount = -1; bool unread = false;      // -surgeo-world-clip-recount: what the jaws hold at the aim they close at (-1: not counted); no positions after a re-aim
             if (s_ClipSnap && DissectWorld.Instance != null)
             {
                 // The vessel can move while the jaws come in (the held gland, the tilt: the slab is 2.4 mm thick), and the GPU takes the particles
                 // in the slab at the next step. So once more, with the particles' places now: the count ClipPick will find (its own rule, which
                 // ClipSlabCount follows); if it is short the clip is aimed again at the planned fraction as the vessel lies now. Runs F to paper4
                 // (adrenal): clips counted 81 and 294 at the snap took 0 and 20.
-                for (int fix = 0; fix < 2; fix++)
+                int tries = s_ClipRecount ? ClipRecountAims + 1 : 2;
+                for (int fix = 0; fix < tries; fix++)
                 {
-                    openGap = 0f; openLen = 0f;
+                    openGap = 0f; openLen = 0f; aimCount = -1;
                     yield return WorldFreshPositions();
-                    if (!_snapHave) break;
-                    if (!DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 1.8f, out int vc, out _, out int vexp)) break;
+                    for (int wait = 0; s_ClipRecount && fix > 0 && !_snapHave && wait < 3; wait++) yield return WorldFreshPositions();      // after a re-aim: never uncounted
+                    if (!_snapHave) { unread = s_ClipRecount && fix > 0; break; }
+                    if (!DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 1.8f, out int vc, out _, out int vexp)) { unread = s_ClipRecount && fix > 0; break; }
+                    aimCount = vc;
                     int vneed = Mathf.Max(3, Mathf.CeilToInt(0.25f * vexp));
                     if (vc < vneed && DissectWorld.ClipOpenOn)
                     {
@@ -1659,21 +1680,44 @@ namespace Surgeo.Demo
                         if (openN >= vneed)
                         {
                             Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick FALLBACK: the closed slab has " + vc + " particles (need " + vneed + "), the open span (" + (gapHalf * 2e3f).ToString("0.0") + " mm gap, " + (lenHalf * 2e3f).ToString("0.0") + " mm long) " + openN + ".");
-                            openGap = gapHalf; openLen = lenHalf; break;
+                            openGap = gapHalf; openLen = lenHalf; aimCount = openN; break;
                         }
                         Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip open pick: the open span (" + (gapHalf * 2e3f).ToString("0.0") + " mm gap) has " + openN + " (need " + vneed + "), the closed slab " + vc + "; not enough either.");
                     }
                     if (vc >= vneed) { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: " + vc + " particles in the jaws (need " + vneed + (fix > 0 ? ", after re-aiming" : "") + ")."); break; }
+                    if (s_ClipRecount && vc > 0 && 2 * vc >= vneed && DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 3.6f, out int wide, out _, out _) && vc >= 0.9f * wide)
+                    { Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip recount: " + vc + " particles in the jaws (need " + vneed + "), " + wide + " of the tissue within twice the reach: the whole tube is in the jaws; kept."); break; }
+                    if (s_ClipRecount && (fix == tries - 1 || (fix >= 2 && vc > 0)))
+                    {
+                        // the count after the last re-aim (above); past snap's two passes only an empty clip is re-aimed
+                        if (vc > 0) Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip recount: only " + vc + " particles in the jaws (need " + vneed + ") after " + fix + " re-aims; placed as aimed.");
+                        break;
+                    }
                     if (!WorldSlabAt(s, share, 1f, out int rc, out int rneed, out Vector3 c2, out Vector3 a2) || rc < rneed)
-                    { Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: only " + vc + " particles in the jaws (need " + vneed + ") and " + (rc > 0 ? rc + " when re-aimed" : "none when re-aimed") + "; placed as aimed."); break; }
-                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: the vessel moved while the jaws came in (" + vc + " particles, need " + vneed + "); re-aimed " + ((c2 - centre).magnitude * 1000f).ToString("0.0") + " mm to " + rc + ".");
+                    { Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: only " + vc + " particles in the jaws (need " + vneed + ") and " + (rc > 0 ? rc + " when re-aimed" : "none when re-aimed") + (s_ClipRecount && vc == 0 ? "; not placed (-surgeo-world-clip-recount)." : "; placed as aimed.")); break; }
+                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip snap at clip time: the vessel moved while the jaws came in (" + vc + " particles, need " + vneed + "); re-aimed " + ((c2 - centre).magnitude * 1000f).ToString("0.0") + " mm to " + rc + (s_ClipRecount ? " (reach " + (_slabReach * 1e3f).ToString("0.0") + " mm, kept for the count and the clip)" : "") + ".");
                     centre = c2; axis = a2;
                     squeeze = Vector3.Cross(shaft, axis);
                     if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
                     squeeze.Normalize();
-                    radius = WorldRadius(t, centre, axis, 0.002f);
+                    radius = s_ClipRecount ? _slabReach / 1.8f : WorldRadius(t, centre, axis, 0.002f);
                     yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 0.8f);
                 }
+            }
+            else if (s_ClipRecount && DissectWorld.Instance != null)
+            {
+                // -surgeo-world-clip-recount without -surgeo-world-clip-snap: one count at clip time, no re-aim, no open pick (the plan's place stays)
+                yield return WorldFreshPositions();
+                if (_snapHave && DissectWorld.Instance.ClipSlabCount(t, _snapPos, _snapOrg, centre, axis, 0.0012f, radius * 1.8f, out int oc, out _, out _)) aimCount = oc;
+            }
+            if (s_ClipRecount && (aimCount == 0 || unread))
+            {
+                // -surgeo-world-clip-recount: never a clip on nothing. The world takes none; the caller's PlanFail writes the "Plan: NOT DONE" line.
+                Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip recount: " + (unread ? "no particle positions after the re-aim (waited)" : "0 particles in the jaws") + " at " + Pct(s.Share(share)) + " % after the last aim; NOT placed (the world takes no clip).");
+                _worldClipOn = false;
+                yield return Jaws(applier, 0.6f, 0.25f);
+                yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+                yield break;
             }
             if (openGap > 0f && DissectWorld.Instance != null) DissectWorld.Instance.ClipOpenNext(openGap, openLen);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
