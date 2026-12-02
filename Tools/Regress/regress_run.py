@@ -17,6 +17,8 @@
              counts seconds, not frames: the old warm-up "1500" played the whole operation)
   --quick    bench mode: no warm-up, no timing run; the probe run only (stills, probes), cut at --limit
   --no-perf / --no-probe  skip the timing run / the probe run
+  --ram-min  GB of free physical memory a run needs (default 16; 0 = off): under it, nothing is launched, the ten
+             largest processes are listed and the exit code is 4 (pcutil.ram_check; it never kills anything)
 
 Per case: a short warm-up run, one timing run (no probes, no recording: the real frame cost) and one probe run (tool,
 surface and jump probes, gall bladder census, a still per step). regress.py turns them into numbers and fails if any
@@ -383,6 +385,11 @@ class Run:
         self.log("regress %s cases %s %s waiting %s (project %s)" % (a.tag, ",".join(names), a.mode,
                                                                     datetime.datetime.now(), self.project), new=True)
         pcutil.wait_free(own=os.path.basename(self.busy))
+        # RAM preflight (RECOVERY_PLAN 0.1), once the GPU is free and before the lock and any launch: on by default (a
+        # deviation from "every change default-off": it changes no simulation result); it reads, it never kills
+        if pcutil.ram_check(a.ram_min, self.log):
+            self.log("refused by the RAM preflight: exit %d (--ram-min GB sets the limit, 0 turns it off)" % pcutil.RAM_EXIT)
+            return pcutil.RAM_EXIT
         with open(self.busy, "w", encoding="utf-8") as f:
             f.write("regress_run.py %s (%s) %s started %s\n" % (a.tag, ",".join(names), self.project,
                                                               datetime.datetime.now()))
@@ -500,6 +507,8 @@ def main():
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
     ap.add_argument("--unity-timeout", dest="unity_timeout", type=int, default=3600, help="seconds a batch Unity step may take")
+    ap.add_argument("--ram-min", dest="ram_min", type=float, default=pcutil.RAM_MIN_GB,
+                    help="GB of free physical memory needed to start (default %(default)s; 0 turns the check off); under it exit " + str(pcutil.RAM_EXIT))
     # "--extra -flag" would read as an option to argparse (a value starting with "-" and holding no space): glue it
     argv = list(sys.argv[1:])
     for flag in ("--extra", "--scene-extra"):

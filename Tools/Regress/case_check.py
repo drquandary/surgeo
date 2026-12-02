@@ -399,7 +399,8 @@ def check(case_dir, clean, patient=None):
         verbs = {}
     try:
         plan_verbs = case_labels(read(SRC["plan"]), "IEnumerator PlanAct(")
-        world_verbs = case_labels(read(SRC["planworld"]), "IEnumerator PlanActWorld(")
+        # the switch moved into PlanActWorldBody (PlanActWorld wraps it, marking the tool engaged); older trees: PlanActWorld
+        world_verbs = case_labels(read(SRC["planworld"]), "IEnumerator PlanActWorldBody(") or case_labels(read(SRC["planworld"]), "IEnumerator PlanActWorld(")
     except OSError:
         plan_verbs = world_verbs = None
     if not verbs:

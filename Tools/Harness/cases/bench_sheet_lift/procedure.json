@@ -1,0 +1,12 @@
+{
+ "Name": "Bench: lift the transverse colon (data only)",
+ "Steps": [
+  {"Title": "Table tilted head up, left side down", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Transverse colon grasped and lifted 30 mm", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "transverse_colon", "Share": 0.5},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [0, 0, 30]}]},
+  {"Title": "Held 5 s", "Actions": [{"Verb": "look", "Structure": "transverse_colon", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "Let go", "Actions": [{"Verb": "release", "Tool": "grasper_1"}]},
+  {"Title": "5 s after letting go", "Actions": [{"Verb": "look", "Structure": "transverse_colon", "Share": 0.5, "Distance": 90, "Seconds": 5}]}
+ ]
+}

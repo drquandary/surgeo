@@ -99,6 +99,80 @@ def busy(own=None):
     return ""
 
 
+RAM_MIN_GB = 16.0   # RAM preflight default (RECOVERY_PLAN.md 0.1): runs were killed for low memory at 6.3 GB free
+RAM_EXIT = 4        # regress_run.py's exit code when the preflight refuses (regress.py uses 0, 1 and 2)
+_GB = 1024.0 ** 3
+
+
+class _MS(ctypes.Structure):
+    _fields_ = [("dwLength", w.DWORD), ("dwMemoryLoad", w.DWORD), ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+class _PMC(ctypes.Structure):
+    _fields_ = [("cb", w.DWORD), ("PageFaultCount", w.DWORD)] + [(n, ctypes.c_size_t) for n in (
+        "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+        "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+
+_k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.POINTER(_PMC), w.DWORD]
+
+
+def memory():
+    """(free physical, total physical, commit charge, commit limit) in GB, from GlobalMemoryStatusEx."""
+    m = _MS(); m.dwLength = ctypes.sizeof(_MS)
+    if not _k.GlobalMemoryStatusEx(ctypes.byref(m)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    return (m.ullAvailPhys / _GB, m.ullTotalPhys / _GB, (m.ullTotalPageFile - m.ullAvailPageFile) / _GB,
+            m.ullTotalPageFile / _GB)
+
+
+def process_memory(pid):
+    """(working set, private commit) of a process in bytes, or None when it cannot be opened."""
+    h = _k.OpenProcess(0x1000, False, pid)        # query limited information: enough for the counters since Windows 8.1
+    if not h:
+        return None
+    try:
+        c = _PMC(); c.cb = ctypes.sizeof(_PMC)
+        if not _k.K32GetProcessMemoryInfo(h, ctypes.byref(c), c.cb):
+            return None
+        return c.WorkingSetSize, c.PagefileUsage
+    finally:
+        _k.CloseHandle(h)
+
+
+def ram_check(min_gb=RAM_MIN_GB, log=print):
+    """RAM preflight before a run: "" when at least min_gb GB of physical memory is free (or min_gb <= 0: off), else
+    why not. Under the limit it logs the free and committed amounts, the ten largest processes by working set and the
+    five largest exe names summed. It only reads; it never stops a process."""
+    if min_gb is None or min_gb <= 0:
+        log("RAM preflight off (--ram-min 0)")
+        return ""
+    free, total, commit, limit = memory()
+    line = "RAM: %.1f GB free of %.1f GB, %.1f GB committed of %.1f GB (limit %g GB free)" % (free, total, commit, limit, min_gb)
+    if free >= min_gb:
+        log(line + ": ok")
+        return ""
+    log(line + ": REFUSED, nothing launched, nothing stopped")
+    rows, by_name = [], {}
+    for pid, _, exe in processes():
+        mm = process_memory(pid)
+        if mm is None:
+            continue
+        rows.append((mm[0], mm[1], pid, exe))
+        n = by_name.setdefault(exe.lower(), [0, 0, 0])
+        n[0] += 1; n[1] += mm[0]; n[2] += mm[1]
+    rows.sort(reverse=True)
+    log("  the ten largest processes by working set (pid, working set, private commit):")
+    for ws, pf, pid, exe in rows[:10]:
+        log("    %6d  %6.2f GB  %6.2f GB  %s" % (pid, ws / _GB, pf / _GB, exe))
+    top = sorted(by_name.items(), key=lambda kv: -kv[1][1])[:5]
+    log("  by exe name, summed: " + "; ".join("%s x%d %.1f GB (commit %.1f GB)" % (k, v[0], v[1] / _GB, v[2] / _GB) for k, v in top))
+    return "%.1f GB free, under the %g GB limit" % (free, min_gb)
+
+
 def wait_free(own=None, log=None):
     """Wait until busy() is clear twice, 5 s apart (as regress.ps1 did)."""
     while True:
