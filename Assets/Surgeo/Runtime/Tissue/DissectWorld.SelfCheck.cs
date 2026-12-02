@@ -221,6 +221,67 @@ namespace Surgeo.Runtime
         Endoscope _cdScope;
         int _cdSelfNext;
         readonly HashSet<MeshRenderer> _cdAsked = new HashSet<MeshRenderer>();      // meshes RequestConvert was called for, until they are seen converted
+        // -surgeo-selfcheck-static-levelset 1 (default off; CHANGES WHAT (a) MEASURES): a static organ in view that is drawn with the paper's level-set surface
+        // (StaticSplatRenderer.OnLevelSet) is not a census failure; one that fell back to the old bake still is. Such organs are not simulated, so the census
+        // line counts them in static_levelset=M right after not_levelset=N (the owner decides whether a still organ with the paper's surface meets need 1).
+        // It also counts plain meshes by the size floor (a bounds diagonal of 5 mm, IsPlainTissueMesh) instead of 200 vertices: STRICTER, the low-poly
+        // atlas bowel and small vessels are no longer invisible to the census.
+        static readonly bool s_ScStaticLs = SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-levelset") == "1";
+        readonly Dictionary<SortedSet<string>, int> _cdStaticLs = new Dictionary<SortedSet<string>, int>();      // a queued step's static_levelset count, by its base name set
+        string StaticLsKey(SortedSet<string> baseNames)
+        {
+            if (!s_ScStaticLs) return "";
+            _cdStaticLs.TryGetValue(baseNames, out int n); _cdStaticLs.Remove(baseNames);
+            return " static_levelset=" + n;
+        }
+
+        // -surgeo-census-selftest-world 1 (default off): the census self-test also takes points on the WORLD's drawn tissue. Its points were statics and the
+        // lining only, nearest first, with no occlusion test (CensusSelfTestPoints), while the world's own organs (gall bladder, liver), which no static draws,
+        // lie in front of them: in every stored depth-mode run "on the visible surface" read 0 to 3 % for every mapping (fast1_ls: buffer 44-97 mm, the
+        // points 130-142 mm) and the fail-safe blocked the census and every conversion. Here: from the positions the self-check already reads back (no new
+        // readback), the particle nearest the lens in each cell of a 16 x 16 screen grid, inside the scope's round field, of a world organ the world draws
+        // (its level set or its skin), moved toward the lens by half its lattice spacing: the paper's surface lies at the particle radius h / 2 outside the
+        // outer particle centres (quad_splat_ms.glsl:259, rad = h / 2). The test, its 10 % threshold and its fail-safe are unchanged.
+        static readonly bool s_ScSelfWorld = SurgeoCommandLine.RawValue("-surgeo-census-selftest-world") == "1";
+        void CensusWorldPoints(Camera cam, List<Vector3> pts, int max)
+        {
+            if (!_built || _posVersion <= 0 || _coarse == null) return;
+            Vector3[] x = _posX[_posVersion & 1]; int[] og = _posOrgan[_posVersion & 1];
+            if (x == null || og == null) return;
+            const int G = 16;
+            var best = new int[G * G]; var bestZ = new float[G * G];
+            for (int c = 0; c < best.Length; c++) { best[c] = -1; bestZ[c] = float.MaxValue; }
+            var drawn = new bool[_organs.Count];
+            for (int oi = 0; oi < _organs.Count; oi++)
+            {
+                Organ o = _organs[oi];
+                bool shown = o.Renderer == null || (o.Renderer.enabled && o.Renderer.gameObject.activeInHierarchy);
+                drawn[oi] = !o.Lining && shown && (_ls.ContainsKey(o) || (o.Draw != null && o.Draw.activeInHierarchy));
+            }
+            float w = cam.pixelWidth, h = cam.pixelHeight, r = 0.45f * (_cdScope != null ? _cdScope.MaskDiameter : 1.08f) * h;      // a 10 % margin inside the round field
+            int n = Mathf.Min(x.Length, og.Length);
+            for (int a = 0; a < n; a++)
+            {
+                int oi = og[a];
+                if (oi < 0 || oi >= drawn.Length || !drawn[oi]) continue;      // skipped (pinned, lining, loose, bagged) or not drawn by the world
+                Vector3 v = cam.WorldToViewportPoint(x[a]);
+                if (v.z <= cam.nearClipPlane || v.x < 0f || v.x >= 1f || v.y < 0f || v.y >= 1f) continue;
+                float dx = (v.x - 0.5f) * w, dy = (v.y - 0.5f) * h;
+                if (dx * dx + dy * dy > r * r) continue;
+                int cell = Mathf.Min(G - 1, (int)(v.x * G)) + G * Mathf.Min(G - 1, (int)(v.y * G));
+                if (v.z < bestZ[cell]) { bestZ[cell] = v.z; best[cell] = a; }
+            }
+            Vector3 eye = cam.transform.position;
+            int added = 0;
+            for (int c = 0; c < best.Length && added < max && pts.Count < 512; c++)
+            {
+                int a = best[c];
+                if (a < 0) continue;
+                float hs = a < _nodesC || _fine == null ? _coarse.H : _fine.H;
+                pts.Add(x[a] + (eye - x[a]).normalized * (0.5f * hs)); added++;
+            }
+            Debug.Log("[Surgeo] census self-test: " + added + " points on the world's drawn tissue (the particle nearest the lens in each of the " + (G * G) + " screen cells, moved h / 2 toward it; positions version " + _posVersion + ").");
+        }
 
         /// <summary>The plain tissue meshes in the scope's frustum that are drawn as meshes now (not the world's, not on the paper surface).</summary>
         List<MeshRenderer> CensusCandidates(Camera cam)
@@ -233,7 +294,7 @@ namespace Surgeo.Runtime
             foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
             {
                 if (!mr.enabled || mr.forceRenderingOff || !mr.gameObject.activeInHierarchy || skip.Contains(mr)) continue;
-                if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false)) continue;
+                if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false, s_ScStaticLs)) continue;
                 if (!GeometryUtility.TestPlanesAABB(planes, mr.bounds)) continue;
                 list.Add(mr);
             }
@@ -244,6 +305,7 @@ namespace Surgeo.Runtime
         Vector3[] CensusSelfTestPoints(Camera cam)
         {
             var pts = new List<Vector3>(512);
+            if (s_ScSelfWorld) CensusWorldPoints(cam, pts, 256);      // -surgeo-census-selftest-world 1: the world's front-most tissue first (nothing when off)
             Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
             Vector3 eye = cam.transform.position;
             var rends = new List<MeshRenderer>();
@@ -296,7 +358,7 @@ namespace Surgeo.Runtime
 
         void CensusUnavailable((string step, SortedSet<string> names, int frustumOnly, int frame) end, string why)
         {
-            Debug.Log("[Surgeo] SELFCHECK census step='" + end.step + "' depth_test=unavailable (" + why + ") frustum_only_plain=" + end.frustumOnly + " not_levelset=" + end.names.Count + " FAIL");
+            Debug.Log("[Surgeo] SELFCHECK census step='" + end.step + "' depth_test=unavailable (" + why + ") frustum_only_plain=" + end.frustumOnly + " not_levelset=" + end.names.Count + StaticLsKey(end.names) + " FAIL");
         }
 
         /// <summary>Every 30 frames, and when a step's end is waiting: one depth test (nothing on the frames between). Any request in flight times out after 240 frames.</summary>
@@ -351,14 +413,14 @@ namespace Surgeo.Runtime
         void CensusFinish(string step, SortedSet<string> baseNames, int frustumOnly)
         {
             // those asked for that are no longer plain meshes have been converted (the attacher's log line has the splats and time)
-            _cdAsked.RemoveWhere(m => { if (m != null && StaticSplatRenderer.IsPlainTissueMesh(m, StaticSplatRenderer.EveryOn, false) && !m.forceRenderingOff) return false; CensusDepth.NoteConverted(m); return true; });
+            _cdAsked.RemoveWhere(m => { if (m != null && StaticSplatRenderer.IsPlainTissueMesh(m, StaticSplatRenderer.EveryOn, false, s_ScStaticLs) && !m.forceRenderingOff) return false; CensusDepth.NoteConverted(m); return true; });
             var all = new SortedSet<string>(baseNames);
             int seenPlain = 0;
             var sb = new System.Text.StringBuilder();
             foreach (string n in baseNames) sb.Append(sb.Length > 0 ? " | " : "").Append(n);
             foreach (var kv in _cdSeenStep)
             {
-                if (kv.Key == null || !StaticSplatRenderer.IsPlainTissueMesh(kv.Key, StaticSplatRenderer.EveryOn, false) || kv.Key.forceRenderingOff) continue;      // converted since
+                if (kv.Key == null || !StaticSplatRenderer.IsPlainTissueMesh(kv.Key, StaticSplatRenderer.EveryOn, false, s_ScStaticLs) || kv.Key.forceRenderingOff) continue;      // converted since
                 seenPlain++; all.Add("seen-plain-mesh:" + kv.Key.name);
                 sb.Append(sb.Length > 0 ? " | " : "").Append("seen-plain-mesh:").Append(kv.Key.name).Append(" (").Append(kv.Value).Append(" of ").Append(CensusDepth.SamplesPerMesh).Append(" samples)");
             }
@@ -366,7 +428,7 @@ namespace Surgeo.Runtime
             int conv = CensusDepth.ConvertedCount - _cdConvBase, convFrames = CensusDepth.ConvertedFramesSum - _cdConvFramesBase;
             _cdConvBase = CensusDepth.ConvertedCount; _cdConvFramesBase = CensusDepth.ConvertedFramesSum;
             _cdSeenStep.Clear();
-            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " self_test=" + (CensusDepth.Suspect ? "suspect" : (CensusDepth.SelfTestDone ? "ok" : "none")) + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
+            Debug.Log("[Surgeo] SELFCHECK census step='" + step + "' not_levelset=" + all.Count + StaticLsKey(baseNames) + (CensusDepth.Suspect ? " depth_test=suspect" : "") + " self_test=" + (CensusDepth.Suspect ? "suspect" : (CensusDepth.SelfTestDone ? "ok" : "none")) + " seen_plain_mesh=" + seenPlain + " frustum_only_plain=" + frustumOnly + " converted_on_demand=" + conv +
                       " converted_after_frames=" + (conv > 0 ? (convFrames / (float)conv).ToString("0.0") : "n/a") + (all.Count > 0 ? " [" + sb + "]" : "") + " " + (all.Count == 0 && available ? "PASS" : "FAIL"));      // fail safe: a depth test not shown to work cannot pass
         }
 
@@ -378,6 +440,7 @@ namespace Surgeo.Runtime
             // (a) organs in view not drawn the paper's way
             var names = new SortedSet<string>();
             int frustumOnly = 0;      // plain meshes in the frustum, range and cavity (the old test, no occlusion): info in depth mode
+            int staticLs = 0;         // -surgeo-selfcheck-static-levelset 1: statics in view on the level-set path (not simulated), left out of names
             if (cam != null)
             {
                 Plane[] planes = GeometryUtility.CalculateFrustumPlanes(cam);
@@ -422,27 +485,30 @@ namespace Surgeo.Runtime
                 foreach (Renderer smr in statics)
                 {
                     if (smr == null || worldOrgan.Contains(smr) || !smr.gameObject.activeInHierarchy || !InView(smr)) continue;
+                    if (s_ScStaticLs && smr.GetComponent<StaticSplatRenderer>() is StaticSplatRenderer ssl && ssl.OnLevelSet) { staticLs++; continue; }      // the paper's surface, not simulated: counted, not failed
                     names.Add("static:" + smr.name);
                 }
                 // the one rule shared with StaticSplatRenderer.TryAttach ('every'): IsPlainTissueMesh; the cavity applies only when 'every' is on
                 foreach (MeshRenderer mr in UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
                     if (mr.forceRenderingOff || worldOrgan.Contains(mr) || statics.Contains(mr)) continue;
-                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false)) continue;
+                    if (!StaticSplatRenderer.IsPlainTissueMesh(mr, StaticSplatRenderer.EveryOn, false, s_ScStaticLs)) continue;
                     if (InView(mr)) { if (CensusDepth.On) frustumOnly++; else names.Add("oldmesh:" + mr.name); }      // depth mode: the old count is info only
                 }
             }
             if (CensusDepth.On && cam != null)
             {
                 // census v2: the plain meshes the scope SEES are known only when the depth test comes back, a few frames on: the line is written then
-                _cdEnds.Enqueue((step, new SortedSet<string>(names), frustumOnly, Time.frameCount));      // queued: a line is never lost to the next step's
+                var baseNames = new SortedSet<string>(names);
+                if (s_ScStaticLs) _cdStaticLs[baseNames] = staticLs;      // printed with this step's line (StaticLsKey)
+                _cdEnds.Enqueue((step, baseNames, frustumOnly, Time.frameCount));      // queued: a line is never lost to the next step's
                 CensusTick();
             }
             else
             {
             var sbn = new System.Text.StringBuilder();
             foreach (string n in names) sbn.Append(sbn.Length > 0 ? " | " : "").Append(n);
-            Debug.Log(head + "census step='" + step + "' not_levelset=" + names.Count + (names.Count > 0 ? " [" + sbn + "]" : "") + (cam == null ? " (no scope camera)" : "") + " " + (names.Count == 0 && cam != null ? "PASS" : "FAIL"));
+            Debug.Log(head + "census step='" + step + "' not_levelset=" + names.Count + (s_ScStaticLs ? " static_levelset=" + staticLs : "") + (names.Count > 0 ? " [" + sbn + "]" : "") + (cam == null ? " (no scope camera)" : "") + " " + (names.Count == 0 && cam != null ? "PASS" : "FAIL"));
             }
             // (b) clips
             Vector3[] x = _posVersion > 0 ? _posX[_posVersion & 1] : null; int[] og = _posVersion > 0 ? _posOrgan[_posVersion & 1] : null;

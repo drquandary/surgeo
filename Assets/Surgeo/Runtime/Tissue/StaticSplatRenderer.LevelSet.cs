@@ -110,7 +110,7 @@ namespace Surgeo.Runtime
             if (f == null || f.sharedMesh == null) return false;
             if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null) return false;
             if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) return false;      // a world organ
-            if (!IsPlainTissueMesh(mr, false, true)) return false;
+            if (!IsPlainTissueMesh(mr, false, true, s_Region)) return false;      // -surgeo-static-levelset-region: the region's size floor (no 200-vertex floor)
             if (!f.sharedMesh.isReadable) { Debug.LogWarning("[Surgeo] static-levelset-ondemand: '" + f.name + "' mesh is not readable: it stays a plain mesh."); return false; }
             s_Budget = (int)Arg("-surgeo-static-splat-max", 4_000_000f);
             var watch = Stopwatch.StartNew();
@@ -279,13 +279,144 @@ namespace Surgeo.Runtime
                       " are behind the lining (left out) [" + watch.ElapsedMilliseconds + " ms]. Inside: " + string.Join(" | ", namesIn) + ". Near: " + string.Join(" | ", namesNear) + ". Left out: " + string.Join(" | ", namesOut) + ".");
         }
 
+        // -surgeo-static-levelset-region 1 (with -surgeo-static-levelset 1; default off): the static organs that take the paper's surface are chosen at attach
+        // by geometry, not by OrganGive's list (fixed at the scene build by LapIsOrgan's looks and name fragments): every plain tissue mesh (IsPlainTissueMesh,
+        // the census's own rule) drawn now whose renderer bounds overlap the operative region (LevelSetBegin: the data tissues' bounds grown by
+        // -surgeo-static-levelset-near on each side), and nothing whose bounds lie outside it. No rays (the 'every' pass failed that way: the lining is an open
+        // shell) and no names. The linings stay as chosen (OrganGive.Lining, drawn inward). Read at run time from what the scene holds: no rebuild.
+        // DEVIATION (selection only): the paper draws every tissue it has from its particles (no static organs, D-A0); the bake of each organ is unchanged.
+        static readonly bool s_Region = s_LevelSet && SurgeoCommandLine.RawValue("-surgeo-static-levelset-region") == "1";
+
+        /// <summary>
+        /// -surgeo-static-levelset-region 1: the organs in targets (all but the linings) replaced by the region's choice; every chosen organ goes in extras (over the
+        /// attach budget it stays a plain mesh at once, as the 'every' organs do, free for on-demand). The old choice decides nothing: it is only logged against the
+        /// new one. No region: nothing changes.
+        /// </summary>
+        private static void RegionSelect(List<MeshFilter> targets, HashSet<MeshFilter> seen, HashSet<MeshFilter> linings, HashSet<MeshFilter> extras)
+        {
+            if (!s_Region) return;
+            s_RegionOld = null;
+            var old = new HashSet<MeshFilter>();      // what the old choice would bake (not the linings, not a CT organ or an organ already on splats)
+            foreach (MeshFilter f in targets)
+                if (f != null && f.sharedMesh != null && !linings.Contains(f) && !extras.Contains(f) && f.GetComponent<StaticSplatRenderer>() == null && f.GetComponent<CtSplatOrgan>() == null) old.Add(f);
+            if (!s_LsRegionKnown) { Debug.LogWarning("[Surgeo] static-levelset-region: no operative region (no data tissues at attach): the old choice is kept (" + old.Count + " organs)."); return; }
+            targets.RemoveAll(f => f == null || !linings.Contains(f));
+            seen.Clear(); seen.UnionWith(targets); extras.Clear();
+            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None)) if (g.Lining != null) seen.Add(g.Lining);      // a lining is never an organ here (-surgeo-static-splat-lining decides it)
+            var chosen = new HashSet<MeshFilter>();
+            int world = 0, mixed = 0, unreadable = 0;
+            foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+            {
+                if (!IsPlainTissueMesh(r, false, false, true) || !s_LsRegion.Intersects(r.bounds)) continue;      // the size floor by geometry, not 200 vertices
+                MeshFilter f = r.GetComponent<MeshFilter>();
+                if (seen.Contains(f) || f.GetComponent<StaticSplatRenderer>() != null) continue;
+                if (DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _)) { world++; continue; }      // a world organ: the world draws it
+                if (!IsPlainTissueMesh(r, false, true, true)) { mixed++; continue; }      // one splat material per submesh: a mixed set stays a plain mesh
+                if (!f.sharedMesh.isReadable) { unreadable++; continue; }
+                seen.Add(f); targets.Add(f); chosen.Add(f); extras.Add(f);
+            }
+            // the bake order's anchor (RegionOrder): the data tissues' box before the -surgeo-static-levelset-near margin
+            s_RegionCoreKnown = false;
+            foreach (WorldTissue t in WorldTissue.All)
+            {
+                Renderer tr = t != null ? t.GetComponent<Renderer>() : null;
+                if (tr == null) continue;
+                if (!s_RegionCoreKnown) { s_RegionCore = tr.bounds; s_RegionCoreKnown = true; } else s_RegionCore.Encapsulate(tr.bounds);
+            }
+            var onlyRegion = new List<string>(); var onlyNames = new List<string>();
+            foreach (MeshFilter f in chosen) if (!old.Contains(f)) onlyRegion.Add(f.name);
+            foreach (MeshFilter f in old) if (!chosen.Contains(f)) onlyNames.Add(f.name);
+            onlyRegion.Sort(StringComparer.Ordinal); onlyNames.Sort(StringComparer.Ordinal);
+            // an organ the old choice bakes whose bounds DO overlap the region but that the region did not take is a loss: named with its reason
+            var lost = new List<string>();
+            foreach (MeshFilter f in old)
+            {
+                MeshRenderer r = f.GetComponent<MeshRenderer>();
+                if (chosen.Contains(f) || r == null || !s_LsRegion.Intersects(r.bounds)) continue;
+                lost.Add(f.name + " (" + (!IsPlainTissueMesh(r, false, false, true) ? "not a plain tissue mesh" : DissectWorld.ClaimsStatic(f.name) && !DissectWorld.AddClipped(f.name, out _) ? "a world organ" :
+                         !IsPlainTissueMesh(r, false, true, true) ? "mixed materials" : "not readable") + ")");
+            }
+            lost.Sort(StringComparer.Ordinal);
+            s_RegionOld = old;      // RegionAfter names those of them the budget kept off the paper surface
+            Vector3 lo = s_LsRegion.min * 1000f, hi = s_LsRegion.max * 1000f;
+            Debug.Log("[Surgeo] static-levelset-region: chosen=" + chosen.Count + " name_rule=" + old.Count + " only_region=" + onlyRegion.Count + " only_name_rule=" + onlyNames.Count + " lost_in_region=" + lost.Count +
+                      " (region " + lo.ToString("0") + " to " + hi.ToString("0") + " mm; left out in it: " + world + " world organs, " + mixed + " mixed material sets, " + unreadable + " not readable). NOT DRAWING ONLY: the " +
+                      "static-solid field (with -surgeo-static-solid 1: what particles and tools collide with), check (e)'s depth grids and the scope clearance follow this choice: " +
+                      onlyRegion.Count + " organs join, " + onlyNames.Count + " leave (before the budget). Lost in the region: [" + string.Join(" | ", lost) + "]. Only by the region: [" +
+                      string.Join(" | ", onlyRegion) + "]. Only by the name rule: [" + string.Join(" | ", onlyNames) + "].");
+        }
+
+        static HashSet<MeshFilter> s_RegionOld;
+
+        /// <summary>-surgeo-static-levelset-region 1, after the attach bake: the organs the old choice bakes inside the region that are NOT on the paper surface
+        /// now (cut by the budget, or the bake kept nothing), by name. They are losses against today; the old choice decides nothing, it is only compared.</summary>
+        private static void RegionAfter()
+        {
+            if (!s_Region || s_RegionOld == null) return;
+            var lostNow = new List<string>(); int outside = 0;
+            foreach (MeshFilter f in s_RegionOld)
+            {
+                if (f == null) continue;
+                Renderer r = f.GetComponent<Renderer>();
+                if (r == null || !s_LsRegion.Intersects(r.bounds)) { outside++; continue; }
+                StaticSplatRenderer ssr = f.GetComponent<StaticSplatRenderer>();
+                if (ssr == null || !ssr.OnLevelSet) lostNow.Add(f.name);
+            }
+            lostNow.Sort(StringComparer.Ordinal);
+            Debug.Log("[Surgeo] static-levelset-region: after the bake, " + lostNow.Count + " of the " + (s_RegionOld.Count - outside) + " organs the name rule bakes inside the region are NOT on the paper surface" +
+                      " (budget " + s_Budget + "; " + outside + " more lie outside the region): [" + string.Join(" | ", lostNow) + "].");
+            s_RegionOld = null;
+        }
+
+        static Bounds s_RegionCore; static bool s_RegionCoreKnown;
+        static Bounds BoundsOf(MeshFilter f) { Renderer r = f.GetComponent<Renderer>(); return r != null ? r.bounds : new Bounds(f.transform.position, Vector3.zero); }
+        static float BoxGapSq(Bounds a, Bounds b)
+        {
+            float s = 0f;
+            for (int k = 0; k < 3; k++) { float g = Mathf.Max(0f, Mathf.Max(a.min[k] - b.max[k], b.min[k] - a.max[k])); s += g * g; }
+            return s;
+        }
+
+        /// <summary>
+        /// -surgeo-static-levelset-region 1: the bake order, by geometry only. The lining first; then the organs by the gap between their bounds and the data tissues'
+        /// box (s_RegionCore), nearest first, so the attach budget cuts the farthest; then by the distance from the bounds centre to that box; then vertex count,
+        /// then the bounds centre (x, y, z). No names, no lists.
+        /// </summary>
+        private static int RegionOrder(MeshFilter a, MeshFilter b, HashSet<MeshFilter> linings)
+        {
+            bool la = linings.Contains(a), lb = linings.Contains(b);
+            if (la != lb) return la ? -1 : 1;
+            Bounds ba = BoundsOf(a), bb = BoundsOf(b);
+            int c = s_RegionCoreKnown ? BoxGapSq(ba, s_RegionCore).CompareTo(BoxGapSq(bb, s_RegionCore)) : 0;
+            if (c != 0) return c;
+            // many organs touch the box (gap 0: liver vessels, but also ribs, vertebrae, diaphragm): then the one whose centre lies nearest the box first
+            c = s_RegionCoreKnown ? s_RegionCore.SqrDistance(ba.center).CompareTo(s_RegionCore.SqrDistance(bb.center)) : 0;
+            if (c != 0) return c;
+            c = (a.sharedMesh != null ? a.sharedMesh.vertexCount : 0).CompareTo(b.sharedMesh != null ? b.sharedMesh.vertexCount : 0);
+            if (c != 0) return c;
+            c = ba.center.x.CompareTo(bb.center.x); if (c != 0) return c;
+            c = ba.center.y.CompareTo(bb.center.y); if (c != 0) return c;
+            return ba.center.z.CompareTo(bb.center.z);
+        }
+
+        // set in Build when LevelSetBake took the organ (its splats, if any, are the level set's); a fallback to the old bake never sets it
+        bool _lsBaked;
+        /// <summary>True when this organ is drawn with the paper's level-set surface: the level-set bake kept splats and Build finished (also for an
+        /// on-demand conversion, which runs the same Build). False for the old bake, no splats, or over the cap. Read by the census (-surgeo-selfcheck-static-levelset 1).</summary>
+        internal bool OnLevelSet => _lsBaked && _count > 0;
+
         /// <summary>
         /// The ONE rule for "a plain tissue mesh in view that the paper's surface must draw": used by TryAttach ('every') and by the self-check
         /// census (DissectWorld.SelfCheck.cs), so the two cannot disagree. Enabled and active, every material Surgeo/TissueHDRP (none a _Splat copy),
         /// not a splat or shadow draw object, not under an instrument, trocar or soft body, a mesh of at least 200 vertices (a bar or a marker is
         /// not an organ), and inside the cavity when there is one.
         /// </summary>
-        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool useCavity, bool allMaterials)
+        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool useCavity, bool allMaterials) => IsPlainTissueMesh(mr, useCavity, allMaterials, false);
+        // sizeFloor (-surgeo-static-levelset-region, and the census under -surgeo-selfcheck-static-levelset): a renderer bounds diagonal of at least
+        // MinOrganDiagM instead of 200 vertices. The atlas bowel and small vessels are low-poly (jejunum 79-154 vertices, cystic duct 156, hepatic vessels
+        // 105-184), so the vertex floor dropped real organs; the smallest atlas part is 2.7 mm across, the smallest in the two cases' regions 6 mm.
+        const float MinOrganDiagM = 0.005f;
+        internal static bool IsPlainTissueMesh(MeshRenderer mr, bool useCavity, bool allMaterials, bool sizeFloor)
         {
             if (mr == null || !mr.enabled || !mr.gameObject.activeInHierarchy) return false;
             string n = mr.name;
@@ -294,7 +425,7 @@ namespace Surgeo.Runtime
             // what the world owns or will own: a data tissue (the world builds from it and draws it), a CT organ's own splat draw
             if (mr.GetComponentInParent<WorldTissue>() != null || mr.GetComponent<CtSplatOrgan>() != null) return false;
             var mf = mr.GetComponent<MeshFilter>();
-            if (mf == null || mf.sharedMesh == null || mf.sharedMesh.vertexCount < 200) return false;
+            if (mf == null || mf.sharedMesh == null || (sizeFloor ? mr.bounds.size.magnitude < MinOrganDiagM : mf.sharedMesh.vertexCount < 200)) return false;
             Material[] mats = mr.sharedMaterials;
             if (mats.Length == 0) return false;
             // the census asks for ANY tissue material (a mixed organ must show as a failure, not vanish); the attach needs ALL (one splat material per submesh)
@@ -556,6 +687,16 @@ namespace Surgeo.Runtime
                 for (long c = 0; c < cells; c++)
                     if (dist[c] > thr) { dist[c] = dist[c] > 1e8f ? -far : 2f * thr - dist[c]; pockets++; }      // a taper, not a step: continuous at thr, zero at 2 thr, so no fake surface and sane gradients
             }
+            if (s_Region && Extra && inWorld == null)
+            {
+                // -surgeo-static-levelset-region: the total cap on the band's voxel count (at least the kept count below) BEFORE the depth grid and the solid field
+                // take the organ, so one the cap refuses leaves nothing behind and stays a plain mesh (the estimate before the voxel work runs about 1.7x low).
+                // Not for an organ the world crops (inWorld set, AddClipped): most of its band lies in the world's part and is dropped later (FJ1853: 9585
+                // band voxels, 0 kept), so it would be refused though it fits; it keeps today's later test after the band.
+                long band = 0;
+                for (long c = 0; c < cells; c++) { float bd = dist[c] / hL; if (bd >= 0f && bd < 0.5f) band++; }
+                if (s_Total + band > s_Budget) { s_LsOverCap++; Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' would pass the total cap after the voxel work (" + band + " band voxels, " + s_Total + " in use of " + s_Budget + "): it stays a plain mesh."); return true; }
+            }
             StaticDepthKeep(O, s, nx, ny, nz, dist, scale);      // -surgeo-selfcheck: a coarse copy of the distance (StaticSplatRenderer.Depth.cs)
             float Sd(int i, int j, int k) => dist[Mathf.Clamp(i, 0, nx - 1) + nx * Mathf.Clamp(j, 0, ny - 1) + nxy * Mathf.Clamp(k, 0, nz - 1)];
             if (s_SolidOn && !Inward)
@@ -729,7 +870,7 @@ namespace Surgeo.Runtime
             s_LsOrgans++; s_LsSplats += kept; s_LsMs += ms;
             Debug.Log("[Surgeo] static-levelset: '" + name + "': " + kept + " splats" + (filled > 0 ? " (" + filled + " of them interior fill)" : "") + " (" + (kept * 64L / 1048576f).ToString("0.0") + " MB) in " + ms + " ms; N " + N + (raised ? " (voxel raised to N_eff " + nEff.ToString("0.00") + ", grid cap)" : "") +
                       ", voxel " + (s * scale * 1e3f).ToString("0.###") + " mm, grid " + nx + " x " + ny + " x " + nz + ", passes " + (passes > 0 ? passes + " (capped, deviation D-A3)" : "paper's " + Mathf.Max(nx, Mathf.Max(ny, nz))) +
-                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? ", added by 'every'" : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
+                      ", " + surf + " surface of " + fg + " foreground voxels" + (leaked ? " (flood leaked: open mesh, a shell)" : "") + (near ? ", in the operative region" : "") + (Extra ? (s_Region ? ", added by the region" : ", added by 'every'") : "") + (unbound > 0 ? ", " + unbound + " unbound" : "") +
                       (thickened ? ", pockets: " + pockets + " interior cells deeper than " + pocketVox.ToString("0.0") + " voxels reclassified as outside" : "") + (thickened ? ", thin: " + (Inward ? "the lining thickened " + thickK + " voxels AWAY from the cavity only" + (s_LiningM > 0f ? " (-surgeo-static-lining-mm " + (s_LiningM * 1e3f).ToString("0.#") + ", half-voxel steps)" : "") : "thickened " + thickK + " voxel on each side of the mesh") + " (D-C2, +" + addedBack + " voxels), drawn faces at most " + (maxFace * scale * 1e3f).ToString("0.00") + " mm (" + (maxFace / s).ToString("0.0") + " voxels) from the mesh" : "") +
                       (newAgree > 0 ? ", thin 2 (D-C3): normals from the triangles (100 % by construction); the central difference agreed in " : ", normals within 30 degrees of the nearest triangle's: ") +
                       (counted > 0 ? (100f * agree / counted).ToString("0.0") : "n/a") + " %.");

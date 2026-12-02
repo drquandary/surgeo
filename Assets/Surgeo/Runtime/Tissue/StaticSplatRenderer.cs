@@ -162,6 +162,7 @@ namespace Surgeo.Runtime
         private static void TryAttach()
         {
             s_Budget = (int)Arg("-surgeo-static-splat-max", s_Every ? 4_000_000f : 1_500_000f);
+            if (s_Region) s_Budget = (int)Mathf.Min(s_Budget, Arg("-surgeo-static-levelset-region-max", s_OnDemand ? 0.5f * s_Budget : s_Budget));      // region: with on-demand the prebake leaves it half (ConvertNow sets the whole cap again)
             if (s_LevelSet) LevelSetBegin();      // the operative region first: the 'every' selection and the bake's N both read it
             if (s_Every) Debug.Log("[Surgeo] static-levelset-every: total splat cap " + s_Budget + " (raised from 1500000 unless -surgeo-static-splat-max is given).");
             var targets = new List<MeshFilter>();
@@ -203,12 +204,14 @@ namespace Surgeo.Runtime
                     if (tissue && f != null && seen.Add(f)) targets.Add(f);
                 }
             }
+            RegionSelect(targets, seen, linings, extras);      // -surgeo-static-levelset-region 1: the organs by geometry (StaticSplatRenderer.LevelSet.cs; nothing when off)
             // nearest the cavity first does not matter for a fixed budget; largest last so small organs are never starved
             if (s_LevelSet)
             {
                 // the region first, nearest first: when the total cap is passed the organs farthest from the operation are the ones left on the old skin
                 targets.Sort((a, b) =>
                 {
+                    if (s_Region) return RegionOrder(a, b, linings);      // -surgeo-static-levelset-region: by geometry only (StaticSplatRenderer.LevelSet.cs)
                     float da = s_LsRegionKnown ? s_LsRegion.SqrDistance(a.GetComponent<Renderer>() != null ? a.GetComponent<Renderer>().bounds.center : Vector3.zero) : 0f;
                     float db = s_LsRegionKnown ? s_LsRegion.SqrDistance(b.GetComponent<Renderer>() != null ? b.GetComponent<Renderer>().bounds.center : Vector3.zero) : 0f;
                     int c = da.CompareTo(db);
@@ -230,8 +233,10 @@ namespace Surgeo.Runtime
                 r.Band = Arg("-surgeo-static-splat-band", 1.5f);
                 r.SmoothPasses = (int)Arg("-surgeo-static-splat-smooth", 3f);
                 if (r.Build()) made++;
+                else if (s_Region && !linings.Contains(f)) Destroy(r);      // region: a failed bake leaves no component, so on-demand may still convert it (ConvertNow refuses an organ that has one)
                 if (s_LevelSet && ++lsIdx % 20 == 0) Debug.Log("[Surgeo] static-levelset: after " + lsIdx + " organs: Unity native " + NativeMB().ToString("0") + " MB allocated, " + ReservedMB().ToString("0") + " MB reserved, managed " + (GC.GetTotalMemory(false) >> 20) + " MB.");
             }
+            RegionAfter();      // -surgeo-static-levelset-region 1: names the old choice's in-region organs not on the paper surface now (nothing when off)
             if (s_LevelSet) LevelSetEnd();
             Debug.Log("Surgeo: static splats: " + made + " of " + targets.Count + " organs drawn as splats, " + s_Total + " splats in all (" + mm.ToString("0.###") + " mm, budget " + s_Budget + ").");
         }
@@ -285,7 +290,8 @@ namespace Surgeo.Runtime
                 for (int t = 0; t < nt; t++) inWorld[t] = DissectWorld.AddInside(transform.TransformPoint((v[tris[3 * t]] + v[tris[3 * t + 1]] + v[tris[3 * t + 2]]) / 3f), clipR);
             }
             // -surgeo-static-levelset 1: the paper's surface for this organ (StaticSplatRenderer.LevelSet.cs); the old bake below runs when it keeps nothing
-            if (s_LevelSet && LevelSetBake(v, tris, triSub.ToArray(), bySub, inWorld, out int lsKept)) goto baked;
+            if (s_LevelSet && LevelSetBake(v, tris, triSub.ToArray(), bySub, inWorld, out int lsKept)) { _lsBaked = true; goto baked; }      // _lsBaked: OnLevelSet (StaticSplatRenderer.LevelSet.cs)
+            if (s_Region && Extra) return false;      // -surgeo-static-levelset-region: an organ it chose is the paper's surface or a plain mesh, never the old skin
             if (s_LevelSet) s_LsFallback++;
 
             // smoothed copy (welded by position so seams in the uv layout do not split the smoothing)
