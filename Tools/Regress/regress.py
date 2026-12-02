@@ -275,10 +275,12 @@ def hole_metrics(shots):
         return {}, {}
     return {"hole_px_max": max(per.values()), "hole_shots": sum(1 for v in per.values() if v > 2000)}, per
 
-def compare(case, cur, base):
+def compare(case, cur, base, strict=False):
     regress, better = [], []
     for k, (way, ab, rel) in RULES.items():
         if k not in cur or k not in base:
+            if strict and k in base:      # --strict-missing: a metric the baseline has and this run lacks fails
+                regress.append(f"{k}: missing in this run (baseline {base[k]})")
             continue
         c, b = cur[k], base[k]
         slack = max(ab, abs(b) * rel)
@@ -349,6 +351,8 @@ def selftest():
     js = probe_metrics("noise" + NL + JS)
     if js.get("jump_span_ms_median") != 100 or "jump_span_ms_median" in RULES: bad.append("jump_span_ms_median: got %s" % js.get("jump_span_ms_median"))
     if "jump_span_ms_median" in probe_metrics("noise"): bad.append("jump_span_ms_median appeared without the line")
+    k0 = next(iter(RULES))      # --strict-missing: a metric the baseline has and the run lacks fails only with the switch
+    if compare("x", {}, {k0: 1})[0] or not compare("x", {}, {k0: 1}, strict=True)[0] or compare("x", {k0: 1}, {}, strict=True)[0]: bad.append("--strict-missing")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d metrics checked)" % len(want))
     sys.exit(1 if bad else 0)
 
@@ -390,7 +394,7 @@ def main():
         lines.append("No baseline for this case yet. Run with --accept to lock this run in as the floor.")
         regress, better = [], []
     else:
-        regress, better = compare(case, cur, base)
+        regress, better = compare(case, cur, base, strict="--strict-missing" in sys.argv)
         code = 1 if (regress or hard) else 0
     lines.append("RESULT: " + ("PASS (nothing got worse)" if code == 0 else "NO BASELINE" if code == 2 else "FAIL"))
     for h in hard: lines.append("- " + h)

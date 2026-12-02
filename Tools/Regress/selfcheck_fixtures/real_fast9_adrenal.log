@@ -1,0 +1,504 @@
+[Surgeo] Anatomy: 'suprarenal_vein' (tube) is Suprarenal vein (vessel): centre line 27 points, 73 mm, from the end nearest Left renal vein (centre line from the builder's data).
+[Surgeo] Anatomy: 'middle_suprarenal_artery' (tube) is Middle suprarenal artery (vessel): centre line 27 points, 78 mm, from the end nearest Abdominal aorta (centre line from the builder's data).
+[Surgeo] static-levelset: 'Parietal peritoneum (lining of the cavity)' lining orientation, component 0: 61336 triangles, vote margin 5.0 % of the area, 0 triangles wound against their neighbours (the walk flipped them), global sign reversed.
+[Surgeo] static-levelset: 'Parietal peritoneum (lining of the cavity)' lining orientation, component 1: 4594 triangles, vote margin 0.3 % of the area, 0 triangles wound against their neighbours (the walk flipped them), global sign reversed.
+[Surgeo] static-levelset: 'Parietal peritoneum (lining of the cavity)' lining orientation, component 2: 1306 triangles, vote margin 39.7 % of the area, 0 triangles wound against their neighbours (the walk flipped them), global sign as wound.
+[Surgeo] static-levelset: 'Parietal peritoneum (lining of the cavity)' lining orientation: 3 connected components (3 over 100 triangles), 0 triangles wound against their neighbours in all.
+[Surgeo] static-levelset: 'Parietal peritoneum (lining of the cavity)': 198427 splats (12.1 MB) in 7809 ms; N 2, voxel 1 mm, grid 251 x 361 x 189, passes paper's 361, 201508 surface of 201508 foreground voxels (flood leaked: open mesh, a shell), in the operative region, thin: the lining thickened 2 voxels AWAY from the cavity only (D-C2, +9066 voxels), drawn faces at most 3.27 mm (3.3 voxels) from the mesh, normals within 30 degrees of the nearest triangle's: 2.6 %.
+[Surgeo] Plan: playing 'Laparoscopic left adrenalectomy (data only)' from its description: 11 steps, 20 actions.
+[Surgeo] SELFCHECK census step='Skin incision at the umbilicus' not_levelset=0 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Skin incision at the umbilicus' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Skin incision at the umbilicus' no sample (the scope was not in view) INFO
+[Surgeo] SELFCHECK static_overlap step='Skin incision at the umbilicus' source=solid_baseline particles_over=0 of 33 samples PASS
+[Surgeo] SELFCHECK organ_pair step='Skin incision at the umbilicus' none closer than half a spacing, 33 samples PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Skin incision at the umbilicus' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Skin incision at the umbilicus' bagged_particles=0 INFO
+[Surgeo] SELFCHECK census step='Veress needle in, abdomen filled with gas (12 mmHg)' not_levelset=0 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Veress needle' deepest_mm=0.74 PASS
+[Surgeo] SELFCHECK lens step='Veress needle in, abdomen filled with gas (12 mmHg)' no sample (the scope was not in view) INFO
+[Surgeo] SELFCHECK static_overlap step='Veress needle in, abdomen filled with gas (12 mmHg)' source=solid_baseline particles_over=0 of 87 samples PASS
+[Surgeo] SELFCHECK organ_pair step='Veress needle in, abdomen filled with gas (12 mmHg)' none closer than half a spacing, 87 samples PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Veress needle in, abdomen filled with gas (12 mmHg)' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Veress needle in, abdomen filled with gas (12 mmHg)' bagged_particles=0 INFO
+[Surgeo] SELFCHECK census step='Umbilical 12 mm port' not_levelset=0 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Umbilical 12 mm port' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Umbilical 12 mm port' no sample (the scope was not in view) INFO
+[Surgeo] SELFCHECK static_overlap step='Umbilical 12 mm port' source=solid_baseline particles_over=0 of 22 samples PASS
+[Surgeo] SELFCHECK organ_pair step='Umbilical 12 mm port' none closer than half a spacing, 22 samples PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Umbilical 12 mm port' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Umbilical 12 mm port' bagged_particles=0 INFO
+[Surgeo] Scope clearance: gas 2.33 l (86471 voxels), 91 of 160 organs closed (their insides count as tissue); found on the main thread in 59 ms.
+[Surgeo] SELFCHECK census step='Laparoscope in, survey of the abdomen' not_levelset=206 [oldmesh:FJ1419 Right gluteus medius | oldmesh:FJ1420 Right gluteus minimus | oldmesh:FJ1422 Right iliacus | oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator] FAIL
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Laparoscope in, survey of the abdomen' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Laparoscope in, survey of the abdomen' worst_mm=1.5 median_mm=13.5 samples_30mm_or_more=6 samples_under_15mm=32 share_under_15mm=67% (info) organ='static anatomy' samples_under_2mm=3 of 48 (one sample each 10 steps) FAIL
+[Surgeo] SELFCHECK static_overlap step='Laparoscope in, survey of the abdomen' source=solid_baseline world_organ='FJ2564 Stomach' worst_depth_mm=2.08 particles_over_1mm=28 samples_over=14 of 55 FAIL
+[Surgeo] SELFCHECK static_overlap step='Laparoscope in, survey of the abdomen' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=1.56 particles_over_1mm=5 samples_over=14 of 55 FAIL
+[Surgeo] SELFCHECK organ_pair step='Laparoscope in, survey of the abdomen' none closer than half a spacing, 55 samples PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Laparoscope in, survey of the abdomen' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Laparoscope in, survey of the abdomen' bagged_particles=0 INFO
+[Surgeo] SELFCHECK census step='Working ports under vision' not_levelset=122 [oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420M Left gluteus minimus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1428M Left piriformis | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522M Left lumbar rotator] FAIL
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Working ports under vision' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Working ports under vision' worst_mm=4.5 median_mm=13.5 samples_30mm_or_more=0 samples_under_15mm=27 share_under_15mm=51% (info) organ='static anatomy' samples_under_2mm=0 of 53 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Working ports under vision' source=solid_baseline world_organ='FJ2564 Stomach' worst_depth_mm=2.43 particles_over_1mm=33 samples_over=15 of 54 FAIL
+[Surgeo] SELFCHECK static_overlap step='Working ports under vision' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.83 particles_over_1mm=27 samples_over=51 of 54 FAIL
+[Surgeo] SELFCHECK static_overlap step='Working ports under vision' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.94 particles_over_1mm=2 samples_over=6 of 54 FAIL
+[Surgeo] SELFCHECK organ_pair step='Working ports under vision' none closer than half a spacing, 54 samples PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Working ports under vision' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Working ports under vision' bagged_particles=0 INFO
+[Surgeo] Plan: effect table_tilt done in 6.0 s.
+[Surgeo] SELFCHECK census step='Table tilted, right side down: the colon and the bowel fall away' not_levelset=118 [oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420M Left gluteus minimus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1428M Left piriformis | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522M Left lumbar rotator] FAIL
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Table tilted, right side down: the colon and the bowel fall away' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Table tilted, right side down: the colon and the bowel fall away' worst_mm=16.5 median_mm=16.5 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ2615 Distal part of jejunum' samples_under_2mm=0 of 30 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=3.75 particles_over_1mm=509 samples_over=30 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=2.67 particles_over_1mm=90 samples_over=21 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.22 particles_over_1mm=38 samples_over=21 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.42 particles_over_1mm=68 samples_over=23 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2617 Proximal part of jejunum' worst_depth_mm=1.99 particles_over_1mm=18 samples_over=16 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2616 Distal part of jejunum' worst_depth_mm=2.54 particles_over_1mm=55 samples_over=17 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2623 Proximal part of jejunum' worst_depth_mm=2.02 particles_over_1mm=18 samples_over=17 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2615 Distal part of jejunum' worst_depth_mm=1.45 particles_over_1mm=3 samples_over=3 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2618 Distal part of jejunum' worst_depth_mm=1.83 particles_over_1mm=6 samples_over=14 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2626 Proximal part of jejunum' worst_depth_mm=2.76 particles_over_1mm=13 samples_over=6 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=2.26 particles_over_1mm=20 samples_over=13 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ2624 Proximal part of jejunum' worst_depth_mm=2.50 particles_over_1mm=7 samples_over=3 of 30 FAIL
+[Surgeo] SELFCHECK static_overlap step='Table tilted, right side down: the colon and the bowel fall away' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=1.74 particles_over_1mm=24 samples_over=9 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=70 worst_depth_mm=1.64 samples_over=14 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2606 Proximal part of jejunum | FJ2617 Proximal part of jejunum' worst_pairs=42 worst_depth_mm=1.26 samples_over=5 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2572 Transverse colon | FJ2617 Proximal part of jejunum' worst_pairs=42 worst_depth_mm=1.23 samples_over=5 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2617 Proximal part of jejunum | FJ2623 Proximal part of jejunum' worst_pairs=35 worst_depth_mm=1.25 samples_over=7 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2567 Descending colon | FJ2617 Proximal part of jejunum' worst_pairs=29 worst_depth_mm=1.24 samples_over=5 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2572 Transverse colon | FJ2606 Proximal part of jejunum' worst_pairs=26 worst_depth_mm=1.24 samples_over=15 of 30 FAIL
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2606 Proximal part of jejunum | FJ2623 Proximal part of jejunum' worst_pairs=22 worst_depth_mm=1.20 samples_over=4 of 30 PASS
+[Surgeo] SELFCHECK organ_pair step='Table tilted, right side down: the colon and the bowel fall away' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=21 worst_depth_mm=1.35 samples_over=6 of 30 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Table tilted, right side down: the colon and the bowel fall away' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Table tilted, right side down: the colon and the bowel fall away' bagged_particles=0 INFO
+[Surgeo] Scope clearance: gas 2.70 l (99947 voxels), 92 of 160 organs closed (their insides count as tissue).
+[Surgeo] Plan: grasp with grasper_1 on spleen done in 5.9 s.
+[Surgeo] Plan: retract with grasper_1 done in 2.4 s.
+[Surgeo] SELFCHECK census step='Lower pole of the spleen grasped and lifted' not_levelset=116 [oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420M Left gluteus minimus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator] FAIL
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Atraumatic grasper 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Lower pole of the spleen grasped and lifted' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Lower pole of the spleen grasped and lifted' worst_mm=15.5 median_mm=16.5 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ2572 Transverse colon' samples_under_2mm=0 of 42 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.20 particles_over_1mm=104 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.87 particles_over_1mm=331 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.16 particles_over_1mm=55 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.97 particles_over_1mm=5 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2616 Distal part of jejunum' worst_depth_mm=1.80 particles_over_1mm=7 samples_over=2 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=1.50 particles_over_1mm=3 samples_over=39 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=1.98 particles_over_1mm=31 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Lower pole of the spleen grasped and lifted' source=solid_baseline world_organ='FJ2623 Proximal part of jejunum' worst_depth_mm=1.61 particles_over_1mm=1 samples_over=16 of 42 FAIL
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=18 worst_depth_mm=1.34 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2606 Proximal part of jejunum | FJ2623 Proximal part of jejunum' worst_pairs=10 worst_depth_mm=1.19 samples_over=8 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=8 worst_depth_mm=1.16 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=5 worst_depth_mm=1.17 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2618 Distal part of jejunum | FJ2621 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.03 samples_over=2 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Lower pole of the spleen grasped and lifted' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=22 of 42 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Lower pole of the spleen grasped and lifted' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Lower pole of the spleen grasped and lifted' bagged_particles=0 INFO
+[Surgeo] Plan: divide_sheet with sealer_1 on splenorenal_ligament done in 27.5 s.
+[Surgeo] Plan: divide_sheet with sealer_1 on splenorenal_ligament done in 13.1 s.
+[Surgeo] SELFCHECK census step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' not_levelset=100 [oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420M Left gluteus minimus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522M Left lumbar rotator | oldmesh:FJ1535 Right longissimus thoracis | oldmesh:FJ1535M Left longissimus thoracis | oldmesh:FJ1547M Lateral lumbar intertransversarius] FAIL
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' worst_mm=15.3 median_mm=19.8 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ3396 Mesentery of small intestine' samples_under_2mm=0 of 203 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.17 particles_over_1mm=96 samples_over=203 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.80 particles_over_1mm=288 samples_over=203 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.01 particles_over_1mm=49 samples_over=203 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.99 particles_over_1mm=2 samples_over=203 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.10 particles_over_1mm=34 samples_over=203 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=1.26 particles_over_1mm=1 samples_over=39 of 203 FAIL
+[Surgeo] SELFCHECK static_overlap step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' source=solid_baseline world_organ='FJ2623 Proximal part of jejunum' worst_depth_mm=1.19 particles_over_1mm=1 samples_over=11 of 203 FAIL
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=9 worst_depth_mm=1.32 samples_over=198 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=9 worst_depth_mm=1.28 samples_over=203 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=5 worst_depth_mm=1.09 samples_over=203 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=203 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=203 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=3 worst_depth_mm=1.25 samples_over=128 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=203 of 203 PASS
+[Surgeo] SELFCHECK organ_pair step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' pair='FJ2606 Proximal part of jejunum | FJ2624 Proximal part of jejunum' worst_pairs=1 worst_depth_mm=1.08 samples_over=5 of 203 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Vessel sealer 5 mm 1' organ='FJ3398 Transverse mesocolon' deepest_mm=3.25 FAIL
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Splenorenal ligament divided with the sealer: the spleen falls medially, the adrenal region is open' bagged_particles=0 INFO
+[Surgeo] Plan: look on adrenal_gland done in 2.0 s.
+[Surgeo] SELFCHECK census step='Adrenal gland found above the kidney' not_levelset=195 [oldmesh:FJ1419 Right gluteus medius | oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420 Right gluteus minimus | oldmesh:FJ1422 Right iliacus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique] FAIL
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gland found above the kidney' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Adrenal gland found above the kidney' worst_mm=16.2 median_mm=18.6 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ2572 Transverse colon' samples_under_2mm=0 of 10 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.13 particles_over_1mm=94 samples_over=10 of 10 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.59 particles_over_1mm=275 samples_over=10 of 10 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=1.98 particles_over_1mm=46 samples_over=10 of 10 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.94 particles_over_1mm=1 samples_over=10 of 10 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.03 particles_over_1mm=34 samples_over=10 of 10 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gland found above the kidney' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=1.03 particles_over_1mm=1 samples_over=3 of 10 FAIL
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=9 worst_depth_mm=1.22 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=8 worst_depth_mm=1.07 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=2 worst_depth_mm=1.07 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=2 worst_depth_mm=1.11 samples_over=8 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=10 of 10 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gland found above the kidney' pair='FJ2623 Proximal part of jejunum | FJ2627 Proximal part of jejunum' worst_pairs=1 worst_depth_mm=1.02 samples_over=1 of 10 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gland found above the kidney' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Adrenal gland found above the kidney' bagged_particles=0 INFO
+[Surgeo] Plan: grasp with grasper_2 on adrenal_gland done in 6.0 s.
+[Surgeo] Plan: retract with grasper_2 done in 2.4 s.
+[Surgeo] SELFCHECK census step='Adrenal gently held by its fat and lifted' not_levelset=203 [oldmesh:FJ1422 Right iliacus | oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator | oldmesh:FJ1522M Left lumbar rotator | oldmesh:FJ1535 Right longissimus thoracis] FAIL
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Atraumatic grasper 2' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal gently held by its fat and lifted' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Adrenal gently held by its fat and lifted' worst_mm=16.5 median_mm=19.5 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ2572 Transverse colon' samples_under_2mm=0 of 42 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.15 particles_over_1mm=93 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.82 particles_over_1mm=283 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.02 particles_over_1mm=47 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.97 particles_over_1mm=2 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.25 particles_over_1mm=34 samples_over=42 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=1.05 particles_over_1mm=1 samples_over=5 of 42 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal gently held by its fat and lifted' source=solid_baseline world_organ='FJ1431M Left psoas major' worst_depth_mm=2.46 particles_over_1mm=24 samples_over=14 of 42 FAIL
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=9 worst_depth_mm=1.14 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=8 worst_depth_mm=1.29 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=2 worst_depth_mm=1.07 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=2 worst_depth_mm=1.21 samples_over=23 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=42 of 42 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal gently held by its fat and lifted' pair='FJ2623 Proximal part of jejunum | FJ2627 Proximal part of jejunum' worst_pairs=1 worst_depth_mm=1.05 samples_over=3 of 42 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Atraumatic grasper 2' organ='FJ3398 Transverse mesocolon' deepest_mm=1.25 FAIL
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal gently held by its fat and lifted' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Adrenal gently held by its fat and lifted' bagged_particles=0 INFO
+[Surgeo] Plan: divide_sheet with hook_1 on adrenal_attachments done in 0.0 s.
+[Surgeo] Plan: divide_sheet with hook_1 on adrenal_attachments done in 21.3 s.
+[Surgeo] SELFCHECK census step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' not_levelset=196 [oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator | oldmesh:FJ1522M Left lumbar rotator | oldmesh:FJ1535 Right longissimus thoracis | oldmesh:FJ1535M Left longissimus thoracis] FAIL
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' worst_mm=5.2 median_mm=17.7 samples_30mm_or_more=0 samples_under_15mm=13 share_under_15mm=12% (info) organ='static anatomy' samples_under_2mm=0 of 107 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.21 particles_over_1mm=93 samples_over=107 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.83 particles_over_1mm=277 samples_over=107 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.04 particles_over_1mm=49 samples_over=107 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.91 particles_over_1mm=2 samples_over=107 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.46 particles_over_1mm=58 samples_over=107 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2623 Proximal part of jejunum' worst_depth_mm=1.02 particles_over_1mm=1 samples_over=1 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ2622 Proximal part of jejunum' worst_depth_mm=1.19 particles_over_1mm=1 samples_over=1 of 107 FAIL
+[Surgeo] SELFCHECK static_overlap step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' source=solid_baseline world_organ='FJ1431M Left psoas major' worst_depth_mm=2.44 particles_over_1mm=27 samples_over=26 of 107 FAIL
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=11 worst_depth_mm=1.40 samples_over=105 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=9 worst_depth_mm=1.17 samples_over=107 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=4 worst_depth_mm=1.15 samples_over=107 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=3 worst_depth_mm=1.24 samples_over=76 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=107 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=107 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=107 of 107 PASS
+[Surgeo] SELFCHECK organ_pair step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' pair='FJ2622 Proximal part of jejunum | FJ2623 Proximal part of jejunum' worst_pairs=1 worst_depth_mm=1.05 samples_over=2 of 107 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='L hook electrode 1' organ='FJ3398 Transverse mesocolon' deepest_mm=4.75 FAIL
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Peritoneal and fatty attachments divided with the hook, the vein skeletonised' bagged_particles=0 INFO
+[Surgeo] Plan: clip with clip_applier_1 on middle_suprarenal_artery done in 41.8 s.
+[Surgeo] Plan: divide with scissors_1 on middle_suprarenal_artery done in 6.6 s.
+[Surgeo] SELFCHECK census step='Middle suprarenal artery clipped and divided' not_levelset=199 [oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator | oldmesh:FJ1522M Left lumbar rotator | oldmesh:FJ1535 Right longissimus thoracis | oldmesh:FJ1535M Left longissimus thoracis] FAIL
+[Surgeo] SELFCHECK clip step='Middle suprarenal artery clipped and divided' clip='Clip on middle_suprarenal_artery 1' tissue='Middle suprarenal artery (vessel)' squeezed=59 d_squeezed_mm=3.46 d_nearest_squeezed_mm=2.32 d_nearest_particle_mm=1.78 offset_when_placed_mm=3.46 drift_mm=0.00 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.32 PASS
+[Surgeo] SELFCHECK clip step='Middle suprarenal artery clipped and divided' clip='Clip on middle_suprarenal_artery 2' tissue='Middle suprarenal artery (vessel)' squeezed=103 d_squeezed_mm=4.02 d_nearest_squeezed_mm=2.84 d_nearest_particle_mm=1.98 offset_when_placed_mm=4.02 drift_mm=0.00 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.84 PASS
+[Surgeo] SELFCHECK clip step='Middle suprarenal artery clipped and divided' clip='Clip on middle_suprarenal_artery 3' tissue='Middle suprarenal artery (vessel)' squeezed=79 d_squeezed_mm=4.20 d_nearest_squeezed_mm=2.85 d_nearest_particle_mm=2.28 offset_when_placed_mm=4.20 drift_mm=0.00 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.85 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Middle suprarenal artery clipped and divided' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Middle suprarenal artery clipped and divided' worst_mm=15.5 median_mm=18.6 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='FJ2572 Transverse colon' samples_under_2mm=0 of 242 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.15 particles_over_1mm=96 samples_over=242 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.87 particles_over_1mm=279 samples_over=242 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.04 particles_over_1mm=46 samples_over=242 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.92 particles_over_1mm=2 samples_over=242 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.12 particles_over_1mm=31 samples_over=242 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ1431M Left psoas major' worst_depth_mm=1.83 particles_over_1mm=12 samples_over=9 of 242 FAIL
+[Surgeo] SELFCHECK static_overlap step='Middle suprarenal artery clipped and divided' source=solid_baseline world_organ='FJ2623 Proximal part of jejunum' worst_depth_mm=1.01 particles_over_1mm=1 samples_over=1 of 242 FAIL
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=10 worst_depth_mm=1.24 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=9 worst_depth_mm=1.35 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ3145 Left kidney | FJ1431M Left psoas major' worst_pairs=3 worst_depth_mm=1.18 samples_over=81 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=2 worst_depth_mm=1.07 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=2 worst_depth_mm=1.29 samples_over=143 of 242 PASS
+[Surgeo] SELFCHECK organ_pair step='Middle suprarenal artery clipped and divided' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=242 of 242 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Laparoscopic scissors 1' organ='FJ3398 Transverse mesocolon' deepest_mm=6.25 FAIL
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Clip applier 10 mm 1' organ='FJ3398 Transverse mesocolon' deepest_mm=7.50 FAIL
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Middle suprarenal artery clipped and divided' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Middle suprarenal artery clipped and divided' bagged_particles=0 INFO
+[Surgeo] Plan: clip with clip_applier_1 on suprarenal_vein done in 39.6 s.
+[Surgeo] Plan: divide with scissors_1 on suprarenal_vein done in 6.6 s.
+[Surgeo] SELFCHECK census step='Left suprarenal vein clipped and divided' not_levelset=198 [oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator | oldmesh:FJ1522M Left lumbar rotator | oldmesh:FJ1535 Right longissimus thoracis | oldmesh:FJ1535M Left longissimus thoracis] FAIL
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on middle_suprarenal_artery 1' tissue='Middle suprarenal artery (vessel)' squeezed=59 d_squeezed_mm=3.53 d_nearest_squeezed_mm=2.39 d_nearest_particle_mm=1.79 offset_when_placed_mm=3.46 drift_mm=0.18 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.32 PASS
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on middle_suprarenal_artery 2' tissue='Middle suprarenal artery (vessel)' squeezed=103 d_squeezed_mm=3.77 d_nearest_squeezed_mm=2.57 d_nearest_particle_mm=2.33 offset_when_placed_mm=4.02 drift_mm=0.70 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.84 PASS
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on middle_suprarenal_artery 3' tissue='Middle suprarenal artery (vessel)' squeezed=79 d_squeezed_mm=4.20 d_nearest_squeezed_mm=2.84 d_nearest_particle_mm=2.27 offset_when_placed_mm=4.20 drift_mm=0.01 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.85 PASS
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on suprarenal_vein 4' tissue='Suprarenal vein (vessel)' squeezed=173 d_squeezed_mm=3.22 d_nearest_squeezed_mm=1.60 d_nearest_particle_mm=0.56 offset_when_placed_mm=3.22 drift_mm=0.00 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=1.60 PASS
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on suprarenal_vein 5' tissue='Suprarenal vein (vessel)' squeezed=147 d_squeezed_mm=3.34 d_nearest_squeezed_mm=1.81 d_nearest_particle_mm=0.22 offset_when_placed_mm=3.34 drift_mm=0.00 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=1.81 PASS
+[Surgeo] SELFCHECK clip step='Left suprarenal vein clipped and divided' clip='Clip on suprarenal_vein 6' tissue='Suprarenal vein (vessel)' squeezed=201 d_squeezed_mm=3.30 d_nearest_squeezed_mm=2.47 d_nearest_particle_mm=0.35 offset_when_placed_mm=3.30 drift_mm=0.00 turn_deg=0.0 with_specimen=0 d_nearest_squeezed_at_placement_mm=2.47 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Left suprarenal vein clipped and divided' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Left suprarenal vein clipped and divided' worst_mm=13.5 median_mm=18.6 samples_30mm_or_more=0 samples_under_15mm=4 share_under_15mm=2% (info) organ='FJ2572 Transverse colon' samples_under_2mm=0 of 231 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.20 particles_over_1mm=93 samples_over=231 of 231 FAIL
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.84 particles_over_1mm=278 samples_over=231 of 231 FAIL
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.32 particles_over_1mm=48 samples_over=231 of 231 FAIL
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.90 particles_over_1mm=2 samples_over=231 of 231 FAIL
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.74 particles_over_1mm=75 samples_over=231 of 231 FAIL
+[Surgeo] SELFCHECK static_overlap step='Left suprarenal vein clipped and divided' source=solid_baseline world_organ='FJ1431M Left psoas major' worst_depth_mm=1.34 particles_over_1mm=1 samples_over=3 of 231 FAIL
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=11 worst_depth_mm=1.31 samples_over=229 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=9 worst_depth_mm=1.20 samples_over=231 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=3 worst_depth_mm=1.16 samples_over=103 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=231 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=231 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=2 worst_depth_mm=1.07 samples_over=231 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=231 of 231 PASS
+[Surgeo] SELFCHECK organ_pair step='Left suprarenal vein clipped and divided' pair='FJ2623 Proximal part of jejunum | FJ2627 Proximal part of jejunum' worst_pairs=1 worst_depth_mm=1.03 samples_over=2 of 231 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='L hook electrode 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Clip applier 10 mm 1' organ='FJ3398 Transverse mesocolon' deepest_mm=7.75 FAIL
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Left suprarenal vein clipped and divided' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Left suprarenal vein clipped and divided' bagged_particles=0 INFO
+[Surgeo] Plan: dissect_off with hook_1 on adrenal_gland done in 22.4 s.
+[Surgeo] SELFCHECK census step='Adrenal freed from the kidney and psoas' not_levelset=202 [oldmesh:FJ1419M Left gluteus medius | oldmesh:FJ1420M Left gluteus minimus | oldmesh:FJ1422M Left iliacus | oldmesh:FJ1431 Right psoas major | oldmesh:FJ1448 Linea alba | oldmesh:FJ1452 Right external oblique | oldmesh:FJ1452M Left external oblique | oldmesh:FJ1522 Right lumbar rotator] FAIL
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on middle_suprarenal_artery 1' tissue='Middle suprarenal artery (vessel)' squeezed=59 d_squeezed_mm=3.51 d_nearest_squeezed_mm=2.35 d_nearest_particle_mm=1.92 offset_when_placed_mm=3.46 drift_mm=4.05 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.32 PASS
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on middle_suprarenal_artery 2' tissue='Middle suprarenal artery (vessel)' squeezed=103 d_squeezed_mm=3.76 d_nearest_squeezed_mm=2.55 d_nearest_particle_mm=2.32 offset_when_placed_mm=4.02 drift_mm=0.98 turn_deg=n/a reason=torn with_specimen=0 d_nearest_squeezed_at_placement_mm=2.84 FAIL
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on middle_suprarenal_artery 3' tissue='Middle suprarenal artery (vessel)' squeezed=79 d_squeezed_mm=4.20 d_nearest_squeezed_mm=2.76 d_nearest_particle_mm=2.27 offset_when_placed_mm=4.20 drift_mm=0.38 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.85 PASS
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on suprarenal_vein 4' tissue='Suprarenal vein (vessel)' squeezed=173 d_squeezed_mm=3.22 d_nearest_squeezed_mm=1.70 d_nearest_particle_mm=0.51 offset_when_placed_mm=3.22 drift_mm=0.43 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=1.60 PASS
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on suprarenal_vein 5' tissue='Suprarenal vein (vessel)' squeezed=147 d_squeezed_mm=3.34 d_nearest_squeezed_mm=1.72 d_nearest_particle_mm=0.31 offset_when_placed_mm=3.34 drift_mm=1.76 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=1.81 PASS
+[Surgeo] SELFCHECK clip step='Adrenal freed from the kidney and psoas' clip='Clip on suprarenal_vein 6' tissue='Suprarenal vein (vessel)' squeezed=201 d_squeezed_mm=3.34 d_nearest_squeezed_mm=2.31 d_nearest_particle_mm=0.25 offset_when_placed_mm=3.30 drift_mm=2.20 turn_deg=n/a with_specimen=0 d_nearest_squeezed_at_placement_mm=2.47 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Scalpel (11 blade)' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='L hook electrode 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Vessel sealer 5 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Clip applier 10 mm 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Retrieval bag 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Suction irrigation 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Veress needle' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK tip step='Adrenal freed from the kidney and psoas' tool='Laparoscopic scissors 1' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK lens step='Adrenal freed from the kidney and psoas' worst_mm=15.7 median_mm=16.5 samples_30mm_or_more=0 samples_under_15mm=0 share_under_15mm=0% (info) organ='Parietal peritoneum (lining of the cavity)' samples_under_2mm=0 of 112 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ2567 Descending colon' worst_depth_mm=2.12 particles_over_1mm=94 samples_over=112 of 112 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ2572 Transverse colon' worst_depth_mm=2.92 particles_over_1mm=279 samples_over=112 of 112 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ2573 Duodenum' worst_depth_mm=2.06 particles_over_1mm=48 samples_over=112 of 112 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ2606 Proximal part of jejunum' worst_depth_mm=1.75 particles_over_1mm=2 samples_over=112 of 112 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ3145 Left kidney' worst_depth_mm=2.72 particles_over_1mm=70 samples_over=112 of 112 FAIL
+[Surgeo] SELFCHECK static_overlap step='Adrenal freed from the kidney and psoas' source=solid_baseline world_organ='FJ1431M Left psoas major' worst_depth_mm=2.67 particles_over_1mm=23 samples_over=40 of 112 FAIL
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='Adrenal gland FJ3129 | FJ2564 Stomach' worst_pairs=14 worst_depth_mm=1.82 samples_over=78 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2567 Descending colon | FJ2572 Transverse colon' worst_pairs=11 worst_depth_mm=1.32 samples_over=111 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2567 Descending colon | FJ3145 Left kidney' worst_pairs=9 worst_depth_mm=1.23 samples_over=112 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2607 Middle part of jejunum | FJ2608 Middle part of jejunum' worst_pairs=3 worst_depth_mm=1.20 samples_over=112 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2614 Distal part of jejunum | FJ2615 Distal part of jejunum' worst_pairs=3 worst_depth_mm=1.45 samples_over=112 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2567 Descending colon | FJ1431M Left psoas major' worst_pairs=2 worst_depth_mm=1.07 samples_over=112 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2572 Transverse colon | FJ2622 Proximal part of jejunum' worst_pairs=2 worst_depth_mm=1.17 samples_over=49 of 112 PASS
+[Surgeo] SELFCHECK organ_pair step='Adrenal freed from the kidney and psoas' pair='FJ2612 Distal part of jejunum | FJ2614 Distal part of jejunum' worst_pairs=1 worst_depth_mm=1.20 samples_over=112 of 112 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Scalpel (11 blade)' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Atraumatic grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Laparoscopic scissors 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='L hook electrode 1' organ='FJ3398 Transverse mesocolon' deepest_mm=5.25 FAIL
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Atraumatic grasper 2' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Vessel sealer 5 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Clip applier 10 mm 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Retrieval bag 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Suction irrigation 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK static step='Adrenal freed from the kidney and psoas' tool='Veress needle' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK bag step='Adrenal freed from the kidney and psoas' bagged_particles=0 INFO

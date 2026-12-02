@@ -1,0 +1,2 @@
+[Surgeo] SELFCHECK census step='Step one' not_levelset=0 static_levelset=14 PASS
+[Surgeo] SELFCHECK census step='Step two' not_levelset=1 static_levelset=9 [static:Static organ D] FAIL

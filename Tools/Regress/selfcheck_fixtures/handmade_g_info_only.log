@@ -1,0 +1,2 @@
+[Surgeo] SELFCHECK static_overlap step='Step one' needs -surgeo-static-solid (its baseline: CT meshes overlap at rest) INFO
+[Surgeo] SELFCHECK static_overlap step='Step two' needs -surgeo-static-solid (its baseline: CT meshes overlap at rest) INFO

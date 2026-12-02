@@ -1,0 +1,13 @@
+[Surgeo] pieces check: step=1 is 'Step one'
+[Surgeo] SELFCHECK tube step=1 name='Duct (vessel)' pieces=1 expected=1 PASS
+[Surgeo] SELFCHECK tube step=1 name='Artery (vessel)' pieces=1 expected=1 PASS
+[Surgeo] SELFCHECK floater step=1 loose=0 particles=0 largest=0 PASS
+[Surgeo] SELFCHECK shaft step=1 tool='Grasper 1' depth=0.00 into='particles' PASS
+[Surgeo] pieces check: step=2 is 'Step two'
+[Surgeo] SELFCHECK tube step=2 name='Duct (vessel)' pieces=5 expected=1 small=3 small_particles=12 FAIL
+[Surgeo] SELFCHECK tube step=2 name='Artery (vessel)' pieces=2 expected=2 small=1 small_particles=40 FAIL
+[Surgeo] SELFCHECK tube step=2 name='Vein (vessel)' pieces=1 expected=1 small=0 small_particles=0 PASS
+[Surgeo] SELFCHECK floater step=2 loose=3 particles=212 largest=150 held_by=distance near_held=2 FAIL
+[Surgeo] SELFCHECK shaft step=2 tool='Grasper 1' depth=4.20 into='Organ A' FAIL
+[Surgeo] SELFCHECK shaft step=2 tool='Hook 1' depth=0.10 into='particles' PASS
+[Surgeo] SELFCHECK shaft step=2 tool='Scissors 1' depth=0.00 into='none' PASS

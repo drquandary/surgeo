@@ -1,0 +1,3 @@
+[Surgeo] SELFCHECK static step='Step one' tool='Grasper 1' organ='Static organ C' deepest_mm=0.50 PASS
+[Surgeo] SELFCHECK static step='Step two' tool='Grasper 1' organ='Static organ C' deepest_mm=34.25 FAIL
+[Surgeo] SELFCHECK static step='Step two' tool='Hook 1' organ='Static organ C' deepest_mm=8.00 FAIL

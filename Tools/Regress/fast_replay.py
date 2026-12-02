@@ -3,9 +3,12 @@ with a video and a contact sheet, plus the self-check summary. Takes the batch s
 matches the batch's settings; --add / --drop change single switches for an A/B.
 
   python fast_replay.py TAG [--chain paper6_chain.py] [--case data:cholecystectomy@s1233] [--limit 900]
-                            [--mode build|player] [--add "-x 1 -y 2"] [--drop "-x -y"]
+                            [--mode build|player] [--config switches_chole.txt] [--add "-x 1 -y 2"] [--drop "-x -y"]
+                            [--gate 1] [--print-flags]
 
 Writes D:/SurgeoArchive/regress/TAG/{video/video.mp4, sheet.jpg, fast_summary.txt}. Respects the pc_busy locks (regress_run).
+--config FILE: switches one a line (# comments) added after the chain's BATCH; --drop and --add apply after it.
+--print-flags: print the flags line and exit, launching nothing. --gate 1: exit 3 when the summary ends "GATE: FAIL (...)".
 """
 import argparse, glob, os, re, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +24,9 @@ ap.add_argument("--mode", default="build")
 ap.add_argument("--add", default="")
 ap.add_argument("--drop", default="")
 ap.add_argument("--scene-add", default="", help="more switches for the scene's build only (editor side, e.g. -surgeo-data-moves 1); --add reaches the player")
+ap.add_argument("--config", default="", help="switch file (one a line, # comments), added after the chain's BATCH and before --drop/--add")
+ap.add_argument("--print-flags", action="store_true", help="print the flags line and exit without launching anything")
+ap.add_argument("--gate", type=int, default=0, help="1: exit 3 when the summary's last line is GATE: FAIL")
 a = ap.parse_args()
 
 src = open(os.path.join(HERE, a.chain), encoding="utf-8").read()
@@ -29,11 +35,19 @@ SX = (SX + " " + a.scene_add).strip()
 batch = re.search(r'^BATCH = (F4 \+ )?"([^"]*)"', src, re.M)
 F4 = re.search(r'^F4 = "([^"]*)"', src, re.M)
 flags = ((F4.group(1) if F4 and batch.group(1) else "") + batch.group(2)).split()
+if a.config:
+    cfg = a.config if os.path.exists(a.config) else os.path.join(HERE, a.config)
+    for ln in open(cfg, encoding="utf-8"):
+        flags += ln.split("#", 1)[0].split()
 for d in a.drop.split():                       # drop a switch and its value
     while d in flags:
         i = flags.index(d)
         del flags[i:i + (2 if i + 1 < len(flags) and not flags[i + 1].startswith("-") else 1)]
 flags += a.add.split()
+if a.print_flags:
+    print("flags: " + " ".join(flags))
+    print("scene: " + SX)
+    sys.exit(0)
 out = "D:/SurgeoArchive/regress/" + a.tag
 vid = out + "/video"
 t0 = time.time()
@@ -49,6 +63,9 @@ if os.path.isdir(vid):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", vid + "/video.mp4", "-vf", "select='not(mod(n\\,%d))',scale=320:180,tile=6x5" % step,
                     "-frames:v", "1", out + "/sheet.jpg"])
     lines.append("video: %d frames, sheet %s/sheet.jpg" % (n, out))
-lines += selfcheck_summary.summary_lines(glob.glob(out + "/lprobe_*.log"))
+lines += selfcheck_summary.summary_lines(glob.glob(out + "/lprobe_*.log"), flags)
 open(out + "/fast_summary.txt", "w", newline="\n").write("\n".join(lines) + "\n")
 print("\n".join(lines[:4]), flush=True)
+print(lines[-1], flush=True)                   # the GATE line, always
+if a.gate == 1 and lines[-1].startswith("GATE: FAIL"):
+    sys.exit(3)

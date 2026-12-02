@@ -1,0 +1,17 @@
+# The working switches of the last accepted chole run (clipcheck_ls, 2026-11-24) beyond paper4_chain.py's BATCH:
+# RECOVERY_PLAN.md appendix A; the "flags:" line of D:\SurgeoArchive\regress\clipcheck_ls\fast_summary.txt.
+# Use it with paper4_chain.py (paper6_chain.py's BATCH differs: thin 2, census depth, on-demand):
+#   python fast_replay.py TAG --chain paper4_chain.py --config switches_chole.txt [--add "..."] [--drop "..."]
+# One switch a line; # starts a comment.
+-surgeo-static-solid 1
+-surgeo-scope-free 1
+-surgeo-world-auto-add 25
+-surgeo-world-auto-add-sheets 0
+-surgeo-static-dent 1
+-surgeo-dissect-world-tilt-gravity 0
+-surgeo-world-clip-open-pick 1
+-surgeo-shadow-proxies-off 1
+-surgeo-static-follow-mm 10
+-surgeo-static-sheet-mm 4
+-surgeo-static-fill 1
+-surgeo-static-fill-shade 1

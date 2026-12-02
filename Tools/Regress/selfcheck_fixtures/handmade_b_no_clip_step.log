@@ -1,0 +1,13 @@
+[Surgeo] Plan: playing 'Hand-made procedure without a clip step' from its description: 2 steps, 2 actions.
+[Surgeo] Plan: grasp with grasper_1 on specimen done in 1.0 s.
+[Surgeo] SELFCHECK census step='Step one' not_levelset=0 PASS
+[Surgeo] SELFCHECK tip step='Step one' tool='Grasper 1' deepest_mm=0.40 PASS
+[Surgeo] SELFCHECK lens step='Step one' worst_mm=4.5 median_mm=18.6 samples_30mm_or_more=0 samples_under_15mm=4 share_under_15mm=8% (info) organ='static anatomy' samples_under_2mm=0 of 53 (one sample each 10 steps) PASS
+[Surgeo] SELFCHECK static_overlap step='Step one' source=solid_baseline particles_over=0 of 34 samples PASS
+[Surgeo] SELFCHECK organ_pair step='Step one' none closer than half a spacing, 34 samples PASS
+[Surgeo] SELFCHECK static step='Step one' tool='Grasper 1' organ='none' deepest_mm=0.00 PASS
+[Surgeo] SELFCHECK floater step=1 loose=0 particles=0 largest=0 PASS
+[Surgeo] SELFCHECK shaft step=1 tool='Grasper 1' depth=0.00 into='particles' PASS
+[Surgeo] Plan (world): 4000 particles of specimen and what is joined to it in the bag (4100 marked, 100 kept in the patient as still held).
+[Surgeo] Plan: bag with bag_1 on specimen done in 12.0 s.
+[Surgeo] SELFCHECK bag step='Step two' bagged_particles=4000 INFO
