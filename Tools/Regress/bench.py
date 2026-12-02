@@ -3,8 +3,8 @@ the first run --mode build and the rest --mode player (all player with --no-buil
 of fast_summary.txt, a column per run, and a last column "same" or "differs" (by the line's verdict, PASS or FAIL).
 
     python Tools/Regress/bench.py NAME N [--chain FILE] [--config FILE] [--drop "FLAGS"] [--add "FLAGS"] [--gate 1]
-                                         [--limit S] [--patient s1233] [--tag PREFIX] [--state-mm 1.0] [--no-build]
-    python Tools/Regress/bench.py --table-only TAG1 TAG2 ... [--state-mm 1.0]
+                                         [--limit S] [--patient s1233] [--tag PREFIX] [--state-mm 1.0] [--state-min-n 100] [--no-build]
+    python Tools/Regress/bench.py --table-only TAG1 TAG2 ... [--state-mm 1.0] [--state-min-n 100]
 
   The usual call, with the accepted switches (paper4_chain.py plus switches_chole.txt):
     python Tools/Regress/bench.py bench_clip 3 --chain paper4_chain.py --config switches_chole.txt --drop "..." --add "..."
@@ -16,6 +16,8 @@ of fast_summary.txt, a column per run, and a last column "same" or "differs" (by
   --tag         the runs' tag prefix (default NAME_MMDDHHMM); the runs are PREFIX_r1 .. PREFIX_rN
   --table-only  no run: the table from stored runs, D:/SurgeoArchive/regress/TAG/fast_summary.txt (or TAG a folder)
   --state-mm    how far apart (mm) two runs' mean positions of an organ may be before a state step counts (default 1.0)
+  --state-min-n organs with fewer particles than this are left out of the state distances (default 100): a mean of a
+                few particles jumps; they are named on the "runs stay within" line
   --no-build    every run --mode player, the first included: it needs the scene built by an earlier call of the same
                 bench (and patient), e.g. the second to fourth variants of one bench with other switches. Without that
                 scene the first run makes no probe log and the bench stops.
@@ -61,6 +63,7 @@ CHECKSUM = re.compile(r"\[Surgeo\] SELFCHECK checksum step=(\S+) sim=(\S+) n=(\S
 # T5, at the same moments: one line per world organ and organ='*' for the whole world; mean and rms in micrometres
 STATE = re.compile(r"\[Surgeo\] SELFCHECK state step=(\S+) sim=(\S+) organ='([^']*)' n=(\d+) mx=(-?\d+) my=(-?\d+) mz=(-?\d+) rms=(-?\d+)")
 STATE_MM = 1.0
+STATE_MIN_N = 100     # organs with fewer particles are left out of the state distances (their mean jumps)
 
 
 def summary_path(tag):
@@ -110,7 +113,7 @@ def read_summary(path):
             key, cell = "checksum step=" + m.group(1), "%s sim=%s" % (m.group(4), m.group(2))
             cells[key] = cells[key] + "," + cell if key in cells else cell
         for m in STATE.finditer(text):
-            states.setdefault(m.group(1), {})[m.group(3)] = tuple(int(m.group(g)) for g in (5, 6, 7, 8))
+            states.setdefault(m.group(1), {})[m.group(3)] = tuple(int(m.group(g)) for g in (5, 6, 7, 8, 4))   # mx my mz rms n
     return (lines[0] if lines else ""), cells, kinds, states
 
 
@@ -118,16 +121,18 @@ def by_step(k):
     return (0, int(k), "") if k.lstrip("-").isdigit() else (1, 0, k)
 
 
-def state_section(runs, state_mm):
+def state_section(runs, state_mm, min_n=STATE_MIN_N):
     """The state rows (T5's per-organ mean and rms, every pair of runs) and how many steps are over state_mm or miss
-    something. A step or organ one run lacks is reported as missing (and counts), never skipped."""
+    something. A step or organ one run lacks is reported as missing (and counts), never skipped. An organ with fewer
+    than min_n particles in a run is left out of the distances: the mean of a few particles jumps (run B, 12-02: the
+    pre-hepatic portal vein, 5 particles, 10.8 mm while the gall bladder was 2.3 mm)."""
     have = [r[4] for r in runs]
     steps = sorted({k for st in have for k in st}, key=by_step)
     if not steps:
         return [], 0
     out = ["state: per organ, the largest distance between two runs' mean positions and between their rms (all pairs"
-           " of runs); threshold --state-mm %.3f mm" % state_mm]
-    worst, bad = None, 0
+           " of runs); threshold --state-mm %.3f mm; organs under %d particles left out (--state-min-n)" % (state_mm, min_n)]
+    worst, bad, small = None, 0, set()
     for k in steps:
         miss = []
         present = [i for i, st in enumerate(have) if k in st]
@@ -143,6 +148,9 @@ def state_section(runs, state_mm):
         mean = rms = None
         for o in organs:
             idx = [i for i in present if o in have[i][k]]
+            if any(have[i][k][o][4] < min_n for i in idx):
+                small.add(o)
+                continue
             for a in range(len(idx)):
                 for b in range(a + 1, len(idx)):
                     p, q = have[idx[a]][k][o], have[idx[b]][k][o]
@@ -168,6 +176,8 @@ def state_section(runs, state_mm):
         bad += over or bool(miss)
         out.append(row)
     out.append("runs stay within %.3f mm (worst step %s, organ '%s')" % worst if worst else "runs stay within: not measured (no step has two runs)")
+    if small:
+        out[-1] += "; left out as under %d particles: %s" % (min_n, ", ".join("'%s'" % o for o in sorted(small)))
     return out, bad
 
 
@@ -175,7 +185,7 @@ def verdicts(cell):
     return re.sub(r"\[[^\]]*\]", "", cell)
 
 
-def table(tags, state_mm=STATE_MM):
+def table(tags, state_mm=STATE_MM, min_n=STATE_MIN_N):
     """The table's lines and whether any row differs (or a state step is over state_mm or misses something)."""
     runs, missing = [], []
     for t in tags:
@@ -229,7 +239,7 @@ def table(tags, state_mm=STATE_MM):
             last = "differs: " + ("line missing" if "-" in c else " and ".join(what or ["line"]))
             sum_only += last == "differs: sum"
         out.append("%-*s  %s  %s" % (kw, key, "  ".join("%-*s" % (w, x) for w, x in zip(cw, c)), last))
-    st, bad = state_section(runs, state_mm)
+    st, bad = state_section(runs, state_mm, min_n)
     out += st
     # with state lines, a checksum that differs in its sum alone is the float noise the state rows measure: it does not
     # count for the exit code (a sim that differs, or a missing line, still does)
@@ -243,16 +253,17 @@ def table(tags, state_mm=STATE_MM):
 def main():
     argv = list(sys.argv[1:])
     if "--table-only" in argv:
-        state_mm = STATE_MM
-        for i, t in enumerate(argv):
-            if t == "--state-mm" and i + 1 < len(argv):
-                state_mm = float(argv[i + 1]); del argv[i:i + 2]; break
-            if t.startswith("--state-mm="):
-                state_mm = float(t.split("=", 1)[1]); del argv[i]; break
+        opt = {"--state-mm": STATE_MM, "--state-min-n": STATE_MIN_N}
+        for name in opt:
+            for i, t in enumerate(argv):
+                if t == name and i + 1 < len(argv):
+                    opt[name] = float(argv[i + 1]); del argv[i:i + 2]; break
+                if t.startswith(name + "="):
+                    opt[name] = float(t.split("=", 1)[1]); del argv[i]; break
         tags = [t for t in argv if t != "--table-only"]
         if not tags:
             print(__doc__); return 2
-        lines, differs = table(tags, state_mm)
+        lines, differs = table(tags, opt["--state-mm"], int(opt["--state-min-n"]))
         print("\n".join(lines))
         return 2 if differs is None else int(differs)
     for flag in ("--add", "--drop"):         # "--add -flag" would read as an option to argparse: glue it (as regress_run.py)
@@ -273,6 +284,7 @@ def main():
     ap.add_argument("--ram-min", dest="ram_min", default="")    # passed through: regress_run.py's memory limit (GB)
     ap.add_argument("--tag", default="")
     ap.add_argument("--state-mm", dest="state_mm", type=float, default=STATE_MM)
+    ap.add_argument("--state-min-n", dest="state_min_n", type=int, default=STATE_MIN_N)
     ap.add_argument("--no-build", dest="no_build", action="store_true")
     a = ap.parse_args(argv)
     if not os.path.exists(os.path.join(HERE, "..", "Harness", "cases", a.name, "case.json")) or a.n < 1:
@@ -296,7 +308,7 @@ def main():
         if i == 0 and not glob.glob(os.path.join(ARCHIVE, tag, "lprobe_*.log")):
             print("bench stopped: the %s run %s made no probe log (see D:/SurgeoArchive/regress/%s/summary.txt)%s" % (
                 "first" if a.no_build else "build", tag, tag, "; --no-build needs the scene built by an earlier call of this bench" if a.no_build else "")); return 2
-    lines, differs = table(tags, a.state_mm)
+    lines, differs = table(tags, a.state_mm, a.state_min_n)
     print("\n".join(lines))
     out = os.path.join(ARCHIVE, tags[0], "bench_table.txt")
     with open(out, "w", encoding="utf-8", newline="\n") as f:
