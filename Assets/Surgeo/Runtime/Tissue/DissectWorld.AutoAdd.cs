@@ -15,6 +15,12 @@ namespace Surgeo.Runtime
         // Union with -surgeo-world-add. With -surgeo-world-add-hold-edge the cropped piece is held where it was cut.
         static readonly float s_AutoR = Arg("-surgeo-world-auto-add", 0f) * 1e-3f;
         public static bool AutoAddWanted => s_AutoR > 0f;
+        // -surgeo-world-auto-add-tube-r 1 (default 0): the "big vessel a tool path goes through is not added" rule measures a tube's radius as
+        // 2 x volume / area (exactly the radius of a closed tube), not as a quarter of its two smaller extents, which for a curved or branching
+        // tube is its spread, not its width. Run rootF1 (12-02): 'FJ3079 Common hepatic duct' read 9.5 mm by its extents (its level set: about
+        // 2.2 mm), so it stayed static with four tool paths through it, and the hook, scissors, suction and clip applier went 4.75 to 6 mm into it
+        // (checks (e) and (s)). Geometry only, no names.
+        static readonly bool s_AutoTubeR = Arg("-surgeo-world-auto-add-tube-r", 0f) > 0.5f;
         static bool s_AutoDone, s_AutoResolving, s_AutoReady;
         /// <summary>Plain tissue meshes (not in OrganGive.Organs) the auto-add chose: the world builds them as it builds OrganGive's organs.</summary>
         static readonly List<MeshFilter> s_AutoExtra = new List<MeshFilter>();
@@ -449,7 +455,7 @@ namespace Surgeo.Runtime
                     if (cls == "tube")
                     {
                         Extents3(w3, out _, out _, out _, out Vector3 tMean, out Vector3 tAxis);
-                        float tr0 = 0.25f * (ex2 + ex3);
+                        float tr0 = s_AutoTubeR && !open && thickness > 0f ? thickness : 0.25f * (ex2 + ex3);      // -surgeo-world-auto-add-tube-r 1: the tube's own radius
                         if (tr0 >= 1.5f * hCoarse)
                         {
                             int crossings = 0;
