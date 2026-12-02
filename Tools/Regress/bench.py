@@ -10,7 +10,7 @@ of fast_summary.txt, a column per run, and a last column "same" or "differs" (by
     python Tools/Regress/bench.py bench_clip 3 --chain paper4_chain.py --config switches_chole.txt --drop "..." --add "..."
 
   NAME          a case folder under Tools/Harness/cases (bench_clip, bench_sheet, bench_sheet_lift)
-  --chain, --config, --drop, --add, --gate, --limit   passed to fast_replay.py as they are, when given (its defaults
+  --chain, --config, --drop, --add, --gate, --limit, --ram-min   passed to fast_replay.py as they are, when given (its defaults
                 otherwise); --drop and --add take a quoted list of switches
   --patient     the CT patient (default s1233; "" for the atlas body): the run's case is data:NAME@PATIENT
   --tag         the runs' tag prefix (default NAME_MMDDHHMM); the runs are PREFIX_r1 .. PREFIX_rN
@@ -270,6 +270,7 @@ def main():
     ap.add_argument("--config", default="")     # passed through to fast_replay.py (the checks worker's options, T2/T3)
     ap.add_argument("--drop", default="")
     ap.add_argument("--gate", default="")
+    ap.add_argument("--ram-min", dest="ram_min", default="")    # passed through: regress_run.py's memory limit (GB)
     ap.add_argument("--tag", default="")
     ap.add_argument("--state-mm", dest="state_mm", type=float, default=STATE_MM)
     ap.add_argument("--no-build", dest="no_build", action="store_true")
@@ -284,7 +285,8 @@ def main():
         cmd = [sys.executable, "-u", os.path.join(HERE, "fast_replay.py"), tag, "--case", case, "--mode", "build" if i == 0 and not a.no_build else "player"] \
             + (["--chain", a.chain] if a.chain else []) + (["--limit", str(a.limit)] if a.limit else []) \
             + (["--config", a.config] if a.config else []) + (["--drop=" + a.drop] if a.drop else []) \
-            + (["--gate", a.gate] if a.gate else []) + (["--add=" + a.add] if a.add else [])
+            + (["--gate", a.gate] if a.gate else []) + (["--ram-min", a.ram_min] if a.ram_min else []) \
+            + (["--add=" + a.add] if a.add else [])
         print("bench %s run %d of %d: %s" % (a.name, i + 1, a.n, subprocess.list2cmdline(cmd)), flush=True)
         subprocess.run(cmd)
         tags.append(tag)

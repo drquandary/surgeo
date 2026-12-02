@@ -4,9 +4,11 @@ matches the batch's settings; --add / --drop change single switches for an A/B.
 
   python fast_replay.py TAG [--chain paper6_chain.py] [--case data:cholecystectomy@s1233] [--limit 900]
                             [--mode build|player] [--config switches_chole.txt] [--add "-x 1 -y 2"] [--drop "-x -y"]
-                            [--gate 1] [--print-flags]
+                            [--gate 1] [--print-flags] [--ram-min GB]
 
 Writes D:/SurgeoArchive/regress/TAG/{video/video.mp4, sheet.jpg, fast_summary.txt}. Respects the pc_busy locks (regress_run).
+--ram-min GB: regress_run.py's memory limit for this run (its own default, 16, when not given). Exit 4 when the run was
+refused for memory, with or without the option: nothing ran, and the summary says "regress_run exit 4".
 --config FILE: switches one a line (# comments) added after the chain's BATCH; --drop and --add apply after it.
 --print-flags: print the flags line and exit, launching nothing. --gate 1: exit 3 when the summary ends "GATE: FAIL (...)".
 """
@@ -27,6 +29,7 @@ ap.add_argument("--scene-add", default="", help="more switches for the scene's b
 ap.add_argument("--config", default="", help="switch file (one a line, # comments), added after the chain's BATCH and before --drop/--add")
 ap.add_argument("--print-flags", action="store_true", help="print the flags line and exit without launching anything")
 ap.add_argument("--gate", type=int, default=0, help="1: exit 3 when the summary's last line is GATE: FAIL")
+ap.add_argument("--ram-min", dest="ram_min", default="", help="GB of free memory the run needs, passed to regress_run.py (its default when not given)")
 a = ap.parse_args()
 
 src = open(os.path.join(HERE, a.chain), encoding="utf-8").read()
@@ -52,7 +55,8 @@ out = "D:/SurgeoArchive/regress/" + a.tag
 vid = out + "/video"
 t0 = time.time()
 cmd = [sys.executable, "-u", os.path.join(HERE, "regress_run.py"), a.tag, a.case, a.mode, "", "--busy", a.tag, "--quick", "--limit", str(a.limit),
-       "--scene-extra", SX, "--extra=" + " ".join(flags), "--probe-extra=-surgeo-record " + vid + " -surgeo-record-every 3 -surgeo-record-size 960x540"]
+       "--scene-extra", SX, "--extra=" + " ".join(flags), "--probe-extra=-surgeo-record " + vid + " -surgeo-record-every 3 -surgeo-record-size 960x540"] \
+    + (["--ram-min", a.ram_min] if a.ram_min else [])
 print("fast replay:", a.tag, a.case, "limit", a.limit, "s; flags:", " ".join(flags), "| scene:", SX, flush=True)
 rc = subprocess.run(cmd).returncode
 lines = ["fast replay %s (%s), regress_run exit %d, %.1f min" % (a.tag, a.case, rc, (time.time() - t0) / 60.0), "flags: " + " ".join(flags)]
@@ -67,5 +71,7 @@ lines += selfcheck_summary.summary_lines(glob.glob(out + "/lprobe_*.log"), flags
 open(out + "/fast_summary.txt", "w", newline="\n").write("\n".join(lines) + "\n")
 print("\n".join(lines[:4]), flush=True)
 print(lines[-1], flush=True)                   # the GATE line, always
+if rc == 4:                                    # pcutil.RAM_EXIT: the memory check refused the run, nothing was launched
+    sys.exit(4)
 if a.gate == 1 and lines[-1].startswith("GATE: FAIL"):
     sys.exit(3)
