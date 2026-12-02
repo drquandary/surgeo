@@ -60,6 +60,7 @@ namespace Surgeo.Runtime
         void SelfCheckTick()
         {
             if (!SelfCheck || !_built) return;
+            PieceChecksTick();      // -surgeo-selfcheck-pieces (DissectWorld.PieceChecks.cs): before the tips' snapshot below, on the same values
             CensusTick();
             if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
@@ -435,6 +436,7 @@ namespace Surgeo.Runtime
         /// <summary>The lines for the step that has just finished (Done), to the log.</summary>
         public void SelfCheckReport(string step, Camera cam)
         {
+            PieceChecksReport(step);      // -surgeo-selfcheck-pieces (DissectWorld.PieceChecks.cs): first, so step=<n> counts every call (the n-th Done)
             if (!SelfCheck || !_built) return;
             string head = "[Surgeo] SELFCHECK ";
             // (a) organs in view not drawn the paper's way

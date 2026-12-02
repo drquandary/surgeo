@@ -11,5 +11,9 @@ namespace Surgeo.Tests
     {
         [Test]
         public void PiecesSelfTest_IsOk() => Assert.AreEqual("ok", DissectWorld.PiecesSelfTest());
+
+        /// <summary>The rules of the tube, floater and shaft checks (-surgeo-selfcheck-pieces) on the same plain arrays.</summary>
+        [Test]
+        public void PieceChecksSelfTest_IsOk() => Assert.AreEqual("ok", DissectWorld.PieceChecksSelfTest());
     }
 }
