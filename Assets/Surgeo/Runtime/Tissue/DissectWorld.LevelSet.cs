@@ -411,6 +411,30 @@ namespace Surgeo.Runtime
                 if (na2 < 0 || ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else { occ[c] = 2; excluded++; }      // 2: in the mesh, another organ cell; a cell no one owns stays inside
             }
             votes = null;      // occ: 0 outside the mesh (parity failed), 1 inside and owned, 2 inside the mesh but another organ cell (or no one)
+            // -surgeo-world-sheet-draw 1 (T9c, DEVIATION D-S1, the world counterpart of the static D-C4): a sheet slab's label is the sub-voxels within its
+            // reach of the triangles (DissectWorld.MarkNear's rule) in its own cells, so it is drawn as the slab its particles are. Only the label changes:
+            // the redistance, band, push and quad below are the paper's, as for every organ.
+            float slabR = s_SheetDraw ? SheetSlabReach(o) / s : 0f;
+            if (slabR > 0f)
+            {
+                Array.Clear(occ, 0, occ.Length); inMesh = 0; excluded = 0;
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    Vector3 A = vc[tris[t]], B = vc[tris[t + 1]], C = vc[tris[t + 2]];
+                    Vector3 tlo = Vector3.Min(A, Vector3.Min(B, C)) - Vector3.one * slabR, thi = Vector3.Max(A, Vector3.Max(B, C)) + Vector3.one * slabR;
+                    for (int k = Mathf.Max(0, Mathf.CeilToInt(tlo.z)); k <= Mathf.Min(nz - 1, Mathf.FloorToInt(thi.z)); k++)
+                    for (int j = Mathf.Max(0, Mathf.CeilToInt(tlo.y)); j <= Mathf.Min(ny - 1, Mathf.FloorToInt(thi.y)); j++)
+                    for (int i = Mathf.Max(0, Mathf.CeilToInt(tlo.x)); i <= Mathf.Min(nx - 1, Mathf.FloorToInt(thi.x)); i++)
+                    {
+                        int c = i + nx * j + nxy * k; Vector3 p = new Vector3(i, j, k);
+                        if (occ[c] != 0 || (ClosestOnTriangle(p, A, B, C) - p).sqrMagnitude > slabR * slabR) continue;
+                        int li = cellOf[0][i], lj = cellOf[1][j], lk = cellOf[2][k];
+                        int na2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
+                        if (na2 >= 0 && ((_info[na2] >> 16) & 0xFFF) == organIndex) { occ[c] = 1; inMesh++; } else { occ[c] = 2; excluded++; }
+                    }
+                }
+                Debug.Log("[Surgeo] levelset: " + o.Name + ": sheet slab label (-surgeo-world-sheet-draw): " + inMesh + " sub-voxels within " + (slabR * s * 1e3f).ToString("0.0") + " mm of its triangles in its own cells, " + excluded + " in other cells left out.");
+            }
             Dictionary<int, long> thinTri = null; long thinAdded = 0, thinSurf = 0; long thinSeen = 0, thinAgree = 0; bool thinOrg = false;      // value: triangle * 4 + (side + 1)
             if (s_ThinW)
             {

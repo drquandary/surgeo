@@ -47,6 +47,125 @@ namespace Surgeo.Runtime
         }
         static Dictionary<long, List<Vector3>> s_AutoCells;
         static readonly Dictionary<string, float> s_AutoNearest = new Dictionary<string, float>();
+        // ---- -surgeo-world-sheet-mm T (mm; 0 = off, the default). DEVIATION D-S1: the paper has no thin tissue (every organ is a solid on one lattice).
+        // A mesh the auto-add classes as a thin SHEET (the shape rule in AutoResolve) goes on the COARSE lattice, not the fine one (coupled one way: the
+        // bowel pushed it and it could not hold the bowel, fast5_ls), as a slab: at the build every coarse cell still free after the other organs, the
+        // body, the data tissues and the lining took theirs, whose centre lies within T/2 of the mesh's TRIANGLES (MarkNear: the distance to the
+        // triangle, not to its vertices, so no holes where a triangle is larger than a cell) is its particle. T = 4 on the 2 mm lattice: two cells.
+        static readonly float s_SheetSlabM = Arg("-surgeo-world-sheet-mm", 0f) * 1e-3f;
+        static readonly Dictionary<string, float> s_AutoSlab = new Dictionary<string, float>();      // auto-add entry name -> the slab's reach (m)
+        /// <summary>A sheet slab's reach (m): T/2, or half a closed sheet's own thickness when that is more (its inside lies within it); 0 when T is 0.</summary>
+        static float SlabReachM(float sheetM, bool open, float thickness) => sheetM <= 0f ? 0f : Mathf.Max(0.5f * sheetM, open ? 0f : 0.5f * thickness);
+        /// <summary>The slab reach (m) of a world organ the auto-add took as a sheet slab; 0 for any other organ, and always 0 with -surgeo-world-sheet-mm off.</summary>
+        static float SheetSlabReach(Organ o)
+        {
+            if (s_SheetSlabM <= 0f || o == null || o.Group != 2 || o.Fine) return 0f;
+            int i = AddIndex(o.Name);
+            return i >= 0 && s_AddAuto != null && i < s_AddAuto.Length && s_AddAuto[i] && s_AutoSlab.TryGetValue(s_AddNames[i], out float r) ? r : 0f;
+        }
+        // ---- -surgeo-world-sheet-join 1 (T9b; default 0; nothing unless -surgeo-world-sheet-mm is over 0). DEVIATION D-S1 (join): before the particles'
+        // classes are written, a sheet slab takes the class of the Group 2 world organ it shares the most coarse blocks with (at rest, by geometry), so
+        // the blocks weld them as a class union ("A+B" in -surgeo-dissect-world-more) does by hand. Never class 1 and never a data tissue's: when the
+        // best neighbour is one of those, no join. -surgeo-world-sheet-draw 1 (T9c): the slab drawn as its slab (DissectWorld.LevelSet.cs, the label).
+        static readonly bool s_SheetJoin = Arg("-surgeo-world-sheet-join", 0f) > 0.5f, s_SheetDraw = Arg("-surgeo-world-sheet-draw", 0f) > 0.5f;
+        /// <summary>Per organ index, the coarse blocks (origins even, 4 cells a side, as the build makes them) that hold a cell of organ slab and one of that organ.</summary>
+        static int[] SlabShares(int[] owner, int nx, int ny, int nz, int slab, int organs)
+        {
+            var shares = new int[organs]; var stamp = new int[organs]; var seen = new HashSet<long>(); int st = 0;
+            for (int c = 0; c < owner.Length; c++)
+            {
+                if (owner[c] != slab + 1) continue;
+                int i = c % nx, j = (c / nx) % ny, k = c / (nx * ny);
+                for (int q = 0; q < 8; q++)
+                {
+                    int bx = (i & ~1) - 2 * (q & 1), by = (j & ~1) - 2 * ((q >> 1) & 1), bz = (k & ~1) - 2 * ((q >> 2) & 1);
+                    if (!seen.Add(((long)(bx + 4) << 42) | ((long)(by + 4) << 21) | (long)(bz + 4))) continue;
+                    st++;
+                    for (int d = 0; d < 64; d++)
+                    {
+                        int ii = bx + (d & 3), jj = by + ((d >> 2) & 3), kk = bz + (d >> 4);
+                        if (ii < 0 || jj < 0 || kk < 0 || ii >= nx || jj >= ny || kk >= nz) continue;
+                        int o = owner[ii + nx * (jj + ny * kk)] - 1;
+                        if (o < 0 || o == slab || o >= organs || stamp[o] == st) continue;
+                        stamp[o] = st; shares[o]++;
+                    }
+                }
+            }
+            return shares;
+        }
+        /// <summary>Of the organs that share blocks with a slab (skip: the lining, other slabs), the best and the runner-up (most blocks, then the lower
+        /// index). The join is the best when it is a Group 2 organ of a class other than 1; -1 otherwise.</summary>
+        static int SlabJoinPick(int[] shares, int[] group, int[] cls, bool[] skip, out int best, out int second)
+        {
+            best = -1; second = -1;
+            for (int o = 0; o < shares.Length; o++)
+            {
+                if (shares[o] <= 0 || skip[o]) continue;
+                if (best < 0 || shares[o] > shares[best]) { second = best; best = o; }
+                else if (second < 0 || shares[o] > shares[second]) second = o;
+            }
+            return best >= 0 && group[best] == 2 && cls[best] != 1 ? best : -1;
+        }
+        /// <summary>T9b at the build (DissectWorld.cs, after the slab fill, before the classes go into _info): one log line a slab.</summary>
+        bool[] _slabJoined;      // per organ index: a slab that joined a class at this build (null: none, or the join off)
+        void SheetSlabJoin()
+        {
+            _slabJoined = null;
+            if (!s_SheetJoin || s_SheetSlabM <= 0f) return;
+            int no = _organs.Count;
+            var group = new int[no]; var cls = new int[no]; var skip = new bool[no]; var slab = new bool[no];
+            for (int oi = 0; oi < no; oi++) { group[oi] = _organs[oi].Group; cls[oi] = _organs[oi].Class; slab[oi] = SheetSlabReach(_organs[oi]) > 0f; skip[oi] = _organs[oi].Lining || slab[oi]; }
+            for (int oi = 0; oi < no; oi++)
+            {
+                if (!slab[oi]) continue;
+                int[] sh = SlabShares(_owner, _nx, _ny, _nz, oi, no);
+                int to = SlabJoinPick(sh, group, cls, skip, out int best, out int second);
+                string Who(int x) => x < 0 ? "none" : "'" + _organs[x].Name + "' (" + (group[x] == 1 ? "a data tissue or body" : "class " + cls[x]) + ", " + sh[x] + " shared blocks)";
+                if (to >= 0) { _organs[oi].Class = cls[to]; (_slabJoined ??= new bool[no])[oi] = true; }
+                Debug.Log("[Surgeo] world sheet-join: '" + _organs[oi].Name + "' " + (to >= 0 ? "joined class " + cls[to] + " of " + Who(to) : "joined to nothing (" + (best < 0 ? "it shares no block with another organ" : "its best neighbour " + Who(best) + (group[best] == 1 ? " is a data tissue" : " is class 1") + ")") + ")") + "; runner-up " + Who(second) + ".");
+            }
+        }
+        /// <summary>T9b, for the anchors (DissectWorld.cs, the pin block): per particle (n), whether it is a joined slab's. Null with the join off or no slab
+        /// joined: the pin code is then exactly the old one. With it, a joined slab leaves its class's pins as they are without it (see the pin block).</summary>
+        bool[] SheetJoinedParticles(int count)
+        {
+            if (_slabJoined == null) return null;
+            var p = new bool[count];
+            for (int a = 0; a < count; a++) { int o = (_info[a] >> 16) & 0xFFF; p[a] = (_info[a] & 255) == 2 && o < _slabJoined.Length && _slabJoined[o]; }
+            return p;
+        }
+        /// <summary>T9b: after the pins, one line a joined slab: how many of its particles the lining rule pinned (its only pins, but for -surgeo-world-sheet-root's).</summary>
+        void SheetJoinPinLog(bool[] pin, bool[] slabP)
+        {
+            if (slabP == null) return;
+            var all = new int[_slabJoined.Length]; var got = new int[_slabJoined.Length];
+            for (int a = 0; a < slabP.Length; a++) if (slabP[a]) { int o = (_info[a] >> 16) & 0xFFF; all[o]++; if (pin[a]) got[o]++; }
+            for (int o = 0; o < all.Length; o++)
+                if (_slabJoined[o]) Debug.Log("[Surgeo] world sheet-join: '" + _organs[o].Name + "' (class " + _organs[o].Class + "): " + got[o] + " of " + all[o] + " particles pinned by the lining rule (free side behind the lining)" + (got[o] == 0 ? "; NONE: it hangs only from the organ it joined" + (s_SheetRoot ? " and its root pins (next line)" : "") : "") + "; its class's quota and fallback leave it out.");
+        }
+        // ---- -surgeo-world-sheet-root 1 (default 0; nothing unless -surgeo-world-sheet-mm is over 0; with or without the join). DEVIATION D-S1 (root):
+        // after the pin block's rules, a sheet slab's particle that lies, as built, more than a margin deep in the anatomy that is not in the world (the
+        // others field's depth, baseA, DissectWorld.cs ~2071) is pinned: the part of a sheet embedded in fixed anatomy is its root (geometry, no names).
+        // It only adds pins (no quota counts it, no fallback removes it). A pinned particle is not moved by the fields (DissectWorld.compute NodeShapes:
+        // "the fields do not move a pinned particle"), so pin and field do not fight.
+        static readonly bool s_SheetRoot = Arg("-surgeo-world-sheet-root", 0f) > 0.5f;
+        void SheetRootPins(bool[] pin, float[] depthA, float margin)
+        {
+            if (!s_SheetRoot || s_SheetSlabM <= 0f) return;
+            int no = _organs.Count; var slab = new bool[no]; var all = new int[no]; var inside = new int[no]; var added = new int[no];
+            for (int oi = 0; oi < no; oi++) slab[oi] = SheetSlabReach(_organs[oi]) > 0f;
+            for (int a = 0; a < depthA.Length && a < pin.Length; a++)
+            {
+                int o = (_info[a] >> 16) & 0xFFF;
+                if ((_info[a] & 255) != 2 || (_info[a] & FineBit) != 0 || o >= no || !slab[o]) continue;
+                all[o]++;
+                if (depthA[a] <= margin) continue;
+                inside[o]++;
+                if (!pin[a]) { pin[a] = true; added[o]++; }
+            }
+            for (int o = 0; o < no; o++)
+                if (slab[o]) Debug.Log("[Surgeo] world sheet-root: '" + _organs[o].Name + "': " + added[o] + " of " + all[o] + " particles pinned as its root (more than " + (margin * 1e3f).ToString("0.0") + " mm deep, as built, in the anatomy not in the world: " + inside[o] + ", of which " + (inside[o] - added[o]) + " were pinned already).");
+        }
 
         static long AutoKey(int x, int y, int z) => ((long)(x + 1048576) << 42) ^ ((long)(y + 1048576) << 21) ^ (long)(z + 1048576);
 
@@ -245,6 +364,9 @@ namespace Surgeo.Runtime
                     else if (ex2 >= 0.3f * ex1 && thickness <= 0.1f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    // -surgeo-world-sheet-mm T: a thin sheet is a slab of coarse particles, not a fine sheet (DEVIATION D-S1, at s_SheetSlabM): from here on not thin
+                    bool slab = s_SheetSlabM > 0f && cls == "sheet" && thin;
+                    if (slab) { s_AutoSlab[f.name.Replace('_', ' ').Trim()] = SlabReachM(s_SheetSlabM, open, thickness); thin = false; why += "; a coarse slab: the cells within " + (SlabReachM(s_SheetSlabM, open, thickness) * 1e3f).ToString("0.0") + " mm of its triangles (-surgeo-world-sheet-mm, deviation D-S1)"; }
                     // reachable from a tool point without crossing the lining: of the vertices within R (at most 300, evenly spread), the share whose
                     // segment from the nearest tool point does not meet it; at least 20 % keeps the candidate
                     if (liningCol != null)
@@ -292,12 +414,14 @@ namespace Surgeo.Runtime
                         }
                     }
                     // -surgeo-world-auto-add-sheets 0: a sheet stays a static organ (no crop either); default 1: sheets are taken whole
-                    if (cls == "sheet" && SurgeoCommandLine.RawValue("-surgeo-world-auto-add-sheets") == "0")
+                    if (cls == "sheet" && !slab && SurgeoCommandLine.RawValue("-surgeo-world-auto-add-sheets") == "0")      // a slab is taken (-surgeo-world-sheet-mm asks for it)
                     { Debug.Log("[Surgeo] world auto-add: '" + f.name + "' is a sheet (" + why + ") and -surgeo-world-auto-add-sheets 0: stays static."); continue; }
                     if (plainSet.Contains(f) && !everyOn && cls != "sheet")
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' (a plain mesh, " + cls + ") is near the tool paths but a crop needs -surgeo-static-levelset 1 to draw what is left of it; left out."); continue; }
                     // particles the whole organ would hold: its volume, or for a sheet its area at least three spacings thick, over the lattice cell
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
+                    // a slab: its mid-surface area (a closed mesh's area counts both faces) times its thickness (2 x reach, plus a closed sheet's own) over the coarse cell; a crop its share of the vertices
+                    if (slab) { double mid = open ? area : 0.5 * area; eWhole = (int)System.Math.Min(2e9, mid * (2.0 * SlabReachM(s_SheetSlabM, open, thickness) + (open ? 0.0 : thickness)) / ((double)hCoarse * hCoarse * hCoarse)); e = (int)((long)eWhole * n / System.Math.Max(1, v.Length)); }
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
                     clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole); reachOf.Add(reachNote.Length > 0 ? reachNote + ", " : "");
                     { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }

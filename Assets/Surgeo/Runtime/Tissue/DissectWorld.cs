@@ -1193,7 +1193,7 @@ namespace Surgeo.Runtime
             var ownerBefore = new int[cells];   // the static organs alone (before the body takes its cells)
             for (int oi = B; oi < _organs.Count; oi++)
             {
-                if (_organs[oi].Fine || _organs[oi].Lining) continue;
+                if (_organs[oi].Fine || _organs[oi].Lining || SheetSlabReach(_organs[oi]) > 0f) continue;      // a sheet slab takes no inside vote (an open mesh has no inside): its cells come last, below
                 Array.Clear(votes, 0, votes.Length);
                 Voxelize(_organs[oi].V, _organs[oi].Tris, votes);
                 for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2 && _owner[c] == 0) _owner[c] = oi + 1;
@@ -1264,6 +1264,10 @@ namespace Surgeo.Runtime
                     if (bi == 0 || _owner[c] == 0 || _owner[c] > B) _owner[c] = bi + 1;
                 }
             if (liningOrgan != null) MarkNear(liningOrgan.V, liningOrgan.Tris, 0.6f, _organs.IndexOf(liningOrgan) + 1);
+            // -surgeo-world-sheet-mm T (DEVIATION D-S1, DissectWorld.AutoAdd.cs SheetSlabReach): a sheet slab takes the cells still free within its reach of its
+            // triangles, last, so the organs, the body, the data tissues and the lining keep their own cells where the slab overlaps them
+            for (int oi = B; oi < _organs.Count; oi++) { float sr = SheetSlabReach(_organs[oi]); if (sr > 0f) MarkNear(_organs[oi].V, _organs[oi].Tris, sr / h, oi + 1); }
+            SheetSlabJoin();      // -surgeo-world-sheet-join 1 (T9b): a slab takes its best Group 2 neighbour's class, before the classes go into _info
             _nodeAt = new int[cells];
             int n = 0;
             for (int c = 0; c < _owner.Length; c++) _nodeAt[c] = _owner[c] != 0 ? n++ : -1;
@@ -2105,7 +2109,10 @@ namespace Surgeo.Runtime
             int maxClass = 1;
             foreach (Organ o in _organs) maxClass = Mathf.Max(maxClass, o.Class);
             var pinnedC = new int[maxClass + 1]; var surfaceC = new int[maxClass + 1]; var nodesC = new int[maxClass + 1];
-            for (int a = 0; a < nc; a++) if ((_info[a] & 255) == 2) nodesC[(_info[a] >> 10) & 63]++;
+            // -surgeo-world-sheet-join 1 (T9b): a joined slab leaves its class's pins as they are without it. Its particles are not counted for the quota
+            // or the fallback and keep only the lining rule's pins; to the others a slab cell is a free side, as it was before the slab took it. Null: as before.
+            bool[] slabP = SheetJoinedParticles(n);
+            for (int a = 0; a < nc; a++) if ((_info[a] & 255) == 2 && (slabP == null || !slabP[a])) nodesC[(_info[a] >> 10) & 63]++;
             if (_lining != null)
                 for (int a = 0; a < nc; a++)
                 {
@@ -2116,15 +2123,15 @@ namespace Surgeo.Runtime
                     {
                         int di = q == 0 ? 1 : q == 1 ? -1 : 0, dj = q == 2 ? 1 : q == 3 ? -1 : 0, dk = q == 4 ? 1 : q == 5 ? -1 : 0;
                         int ii = i + di, jj = j + dj, kk = k + dk;
-                        if (ii >= 0 && jj >= 0 && kk >= 0 && ii < _nx && jj < _ny && kk < _nz && _nodeAt[Idx(ii, jj, kk)] >= 0) continue;
+                        if (ii >= 0 && jj >= 0 && kk >= 0 && ii < _nx && jj < _ny && kk < _nz && _nodeAt[Idx(ii, jj, kk)] >= 0 && (slabP == null || slabP[a] || !slabP[_nodeAt[Idx(ii, jj, kk)]])) continue;
                         edge = true;
                         float3 w = _rest[a] + new Vector3(di, dj, dk) * h;
                         if (!StaticDistanceField.Sample(_lining.Dist, _lining.Origin, _lining.Dims, _lining.Cell, w, out float dl) || dl > -0.4f * h) continue;
                         if (StaticDistanceField.Sample(_others.Dist, _others.Origin, _others.Dims, _others.Cell, w, out float dorg) && dorg < 0.2f * h) continue;
                         pin[a] = true;
                     }
-                    if (edge) { surface++; surfaceC[(_info[a] >> 10) & 63]++; }
-                    if (pin[a]) { pinned++; pinnedC[(_info[a] >> 10) & 63]++; }
+                    if (edge) { surface++; if (slabP == null || !slabP[a]) surfaceC[(_info[a] >> 10) & 63]++; }
+                    if (pin[a]) { pinned++; if (slabP == null || !slabP[a]) pinnedC[(_info[a] >> 10) & 63]++; }
                 }
             string pinHow = "their free side behind the lining";
             int staticNodes = n;
@@ -2137,24 +2144,26 @@ namespace Surgeo.Runtime
                 for (int a = 0; a < n; a++)
                 {
                     if ((_info[a] & 255) == 1) { cb += _rest[a]; nb++; }
-                    else if (((_info[a] >> 10) & 63) == cl) { cs += _rest[a]; ns++; }
+                    else if (((_info[a] >> 10) & 63) == cl && (slabP == null || !slabP[a])) { cs += _rest[a]; ns++; }
                 }
                 cb /= Mathf.Max(1, nb); cs /= Mathf.Max(1, ns);
                 Vector3 dir = (cs - cb).normalized;
                 var along = new List<float>(ns);
-                for (int a = 0; a < n; a++) if ((_info[a] & 255) != 1 && ((_info[a] >> 10) & 63) == cl) along.Add(Vector3.Dot(_rest[a] - cb, dir));
+                for (int a = 0; a < n; a++) if ((_info[a] & 255) != 1 && ((_info[a] >> 10) & 63) == cl && (slabP == null || !slabP[a])) along.Add(Vector3.Dot(_rest[a] - cb, dir));
                 along.Sort();
                 float cut = along.Count > 0 ? along[(int)(along.Count * 0.8f)] : 0f;
                 int got = 0;
                 for (int a = 0; a < n; a++)
                 {
-                    if ((_info[a] & 255) == 1 || ((_info[a] >> 10) & 63) != cl) continue;
+                    if ((_info[a] & 255) == 1 || ((_info[a] >> 10) & 63) != cl || (slabP != null && slabP[a])) continue;
                     pin[a] = Vector3.Dot(_rest[a] - cb, dir) >= cut;
                     if (pin[a]) got++;
                 }
                 pinHow += "; body " + cl + ": the fifth farthest from the gall bladder (" + got + "; only " + pinnedC[cl] + " lay with their free side behind the lining)";
                 pinnedC[cl] = got;
             }
+            SheetJoinPinLog(pin, slabP);      // T9b: the joined slabs' own pins (none with the join off)
+            SheetRootPins(pin, baseA, 0.25f * h);      // -surgeo-world-sheet-root 1: a slab's particles embedded over h/4 deep in the anatomy not in the world are pinned
             // the lining's particles all go with the wall; a thin vessel's particles (fine lattice) stay where no particle of
             // the liver's body is within two spacings (its run on to the duodenum or the aorta, which are not in the world)
             int liningNodes = 0, finePinned = 0;
