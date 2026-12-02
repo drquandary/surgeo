@@ -2317,6 +2317,7 @@ namespace Surgeo.Runtime
                 foreach (var kv in heldEdge) Debug.Log("[Surgeo] world-add: '" + kv.Key + "': " + kv.Value + " particles at the clip's edge held in place.");
             }
             for (int a = 0; a < n; a++) if (pin[a]) _info[a] |= 256;
+            if (s_AddRoot) AddRootPins(n, pin, nodeReg, regNodes.ToArray(), regAlt.ToArray(), baseA);      // -surgeo-world-add-root 1: a world-add piece joined to no pin is held at its root
 
             // ---- the old body's particles ride in the lattice
             int P = 0;

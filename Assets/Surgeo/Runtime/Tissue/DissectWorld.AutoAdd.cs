@@ -167,6 +167,62 @@ namespace Surgeo.Runtime
                 if (slab[o]) Debug.Log("[Surgeo] world sheet-root: '" + _organs[o].Name + "': " + added[o] + " of " + all[o] + " particles pinned as its root (more than " + (margin * 1e3f).ToString("0.0") + " mm deep, as built, in the anatomy not in the world: " + inside[o] + ", of which " + (inside[o] - added[o]) + " were pinned already).");
         }
 
+        // ---- -surgeo-world-add-root 1 (default 0). DEVIATION D-A1 (root): after every pin rule, a piece of the world-add organs (Group 2, chosen
+        // by -surgeo-world-add or the auto-add) that the blocks join to no pinned particle would float free from the first step (check (u), runs
+        // repB1 to repB4: four short vessel and duct parts by the liver, 4120 particles). Such a piece is held where it runs on into the anatomy
+        // that is not in the world, as the paper holds a tissue where it goes on into the patient: its particles more than a quarter spacing deep,
+        // as built, in that anatomy (the others field's depth, baseA) are pinned. A piece with none so deep has its particles within one spacing
+        // of its nearest approach to that anatomy pinned. Pieces joined to a pin are not touched. Geometry only, no names. Only adds pins.
+        static readonly bool s_AddRoot = Arg("-surgeo-world-add-root", 0f) > 0.5f;
+        void AddRootPins(int n, bool[] pin, int[] nodeReg, int[] regNodes, int[] regAlt, float[] depthA)
+        {
+            if (!s_AddRoot) return;
+            var seen = new int[n]; var regStamp = new int[_regions]; var queue = new List<int>(4096);
+            int stamp = 0, pieces = 0, rooted = 0, pinsAdded = 0, unrooted = 0;
+            for (int s = 0; s < n; s++)
+            {
+                if (seen[s] != 0 || (_info[s] & (PinBit | Loose)) != 0) continue;
+                int so = (_info[s] >> 16) & 0xFFF;
+                if (so >= _organs.Count || _organs[so].Group != 2) continue;
+                queue.Clear();
+                int pm = 0;
+                FloodCore(s, regNodes, nodeReg, _regOn, regAlt, _info, NR, seen, 1, regStamp, ++stamp, null, false, queue, ref pm, out bool held);
+                if (held) continue;
+                pieces++;
+                // the root: as built, deeper than a quarter spacing in the anatomy not in the world
+                var names = new SortedSet<string>();
+                int got = 0;
+                foreach (int a in queue)
+                {
+                    int o = (_info[a] >> 16) & 0xFFF; if (o < _organs.Count) names.Add(_organs[o].Name);
+                    float sp = (_info[a] & FineBit) != 0 && _fine != null ? _fine.H : _h;
+                    if (a < depthA.Length && depthA[a] > 0.25f * sp) { pin[a] = true; _info[a] |= PinBit; got++; }
+                }
+                string how = "more than a quarter spacing deep, as built, in the anatomy not in the world";
+                if (got == 0 && _others.Ready)
+                {
+                    // none so deep: its nearest approach to that anatomy
+                    var d = new float[queue.Count]; float best = float.MaxValue;
+                    for (int q = 0; q < queue.Count; q++)
+                    {
+                        d[q] = StaticDistanceField.Sample(_others.Dist, _others.Origin, _others.Dims, _others.Cell, _rest[queue[q]], out float dq) ? dq : float.MaxValue;
+                        best = Mathf.Min(best, d[q]);
+                    }
+                    if (best < float.MaxValue)
+                        for (int q = 0; q < queue.Count; q++)
+                        {
+                            int a = queue[q];
+                            float sp = (_info[a] & FineBit) != 0 && _fine != null ? _fine.H : _h;
+                            if (d[q] <= best + sp) { pin[a] = true; _info[a] |= PinBit; got++; }
+                        }
+                    how = "within one spacing of its nearest approach (" + (best * 1e3f).ToString("0.0") + " mm) to the anatomy not in the world";
+                }
+                if (got > 0) { rooted++; pinsAdded += got; } else unrooted++;
+                Debug.Log("[Surgeo] world add-root: a piece of " + queue.Count + " particles joined to no pin ('" + string.Join("', '", names) + "'): " + got + " pinned, " + how + ".");
+            }
+            Debug.Log("[Surgeo] world add-root: " + pieces + " world-add pieces joined to no pin; " + rooted + " held at their root (" + pinsAdded + " pins), " + unrooted + " left free (no anatomy not in the world found).");
+        }
+
         static long AutoKey(int x, int y, int z) => ((long)(x + 1048576) << 42) ^ ((long)(y + 1048576) << 21) ^ (long)(z + 1048576);
 
         /// <summary>The plan's tool points (world, at rest): where the instruments work and the straight paths in to there.</summary>
