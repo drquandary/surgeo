@@ -244,6 +244,26 @@ namespace Surgeo.Runtime
         // (its level set or its skin), moved toward the lens by half its lattice spacing: the paper's surface lies at the particle radius h / 2 outside the
         // outer particle centres (quad_splat_ms.glsl:259, rad = h / 2). The test, its 10 % threshold and its fail-safe are unchanged.
         static readonly bool s_ScSelfWorld = SurgeoCommandLine.RawValue("-surgeo-census-selftest-world") == "1";
+
+        // -surgeo-census-selftest-inside 1 (default off): the census self-test waits until the scope's lens is in the abdomen: past the inner end of the
+        // cannula of a port it goes through (Trocar: +Z into the abdomen, the cannula InsideLength + Deeper beyond the pivot; the lens on that axis
+        // within the port's bore). Run depthD1 (12-02): both tries ran at the Veress needle and the umbilical port, with the lens still outside the
+        // body, so every test point lay behind the wall (the buffer read 46 to 100 mm, the points 137 to 162 mm, a near-constant ratio of 0.5), and
+        // the second try passed by chance at 10.9 % on the row-flipped reading, which the census then used. Test-only reading; no name is used.
+        static readonly bool s_ScSelfInside = SurgeoCommandLine.RawValue("-surgeo-census-selftest-inside") == "1";
+
+        static bool LensInAbdomen(Camera cam)
+        {
+            Vector3 p = cam.transform.position;
+            foreach (Trocar t in UnityEngine.Object.FindObjectsByType<Trocar>(FindObjectsSortMode.None))
+            {
+                if (t == null || t.Insertion < 0.99f) continue;
+                Vector3 v = p - t.transform.position, f = t.transform.forward;
+                float along = Vector3.Dot(v, f);
+                if (along > t.InsideLength + t.Deeper && (v - along * f).magnitude < Mathf.Max(0.01f, t.Diameter)) return true;
+            }
+            return false;
+        }
         void CensusWorldPoints(Camera cam, List<Vector3> pts, int max)
         {
             if (!_built || _posVersion <= 0 || _coarse == null) return;
@@ -375,7 +395,7 @@ namespace Surgeo.Runtime
                 while (_cdEnds.Count > 0) CensusUnavailable(_cdEnds.Dequeue(), "the depth dispatch did not run");
                 return;
             }
-            if (!CensusDepth.SelfTestDone && Time.frameCount >= _cdSelfNext)
+            if (!CensusDepth.SelfTestDone && Time.frameCount >= _cdSelfNext && (!s_ScSelfInside || LensInAbdomen(cam)))      // -surgeo-census-selftest-inside 1: not before the lens is in
             {
                 // the first census of the run: which pixel row mapping puts surfaces that are certainly drawn on the depth buffer surface
                 Vector3[] stp = CensusSelfTestPoints(cam);
