@@ -285,7 +285,7 @@ namespace Surgeo.Runtime
             if (_field == null || (_stale && Clock - _builtAt >= RebuildInterval && _pending == null))
             {
                 long cost = FrameCost.Begin();
-                if (_field != null && Async)
+                if (_field != null && Async && !DissectWorld.ReadbackWait)      // -surgeo-world-readback-wait: made here, as with -surgeo-clearance-sync
                 {
                     Build b = Gather(true);
                     if (b != null) _pending = System.Threading.Tasks.Task.Run(() => Make(b));

@@ -3211,7 +3211,7 @@ namespace Surgeo.Runtime
         void FieldUpkeep()
         {
             if (_others == null) return;
-            _others.Finish(false);
+            _others.Finish(ReadbackWait);      // -surgeo-world-readback-wait: a background build is waited for and swapped in at the next step, not when its job happens to end
             if (_fieldEvery <= 0 || _others.Busy || Time.frameCount - _fieldFrame < _fieldEvery) return;
             _fieldFrame = Time.frameCount;
             long hash = OthersHash();
@@ -3271,6 +3271,8 @@ namespace Surgeo.Runtime
         {
             if (_sweeps.Count > 0 || _cutReading || _cutHave)
             {
+                // -surgeo-world-readback-wait: the read made and waited for here, so the branch below applies the sweeps on this step's positions
+                if (ReadbackWait && !_cutReading && !_cutHave) { _cutRead = AsyncGPUReadback.Request(_gX); _cutReadF = AsyncGPUReadback.Request(_gNodeF); _cutRead.WaitForCompletion(); _cutReadF.WaitForCompletion(); _cutReading = true; _cutTaken = _sweeps.Count; }
                 if (!_cutReading && !_cutHave) { _cutRead = AsyncGPUReadback.Request(_gX); _cutReadF = AsyncGPUReadback.Request(_gNodeF); _cutReading = true; _cutTaken = _sweeps.Count; }
                 else if (_cutReading && _cutRead.done && _cutReadF.done)
                 {
@@ -3305,7 +3307,7 @@ namespace Surgeo.Runtime
                     // a backlog of over 16 sweeps is worked off at once (the cut must not fall behind the blade)
                     Array.Clear(_cutMs, 0, _cutMs.Length);
                     _cutNearN = _cutCandN = _cutSplatN = _cutFaceSkipN = 0;
-                    while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
+                    while (done < _cutTaken && (done == 0 || CutBudgetMs <= 0f || ReadbackWait || _cutTaken > 16 || (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency < CutBudgetMs)) ApplySweep(x, _sweeps[done++]);
                     long tf = Stopwatch.GetTimestamp();
                     FlushCut();
                     if (s_CutRegionB) RegionBLog(done);
@@ -4083,6 +4085,8 @@ namespace Surgeo.Runtime
         {
             SelfCheckTick();
             DumpUpkeep();
+            // -surgeo-world-readback-wait: every PosEvery steps, asked for or not (no real-time gate), and taken below in this step
+            if (ReadbackWait && !_posReading && _gX != null && _step - _posStep >= PosEvery) { _posRead = AsyncGPUReadback.Request(_gX); _posReading = true; _posStep = _step; _posRead.WaitForCompletion(); }
             if (_posReading && _posRead.done)
             {
                 _posReading = false;
@@ -4526,6 +4530,7 @@ namespace Surgeo.Runtime
                 var pend = new Pending { Step = _step, Stats = AsyncGPUReadback.Request(_gStats, 12 * 4, 0) };
                 if (bodyOn && P > 0) { pend.Out = AsyncGPUReadback.Request(_gOut, 2 * P * 12, 0); pend.HasOut = true; }
                 _pending.Add(pend);
+                if (ReadbackWait) { pend.Stats.WaitForCompletion(); if (pend.HasOut) pend.Out.WaitForCompletion(); }      // -surgeo-world-readback-wait: ApplyReadback (next) takes this step's state (DissectWorld.Checksum.cs)
             }
             _shapeCount = shapeCount;
             PairsReadback();

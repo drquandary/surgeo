@@ -351,6 +351,7 @@ namespace Surgeo.Demo
             _running = true;
             while (LapPerfProbe.Holding) yield return null;   // -surgeo-perf-probe holds the surgeon at rest while it measures
             yield return RunOrFuzz();
+            if ((DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) && DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep + 1000);      // the end of the run's checksum (1000 past the last step's count)
             ScriptedRunFinished = true;
             _running = false;
         }
@@ -2590,12 +2591,15 @@ namespace Surgeo.Demo
             Milestone?.Invoke(name);
         }
 
+        int _checksumStep;      // -surgeo-world-readback-wait or -surgeo-world-state-lines: the checksum's step=, the 1-based count of Done calls (as the SELFCHECK tube, floater and shaft lines)
+
         protected void Done(string milestone)
         {
             if (Recogniser != null) Recogniser.Measure();
             if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
             if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
             if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
+            if (DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) { _checksumStep++; if (DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep); }      // SELFCHECK checksum and state lines
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
             Milestone?.Invoke(milestone);
         }

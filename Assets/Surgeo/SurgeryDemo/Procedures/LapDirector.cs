@@ -72,6 +72,10 @@ namespace Surgeo.Demo
         float _insW = -1f, _slideW = -1f, _movesW = -1f;
 
         float _sum = float.NaN, _sumChanged;
+        // -surgeo-world-readback-wait: the scope pose's timers on game time (the pose moves the lens, and the world's SetSight pushes
+        // particles off its line); off, each keeps the clock it always read
+        static float BlendClock => DissectWorld.ReadbackWait ? Time.time : Time.realtimeSinceStartup;
+        static float PoseClock => DissectWorld.ReadbackWait ? Time.time : Time.unscaledTime;
 
         /// <summary>
         /// The wall or the organs moved since the clearance field was made: it is made again once they have stopped
@@ -83,8 +87,8 @@ namespace Surgeo.Demo
             float iw = Insufflation != null ? Insufflation.Weight : 0f, sw = TableTilt != null ? TableTilt.Weight : 0f, mw = 0f;
             foreach (MeshBlend m in Moves) if (m != null) mw += m.Weight * (1f + Array.IndexOf(Moves, m));
             float sum = iw + 3.1f * sw + 7.3f * mw;
-            if (float.IsNaN(_sum) || Mathf.Abs(sum - _sum) > 1e-4f) { _sum = sum; _sumChanged = Time.realtimeSinceStartup; }
-            bool settled = Time.realtimeSinceStartup - _sumChanged > 0.3f;
+            if (float.IsNaN(_sum) || Mathf.Abs(sum - _sum) > 1e-4f) { _sum = sum; _sumChanged = BlendClock; }
+            bool settled = BlendClock - _sumChanged > 0.3f;
             if (settled && (Mathf.Abs(iw - _insW) > 0.01f || Mathf.Abs(sw - _slideW) > 0.01f || Mathf.Abs(mw - _movesW) > 0.01f))
             {
                 Clearance.Invalidate();
@@ -242,14 +246,14 @@ namespace Surgeo.Demo
                 // The last clear pose holds while the target and the pivot stay put (or for a quarter of a second while
                 // they move), so the search does not run every frame and the picture does not flick between poses.
                 bool same = _hasPose && (target - _poseTarget).sqrMagnitude < 0.003f * 0.003f && (pivot - _posePivot).sqrMagnitude < 0.002f * 0.002f;
-                bool fresh = _hasPose && Time.unscaledTime - _poseTime < 0.25f;
+                bool fresh = _hasPose && PoseClock - _poseTime < 0.25f;
                 // A pose the search could not make clear (the best it found) holds on the same terms, measured against
                 // the clearance it had: else the search, which is not cheap, would run on every frame.
                 float keep = Mathf.Min(0.6f * LensClearance, 0.8f * _poseClear);
                 // Particle tissue come between the held pose and the target: searched again, at most once a second.
-                bool hidden = _hasPose && Time.unscaledTime - _poseTime > 1f && WorldBlockedAt(pivot + _poseShaft * _poseInside, target, Mathf.Max(0.02f, distance * 0.35f)) >= 0f;
+                bool hidden = _hasPose && PoseClock - _poseTime > 1f && WorldBlockedAt(pivot + _poseShaft * _poseInside, target, Mathf.Max(0.02f, distance * 0.35f)) >= 0f;
                 // -surgeo-scope-clear-view 1: an instrument's shaft has come between the held pose's lens and the target: searched again, at most twice a second
-                if (ClearView && !hidden && _hasPose && Time.unscaledTime - _poseTime > 0.5f && (!ToolsClearOfSight(pivot + _poseShaft * _poseInside, target) || (_lastViewWon == 1 && !TissueClear(pivot + _poseShaft * _poseInside, target)))) hidden = true;
+                if (ClearView && !hidden && _hasPose && PoseClock - _poseTime > 0.5f && (!ToolsClearOfSight(pivot + _poseShaft * _poseInside, target) || (_lastViewWon == 1 && !TissueClear(pivot + _poseShaft * _poseInside, target)))) hidden = true;
                 if ((same || fresh) && !hidden && LensDistance(pivot + _poseShaft * _poseInside, LensClearance) >= keep)
                 {
                     shaft = _poseShaft; inside = _poseInside; lens = pivot + shaft * inside;
@@ -259,7 +263,7 @@ namespace Surgeo.Demo
                     // near: the last third of the line of sight (at least 20 mm) is the target's own surroundings (the
                     // fold, the duct, the peritoneum behind them); a loop of bowel farther out hides the target.
                     ClearPose(pivot, target, inward, distance, Mathf.Max(0.02f, distance * 0.35f), ref shaft, ref lens, ref inside);
-                    _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = Time.unscaledTime;
+                    _hasPose = true; _poseTarget = target; _posePivot = pivot; _poseShaft = shaft; _poseInside = inside; _poseTime = PoseClock;
                     _poseClear = LensDistance(lens, LensClearance);
                 }
             }
@@ -381,6 +385,7 @@ namespace Surgeo.Demo
             if (w == null) return;
             if (_worldTask != null)
             {
+                if (DissectWorld.ReadbackWait) try { _worldTask.Wait(); } catch (System.AggregateException) { }      // -surgeo-world-readback-wait: the grid is used at the next call, not when its task happens to end (a fault is logged below)
                 if (!_worldTask.IsCompleted) return;
                 // The world's arrays stay untouched until the refresh after next: a grid that took longer is not used.
                 bool have = w.TryPositions(out _, out _, out int now);
@@ -615,10 +620,10 @@ namespace Surgeo.Demo
         float _bapT = -10f, _bapFloor; Vector3 _bapTarget, _bapShaft; float _bapInside, _bapAxis; bool _bapOk;
         bool BestAxisCached(Vector3 pivot, Vector3 target, Vector3 inward, float distance, float floor, out Vector3 shaftOut, out float insideOut, out float axisOut)
         {
-            if (Time.unscaledTime - _bapT < 0.5f && Mathf.Approximately(_bapFloor, floor) && (target - _bapTarget).sqrMagnitude < 0.003f * 0.003f)
+            if (PoseClock - _bapT < 0.5f && Mathf.Approximately(_bapFloor, floor) && (target - _bapTarget).sqrMagnitude < 0.003f * 0.003f)
             { shaftOut = _bapShaft; insideOut = _bapInside; axisOut = _bapAxis; return _bapOk; }
             _bapOk = BestAxisPose(pivot, target, inward, distance, floor, out _bapShaft, out _bapInside, out _bapAxis);
-            _bapT = Time.unscaledTime; _bapFloor = floor; _bapTarget = target;
+            _bapT = PoseClock; _bapFloor = floor; _bapTarget = target;
             shaftOut = _bapShaft; insideOut = _bapInside; axisOut = _bapAxis;
             return _bapOk;
         }

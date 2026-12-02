@@ -1905,10 +1905,10 @@ namespace Surgeo.Demo
         {
             DissectWorld w = DissectWorld.Instance;
             if (ClipSlot < 0 || _ownGaveUp || w == null) return false;
-            if (_ownWaitFrom < 0f) _ownWaitFrom = Time.unscaledTime;
+            if (_ownWaitFrom < 0f) _ownWaitFrom = DissectWorld.ReadbackWait ? Time.time : Time.unscaledTime;      // -surgeo-world-readback-wait: game time
             if (!w.ClipPositionsTry(ClipSlot, out Vector3[] pts))
             {
-                if (Time.unscaledTime - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; }
+                if ((DissectWorld.ReadbackWait ? Time.time : Time.unscaledTime) - _ownWaitFrom > 6f) { _ownGaveUp = true; return false; }
                 return true;
             }
             if (_ownRest == null)

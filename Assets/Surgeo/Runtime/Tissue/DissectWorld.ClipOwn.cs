@@ -35,6 +35,7 @@ namespace Surgeo.Runtime
             }
             if (cr.Ids == null)
             {
+                if (ReadbackWait) { cr.Count.WaitForCompletion(); cr.Items.WaitForCompletion(); }      // -surgeo-world-readback-wait: always the call after the request (DissectWorld.Checksum.cs)
                 if (!cr.Count.done || !cr.Items.done) return false;
                 if (cr.Count.hasError || cr.Items.hasError) { _clipReads.Remove(slot); return false; }
                 int n = Mathf.Min((int)cr.Count.GetData<uint>()[0], ClipCap);
@@ -56,6 +57,7 @@ namespace Surgeo.Runtime
         {
             pts = null;
             if (!ClipGroupTry(slot, out int[] ids) || _gClipPos == null || !_clipReads.TryGetValue(slot, out ClipRead cr)) return false;
+            if (ReadbackWait && cr.PosPending) cr.Pos.WaitForCompletion();      // -surgeo-world-readback-wait: the places asked for at the last call, never older
             if (cr.PosPending && cr.Pos.done)
             {
                 cr.PosPending = false;
