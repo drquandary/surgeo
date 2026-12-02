@@ -68,6 +68,40 @@ namespace Surgeo.Runtime
             if (Automated) Application.Quit(FailFastExitCode);
         }
 
+        // -surgeo-world-readback-wait 1 (the test mode) in a demo surgery: game time is a fixed 1/N s a frame from this
+        // object's first frame (N: -surgeo-fixed-fps, 30 without), not only from the surgery's start, and the surgery starts
+        // at a fixed world step (TestModeLeadIn). Before, the frames ahead of the surgery ran at the real frame rate and the
+        // surgery began 2 s of that game time later, so the world had taken a load-dependent number of fixed steps by the
+        // first action: run B (12-02) ended action 1 at world step 387, 383 and 382, and the runs parted from there.
+        const int LeadInSteps = 60, LeadInFrameCap = 1800;
+        static bool TestModeLead => DissectWorld.ReadbackWait && SurgeoCommandLine.Has("-surgeo-demo-surgery");
+
+        void Awake()
+        {
+            if (TestModeLead) Time.captureFramerate = int.TryParse(SurgeoCommandLine.RawValue("-surgeo-fixed-fps"), out int f) && f >= 1 ? f : 30;
+        }
+
+        /// <summary>The test mode's lead-in: waits until the world is built and has taken LeadInSteps steps. With no world built
+        /// in LeadInFrameCap frames it waits 2 s of game time, as without the test mode.</summary>
+        IEnumerator TestModeLeadIn()
+        {
+            int frames = 0;
+            while ((DissectWorld.Instance == null || !DissectWorld.Instance.Built || DissectWorld.Instance.ProbeSteps < LeadInSteps) && frames < LeadInFrameCap)
+            {
+                frames++;
+                yield return null;
+            }
+            DissectWorld w = DissectWorld.Instance;
+            if (w == null || !w.Built)
+            {
+                Debug.Log("[Surgeo] test mode lead-in: no world built in " + frames + " frames; the surgery starts 2 s of game time later, as without the test mode.");
+                yield return new WaitForSeconds(2f);
+                yield break;
+            }
+            Debug.Log("[Surgeo] test mode lead-in: the surgery starts at world step " + w.ProbeSteps + " (" + LeadInSteps + " wanted), " + frames +
+                      " frames after the lead-in began, at " + Time.captureFramerate + " frames a game second.");
+        }
+
         IEnumerator Start()
         {
             float delay = 4f;
@@ -99,7 +133,8 @@ namespace Surgeo.Runtime
             }
             if (SurgeoCommandLine.Has("-surgeo-demo-surgery"))
             {
-                yield return new WaitForSeconds(2f);
+                if (TestModeLead) yield return TestModeLeadIn();
+                else yield return new WaitForSeconds(2f);
                 yield return DemoSurgery();
                 start = Time.realtimeSinceStartup;
             }
