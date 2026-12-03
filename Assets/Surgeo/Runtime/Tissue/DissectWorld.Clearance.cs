@@ -65,7 +65,8 @@ namespace Surgeo.Runtime
         /// what is nearest; ClearanceCap (30 mm) when nothing is nearer. exclude: organs (by name) left out (the check of the lens in its port).
         /// Asks for the readback to go on, at once when the last is stale.
         /// </summary>
-        public float ClearanceAt(Vector3 p, out string organ, HashSet<string> exclude = null)
+        /// noExtra: the caller's field (ExtraClearance) left out too (-surgeo-selfcheck-lens-cannula: the lens inside a port's cannula).
+        public float ClearanceAt(Vector3 p, out string organ, HashSet<string> exclude = null, bool noExtra = false)
         {
             organ = null;
             _posAsked = Time.unscaledTime;
@@ -108,7 +109,7 @@ namespace Surgeo.Runtime
                 float depth = StaticSplatRenderer.StaticDepthAt(p, out string so, exclude);
                 if (so != null && -depth < best) { best = -depth; organ = so; }
             }
-            if (ExtraClearance != null) { float e = ExtraClearance(p); if (e < best) { best = e; organ = organ ?? "static anatomy"; } }
+            if (ExtraClearance != null && !noExtra) { float e = ExtraClearance(p); if (e < best) { best = e; organ = organ ?? "static anatomy"; } }
             return best;
         }
     }

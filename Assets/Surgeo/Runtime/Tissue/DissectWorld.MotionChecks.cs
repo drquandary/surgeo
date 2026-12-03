@@ -136,7 +136,9 @@ namespace Surgeo.Runtime
             if (_mcScope != null && _mcScope.InScope && _mcScope.Tip != null)
             {
                 Vector3 lens = _mcScope.Tip.position;
-                float c = ClearanceAt(lens, out string organ, TractExclusion(lens));
+                bool inCannula = s_LensCannula && LensInCannula(lens);
+                float c = ClearanceAt(lens, out string organ, TractExclusion(lens), inCannula);
+                if (s_LensCannula && c < 0.002f) Debug.Log("[Surgeo] SELFCHECK lens sample: world_step=" + _step + " mm=" + (c * 1000f).ToString("0.0") + " organ='" + (organ ?? "none") + "' in_cannula=" + (inCannula ? 1 : 0) + " INFO");
                 _mcLensSamples++; _mcLensAll.Add(c);
                 if (c >= ClearanceCap - 1e-4f) _mcLensSaturated++;
                 if (c < 0.002f) _mcLensUnder++;
@@ -171,6 +173,60 @@ namespace Surgeo.Runtime
             return null;
         }
 
+        // ---- -surgeo-selfcheck-lens-cannula 1 (default 0): while the lens is inside a port's cannula (between the cannula's outer end and
+        // its inner tip as now inserted, within the cannula's radius plus 2 mm of its axis) the static anatomy's own field (ExtraClearance,
+        // the wall and lining the cannula goes through) is left out of the lens check: the cannula holds the lens off it. The tract
+        // exclusion above leaves out the organs the cannula pierces by name, but that field has no organ name and was never left out:
+        // runs F1-F3, G1-G3 and the sheet runs (12-02) all failed (f) on one sample, 0.0 mm from 'static anatomy', at 'Laparoscope in',
+        // and passed every other step. Past the cannula's tip everything is checked as before. Decided by the port's geometry, not names.
+        static readonly bool s_LensCannula = SurgeoCommandLine.RawValue("-surgeo-selfcheck-lens-cannula") == "1";
+        bool LensInCannula(Vector3 lens)
+        {
+            if (_mcTrocars == null || Time.frameCount % 600 == 0) _mcTrocars = new List<Trocar>(UnityEngine.Object.FindObjectsByType<Trocar>(FindObjectsSortMode.None));
+            foreach (Trocar t in _mcTrocars)
+            {
+                if (t == null || !t.isActiveAndEnabled) continue;
+                Vector3 f = t.transform.forward, v = lens - t.transform.position;
+                float along = Vector3.Dot(v, f), tip = t.Inside - (1f - t.Insertion) * t.Travel;
+                if (along < -(t.PivotDepth + 0.005f) || along > tip) continue;
+                if ((v - along * f).magnitude <= 0.5f * t.Diameter + 0.002f) return true;
+            }
+            return false;
+        }
+
+        // ---- -surgeo-selfcheck-static-who 1 (default 0), information only: for each world organ (g) fails, which static organs its particles lie in
+        // now (the latest readback; StaticSolid's field for the depth, the kept depth grids for the name), counted over particles more than 1 mm in,
+        // with the deepest. (g) names only the world organ; runs F and G (12-02) failed it in every run, and the static-solid log shows the static
+        // organs the tilt and the pushes move (the superior mesenteric vein re-placed 19 times, up to 8.8 mm at a time, during the tilt that starts
+        // the failures). This tells which one each world organ is in, so the fix can be aimed. Includes overlap present at rest (no baseline here).
+        static readonly bool s_ScStaticWho = SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-who") == "1";
+        void StaticOverlapWho(string head, string step)
+        {
+            Vector3[] x = _posVersion > 0 ? _posX[_posVersion & 1] : null; int[] og = _posVersion > 0 ? _posOrgan[_posVersion & 1] : null;
+            if (x == null || og == null) return;
+            var want = new Dictionary<int, Dictionary<string, (int n, float worst)>>();
+            for (int o = 0; o < _organs.Count; o++) if (_mcStatic.ContainsKey(OrganName(o) ?? ("organ " + o))) want[o] = new Dictionary<string, (int, float)>();
+            if (want.Count == 0) return;
+            for (int a = 0; a < _nodes && a < x.Length; a++)
+            {
+                if (og[a] < 0 || !want.TryGetValue(og[a], out var tally)) continue;
+                if (!StaticSolid.Distance(x[a], out _, out float sd) || sd > -0.001f) continue;
+                float dep = StaticSplatRenderer.StaticDepthAt(x[a], out string so);
+                string key = so ?? "a static organ with no kept depth grid";
+                tally.TryGetValue(key, out var t);
+                tally[key] = (t.n + 1, Mathf.Max(t.worst, Mathf.Max(-sd, dep)));
+            }
+            foreach (var kv in want)
+            {
+                var list = new List<KeyValuePair<string, (int n, float worst)>>(kv.Value);
+                list.Sort((p, q) => q.Value.n.CompareTo(p.Value.n));
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < list.Count && i < 4; i++)
+                    sb.Append(i > 0 ? "; " : "").Append(list[i].Key).Append(" n=").Append(list[i].Value.n).Append(" deepest_mm=").Append((list[i].Value.worst * 1000f).ToString("0.0"));
+                Debug.Log(head + "static_overlap_who step='" + step + "' world_organ='" + (OrganName(kv.Key) ?? ("organ " + kv.Key)) + "' in=[" + (list.Count > 0 ? sb.ToString() : "none over 1 mm now") + "] INFO");
+            }
+        }
+
         static float Median(List<float> v)
         {
             if (v.Count == 0) return 0f;
@@ -198,6 +254,7 @@ namespace Surgeo.Runtime
                     Debug.Log(head + "static_overlap step='" + step + "' source=" + src + " world_organ='" + kv.Key + "' worst_depth_mm=" + (kv.Value.worst * 1000f).ToString("0.00") + " particles_over_1mm=" + kv.Value.particles + " samples_over=" + kv.Value.samples + " of " + _mcStaticSamples + " FAIL");
             }
             else Debug.Log(head + "static_overlap step='" + step + "' needs -surgeo-static-solid (its baseline: CT meshes overlap at rest) INFO");
+            if (s_ScStaticWho && _mcStatic.Count > 0) StaticOverlapWho(head, step);
             _mcStatic.Clear(); _mcStaticSamples = 0;
             // (h)
             if (_gPairs != null)
