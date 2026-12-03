@@ -42,6 +42,35 @@ namespace Surgeo.Runtime
         // rootG2/rootG3): the cystic duct's clip 4 held 161 and 42 particles, the check judged 74 and 111; clip 6 held 195 and 208, the
         // check judged 256. Its "torn" verdicts were on particles no clip squeezed. Generic: no case or organ names.
         static readonly bool s_ScClipOwn = SurgeoCommandLine.RawValue("-surgeo-selfcheck-clip-own") == "1";
+        // ---- -surgeo-selfcheck-clip-why 1 (default 0, information only): for a torn clip, its particles past twice their placed distance from the
+        // group's mean: how many, how far, which _info flags they carry (pinned, cut loose, bagged, fine), and the nearest instrument tip capsule
+        // to them (the tips of the readback's moment). ClipMatch leaves out pinned and hard-held particles (Pinned(): a particle in the jaws), so
+        // jaws on a clip's tissue would carry part of its group away. Runs H1, H2, I1 (12-03): cystic duct clips torn while the gall bladder came
+        // off the liver bed, judged on their own particles; -surgeo-world-clip-fine did not stop it.
+        static readonly bool s_ScClipWhy = SurgeoCommandLine.RawValue("-surgeo-selfcheck-clip-why") == "1";
+        void ClipTornWhy(ScClip c, Vector3[] x, Vector3 mean, string step)
+        {
+            int far = 0, pin = 0, loose = 0, bag = 0, fine = 0; float most = 0f, tipNear = float.MaxValue; string tipName = "none";
+            for (int i = 0; i < c.Group.Length && c.D0 != null && i < c.D0.Length; i++)
+            {
+                int a = c.Group[i]; float d = (x[a] - mean).magnitude;
+                if (d <= 2f * Mathf.Max(c.D0[i], 0.0005f)) continue;
+                far++; most = Mathf.Max(most, d);
+                int f = _info[a];
+                if ((f & PinBit) != 0) pin++;
+                if ((f & Loose) != 0) loose++;
+                if ((f & BagBit) != 0) bag++;
+                if ((f & FineBit) != 0) fine++;
+                foreach (var cap in _scSnap[_posVersion & 1])
+                {
+                    Vector3 seg = cap.p1 - cap.p0; float t = Mathf.Clamp01(Vector3.Dot(x[a] - cap.p0, seg) / Mathf.Max(1e-8f, seg.sqrMagnitude));
+                    float dd = (x[a] - (cap.p0 + seg * t)).magnitude - cap.r;
+                    if (dd < tipNear) { tipNear = dd; tipName = cap.name; }
+                }
+            }
+            Debug.Log("[Surgeo] SELFCHECK clip why step='" + step + "' clip='" + (c.Mark != null ? c.Mark.name : c.Name) + "' far=" + far + " of " + c.Group.Length + " farthest_mm=" + (most * 1000f).ToString("0.00") +
+                      " pinned=" + pin + " loose=" + loose + " bagged=" + bag + " fine=" + fine + " nearest_tip='" + tipName + "' tip_mm=" + (tipNear < float.MaxValue ? (tipNear * 1000f).ToString("0.0") : "none") + " INFO");
+        }
         readonly List<ScClip> _scClips = new List<ScClip>();
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
         readonly Dictionary<string, (float depth, string organ)> _scStatic = new Dictionary<string, (float depth, string organ)>();
@@ -585,6 +614,7 @@ namespace Surgeo.Runtime
                 else if (dGroup > c.NearSq0 + SelfCheckLimit) fail = "off_its_group";
                 else for (int i = 0; i < n && c.D0 != null && i < c.D0.Length; i++)
                     if ((x[c.Group[i]] - mean).magnitude > 2f * Mathf.Max(c.D0[i], 0.0005f)) { fail = "torn"; break; }
+                if (fail == "torn" && s_ScClipWhy) ClipTornWhy(c, x, mean, step);
                 string reason = (fail != "" ? " reason=" + fail : "") + " with_specimen=" + (withSpec ? 1 : 0) + " d_nearest_squeezed_at_placement_mm=" + (float.IsNaN(c.NearSq0) ? "none" : (c.NearSq0 * 1000f).ToString("0.00"));
                 bool pass = fail == "";
                 Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? ((mean - p).magnitude * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + " turn_deg=" + (turnKnown ? turn.ToString("0.0") : "n/a") + reason + " " + (pass ? "PASS" : "FAIL"));
