@@ -21,6 +21,23 @@ namespace Surgeo.Runtime
         // 2.2 mm), so it stayed static with four tool paths through it, and the hook, scissors, suction and clip applier went 4.75 to 6 mm into it
         // (checks (e) and (s)). Geometry only, no names.
         static readonly bool s_AutoTubeR = Arg("-surgeo-world-auto-add-tube-r", 0f) > 0.5f;
+        // ---- -surgeo-world-auto-add-touch MM (default 0: off). A static SHEET that the world's organs lie against is a candidate too, though no
+        // tool point is within reach: at least 20 of its vertices within MM of a vertex of a mesh already in the world (ClassOf > 0, the bowel the
+        // -surgeo-dissect-world-more entries put in). Only sheets; taken whole (a crop round the tool points would hold none of it); left out, not
+        // cropped, when the whole would pass the budget. Why: run H1 (12-03, -surgeo-selfcheck-static-who) found check (g)'s world organs inside the
+        // static 'Mesentery of small intestine' (the transverse colon 754 particles, the jejunum, the transverse mesocolon, up to 3 mm): a static
+        // sheet the world bowel lies on, dragged by -surgeo-static-follow-mm and the tilt, more than 40 mm from every tool point (run I1: reach 40
+        // took in the superior mesenteric vessels and filled the budget, not the mesentery). RECOVERY_PLAN Phase 4 "sheets in". Geometry, no names.
+        static readonly float s_AutoTouchM = Arg("-surgeo-world-auto-add-touch", 0f) * 1e-3f;
+        static long TouchKey(Vector3 q, float c) => ((long)(Mathf.FloorToInt(q.x / c) & 0x1FFFFF) << 42) | ((long)(Mathf.FloorToInt(q.y / c) & 0x1FFFFF) << 21) | (long)(Mathf.FloorToInt(q.z / c) & 0x1FFFFF);
+        static bool TouchNear(Dictionary<long, List<Vector3>> cells, Vector3 q, float c)
+        {
+            float c2 = c * c;
+            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
+                if (cells.TryGetValue(TouchKey(q + new Vector3(dx * c, dy * c, dz * c), c), out List<Vector3> l))
+                    foreach (Vector3 w in l) if ((w - q).sqrMagnitude <= c2) return true;
+            return false;
+        }
         static bool s_AutoDone, s_AutoResolving, s_AutoReady;
         /// <summary>Plain tissue meshes (not in OrganGive.Organs) the auto-add chose: the world builds them as it builds OrganGive's organs.</summary>
         static readonly List<MeshFilter> s_AutoExtra = new List<MeshFilter>();
@@ -345,6 +362,24 @@ namespace Surgeo.Runtime
                 // it, and a copy the world cropped round the tool paths has other vertices than the blend's meshes, so the world would hold it where it was
                 // built (view2_adrenal: the freed pancreatic tail stayed in front of the gland while its static remainder rolled away)
                 var caseMoved = new HashSet<MeshFilter>();
+                // -surgeo-world-auto-add-touch: the vertices of the meshes already in the world, in cells of MM
+                Dictionary<long, List<Vector3>> touchCells = null; var touchSet = new HashSet<MeshFilter>();
+                if (s_AutoTouchM > 0f)
+                {
+                    touchCells = new Dictionary<long, List<Vector3>>(); int tv = 0, tm = 0;
+                    foreach (MeshFilter wf in allC)
+                    {
+                        if (wf == null || wf.sharedMesh == null || !wf.sharedMesh.isReadable || ClassOf(wf.name) <= 0) continue;
+                        Matrix4x4 wl = wf.transform.localToWorldMatrix; tm++;
+                        foreach (Vector3 lv in wf.sharedMesh.vertices)
+                        {
+                            Vector3 q = wl.MultiplyPoint3x4(lv); long k = TouchKey(q, s_AutoTouchM);
+                            if (!touchCells.TryGetValue(k, out List<Vector3> lst)) touchCells[k] = lst = new List<Vector3>();
+                            lst.Add(q); tv++;
+                        }
+                    }
+                    Debug.Log("[Surgeo] world auto-add touch: " + tv + " vertices of " + tm + " meshes in the world; static sheets within " + (s_AutoTouchM * 1e3f).ToString("0.0") + " mm of them are candidates.");
+                }
                 if (SurgeoCommandLine.RawValue("-surgeo-data-moves") == "1")
                     foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
                         if (bl != null && bl.Label != "Insufflation" && bl.Label != "Table tilt")
@@ -356,7 +391,7 @@ namespace Surgeo.Runtime
                     Mesh m = f.sharedMesh;
                     if (!m.isReadable) continue;
                     MeshRenderer mr = f.GetComponent<MeshRenderer>();
-                    if (mr != null && !pb.Intersects(mr.bounds)) continue;
+                    if (mr != null && !pb.Intersects(mr.bounds) && touchCells == null) continue;
                     Vector3[] v = m.vertices; Matrix4x4 l2w = f.transform.localToWorldMatrix;
                     float nearest = float.MaxValue; int n = 0; Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
                     var w3 = new Vector3[v.Length]; var near3 = new bool[v.Length];
@@ -366,6 +401,14 @@ namespace Surgeo.Runtime
                         float dd = AutoDist(w3[i], R);
                         if (dd > R) continue;
                         near3[i] = true; n++; nearest = Mathf.Min(nearest, dd); lo = Vector3.Min(lo, w3[i]); hi = Vector3.Max(hi, w3[i]);
+                    }
+                    bool touchOnly = false;
+                    if (n == 0 && touchCells != null)
+                    {
+                        int touching = 0;
+                        for (int i = 0; i < w3.Length; i++)
+                            if (TouchNear(touchCells, w3[i], s_AutoTouchM)) { near3[i] = true; touching++; lo = Vector3.Min(lo, w3[i]); hi = Vector3.Max(hi, w3[i]); }
+                        if (touching >= 20) { n = touching; nearest = R; touchOnly = true; }
                     }
                     if (n == 0) continue;
                     // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
@@ -428,6 +471,12 @@ namespace Surgeo.Runtime
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
                     // -surgeo-world-sheet-mm T: a thin sheet is a slab of coarse particles, not a fine sheet (DEVIATION D-S1, at s_SheetSlabM): from here on not thin
                     bool slab = s_SheetSlabM > 0f && cls == "sheet" && thin;
+                    if (touchOnly)
+                    {
+                        if (cls != "sheet") continue;      // -surgeo-world-auto-add-touch: sheets only
+                        touchSet.Add(f);
+                        why += "; no tool point within reach, taken for touching the world's organs (" + n + " vertices within " + (s_AutoTouchM * 1e3f).ToString("0.0") + " mm, -surgeo-world-auto-add-touch)";
+                    }
                     if (slab) { s_AutoSlab[f.name.Replace('_', ' ').Trim()] = SlabReachM(s_SheetSlabM, open, thickness); thin = false; why += "; a coarse slab: the cells within " + (SlabReachM(s_SheetSlabM, open, thickness) * 1e3f).ToString("0.0") + " mm of its triangles (-surgeo-world-sheet-mm, deviation D-S1)"; }
                     // reachable from a tool point without crossing the lining: of the vertices within R (at most 300, evenly spread), the share whose
                     // segment from the nearest tool point does not meet it; at least 20 % keeps the candidate
@@ -525,6 +574,8 @@ namespace Surgeo.Runtime
                         else if (plainSet.Contains(f) && !everyOn) { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (whole sheet ~").Append(wholeEst[kv.Value]).Append(", cannot be cropped without -surgeo-static-levelset 1);"); continue; }
                         else { whole = false; Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "': the whole sheet (about " + wholeEst[kv.Value] + " particles) would pass the budget (" + used + " used of " + budget + "): cropped instead."); }
                     }
+                    if (!whole && touchSet.Contains(f))
+                    { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (a touching sheet is taken whole or not at all);"); continue; }
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
                     {
                         left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (").Append((kv.Key * 1e3f).ToString("0")).Append(" mm, ~").Append(e).Append(");");
