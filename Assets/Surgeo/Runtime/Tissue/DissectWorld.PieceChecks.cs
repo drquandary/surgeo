@@ -53,7 +53,7 @@ namespace Surgeo.Runtime
         readonly List<(int slot, Vector3 at)>[] _pcHoldSnap = { new List<(int, Vector3)>(), new List<(int, Vector3)>() };
         readonly int[] _pcSnapFor = { -1, -1 };      // the positions' version each slot's snapshot was taken for: another is not paired with it
         readonly List<int>[] _pcHoldNear = new List<int>[HoldCount];      // per hold, the particles near its jaws at the last sample
-        sealed class PcShaft { public float Part, Stat; public string StatOrgan; public int PartSamples; }
+        sealed class PcShaft { public float Part, Stat; public string StatOrgan, PartOrgan; public int PartSamples; }
         readonly Dictionary<string, PcShaft> _pcShaft = new Dictionary<string, PcShaft>();
         byte[] _pcAnchor;      // 1: bagged, 2: near a hold's jaws
         readonly List<int[]> _pcGroups = new List<int[]>();
@@ -157,7 +157,7 @@ namespace Surgeo.Runtime
             for (int k = 0; k < HoldCount; k++) { if (_pcHoldNear[k] == null) _pcHoldNear[k] = new List<int>(); _pcHoldNear[k].Clear(); }
             int nc = caps.Count, nh = holds.Count;
             if (nc == 0 && nh == 0) return;
-            var lo = new Vector3[nc]; var hi = new Vector3[nc]; var deep = new float[nc];
+            var lo = new Vector3[nc]; var hi = new Vector3[nc]; var deep = new float[nc]; var deepOg = new int[nc];
             for (int c = 0; c < nc; c++)
             {
                 Vector3 m = Vector3.one * (caps[c].r + 0.01f);
@@ -175,13 +175,15 @@ namespace Surgeo.Runtime
                 for (int c = 0; c < nc; c++)
                 {
                     if (q.x < lo[c].x || q.y < lo[c].y || q.z < lo[c].z || q.x > hi[c].x || q.y > hi[c].y || q.z > hi[c].z) continue;
-                    deep[c] = Mathf.Max(deep[c], CapsuleDepth(caps[c].p0, caps[c].p1, caps[c].r, q, pr));
+                    float dd = CapsuleDepth(caps[c].p0, caps[c].p1, caps[c].r, q, pr);
+                    if (dd > deep[c]) { deep[c] = dd; deepOg[c] = og[a]; }
                 }
             }
             for (int c = 0; c < nc; c++)
             {
                 PcShaft s = ShaftRec(caps[c].name);
-                s.Part = Mathf.Max(s.Part, deep[c]); s.PartSamples++;
+                if (deep[c] > s.Part) { s.Part = deep[c]; s.PartOrgan = deepOg[c] >= 0 && deepOg[c] < _organs.Count ? _organs[deepOg[c]].Name.Replace("'", "") : null; }      // the organ of the deepest particle (information; quotes dropped for the log)
+                s.PartSamples++;
             }
         }
 
@@ -301,7 +303,7 @@ namespace Surgeo.Runtime
                 PcShaft s = kv.Value;
                 if (s.PartSamples == 0) continue;      // its shaft was in no position sample of the step: nothing measured, no line
                 float depth = Mathf.Max(s.Part, s.Stat);
-                string into = depth <= 0f ? "none" : s.Stat > s.Part ? s.StatOrgan : "particles";
+                string into = depth <= 0f ? "none" : s.Stat > s.Part ? s.StatOrgan : s.PartOrgan != null ? "particles of " + s.PartOrgan : "particles";
                 Debug.Log(head + "shaft step=" + _pcStep + " tool='" + kv.Key + "' depth=" + (depth * 1000f).ToString("0.00") + " into='" + into + "' " + (depth <= SelfCheckLimit ? "PASS" : "FAIL"));
             }
             _pcShaft.Clear();
