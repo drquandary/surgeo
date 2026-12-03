@@ -60,6 +60,16 @@ namespace Surgeo.Runtime
         /// one almost never does. done(fraction as projected, fraction flipped, using): using is 0 or 1; both under 10 % sets Suspect.
         /// </summary>
         public const int SelfTestMin = 32;
+        // -surgeo-census-selftest-consistent 1 (default 0): the self-test picks the reading (source x row mapping) with the fewest IMPOSSIBLE points:
+        // seen in front of the visible surface (bit 0/1 set, bit 2/3 not), which a point on drawn tissue cannot be under the right reading; occluded
+        // points are allowed. The old score (points ON the surface within the tolerance) counts occluded points against every reading: in runs I2-I5
+        // (12-03) the lens faced a static surface about 18 mm away, in front of the world points, and the best reading scored 13.3 %, picked by
+        // clearing the 10 % bar. Suspect when the best is over SelfImpossibleMax, its margin over the same source's other row mapping is under
+        // SelfMarginMin, or fewer than SelfOnMin points lie on the surface. No compute change: the bits were already there.
+        public static readonly bool s_SelfConsistent = SurgeoCommandLine.RawValue("-surgeo-census-selftest-consistent") == "1";
+        const float SelfImpossibleMax = 0.10f, SelfMarginMin = 0.10f;
+        const int SelfOnMin = 8;
+        public static string SelfConsistentNote = "";
         public static bool RequestSelfTest(Camera cam, float maskDiameter, Vector3[] pts, Action<float[], int, string> done, Action fail = null)
         {
             if (!On || cam == null || Busy) return false;
@@ -78,6 +88,41 @@ namespace Surgeo.Runtime
                 for (int k = 0; k < 4; k++) { int c = 0; if (SourceOk[k >> 1]) for (int i = 0; i < n && i < count; i++) if ((res[(k >> 1) * 6 * n + i] & (4u << (k & 1))) != 0) c++; f[k] = SourceOk[k >> 1] ? c / (float)n : -1f; }
                 int best = 0; for (int k = 1; k < 4; k++) if (f[k] > f[best]) best = k;
                 Suspect = f[best] < 0.10f;
+                if (s_SelfConsistent)
+                {
+                    // -surgeo-census-selftest-consistent 1: the reading with the fewest impossible points (seen in front of the visible surface)
+                    var v = new float[4]; var on = new int[4];
+                    best = -1;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        v[k] = 1f;
+                        if (!SourceOk[k >> 1]) continue;
+                        int seen = 0, bad = 0, tried = 0;
+                        for (int i = 0; i < n && i < count; i++)
+                        {
+                            float px = BitConverter.Int32BitsToSingle((int)res[(k >> 1) * 6 * n + 3 * n + i]);
+                            if (px < 0f) continue;
+                            tried++;
+                            uint b0 = res[(k >> 1) * 6 * n + i];
+                            bool isSeen = (b0 & (1u << (k & 1))) != 0, isOn = (b0 & (4u << (k & 1))) != 0;
+                            if (isOn) on[k]++;
+                            if (isSeen) seen++;
+                            if (isSeen && !isOn) bad++;
+                        }
+                        v[k] = tried > 0 ? bad / (float)tried : 1f;
+                        if (best < 0 || v[k] < v[best]) best = k;
+                    }
+                    if (best < 0) best = 0;
+                    float other = 1f;      // the same source with the other row mapping
+                    int ko = best ^ 1;
+                    if (SourceOk[ko >> 1]) other = v[ko];
+                    Suspect = v[best] > SelfImpossibleMax || other - v[best] < SelfMarginMin || on[best] < SelfOnMin;
+                    SelfConsistentNote = "impossible (seen in front of the visible surface): " + CombinationNames[0] + " " + (v[0] * 100f).ToString("0.0") + " %, " +
+                        CombinationNames[1] + " " + (v[1] * 100f).ToString("0.0") + " %, " + CombinationNames[2] + " " + (v[2] * 100f).ToString("0.0") + " %, " +
+                        CombinationNames[3] + " " + (v[3] * 100f).ToString("0.0") + " %; on the surface " + on[0] + " " + on[1] + " " + on[2] + " " + on[3] +
+                        "; picked " + CombinationNames[best] + (Suspect ? " (suspect: over " + (SelfImpossibleMax * 100f).ToString("0") + " % impossible, under " +
+                        (SelfMarginMin * 100f).ToString("0") + " points of margin over the other row mapping, or under " + SelfOnMin + " points on the surface)" : "");
+                }
                 if (!Suspect) { Source = best >> 1; Flip = best & 1; }
                 SelfTestTries++;
                 SelfTestDone = !Suspect || SelfTestTries >= 3;      // a suspect result is tried again at the next census, up to 3 times

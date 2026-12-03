@@ -449,6 +449,7 @@ namespace Surgeo.Runtime
                         Debug.Log("[Surgeo] census self-test (try " + CensusDepth.SelfTestTries + ", " + stp.Length + " points): on the visible surface: " + CensusDepth.CombinationNames[0] + " " + (f[0] * 100f).ToString("0.0") + " %, " + CensusDepth.CombinationNames[1] + " " + (f[1] * 100f).ToString("0.0") + " %, " +
                                   CensusDepth.CombinationNames[2] + " " + (f[2] * 100f).ToString("0.0") + " %, " + CensusDepth.CombinationNames[3] + " " + (f[3] * 100f).ToString("0.0") + " %; using " + (CensusDepth.Suspect ? "none: the depth test looks broken (all under 10 %)" : CensusDepth.CombinationNames[best]) + ".");
                         Debug.Log("[Surgeo] census self-test numbers: " + diag);
+                        if (CensusDepth.s_SelfConsistent) Debug.Log("[Surgeo] census self-test consistent (-surgeo-census-selftest-consistent, decides the reading): " + CensusDepth.SelfConsistentNote);
                         _cdSelfNext = Time.frameCount + 90;      // a suspect test is tried again 90 frames on (3 tries)
                     },
                         () => Debug.LogWarning("[Surgeo] census self-test: no answer (dispatch skipped or timed out)."));
