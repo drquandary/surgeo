@@ -27,6 +27,31 @@ namespace Surgeo.Runtime
         const float FollowFixedR = 10f;      // FIXED beyond this many R along the sheet (geodesic) from the following corners
         const float FollowCap = 0.06f;
         const float FollowRimR = 0.03f;      // a rim corner joins the nearest moving organ within this (m), past R
+        // -surgeo-static-follow-inside F (default 0: off; needs -surgeo-static-follow-mm). A static organ that is NOT a sheet follows too when
+        // at least the fraction F of its corners (up to FollowInsideSample of them, evenly spaced) have a movable world particle within
+        // FollowInsideR: an organ nested in a world organ, such as vessels that run through a solid organ. Run I2/I3 (12-03): the world liver,
+        // lifted, sank about 3 mm into the static portal veins inside it (check (g)); the veins stayed where the atlas put them. The follow
+        // field is the sheets' one (corners by their particles' x - rest - drive, the rest a membrane). DEVIATION D-FW, as for the sheets.
+        // Generic: by distance, no names.
+        static readonly float s_FollowInside = Arg("-surgeo-static-follow-inside", 0f);
+        const float FollowInsideR = 0.005f;
+        const int FollowInsideSample = 400;
+        // -surgeo-static-follow-solid 1 (default 0): StaticSolid's re-merge (the static field the world's particles are pushed out of, and
+        // check (g)) takes a following organ's mesh plus its follow field, not the mesh alone. Without it a following sheet or nested organ
+        // moved only where it is drawn (the field is added in the skin kernel), so the world tissue was still pushed out of the place it left.
+        static readonly bool s_FollowSolid = Arg("-surgeo-static-follow-solid", 0f) > 0.5f;
+        static readonly Dictionary<Transform, StaticSplatRenderer> s_FollowBy = new Dictionary<Transform, StaticSplatRenderer>();
+        int _fLocalVer;
+
+        /// <summary>-surgeo-static-follow-solid: the follow field (mesh-local, per vertex) of the following organ drawn by t, and its version;
+        /// null when the switch is off or t does not follow.</summary>
+        internal static Vector3[] FollowLocalOf(Transform t, out int version)
+        {
+            version = 0;
+            if (!s_FollowSolid || t == null || !s_FollowBy.TryGetValue(t, out StaticSplatRenderer r) || r == null || !r._followOn || r._fLocal == null) return null;
+            version = r._fLocalVer;
+            return r._fLocal;
+        }
         static ComputeBuffer s_FollowDummy;
         // the world's positions and drives as last read back (all following sheets share them)
         static Vector3[] s_FX, s_FD;
@@ -95,7 +120,10 @@ namespace Surgeo.Runtime
             Vector3[] lv = m.vertices;
             var wv = new Vector3[lv.Length];
             for (int i = 0; i < lv.Length; i++) wv[i] = transform.TransformPoint(lv[i]);
-            if (!OrganGive.IsSheet(m, wv, out string why)) return false;
+            if (!OrganGive.IsSheet(m, wv, out string why))
+            {
+                if (s_FollowInside <= 0f || !FollowInsideOf(w, wv, out why)) return false;
+            }
             // weld by position
             var weldOf = new Dictionary<Vector3, int>(lv.Length);
             _fWeld = new int[lv.Length];
@@ -181,8 +209,33 @@ namespace Surgeo.Runtime
             _fU = new Vector3[n]; _fU2 = new Vector3[n]; _fLocal = new Vector3[lv.Length];
             _followDisp = new ComputeBuffer(lv.Length, 12);
             _followDisp.SetData(_fLocal);
+            s_FollowBy[transform] = this;
             Debug.Log("[Surgeo] static-follow: '" + name + "' (" + why + "): " + n + " corners, " + follow + " follow the world (within " + (s_FollowM * 1e3f).ToString("0") +
                       " mm; " + rimJoined + " of them rim corners joined from up to " + (FollowRimR * 1e3f).ToString("0") + " mm), " + fixedN + " fixed (over " + (FollowFixedR * s_FollowM * 1e3f).ToString("0") + " mm along the sheet from them), " + (n - follow - fixedN) + " between them as a membrane.");
+            return true;
+        }
+
+        /// <summary>-surgeo-static-follow-inside: true when at least the fraction s_FollowInside of the sampled corners have a movable world
+        /// particle within FollowInsideR (the organ lies in or on world tissue nearly everywhere).</summary>
+        static bool FollowInsideOf(DissectWorld w, Vector3[] wv, out string why)
+        {
+            why = null;
+            if (wv.Length == 0) return false;
+            int step = Mathf.Max(1, wv.Length / FollowInsideSample), tried = 0, near = 0;
+            var idx = new int[1];
+            var dist = new float[1];
+            for (int i = 0; i < wv.Length; i += step)
+            {
+                tried++;
+                if (w.NearestMovingK(wv[i], s_FollowM, FollowInsideR, idx, dist) > 0) near++;      // the hash cell stays the sheets' (the first call sets it)
+                // give up early when the fraction can no longer be reached
+                int left = (wv.Length - 1 - i) / step;
+                if (near + left < s_FollowInside * (tried + left)) return false;
+            }
+            float f = tried > 0 ? (float)near / tried : 0f;
+            if (f < s_FollowInside) return false;
+            why = "not a sheet; " + near + " of " + tried + " sampled corners within " + (FollowInsideR * 1e3f).ToString("0") +
+                  " mm of a movable world particle, -surgeo-static-follow-inside " + s_FollowInside.ToString("0.##");
             return true;
         }
 
@@ -234,6 +287,7 @@ namespace Surgeo.Runtime
             _fSettled = Mathf.Sqrt(sweep) * scale < 0.0001f;
             for (int v = 0; v < _fLocal.Length; v++) _fLocal[v] = _fU[_fWeld[v]];
             _followDisp.SetData(_fLocal);
+            _fLocalVer++;
             return true;
         }
 

@@ -33,6 +33,7 @@ namespace Surgeo.Runtime
         sealed class Layer
         {
             public string Name; public Transform T; public MeshFilter F; public Vector3[] Rest, Merged; public Mesh M; public int Ver = int.MinValue;
+            public int FVer;      // -surgeo-static-follow-solid: the follow field's version last placed
             public int[] RestIdx, PlacedIdx; public short[] RestVal, PlacedVal;
             public Vector3Int RestMin, RestMax, PlacedMin, PlacedMax; public int LastFrame = -1000;
         }
@@ -191,11 +192,13 @@ namespace Surgeo.Runtime
             Mesh m = L.F.sharedMesh;
             if (m == null || m.vertexCount != L.Rest.Length) return;
             int ver = MeshBlend.VersionOf(m);
-            if (m == L.M && ver == L.Ver) return;
+            Vector3[] fd = StaticSplatRenderer.FollowLocalOf(L.T, out int fver);      // -surgeo-static-follow-solid: null while off
+            if (m == L.M && ver == L.Ver && fver == L.FVer) return;
             if (Time.frameCount - s_LastRemerge < 10) return;      // at most one re-merge in 10 frames, for all organs
             if (Time.frameCount - L.LastFrame < 20) return;      // not marked seen: asked again when its turn comes round
-            L.M = m; L.Ver = ver;
+            L.M = m; L.Ver = ver; L.FVer = fver;
             Vector3[] cur = m.vertices;
+            if (fd != null && fd.Length == cur.Length) for (int v = 0; v < cur.Length; v++) cur[v] += fd[v];      // the mesh as drawn, follow field included
             float moved = 0f;
             for (int v = 0; v < cur.Length; v++) { float d = (cur[v] - L.Merged[v]).sqrMagnitude; if (d > moved) moved = d; }
             float scale = Mathf.Max(1e-6f, (L.T.lossyScale.x + L.T.lossyScale.y + L.T.lossyScale.z) / 3f);
