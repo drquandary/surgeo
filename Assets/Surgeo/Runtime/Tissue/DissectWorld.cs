@@ -675,6 +675,12 @@ namespace Surgeo.Runtime
         // (-surgeo-selfcheck-clip-own), the cystic duct's first clip came apart while the gall bladder came off the liver bed and went back
         // after. Not in the paper (it has no clips): part of the clips' marked deviation. Generic: every clip, no names.
         static readonly bool s_ClipFine = Arg("-surgeo-world-clip-fine", 0f) > 0.5f;
+        // -surgeo-world-clip-last 1 (default 0): one more clip match per substep, after Embed/Gather and the fine passes and before
+        // NodeShapes and the collision passes. The clip match in the iterations is followed by Gather (and, with fine passes, by their
+        // Region/Goal/Embed/Gather each iteration, which is why -surgeo-world-clip-fine did not help in run I1): a clipped particle
+        // left the substep where Gather put it, not where the clip held it. Run I2 (12-03): the one particle past twice its placed
+        // distance in a torn clip was a fine particle, no tool near. Clips are not in the paper: a marked deviation. Generic.
+        static readonly bool s_ClipLast = Arg("-surgeo-world-clip-last", 0f) > 0.5f;
         int _clips;
         struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; public Vector4 Open; }
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
@@ -4457,6 +4463,7 @@ namespace Surgeo.Runtime
                     }
                     cmd.SetComputeIntParam(cs, "_FineOnly", 0);
                 }
+                if (_clips > 0 && s_ClipLast) cmd.DispatchCompute(cs, _kClipMatch, _clips, 1, 1);      // -surgeo-world-clip-last 1
                 bool lastSub = s == _substeps * _repeat - 1;
                 if (lastSub) cmd.SetComputeIntParam(cs, "_StatsShapes", 1);
                 cmd.DispatchCompute(cs, _kShapes, nodeGroups, 1, 1);
