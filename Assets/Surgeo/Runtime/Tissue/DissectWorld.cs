@@ -669,6 +669,12 @@ namespace Surgeo.Runtime
         ComputeBuffer _gClipCount, _gClipItems, _gClipRef, _gClipQ, _gClipPos;
         int _kClipGather;
         static readonly bool s_ClipGather = Arg("-surgeo-world-clip-follow-group", 0f) > 0.5f;
+        // ---- -surgeo-world-clip-fine 1 (default 0): a clip's shape match (ClipMatch) also runs in the fine particles' own passes, after their Goal,
+        // as it does after Goal in the main passes. A clip on a fine tissue (vessels and ducts are built on the fine lattice) had the fine passes'
+        // block shapes as the last word every substep, and nothing of the clip: run H1 (12-03), judged on the particles it holds
+        // (-surgeo-selfcheck-clip-own), the cystic duct's first clip came apart while the gall bladder came off the liver bed and went back
+        // after. Not in the paper (it has no clips): part of the clips' marked deviation. Generic: every clip, no names.
+        static readonly bool s_ClipFine = Arg("-surgeo-world-clip-fine", 0f) > 0.5f;
         int _clips;
         struct ClipReq { public int Slot, Organ; public Vector3 At, Axis, Squeeze; public float Half, Reach; public Vector4 Open; }
         readonly List<ClipReq> _clipReqs = new List<ClipReq>();
@@ -4442,6 +4448,7 @@ namespace Surgeo.Runtime
                     {
                         cmd.DispatchCompute(cs, _kRegion, rx, ry, 1);
                         cmd.DispatchCompute(cs, _kGoal, nodeGroups, 1, 1);
+                        if (_clips > 0 && s_ClipFine) cmd.DispatchCompute(cs, _kClipMatch, _clips, 1, 1);      // -surgeo-world-clip-fine 1
                         if (bodyOn && P > 0)
                         {
                             cmd.DispatchCompute(cs, _kEmbed, pointGroups, 1, 1);
