@@ -33,7 +33,15 @@ namespace Surgeo.Runtime
             public Transform Mark; public int[] Group; public int Version; public float FirstOffset = float.NaN;
             public float[] D0; public float NearSq0 = float.NaN;      // each squeezed particle's distance from the group's centroid, and the pivot's from the nearest one, at placement
             public Vector3[] Axes, PrevAxes; public Vector3 Off0; public Quaternion Rel0; public bool Framed;
+            public int Slot = -1;      // the clip's slot on the GPU (ClipReq.Slot), for -surgeo-selfcheck-clip-own
         }
+        // ---- -surgeo-selfcheck-clip-own 1 (default 0): check (b) judges the particles the clip holds on the GPU (ClipPick's own list,
+        // read back by ClipGroupTry, the list the drawn clip follows), not a list the check rebuilds on the CPU from later positions.
+        // The rebuilt list is not the clip's: ClipPick leaves out pinned and loose particles and takes the positions of the step it ran,
+        // the CPU rule takes neither, and caps at the first 256 by index where the GPU keeps the first 256 to arrive. Run G (12-02,
+        // rootG2/rootG3): the cystic duct's clip 4 held 161 and 42 particles, the check judged 74 and 111; clip 6 held 195 and 208, the
+        // check judged 256. Its "torn" verdicts were on particles no clip squeezed. Generic: no case or organ names.
+        static readonly bool s_ScClipOwn = SurgeoCommandLine.RawValue("-surgeo-selfcheck-clip-own") == "1";
         readonly List<ScClip> _scClips = new List<ScClip>();
         readonly Dictionary<string, float> _scTip = new Dictionary<string, float>();
         readonly Dictionary<string, (float depth, string organ)> _scStatic = new Dictionary<string, (float depth, string organ)>();
@@ -43,10 +51,10 @@ namespace Surgeo.Runtime
         readonly List<(string name, Vector3 p0, Vector3 p1, float r)>[] _scSnap = { new List<(string, Vector3, Vector3, float)>(), new List<(string, Vector3, Vector3, float)>() };
         // each clip's first offset from its group's centroid (the clip model's pivot against the vessel)
 
-        void SelfCheckNoteClip(int organ, string name, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach, Vector4 open)
+        void SelfCheckNoteClip(int organ, string name, Vector3 centre, Vector3 axis, Vector3 squeeze, float half, float reach, Vector4 open, int slot)
         {
             if (!SelfCheck) return;
-            _scClips.Add(new ScClip { Name = name, Organ = organ, At = centre, Axis = axis, Squeeze = squeeze, Half = half, Reach = reach, Open = open, Version = _posVersion });
+            _scClips.Add(new ScClip { Name = name, Organ = organ, At = centre, Axis = axis, Squeeze = squeeze, Half = half, Reach = reach, Open = open, Version = _posVersion, Slot = slot });
         }
 
         /// <summary>The clip just placed (its model drawn): the latest request without one belongs to it.</summary>
@@ -82,6 +90,12 @@ namespace Surgeo.Runtime
             foreach (ScClip c in _scClips)
             {
                 if (c.Group != null || _posVersion <= c.Version) continue;
+                if (s_ScClipOwn && c.Slot >= 0)
+                {
+                    // the clip's own particles (ClipGroupTry: one read-back a few steps after ClipPick ran); until they are there, no group yet
+                    if (ClipGroupTry(c.Slot, out int[] own)) { c.Group = (int[])own.Clone(); Debug.Log("[Surgeo] SELFCHECK clip own: '" + c.Name + "' slot " + c.Slot + " judged on the " + own.Length + " particles the clip holds."); }
+                    continue;
+                }
                 // ClipPick's rule (DissectWorld.compute): the organ's particles in a slab Half either side of the centre along the axis, within Reach,
                 // or in the open jaws' span when the plan asked for it (-surgeo-world-clip-open-pick). Without the open span here, a clip that took
                 // only open-span particles (the plan's FALLBACK) was checked against an empty group: empty_group though it held 44 to 87 particles
