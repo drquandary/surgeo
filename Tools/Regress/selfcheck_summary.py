@@ -220,7 +220,10 @@ def summary_lines(paths, flags=None):
     # (b)
     clips = {}
     for r in rows:
-        if r["kind"] == "clip":
+        # A clip verdict line starts "step=". The information lines "SELFCHECK clip own: ..." (-surgeo-selfcheck-clip-own) and
+        # "SELFCHECK clip why ..." (-surgeo-selfcheck-clip-why) share the word "clip" and are not verdicts: counted, they made a
+        # phantom "clip ?" that failed every step and a "?" fail on the clip they name (runs H1 to I2, 12-03).
+        if r["kind"] == "clip" and r["raw"].startswith("step="):
             k = r.get("clip", "?")
             clips.setdefault(k, []).append(r)
     cb = False
