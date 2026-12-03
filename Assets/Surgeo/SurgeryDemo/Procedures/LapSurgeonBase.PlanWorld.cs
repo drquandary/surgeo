@@ -1534,7 +1534,8 @@ namespace Surgeo.Demo
         // -surgeo-world-clip-spacing MM (default 0: off). A clip whose jaws would close within MM of a clip already on the same structure (where
         // the world took it, not its planned share) is moved along the line, away from that clip, in steps of ClipSpacingStep of the
         // structure's share, to the first place with enough particles in the jaws (WorldSlabAt) and MM from every clip on it; with none within
-        // ClipSpacingSteps steps it is not placed (the plan's NOT DONE line). The share stored for the cut's bracket is the one it was put at.
+        // ClipSpacingSteps steps the place farthest from them among those tried is kept
+        // (a refused clip left the cut unbracketed in run I9). 2.4 mm is the jaws' slab (2 x 1.2 mm): no particle in two clips. The share stored for the cut's bracket is the one it was put at.
         // Run I7 (12-03): the third cystic duct clip, planned at 72 %, closed 1.5 mm from the second (45 %) because the duct had moved; the
         // cut at 60 % went through its group (duct in 3 pieces, clip torn, a loose piece). Generic: by distance along the structure.
         static readonly float s_ClipSpacingM = ArgN("-surgeo-world-clip-spacing") / 1000f;
@@ -1740,32 +1741,29 @@ namespace Surgeo.Demo
             if (s_ClipSpacingM > 0f && _worldClipCentres.TryGetValue(s.Name, out List<Vector3> haveC) && haveC.Count > 0 &&
                 NearestClip(haveC, centre, out int nearI) < s_ClipSpacingM)
             {
-                // -surgeo-world-clip-spacing: too near a clip already on this structure; along the line away from it
+                // -surgeo-world-clip-spacing: too near a clip already on this structure; along the line away from it. With no place MM from
+                // every clip, the place farthest from them among those tried (the aimed one included) is kept: a clip refused leaves the cut
+                // unbracketed and the specimen attached (run I9, 12-03: 2.4 mm against 2.5, refused; the bag step was NOT DONE).
                 float was = NearestClip(haveC, centre, out _);
                 float dir = Mathf.Sign(s.Share(share) - _worldClipShares[s.Name][nearI]);
                 if (dir == 0f) dir = 1f;
                 bool found = false;
+                float bestD = was, bestSh = share; Vector3 bestC = centre, bestA = axis;
                 for (int k = 1; k <= ClipSpacingSteps && !found; k++)
                 {
                     float sh = share + dir * ClipSpacingStep * k;
                     if (sh < 0.02f || sh > 0.98f) break;
                     yield return WorldFreshPositions();
                     if (!WorldSlabAt(s, sh, 1f, out int sc, out int sneed, out Vector3 c2, out Vector3 a2) || sc < sneed) continue;
-                    if (NearestClip(haveC, c2, out _) < s_ClipSpacingM) continue;
-                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip spacing: " + (was * 1000f).ToString("0.0") + " mm from a clip already on it (under " +
-                              (s_ClipSpacingM * 1000f).ToString("0.0") + " mm); moved from " + Pct(s.Share(share)) + " % to " + Pct(s.Share(sh)) + " % (" + sc + " particles, need " + sneed + ", " +
-                              (NearestClip(haveC, c2, out _) * 1000f).ToString("0.0") + " mm from the nearest clip).");
-                    share = sh; centre = c2; axis = a2; found = true;
+                    float d2 = NearestClip(haveC, c2, out _);
+                    if (d2 > bestD) { bestD = d2; bestSh = sh; bestC = c2; bestA = a2; }
+                    if (d2 >= s_ClipSpacingM) found = true;
                 }
-                if (!found)
-                {
-                    Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip spacing: " + (was * 1000f).ToString("0.0") + " mm from a clip already on it and no place " +
-                                     (s_ClipSpacingM * 1000f).ToString("0.0") + " mm from every clip within " + ClipSpacingSteps + " steps; not placed.");
-                    _worldClipOn = false;
-                    yield return Jaws(applier, 0.6f, 0.25f);
-                    yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
-                    yield break;
-                }
+                bool moved = bestSh != share;
+                Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip spacing: " + (was * 1000f).ToString("0.0") + " mm from a clip already on it (under " +
+                          (s_ClipSpacingM * 1000f).ToString("0.0") + " mm); " + (found ? "moved" : moved ? "no place that far within " + ClipSpacingSteps + " steps, the farthest kept: moved" : "no farther place within " + ClipSpacingSteps + " steps: kept") +
+                          " from " + Pct(s.Share(share)) + " % to " + Pct(s.Share(bestSh)) + " % (" + (bestD * 1000f).ToString("0.0") + " mm from the nearest clip).");
+                share = bestSh; centre = bestC; axis = bestA;
                 squeeze = Vector3.Cross(shaft, axis);
                 if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
                 squeeze.Normalize();
