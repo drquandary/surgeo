@@ -644,6 +644,15 @@ namespace Surgeo.Demo
 
         // the whole-line share of each clip the world took, per structure (the cut must lie between two of them)
         readonly Dictionary<string, List<float>> _worldClipShares = new Dictionary<string, List<float>>();
+        // -surgeo-world-clip-spacing: where each stored clip closed (world, at placement), parallel to _worldClipShares
+        readonly Dictionary<string, List<Vector3>> _worldClipCentres = new Dictionary<string, List<Vector3>>();
+
+        static float NearestClip(List<Vector3> have, Vector3 p, out int which)
+        {
+            which = -1; float best = float.MaxValue;
+            for (int i = 0; i < have.Count; i++) { float d = (have[i] - p).magnitude; if (d < best) { best = d; which = i; } }
+            return best;
+        }
 
         /// <summary>True when a whole-line share lies between two clips the world took on the structure (or nothing can be checked: fewer than two clips stored). Planned shares only.</summary>
         bool WorldBracketed(PlanStructure s, float share)
@@ -1522,6 +1531,15 @@ namespace Surgeo.Demo
         // Deviation: the paper has no surgical clip and no planner (its "clip" is clip space); this is the scripted surgeon's rule, not its
         // maths. The 90 %, twice the reach and half the need are this rule's own numbers.
         static readonly bool s_ClipRecount = ArgN("-surgeo-world-clip-recount") > 0.5f;
+        // -surgeo-world-clip-spacing MM (default 0: off). A clip whose jaws would close within MM of a clip already on the same structure (where
+        // the world took it, not its planned share) is moved along the line, away from that clip, in steps of ClipSpacingStep of the
+        // structure's share, to the first place with enough particles in the jaws (WorldSlabAt) and MM from every clip on it; with none within
+        // ClipSpacingSteps steps it is not placed (the plan's NOT DONE line). The share stored for the cut's bracket is the one it was put at.
+        // Run I7 (12-03): the third cystic duct clip, planned at 72 %, closed 1.5 mm from the second (45 %) because the duct had moved; the
+        // cut at 60 % went through its group (duct in 3 pieces, clip torn, a loose piece). Generic: by distance along the structure.
+        static readonly float s_ClipSpacingM = ArgN("-surgeo-world-clip-spacing") / 1000f;
+        const float ClipSpacingStep = 0.05f;
+        const int ClipSpacingSteps = 8;
         const int ClipRecountAims = 3;
         Vector3[] _snapPos; int[] _snapOrg; float _snapShare; bool _snapHave;
         float _slabReach;      // the reach WorldSlabAt counted with last (-surgeo-world-clip-recount keeps it after a re-aim)
@@ -1719,6 +1737,41 @@ namespace Surgeo.Demo
                 yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
                 yield break;
             }
+            if (s_ClipSpacingM > 0f && _worldClipCentres.TryGetValue(s.Name, out List<Vector3> haveC) && haveC.Count > 0 &&
+                NearestClip(haveC, centre, out int nearI) < s_ClipSpacingM)
+            {
+                // -surgeo-world-clip-spacing: too near a clip already on this structure; along the line away from it
+                float was = NearestClip(haveC, centre, out _);
+                float dir = Mathf.Sign(s.Share(share) - _worldClipShares[s.Name][nearI]);
+                if (dir == 0f) dir = 1f;
+                bool found = false;
+                for (int k = 1; k <= ClipSpacingSteps && !found; k++)
+                {
+                    float sh = share + dir * ClipSpacingStep * k;
+                    if (sh < 0.02f || sh > 0.98f) break;
+                    yield return WorldFreshPositions();
+                    if (!WorldSlabAt(s, sh, 1f, out int sc, out int sneed, out Vector3 c2, out Vector3 a2) || sc < sneed) continue;
+                    if (NearestClip(haveC, c2, out _) < s_ClipSpacingM) continue;
+                    Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip spacing: " + (was * 1000f).ToString("0.0") + " mm from a clip already on it (under " +
+                              (s_ClipSpacingM * 1000f).ToString("0.0") + " mm); moved from " + Pct(s.Share(share)) + " % to " + Pct(s.Share(sh)) + " % (" + sc + " particles, need " + sneed + ", " +
+                              (NearestClip(haveC, c2, out _) * 1000f).ToString("0.0") + " mm from the nearest clip).");
+                    share = sh; centre = c2; axis = a2; found = true;
+                }
+                if (!found)
+                {
+                    Debug.LogWarning("[Surgeo] Plan (world): " + s.Name + " clip spacing: " + (was * 1000f).ToString("0.0") + " mm from a clip already on it and no place " +
+                                     (s_ClipSpacingM * 1000f).ToString("0.0") + " mm from every clip within " + ClipSpacingSteps + " steps; not placed.");
+                    _worldClipOn = false;
+                    yield return Jaws(applier, 0.6f, 0.25f);
+                    yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+                    yield break;
+                }
+                squeeze = Vector3.Cross(shaft, axis);
+                if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
+                squeeze.Normalize();
+                radius = s_ClipRecount ? _slabReach / 1.8f : WorldRadius(t, centre, axis, 0.002f);
+                yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.2f);
+            }
             if (openGap > 0f && DissectWorld.Instance != null) DissectWorld.Instance.ClipOpenNext(openGap, openLen);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
             _worldClipOn = on;
@@ -1736,6 +1789,9 @@ namespace Surgeo.Demo
                 {
                     if (!_worldClipShares.TryGetValue(s.Name, out List<float> cl)) _worldClipShares[s.Name] = cl = new List<float>();
                     cl.Add(cs);
+                    if (!_worldClipCentres.TryGetValue(s.Name, out List<Vector3> cc)) _worldClipCentres[s.Name] = cc = new List<Vector3>();
+                    while (cc.Count < cl.Count - 1) cc.Add(new Vector3(float.MaxValue, float.MaxValue, float.MaxValue));      // keep the lists parallel
+                    cc.Add(centre);
                     Debug.Log("[Surgeo] Plan (world): " + s.Name + " clip stored at line share " + Pct(cs) + " % (" + cl.Count + " on it).");
                 }
             }
