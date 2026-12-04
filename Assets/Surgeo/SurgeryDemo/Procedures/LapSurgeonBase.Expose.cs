@@ -69,8 +69,36 @@ namespace Surgeo.Demo
                           + " surface points within the grasp's reach); after the last retract before the clips and before each clip, tie or division the lines from the working ports to its sites are measured and the holders draw "
                           + (ExposeStep * 1000f).ToString("0") + " mm more a round (at most " + ExposeRounds + " rounds, " + (ExposeMaxExtra * 1000f).ToString("0") + " mm more each in all).");
             }
+            // With -surgeo-lap-tool-solid too: a tool held back for want of a clear way asks the holders to open it.
+            if (SolidOpenWay == null) SolidOpenWay = ExposeOpenWay;
             if (!ExposeWork(x) || ExposeHolders().Count == 0) yield break;
             yield return ExposeCheck(new List<ProcedureAction> { x }, "before " + x.Verb + " on " + x.Structure);
+        }
+
+        /// <summary>
+        /// SolidOpenWay (-surgeo-lap-tool-solid with -surgeo-lap-expose): a tool waiting for a clear way from its port to
+        /// a goal; each holder (not the tool itself) draws one ExposeStep more, away from that line, within ExposeMaxExtra.
+        /// </summary>
+        IEnumerator ExposeOpenWay(LapInstrument inst, Vector3 to)
+        {
+            if (inst == null || inst.Port == null) yield break;
+            Vector3 a = inst.Port.transform.position;
+            foreach (LapInstrument h in ExposeHolders())
+            {
+                if (h == null || h == inst || h.Port == null) continue;
+                _exposeExtra.TryGetValue(h, out float e);
+                float step = Mathf.Min(ExposeStep, ExposeMaxExtra - e);
+                if (step < 0.001f) continue;
+                Vector3 d = ExposeDir(h, a, to);
+                if (d.sqrMagnitude < 0.5f) continue;
+                Vector3 t0 = h.Tip.position;
+                yield return ExposeMove(h, h.Port, t0 + d * step, 0.8f, "opening the way for " + inst.name);
+                float got = Vector3.Distance(h.Tip.position, t0);
+                _exposeExtra[h] = e + got;
+                _exposeTravel.TryGetValue(h, out float tr);
+                _exposeTravel[h] = tr + got;
+                Debug.Log("[Surgeo] Lap expose: " + h.name + " drew " + (got * 1000f).ToString("0.0") + " of " + (step * 1000f).ToString("0.0") + " mm more to open the way for " + inst.name + " (tool-solid wait).");
+            }
         }
 
         /// <summary>After an action: after the last retract before the closures (no grasp or retract between), the exposure check for the closures' sites (clips, ties) while the holders hold.</summary>
