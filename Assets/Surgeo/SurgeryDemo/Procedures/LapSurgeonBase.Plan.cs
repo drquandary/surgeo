@@ -267,6 +267,7 @@ namespace Surgeo.Demo
                     bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
                     float t0 = Time.time;
                     int failedBefore = _planFailed.Count;
+                    if (PortSiteClearOn) yield return PortSiteBefore(x);     // -surgeo-lap-port-site-clear (LapSurgeonBase.PortSite.cs)
                     if (ExposeOn) yield return ExposeBefore(x);     // -surgeo-lap-expose (LapSurgeonBase.Expose.cs)
                     yield return PlanAct(x, keep);
                     if (ExposeOn) yield return ExposeAfter(x);

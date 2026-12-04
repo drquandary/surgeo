@@ -261,6 +261,7 @@ namespace Surgeo.Demo
             Trocar port = WorkingPorts[index];
             ScopeClearance clear = Director != null ? Director.Clearance : null;
             if (clear == null || Director.World == null || port.Insertion > 0f) return;
+            if (PortSiteClearOn) { PortSiteAtEntry(index); return; }     // -surgeo-lap-port-site-clear (LapSurgeonBase.PortSite.cs)
             List<Vector3> places = PlanWorkPlaces();
             if (places.Count == 0) return;
             Vector3 p0 = port.transform.position, axis = port.transform.forward;
