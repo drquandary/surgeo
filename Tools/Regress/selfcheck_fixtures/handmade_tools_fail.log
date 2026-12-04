@@ -1,0 +1,16 @@
+[Surgeo] Anatomy: 'duct' (tube) is Duct (vessel): centre line 8 points, 21 mm, from the end nearest Organ A (centre line from the builder's data).
+[Surgeo] Plan: playing 'Hand-made tools failing' from its description: 1 steps, 1 actions.
+[Surgeo] selfcheck tools on (-surgeo-selfcheck-tools 1): tool against tool (k), tools in organs as built and in particle tunnels (r), moves with no clear way (n), clips and cuts in view (w); ring 6 of 8 sectors, static every 2 steps, cuts tested every 15 steps a tool; self-test ok.
+[Surgeo] Lap surgeon: no clear way for Clip applier 1 to its goal in 'Artery clipped' (its shaft there passes tissue 24 mm behind the tip); it goes straight.
+[Surgeo] SELFCHECK action_view_why step=4410 action='clip' tool='Clip applier 1' tissue='Artery (vessel)' hidden by='world Gall bladder (14 particles on the line)' INFO
+[Surgeo] Plan: clip with clip_applier_1 on duct done in 30.0 s.
+[Surgeo] SELFCHECK tool_pair step='Artery clipped' tools='Clip applier 1 | Grasper 2' overlap_mm=3.10 closest_gap_mm=-3.10 parts='shaft x shaft' samples=600 FAIL
+[Surgeo] SELFCHECK tool_pair step='Artery clipped' tools='Grasper 1 | Grasper 2' overlap_mm=0.00 closest_gap_mm=11.40 parts='working end x shaft' samples=600 PASS
+[Surgeo] SELFCHECK tool_in_organ step='Artery clipped' tool='Clip applier 1' depth_mm=24.00 organ='Liver' how='particles round it' part='shaft' static_mm=0.00 static_organ='none' tunnel_mm=24 tunnel_organ='Liver' overlap_mm=0.10 static_samples=300 particle_samples=60 FAIL
+[Surgeo] SELFCHECK tool_in_organ step='Artery clipped' tool='Grasper 2' depth_mm=3.25 organ='Parenchyma of pancreas' how='static as built' part='working end' static_mm=3.25 static_organ='Parenchyma of pancreas' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.00 static_samples=300 particle_samples=60 FAIL
+[Surgeo] SELFCHECK tool_in_organ step='Artery clipped' tool='Grasper 1' depth_mm=0.20 organ='Organ A' how='particles in it' part='shaft' static_mm=0.00 static_organ='none' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.20 static_samples=300 particle_samples=60 PASS
+[Surgeo] SELFCHECK no_clear_way step='Artery clipped' tool='Clip applier 1' blocked_moves=3 blocked_samples=420 depth_mm=24.00 organ='Liver' how='particles round the shaft' FAIL
+[Surgeo] SELFCHECK no_clear_way step='Artery clipped' tool='Grasper 2' blocked_moves=0 blocked_samples=0 depth_mm=0.00 organ='none' how='none' PASS
+[Surgeo] SELFCHECK action_view step='Artery clipped' action='clip' tool='Clip applier 1' tissue='Artery (vessel)' actions=3 tested=3 off_screen=0 hidden=2 most_by='world Gall bladder (14 particles on the line)' FAIL
+[Surgeo] SELFCHECK action_view step='Artery clipped' action='cut' tool='Scissors 1' tissue='Artery (vessel)' actions=12 tested=1 off_screen=0 hidden=0 most_by='none' PASS
+[Surgeo] SELFCHECK tools_cost step='Artery clipped' ticks=600 mean_us=180 max_us=900 particle_chunks=480 view_tests=4 view_max_us=2100 INFO
