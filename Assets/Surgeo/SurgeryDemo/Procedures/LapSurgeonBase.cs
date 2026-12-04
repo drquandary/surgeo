@@ -291,6 +291,7 @@ namespace Surgeo.Demo
                 float k = 1f - Mathf.Exp(-Time.deltaTime * 2.2f * Mathf.Max(0.2f, Speed));
                 PlanFollowTip();
                 WorldToolCensus();
+                AimJawsFollow();      // -surgeo-lap-aim-jaws 1: the aim on the closing jaws (off: returns at once)
                 _aim = Vector3.Lerp(_aim, _aimGoal, k);
                 _dist = Mathf.Lerp(_dist, _distGoal, k);
                 Director.AimScope(CameraPort.transform.position, _aim, _dist);

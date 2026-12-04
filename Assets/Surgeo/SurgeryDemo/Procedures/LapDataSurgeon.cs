@@ -119,11 +119,13 @@ namespace Surgeo.Demo
             squeeze.Normalize();
             bool clip = applier.Tool == LapTool.ClipApplier;
             Scope(centre + Anterior * 0.003f, 0.07f);
+            JawsViewBegin(applier, port, centre, "the " + (clip ? "clip" : "tie") + " on " + s.Name);      // -surgeo-lap-aim-jaws 1
             if (clip && Clip != null) Clip.gameObject.SetActive(true);
             yield return Jaws(applier, 1f, 0.3f);
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
             centre = PlanNow(s, t, out axis);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
+            if (AimJawsOn) yield return JawsViewClose();      // -surgeo-lap-aim-jaws 1
             Transform placed = null, barA = null, barB = null;
             if (clip && Clip != null)
             {
@@ -146,8 +148,10 @@ namespace Surgeo.Demo
             });
             if (_closures.Count == 1) Moment(Tag(PhaseIndex, "a_first_closure"));
             Debug.Log("[Surgeo] Data surgeon: " + (clip ? "clip" : "tie") + " on " + s.Name + " at " + (t * 100f).ToString("0") + " % (" + closure.Count + " particles, " + (r0 * 2000f).ToString("0.0") + " mm closed flat).");
+            if (AimJawsOn) yield return JawsViewHold();
             yield return Jaws(applier, 0.6f, 0.25f);
             yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+            JawsViewEnd();
             if (clip && Clip != null) Clip.gameObject.SetActive(true);
         }
 
