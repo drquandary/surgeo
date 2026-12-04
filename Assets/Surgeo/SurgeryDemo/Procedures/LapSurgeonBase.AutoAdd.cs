@@ -14,8 +14,10 @@ namespace Surgeo.Demo
         // each target the straight line in, sampled about every 5 mm. Rest places (world), taken at Start so the static skins see the entries.
         void PlanAutoAddCollect()
         {
+            DissectWorld.ReachWarnIfIdle();
             if (!DissectWorld.AutoAddWanted) return;
             var pts = new List<Vector3>(); var paths = new List<DissectWorld.AutoToolPath>();
+            var routes = new List<DissectWorld.ReachRoute>();      // -surgeo-world-auto-add-route MM (LapSurgeonBase.Reach.cs)
             try
             {
                 ProcedureScript script = PlanBuiltIn();
@@ -59,6 +61,7 @@ namespace Surgeo.Demo
                         if (tp.Count == 0) continue;
                         targets++;
                         pts.AddRange(tp);
+                        if (DissectWorld.ReachWanted) PlanReachRoutes(atool, x, tp, routes);
                         // the tool's straight way in: from the working port nearest the target's middle to each of its points, about every 5 mm
                         if (string.IsNullOrEmpty(x.Tool)) continue;
                         Vector3 mid = Vector3.zero; foreach (Vector3 q in tp) mid += q; mid /= tp.Count;
@@ -96,6 +99,7 @@ namespace Surgeo.Demo
             foreach (Trocar tp in AllPorts()) if (tp != null) pivots.Add(tp.transform.position);
             DissectWorld.SetAutoAddPivots(pivots);
             DissectWorld.SetAutoAddPaths(paths);
+            if (DissectWorld.ReachWanted) DissectWorld.SetReachRoutes(routes);
             DissectWorld.SetAutoAddPoints(thin, "plan targets and tool paths");
         }
 

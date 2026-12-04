@@ -266,6 +266,7 @@ namespace Surgeo.Runtime
         /// <summary>The distance (m) from a point to the nearest tool point within r, or r + 1 when none.</summary>
         static float AutoDist(Vector3 p, float r)
         {
+            if (r > ReachTag) return ReachDist(p, r - ReachTag) + ReachTag;      // -surgeo-world-auto-add-route: a crop round the reach points (DissectWorld.Reach.cs)
             if (s_AutoCells == null) return r + 1f;
             float c = Mathf.Max(1e-3f, s_AutoR);
             int cx = Mathf.FloorToInt(p.x / c), cy = Mathf.FloorToInt(p.y / c), cz = Mathf.FloorToInt(p.z / c);
@@ -333,17 +334,27 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter f in give.Organs) if (f != null && inGive.Add(f)) allC.Add(f);
                 // every plain tissue mesh too (StaticSplatRenderer's census rule, any material): the tools can work near an organ OrganGive does not list
                 bool plainOn = Arg("-surgeo-world-auto-add-plain", 0f) > 0.5f;      // default off: OrganGive's organs only
+                // -surgeo-world-auto-add-route MM: the plain meshes are looked at too, but only by the route and contact rules (reachOnly) unless -plain is on
+                bool reachOn = ReachWanted; var reachOnly = new HashSet<MeshFilter>();
                 foreach (MeshRenderer r in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
                 {
-                    if (!plainOn || !StaticSplatRenderer.IsPlainTissueMesh(r, false, false)) continue;
+                    if (!(plainOn || reachOn) || !StaticSplatRenderer.IsPlainTissueMesh(r, false, false, !plainOn)) continue;      // route only: the census's size floor (small vessels have under 200 vertices)
                     MeshFilter mf = r.GetComponent<MeshFilter>();
                     if (mf == null || inGive.Contains(mf) || mf == give.Lining || mf.GetComponent<StaticSplatRenderer>() != null) continue;
                     allC.Add(mf); plainSet.Add(mf);
+                    if (!plainOn) reachOnly.Add(mf);
                 }
                 // a cropped plain mesh has its remainder drawn by the static level set (StaticSplatRenderer.ConvertNow, called from the world's build): needs -surgeo-static-levelset 1
                 bool everyOn = SurgeoCommandLine.RawValue("-surgeo-static-levelset") == "1";
                 var nameCount = new Dictionary<string, int>();
-                foreach (MeshFilter f in allC) { string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant(); nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1; }
+                var nameAll = new Dictionary<string, int>();      // -surgeo-world-auto-add-route: with the plain meshes only it looks at, for its own candidates
+                foreach (MeshFilter f in allC)
+                {
+                    string k = f.name.Replace('_', ' ').Trim().ToLowerInvariant();
+                    nameAll.TryGetValue(k, out int c1); nameAll[k] = c1 + 1;
+                    if (reachOnly.Contains(f)) continue;
+                    nameCount.TryGetValue(k, out int c0); nameCount[k] = c0 + 1;
+                }
                 var warned = new HashSet<string>();
                 // The lining as a temporary mesh collider (backfaces on): a candidate must be reachable from a tool point without crossing it, so
                 // the body wall's muscles and vessels behind it are not taken, and retroperitoneal organs beside a retroperitoneal target are.
@@ -384,6 +395,8 @@ namespace Surgeo.Runtime
                     foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
                         if (bl != null && bl.Label != "Insufflation" && bl.Label != "Table tilt")
                             foreach (MeshBlend.Entry e in bl.Entries) if (e.Filter != null) caseMoved.Add(e.Filter);
+                ReachWorld reachW = reachOn ? ReachWorldBuild(allC) : null;
+                var reachC = new List<ReachHit>(); int reachRefused = 0;
                 foreach (MeshFilter f in allC)
                 {
                     if (f == null || f.sharedMesh == null || f == give.Lining || ClassOf(f.name) > 0) continue;
@@ -391,24 +404,31 @@ namespace Surgeo.Runtime
                     Mesh m = f.sharedMesh;
                     if (!m.isReadable) continue;
                     MeshRenderer mr = f.GetComponent<MeshRenderer>();
-                    if (mr != null && !pb.Intersects(mr.bounds) && touchCells == null) continue;
+                    if (mr != null && !pb.Intersects(mr.bounds) && touchCells == null && !(reachOn && ReachBoundsNear(mr.bounds, reachW))) continue;
+                    bool reachOnlyF = reachOnly.Contains(f);
                     Vector3[] v = m.vertices; Matrix4x4 l2w = f.transform.localToWorldMatrix;
                     float nearest = float.MaxValue; int n = 0; Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
                     var w3 = new Vector3[v.Length]; var near3 = new bool[v.Length];
                     for (int i = 0; i < v.Length; i++)
                     {
                         w3[i] = l2w.MultiplyPoint3x4(v[i]);
-                        float dd = AutoDist(w3[i], R);
+                        float dd = reachOnlyF ? R + 1f : AutoDist(w3[i], R);
                         if (dd > R) continue;
                         near3[i] = true; n++; nearest = Mathf.Min(nearest, dd); lo = Vector3.Min(lo, w3[i]); hi = Vector3.Max(hi, w3[i]);
                     }
                     bool touchOnly = false;
-                    if (n == 0 && touchCells != null)
+                    if (n == 0 && touchCells != null && !reachOnlyF)
                     {
                         int touching = 0;
                         for (int i = 0; i < w3.Length; i++)
                             if (TouchNear(touchCells, w3[i], s_AutoTouchM)) { near3[i] = true; touching++; lo = Vector3.Min(lo, w3[i]); hi = Vector3.Max(hi, w3[i]); }
                         if (touching >= 20) { n = touching; nearest = R; touchOnly = true; }
+                    }
+                    ReachHit rh = null;      // -surgeo-world-auto-add-route: the route and contact rules, only for an organ no other rule made a candidate
+                    if (n == 0 && reachOn && mr != null && ReachBoundsNear(mr.bounds, reachW))
+                    {
+                        rh = ReachTest(w3, near3, R, reachW);
+                        if (rh != null && rh.CropN > 0) { n = rh.CropN; nearest = R + rh.Gap; lo = rh.Lo; hi = rh.Hi; } else rh = null;
                     }
                     if (n == 0) continue;
                     // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
@@ -421,7 +441,7 @@ namespace Surgeo.Runtime
                         foreach (Vector3 pv in s_AutoPivots) if (!eb.Contains(pv)) { all = false; break; }
                         if (all) { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' encloses the cavity and the ports (its bounds contain all " + s_AutoPivots.Count + " trocar pivots); never taken."); continue; }
                     }
-                    if (nameCount[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
+                    if ((rh != null ? nameAll : nameCount)[f.name.Replace('_', ' ').Trim().ToLowerInvariant()] > 1)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but its name is not unique among the organs; left out."); continue; }
                     // thin or not, by geometry, of the WHOLE mesh (a crop of a closed organ is an open patch, whose volume depends on the origin):
                     // 2 x volume / area is a sheet's thickness (a tube's radius, a ball's two thirds of it); under two coarse spacings the coarse lattice
@@ -477,10 +497,26 @@ namespace Surgeo.Runtime
                         touchSet.Add(f);
                         why += "; no tool point within reach, taken for touching the world's organs (" + n + " vertices within " + (s_AutoTouchM * 1e3f).ToString("0.0") + " mm, -surgeo-world-auto-add-touch)";
                     }
+                    if (rh != null)
+                    {
+                        string no = ReachRefuse(rh, f, cls, reachW);
+                        if (no != null) { reachRefused++; Debug.Log("[Surgeo] world auto-add route: '" + f.name + "' (" + cls + "; " + rh.Why + "): left out, " + no + "."); continue; }
+                        why += "; " + rh.Why;
+                    }
                     if (slab) { s_AutoSlab[f.name.Replace('_', ' ').Trim()] = SlabReachM(s_SheetSlabM, open, thickness); thin = false; why += "; a coarse slab: the cells within " + (SlabReachM(s_SheetSlabM, open, thickness) * 1e3f).ToString("0.0") + " mm of its triangles (-surgeo-world-sheet-mm, deviation D-S1)"; }
                     // reachable from a tool point without crossing the lining: of the vertices within R (at most 300, evenly spread), the share whose
                     // segment from the nearest tool point does not meet it; at least 20 % keeps the candidate
-                    if (liningCol != null)
+                    if (liningCol != null && rh != null)
+                    {
+                        if (!ReachLiningOk(liningCol, rh, out reachNote))
+                        {
+                            reachRefused++;
+                            Debug.Log("[Surgeo] world auto-add route: '" + f.name + "' is behind the lining: " + reachNote + " (" + rh.Why + "); left out.");
+                            if (behind.Length < 800) behind.Append(' ').Append(f.name).Append(';');
+                            continue;
+                        }
+                    }
+                    else if (liningCol != null)
                     {
                         int tested = 0, reachable = 0, stride = Mathf.Max(1, n / 300), seenNear = 0;
                         for (int i = 0; i < w3.Length; i++)
@@ -533,6 +569,7 @@ namespace Surgeo.Runtime
                     int eWhole = (int)Mathf.Min(2e9f, (float)System.Math.Max(System.Math.Abs(vol), area * System.Math.Max(thickness, 3f * sp)) * (cls == "sheet" ? 0.6f : 1f) / (sp * sp * sp));
                     // a slab: its mid-surface area (a closed mesh's area counts both faces) times its thickness (2 x reach, plus a closed sheet's own) over the coarse cell; a crop its share of the vertices
                     if (slab) { double mid = open ? area : 0.5 * area; eWhole = (int)System.Math.Min(2e9, mid * (2.0 * SlabReachM(s_SheetSlabM, open, thickness) + (open ? 0.0 : thickness)) / ((double)hCoarse * hCoarse * hCoarse)); e = (int)((long)eWhole * n / System.Math.Max(1, v.Length)); }
+                    reachC.Add(rh);
                     found.Add(new KeyValuePair<float, int>(nearest, cands.Count)); cands.Add(f); est.Add(e); inside.Add(n); thinOf.Add(thin); thick.Add(thickness);
                     clsOf.Add(cls); whyOf.Add(why); wholeEst.Add(eWhole); reachOf.Add(reachNote.Length > 0 ? reachNote + ", " : "");
                     { Vector3 flo = Vector3.positiveInfinity, fhi = Vector3.negativeInfinity; foreach (Vector3 q in w3) { flo = Vector3.Min(flo, q); fhi = Vector3.Max(fhi, q); } fullLo.Add(flo); fullHi.Add(fhi); cropLo.Add(lo); cropHi.Add(hi); }
@@ -550,12 +587,13 @@ namespace Surgeo.Runtime
                 foreach (MeshFilter sf in allC)
                 { if (sf == null || ClassOf(sf.name) <= 0 || !FineStatic(sf.name)) continue; MeshRenderer sr = sf.GetComponent<MeshRenderer>(); if (sr == null) continue; fbLo = Vector3.Min(fbLo, sr.bounds.min); fbHi = Vector3.Max(fbHi, sr.bounds.max); }
                 Func_Cells cells = (a, b) => { Vector3 e0 = b - a; return (long)(Mathf.CeilToInt(e0.x / hfa) + 10) * (Mathf.CeilToInt(e0.y / hfa) + 10) * (Mathf.CeilToInt(e0.z / hfa) + 10); };
-                int used = 0, taken = 0, left = 0;
+                int used = 0, taken = 0, left = 0, reachTaken = 0, reachRoute = 0, reachUsed = 0, reachLeft = 0;
                 var leftOut = new System.Text.StringBuilder();
                 foreach (var kv in found)
                 {
                     MeshFilter f = cands[kv.Value]; int e = est[kv.Value];
                     bool whole = clsOf[kv.Value] == "sheet";
+                    if (!whole && reachC[kv.Value] != null && plainSet.Contains(f) && f.sharedMesh.vertexCount < 200) whole = true;      // route: a small plain mesh is taken whole (its remainder could not be drawn: ConvertNow's 200-vertex floor)
                     if (whole && thinOf[kv.Value] && fineDiv > 0)
                     {
                         Vector3 ulo = Vector3.Min(fbLo, fullLo[kv.Value]), uhi = Vector3.Max(fbHi, fullHi[kv.Value]);
@@ -578,7 +616,7 @@ namespace Surgeo.Runtime
                     { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (a touching sheet is taken whole or not at all);"); continue; }
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
                     {
-                        left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (").Append((kv.Key * 1e3f).ToString("0")).Append(" mm, ~").Append(e).Append(");");
+                        left++; if (reachC[kv.Value] != null) reachLeft++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (").Append((kv.Key * 1e3f).ToString("0")).Append(" mm, ~").Append(e).Append(");");
                         continue;
                     }
                     string nm = f.name.Replace('_', ' ').Trim();
@@ -591,11 +629,14 @@ namespace Surgeo.Runtime
                         { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (even the crop would pass the fine box limit);"); continue; }
                         fbLo = ulo; fbHi = uhi;
                     }
-                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : R); used += e; taken++;
+                    ReachHit rc = reachC[kv.Value];
+                    if (rc != null) { reachTaken++; if (rc.ByRoute) reachRoute++; reachUsed += e; if (!whole) ReachAddPoints(rc.Pts); s_ReachNames.Add(nm); }
+                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : (rc != null ? R + ReachTag : R)); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
-                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + reachOf[kv.Value] + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the tool points") + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
+                    Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + reachOf[kv.Value] + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the " + (rc != null ? "route or contact points (-surgeo-world-auto-add-route)" : "tool points")) + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }
                 Debug.Log("[Surgeo] world auto-add: " + taken + " organs added (about " + used + " particles, budget " + budget + ")" + (left > 0 ? "; " + left + " left out for the budget or the body limit:" + leftOut : "") + ".");
+                if (reachOn) Debug.Log("[Surgeo] world auto-add route: " + reachTaken + " organs added by the route and contact rules (" + reachRoute + " for a tool's route, " + (reachTaken - reachRoute) + " for lying against the world's organs near the work; about " + reachUsed + " particles of the " + used + " used, budget " + budget + "); " + reachRefused + " refused by their own tests, " + reachLeft + " left out for the budget or the body limit.");
                 int baseCount = s_AddNames.Length;
                 s_AddNames = names.ToArray(); s_AddFine = fine.ToArray(); s_AddRadius = rad.ToArray();
                 s_AddAuto = new bool[names.Count];
@@ -632,7 +673,7 @@ namespace Surgeo.Runtime
         void AutoAddReport(int worldTotal)
         {
             if (!AutoAddWanted || s_AddAuto == null) return;
-            int extra = 0, count = 0;
+            int extra = 0, count = 0, reachCount = 0, reachExtra = 0;
             foreach (Organ o in _organs)
             {
                 if (o.Group != 2) continue;
@@ -640,9 +681,11 @@ namespace Surgeo.Runtime
                 if (i < 0 || i >= s_AddAuto.Length || !s_AddAuto[i]) continue;
                 extra += o.Nodes; count++;
                 s_AutoNearest.TryGetValue(s_AddNames[i], out float nd);
+                if (s_ReachNames.Contains(s_AddNames[i])) { reachCount++; reachExtra += o.Nodes; Debug.Log("[Surgeo] world auto-add route: '" + o.Name + "' built: " + o.Nodes + " particles (" + (s_AddRadius[i] > ReachTag ? "crop radius " + ((s_AddRadius[i] - ReachTag) * 1e3f).ToString("0") + " mm round its route or contact points" : "taken whole") + ")."); continue; }
                 Debug.Log("[Surgeo] world auto-add: '" + o.Name + "' built: " + o.Nodes + " particles (nearest tool point " + (nd * 1e3f).ToString("0.0") + " mm, crop radius " + (s_AddRadius[i] * 1e3f).ToString("0") + " mm).");
             }
             Debug.Log("[Surgeo] world auto-add: " + count + " organs, " + extra + " extra particles in a world of " + worldTotal + ".");
+            if (ReachWanted) Debug.Log("[Surgeo] world auto-add route: " + reachCount + " of them by the route and contact rules, " + reachExtra + " particles (the total above includes them; world " + worldTotal + ").");
         }
     }
 }
