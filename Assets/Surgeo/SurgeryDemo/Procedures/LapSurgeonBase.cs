@@ -180,6 +180,7 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts and the cannulas the soft bodies keep off.");
             }
             SolidStart();      // -surgeo-lap-tool-solid 1: the tools are solid to each other and to the static organs (LapSurgeonBase.Solid.cs)
+            ActGuardStart();      // -surgeo-lap-act-guard 1: acts only at the structure, burning tools not into other particle tissue (LapSurgeonBase.ActGuard.cs)
             if (StaticContacts)
             {
                 foreach (SoftBodyObject b in StaticContactBodies())
@@ -2601,6 +2602,7 @@ namespace Surgeo.Demo
             if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
             if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
             SolidStepReport();      // -surgeo-lap-tool-solid 1: what the checks did this step and their cost
+            ActGuardStepReport();      // -surgeo-lap-act-guard 1
             if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
             if (DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) { _checksumStep++; if (DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep); }      // SELFCHECK checksum and state lines
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
@@ -2667,6 +2669,7 @@ namespace Surgeo.Demo
         {
             if (inst == null || port == null) return;
             if (SolidOn) { port = SolidPort(inst, port); tip = SolidGate(inst, port, tip); }      // -surgeo-lap-tool-solid 1: not into another tool's shaft or a static organ
+            if (ActGuardOn) tip = ActBurnGate(inst, port, tip);      // -surgeo-lap-act-guard 1: a burning tool not into particle tissue it is not dividing
             Vector3 pivot = port.transform.position;
             inst.PlaceTip(tip, pivot, Anterior, roll);
             port.AlignWith(tip - pivot);

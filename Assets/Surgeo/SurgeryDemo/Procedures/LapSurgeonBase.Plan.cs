@@ -592,8 +592,10 @@ namespace Surgeo.Demo
                     yield return PlanPortIn(port);
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
                     _planTool = tool;
+                    int actRefused0 = _actRefused;      // -surgeo-lap-act-guard 1: a clip or tie not closed (the jaws away from the tube) leaves it not closed
                     foreach (float t in x.Shares) yield return PlanClip(s, t, tool, port);
-                    _planClosed.Add(s.Name);
+                    if (ActGuardOn && _actRefused > actRefused0) PlanFail(x, "not all closed: " + ActLastWhy);
+                    else _planClosed.Add(s.Name);
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
                 }
@@ -616,12 +618,14 @@ namespace Surgeo.Demo
                     yield return Jaws(tool, 1f, 0.3f);
                     yield return MoveTip(tool, port, at, 1.2f);
                     if (AimJawsOn) yield return JawsViewClose();
-                    yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThroughOf(s));
+                    bool cutHere = !ActGuardOn || ActJawsAtBody(tool, "cut", s.Name, body, at, TubeRadius(body, at, axis, 0.002f));      // -surgeo-lap-act-guard 1
+                    if (cutHere) yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThroughOf(s));
                     yield return Jaws(tool, 0f, 0.3f);
                     if (AimJawsOn) yield return JawsViewHold();
                     yield return Withdraw(tool, 1.6f);
                     JawsViewEnd();
                     _planTool = null;
+                    if (!cutHere) { PlanFail(x, "not cut: " + ActLastWhy); break; }
                     _planDivided.Add(s.Name);
                     yield return PlanDivided(s, tool, port);
                     break;

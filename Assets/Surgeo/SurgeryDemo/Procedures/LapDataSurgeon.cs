@@ -126,6 +126,15 @@ namespace Surgeo.Demo
             centre = PlanNow(s, t, out axis);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
             if (AimJawsOn) yield return JawsViewClose();      // -surgeo-lap-aim-jaws 1
+            if (ActGuardOn && !ActJawsAtBody(applier, clip ? "clip" : "tie", s.Name, body, centre, radius))
+            {
+                // -surgeo-lap-act-guard 1: the jaws are not at the tube: no clip or tie where they are; they back off from where they are (the plan says NOT DONE)
+                yield return Jaws(applier, 0.6f, 0.25f);
+                Vector3 jawsAt = applier.Tip.position;
+                yield return MoveTip(applier, port, jawsAt - (jawsAt - port.transform.position).normalized * 0.015f, 1.6f);
+                JawsViewEnd();
+                yield break;
+            }
             Transform placed = null, barA = null, barB = null;
             if (clip && Clip != null)
             {

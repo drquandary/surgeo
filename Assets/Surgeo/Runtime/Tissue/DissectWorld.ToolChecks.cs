@@ -34,6 +34,10 @@ namespace Surgeo.Runtime
     //                      image (Endoscope.MaskDiameter) and not hidden, a ray from the lens to 3 mm short of it meeting no other tool, no
     //                      drawn static surface and no world particle (2 or more of one organ). FAIL when off screen or hidden; it says by
     //                      what. Clips are all tested; cuts at most once per -surgeo-selfcheck-tools-view-every (15) steps for each tool.
+    //                      An act with no tool within 40 mm (tool='none') counts off screen: it was made where no jaws were; the reason
+    //                      names the nearest working end and its distance.
+    //   (b) clip, here too: a clip FAILs (placed_off_tissue) when put on farther than the tube's radius + 2 mm from what it squeezes
+    //                      (TcClipPlaceLimit, read in DissectWorld.SelfCheck.cs).
     //   tools_cost (INFO): the measured time of these checks in the step.
     // Generic: no case, organ or step names in any decision. Test-only readings; nothing in the simulation changes.
     public sealed partial class DissectWorld
@@ -375,6 +379,7 @@ namespace Surgeo.Runtime
             _tcViewLast[key] = _step;
             v.Tested++;
             string why = ViewTest(tool, at, out bool off, out bool hidden);
+            if (tool == null) why = NoToolWhy(action, at);      // counted off screen (as before), with a clearer reason
             if (off) v.Off++;
             if (hidden) v.Hidden++;
             if (off || hidden)
@@ -385,6 +390,29 @@ namespace Surgeo.Runtime
             long dt = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
             _tcViewTests++; _tcViewMax = Math.Max(_tcViewMax, dt);
         }
+
+        /// <summary>(w) an action with no tool within 40 mm: which working end is nearest and how far; the act was made where no tool was.</summary>
+        string NoToolWhy(string action, Vector3 at)
+        {
+            LapInstrument near = null; float d = float.MaxValue;
+            foreach (LapInstrument li in LapInstrument.All)
+            {
+                if (li == null || !li.isActiveAndEnabled || li.Tip == null || li.Tool == LapTool.Scope) continue;
+                float e = (JawEnd(li) - at).magnitude;
+                if (e < d) { d = e; near = li; }
+            }
+            return "no tool at the " + action + ": " + (near != null ? "the nearest working end (" + near.name + ") " + (d * 1000f).ToString("0") + " mm away" : "no tool in the scene") +
+                   ", over 40 mm; the " + action + " was made where no jaws were";
+        }
+
+        // (b) with -surgeo-selfcheck-tools (DissectWorld.SelfCheck.cs): a clip FAILs (placed_off_tissue) when its pivot at placement lies more than
+        // the structure's radius + TcClipPlaceSpare from the nearest particle it squeezes. Run K1 (12-04): clips closed where the applier
+        // stopped 16 to 115 mm short read d_nearest_squeezed_at_placement_mm 18 to 112 and PASSED ((b) measured only drift since placement).
+        // Stored runs' clips put on at the tube read 0.1 to 3.8 mm. Every clip's reach is the structure's radius x TcClipReachPerRadius
+        // (LapSurgeonBase.WorldClip, LapDataSurgeon.PlanClip, LapCholeSurgeon), so the radius is read back from it.
+        const float TcClipReachPerRadius = 1.8f;
+        const float TcClipPlaceSpare = 0.002f;
+        static float TcClipPlaceLimit(float reach) => reach / TcClipReachPerRadius + TcClipPlaceSpare;
 
         Vector3 JawEnd(LapInstrument li) => li.Tip.position + li.transform.forward * Mathf.Max(0f, JawReachCached(li));
 
