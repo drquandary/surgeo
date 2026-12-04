@@ -12,6 +12,10 @@
 [Surgeo] SELFCHECK floater step=1 loose=0 particles=0 largest=0 PASS
 [Surgeo] SELFCHECK shaft step=1 tool='Grasper 1' depth=0.00 into='particles' PASS
 [Surgeo] SELFCHECK bag step='Step one' bagged_particles=0 INFO
+[Surgeo] SELFCHECK tool_pair step='Step one' tools='none' no two tools in the body PASS
+[Surgeo] SELFCHECK tool_in_organ step='Step one' tool='Grasper 1' depth_mm=0.40 organ='Static organ C' how='static as built' part='shaft' static_mm=0.40 static_organ='Static organ C' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.00 static_samples=40 particle_samples=8 PASS
+[Surgeo] SELFCHECK no_clear_way step='Step one' tool='Grasper 1' blocked_moves=0 blocked_samples=0 depth_mm=0.00 organ='none' how='none' PASS
+[Surgeo] SELFCHECK tools_cost step='Step one' ticks=80 mean_us=120 max_us=410 particle_chunks=64 view_tests=0 view_max_us=0 INFO
 [Surgeo] Plan: clip with clip_applier_1 on duct done in 30.0 s.
 [Surgeo] SELFCHECK checksum step=2 sim=300 n=1000 sum=4e5f6a7b
 [Surgeo] SELFCHECK census step='Step two' not_levelset=0 static_levelset=14 PASS
@@ -27,4 +31,11 @@
 [Surgeo] Plan (world): 4000 particles of specimen and what is joined to it in the bag (4100 marked, 100 kept in the patient as still held).
 [Surgeo] Plan: bag with bag_1 on specimen done in 12.0 s.
 [Surgeo] SELFCHECK bag step='Step two' bagged_particles=4000 INFO
+[Surgeo] SELFCHECK tool_pair step='Step two' tools='Clip applier 1 | Grasper 1' overlap_mm=0.00 closest_gap_mm=3.20 parts='shaft x shaft' samples=90 PASS
+[Surgeo] SELFCHECK tool_in_organ step='Step two' tool='Clip applier 1' depth_mm=0.00 organ='none' how='none' part='none' static_mm=0.00 static_organ='none' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.00 static_samples=45 particle_samples=9 PASS
+[Surgeo] SELFCHECK tool_in_organ step='Step two' tool='Grasper 1' depth_mm=0.60 organ='Organ A' how='particles in it' part='shaft' static_mm=0.00 static_organ='none' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.60 static_samples=45 particle_samples=9 PASS
+[Surgeo] SELFCHECK no_clear_way step='Step two' tool='Clip applier 1' blocked_moves=1 blocked_samples=30 depth_mm=0.40 organ='Organ A' how='particles in the shaft' PASS
+[Surgeo] SELFCHECK no_clear_way step='Step two' tool='Grasper 1' blocked_moves=0 blocked_samples=0 depth_mm=0.00 organ='none' how='none' PASS
+[Surgeo] SELFCHECK action_view step='Step two' action='clip' tool='Clip applier 1' tissue='Duct (vessel)' actions=1 tested=1 off_screen=0 hidden=0 most_by='none' PASS
+[Surgeo] SELFCHECK tools_cost step='Step two' ticks=90 mean_us=150 max_us=520 particle_chunks=72 view_tests=1 view_max_us=1800 INFO
 [Surgeo] SELFCHECK checksum step=1002 sim=450 n=1000 sum=8c9d0e1f

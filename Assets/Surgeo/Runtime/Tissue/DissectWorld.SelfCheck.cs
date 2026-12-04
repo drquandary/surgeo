@@ -84,6 +84,7 @@ namespace Surgeo.Runtime
         {
             if (!SelfCheck) return;
             _scClips.Add(new ScClip { Name = name, Organ = organ, At = centre, Axis = axis, Squeeze = squeeze, Half = half, Reach = reach, Open = open, Version = _posVersion, Slot = slot });
+            ToolChecksNoteAction("clip", centre, organ);      // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs): is the clip seen
         }
 
         /// <summary>The clip just placed (its model drawn): the latest request without one belongs to it.</summary>
@@ -98,6 +99,7 @@ namespace Surgeo.Runtime
         {
             if (!SelfCheck || !_built) return;
             PieceChecksTick();      // -surgeo-selfcheck-pieces (DissectWorld.PieceChecks.cs): before the tips' snapshot below, on the same values
+            ToolChecksTick();       // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs): before this step's readback request
             CensusTick();
             if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
@@ -624,6 +626,7 @@ namespace Surgeo.Runtime
             foreach (var kv in _scTip) Debug.Log(head + "tip step='" + step + "' tool='" + kv.Key + "' deepest_mm=" + (kv.Value * 1000f).ToString("0.00") + " " + (kv.Value <= SelfCheckLimit ? "PASS" : "FAIL"));
             _scTip.Clear();
             MotionChecksReport(head, step);
+            ToolChecksReport(head, step);      // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs)
             // (e) instruments in static organs
             if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
             if (StaticSplatRenderer.StaticDepthOrgans > 0)

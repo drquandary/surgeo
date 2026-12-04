@@ -16,8 +16,12 @@ Checks (generic; each per step in the log, one verdict here):
       The checksum lines are counted as info (bench.py compares them between runs). The census's static_levelset=M (from
       -surgeo-selfcheck-static-levelset 1) is shown on the (a) line; (a)'s verdict stays the player's.
   (p) the procedure completes: every action of the plan ("Plan: playing ...: M actions") ends with a "done in" line.
+  (k) tool against tool, (r) tools in organs, (n) moves with no clear way, (w) clips and cuts in view (-surgeo-selfcheck-tools 1,
+      DissectWorld.ToolChecks.cs): the player's verdicts per step (kinds tool_pair, tool_in_organ, no_clear_way, action_view); the
+      tools_cost lines are shown as info. Not the "(w) wall lining" line above, which is information about the lining's bake.
 The last line is always "GATE: PASS" or "GATE: FAIL (letters)": (a) to (h) and (p) are required, and (t), (u), (s) when the run's flags
-hold -surgeo-selfcheck-pieces 1 (or their lines are in the log). (b), (c), (t) are required only when the procedure in the log attempts
+hold -surgeo-selfcheck-pieces 1 (or their lines are in the log), and (k), (r), (n) when they hold -surgeo-selfcheck-tools 1 (or their lines
+are in the log); (w) then too when the procedure attempts a clip or there are action_view lines. (b), (c), (t) are required only when the procedure in the log attempts
 a clip, a bag step, or has tube tissue (the planner's own lines; else "n/a (the procedure ...)"). A required check with no lines, or one
 that reads n/a, fails ("x n/a"). (b) shows each group's size ("holds N particles", "[few particles]" under 8; the verdict is the player's).
   python selfcheck_summary.py [--flags "the run's flags"] LOG...      python selfcheck_summary.py --selftest   (selfcheck_fixtures/)
@@ -31,7 +35,9 @@ LIMIT_MM = 1.0
 # (StaticSolid.cs:18), which (e) never reads: 8.00 mm in (e) is a measured depth.
 DEPTH_CLAMP_MM = 31.75
 KV = re.compile(r"(\w+)=('[^']*'|\S+)")
-GATE_LETTERS = "abcdefghptus"
+GATE_LETTERS = "abcdefghptuskrnw"
+TOOL_KINDS = ("tool_pair", "tool_in_organ", "no_clear_way", "action_view")
+PAIR_LIMIT_MM = 0.5      # (k): the C# limit (DissectWorld.ToolChecks.cs TcPairLimit); the verdict is the player's
 FEW_PARTICLES = 8      # a (b) group under this is tagged "[few particles]"; the verdict is unchanged (the SELFCHECK clip line has no "need" count)
 
 
@@ -167,6 +173,108 @@ def pieces_on(flags):
     """True when the run's flags (a string or a list) set -surgeo-selfcheck-pieces to anything but 0 (any occurrence: the safe side)."""
     f = flags.split() if isinstance(flags, str) else list(flags or [])
     return any(x == "-surgeo-selfcheck-pieces" and i + 1 < len(f) and f[i + 1] not in ("0", "0.0") for i, x in enumerate(f))
+
+
+def tools_on(flags):
+    """True when the run's flags (a string or a list) set -surgeo-selfcheck-tools to anything but 0."""
+    f = flags.split() if isinstance(flags, str) else list(flags or [])
+    return any(x == "-surgeo-selfcheck-tools" and i + 1 < len(f) and f[i + 1] not in ("0", "0.0") for i, x in enumerate(f))
+
+
+def tool_lines(rows, mark, on, off, need_clip):
+    """(k), (r), (n), (w): -surgeo-selfcheck-tools 1. One verdict per tool pair, tool, tool, action and tool; a step's FAIL fails it."""
+    out = []
+
+    def num(r, k):
+        try:
+            return float(r.get(k, "0"))
+        except ValueError:
+            return float("inf")
+    # (k)
+    kr = [r for r in rows if r["kind"] == "tool_pair"]
+    pairs = {}
+    for r in kr:
+        if r.get("tools", "none") != "none":
+            pairs.setdefault(r["tools"], []).append(r)
+    for k, rs in sorted(pairs.items()):
+        fails = [r for r in rs if r["verdict"] != "PASS"]
+        w = max(rs, key=lambda r: num(r, "overlap_mm"))
+        mark("k", not fails)
+        out.append("  (k) tools %s: worst overlap %s mm (%s; limit %.1f), closest gap %s mm, %d of %d steps fail: %s" % (
+            k, w.get("overlap_mm", "?"), w.get("parts", "?"), PAIR_LIMIT_MM, w.get("closest_gap_mm", "?"), len(fails), len(rs), "FAIL" if fails else "PASS"))
+    if kr and not pairs:
+        bad = [r for r in kr if r["verdict"] != "PASS"]
+        out.append("  (k) tool against tool: no two tools in the body together: %s" % ("FAIL" if bad else "PASS"))
+        mark("k", not bad)
+    if not kr:
+        out.append("  (k) tool against tool: " + ("no tool_pair lines: n/a" if on else off))
+        mark("k", None)
+    # (r)
+    rr = [r for r in rows if r["kind"] == "tool_in_organ"]
+    tools = {}
+    for r in rr:
+        if r.get("tool", "none") != "none":
+            tools.setdefault(r["tool"], []).append(r)
+    for t, rs in sorted(tools.items()):
+        fails = [r for r in rs if r["verdict"] != "PASS"]
+        w = max(rs, key=lambda r: num(r, "depth_mm"))
+        mark("r", not fails)
+        out.append("  (r) %s in an organ: worst %s mm (%s, %s, its %s; limit %.1f), %d of %d steps fail: %s" % (
+            t, w.get("depth_mm", "?"), w.get("organ", "?"), w.get("how", "?"), w.get("part", "?"), LIMIT_MM, len(fails), len(rs), "FAIL" if fails else "PASS"))
+    if rr and not tools:
+        bad = [r for r in rr if r["verdict"] != "PASS"]
+        out.append("  (r) tools in organs: no tool in the body: %s" % ("FAIL" if bad else "PASS"))
+        mark("r", not bad)
+    if not rr:
+        out.append("  (r) tools in organs: " + ("no tool_in_organ lines: n/a" if on else off))
+        mark("r", None)
+    # (n)
+    nr = [r for r in rows if r["kind"] == "no_clear_way"]
+    tools = {}
+    for r in nr:
+        if r.get("tool", "none") != "none":
+            tools.setdefault(r["tool"], []).append(r)
+    for t, rs in sorted(tools.items()):
+        fails = [r for r in rs if r["verdict"] != "PASS"]
+        moves = sum(int(num(r, "blocked_moves")) for r in rs if num(r, "blocked_moves") != float("inf"))
+        if moves == 0 and not fails:
+            mark("n", True)
+            continue      # never sent with no clear way: one summary line below
+        w = max(rs, key=lambda r: num(r, "depth_mm"))
+        mark("n", not fails)
+        out.append("  (n) %s sent %d times to a goal with no clear way: worst %s mm in %s (%s), %d of %d steps fail: %s" % (
+            t, moves, w.get("depth_mm", "?"), w.get("organ", "?"), w.get("how", "?"), len(fails), len(rs), "FAIL" if fails else "PASS"))
+    if nr and not any(l.startswith("  (n) ") for l in out):
+        bad = [r for r in nr if r["verdict"] != "PASS"]
+        out.append("  (n) moves with no clear way: none of the tools in the body was sent to a goal with no clear way: %s" % ("FAIL" if bad else "PASS"))
+        mark("n", not bad)
+    if not nr:
+        out.append("  (n) moves with no clear way: " + ("no no_clear_way lines: n/a" if on else off))
+        mark("n", None)
+    # (w)
+    wr = [r for r in rows if r["kind"] == "action_view"]
+    acts = {}
+    for r in wr:
+        acts.setdefault((r.get("action", "?"), r.get("tool", "?")), []).append(r)
+    for (a, t), rs in sorted(acts.items()):
+        fails = [r for r in rs if r["verdict"] != "PASS"]
+        tot = lambda k: sum(int(num(r, k)) for r in rs if num(r, k) != float("inf"))
+        by = {}
+        for r in fails:
+            by[r.get("most_by", "?")] = by.get(r.get("most_by", "?"), 0) + 1
+        mark("w", not fails)
+        out.append("  (w) %s by %s: %d actions, %d tested, %d off screen, %d hidden%s, %d of %d steps fail: %s" % (
+            a, t, tot("actions"), tot("tested"), tot("off_screen"), tot("hidden"),
+            " (most by " + max(by.items(), key=lambda kv: kv[1])[0] + ")" if by else "", len(fails), len(rs), "FAIL" if fails else "PASS"))
+    if not wr:
+        out.append("  (w) clips and cuts in view: " + (("no action_view lines: n/a" if need_clip else "n/a (no clip or cut in the log)") if on else off))
+        mark("w", None)
+    cost = [r for r in rows if r["kind"] == "tools_cost"]
+    if cost:
+        mean = [num(r, "mean_us") for r in cost if num(r, "mean_us") != float("inf")]
+        out.append("      tool checks' cost: mean of the step means %.0f us, worst step mean %.0f us, worst single step %.0f us, worst view test %.0f us (info)" % (
+            sum(mean) / max(1, len(mean)), max(mean or [0.0]), max(num(r, "max_us") for r in cost), max(num(r, "view_max_us") for r in cost)))
+    return out
 
 
 def summary_lines(paths, flags=None):
@@ -448,13 +556,18 @@ def summary_lines(paths, flags=None):
     if not sh:
         out.append("  (s) instrument shafts in tissue: " + ("no shaft lines: n/a" if pieces else off))
         mark("s", None)
+    # (k), (r), (n), (w): -surgeo-selfcheck-tools 1
+    tools = tools_on(flags) or any(r["kind"] in TOOL_KINDS for r in rows)
+    need_w = tools and ("clip" in PLAN["verbs"] or any(r["kind"] == "action_view" for r in rows))
+    out += tool_lines(rows, mark, tools, off, "clip" in PLAN["verbs"])
     ck = [r for r in rows if r["kind"] == "checksum"]
     if ck:      # bench.py compares the lines themselves between runs; the end-of-run line has step = last procedure step + 1000
         out.append("  checksum: %d lines, %s (info)" % (len(ck), "with the end-of-run line" if any(num(r, "step") >= 1000 for r in ck) else "no end-of-run line"))
     # the verdict line: always printed, always last
     bad = []
     for x in GATE_LETTERS:
-        if (x in "tus" and not pieces) or (x == "b" and not need_b) or (x == "c" and not need_c) or (x == "t" and not need_t):
+        if (x in "tus" and not pieces) or (x == "b" and not need_b) or (x == "c" and not need_c) or (x == "t" and not need_t) \
+                or (x in "krn" and not tools) or (x == "w" and not need_w):
             continue
         v = VERDICTS.get(x, [])
         if False in v:
@@ -487,6 +600,7 @@ FIXTURES = [
     ("handmade_e_clamp.log", None, {"e": False}),
     ("handmade_g_info_only.log", None, {"g": None}),                                     # INFO lines only: was PASS
     ("handmade_a_static_levelset.log", None, {"a": False}),                              # census with static_levelset=M, one step failing
+    ("handmade_tools_fail.log", None, {"k": False, "r": False, "n": False, "w": False}),  # run I5's faults: shafts crossed, a shaft in the liver, a clip out of sight
 ]
 
 
@@ -576,6 +690,16 @@ def selftest():
         bad.append("(a) static_levelset key")
     if not any("; up to 14 static organs in view" in l for l in run("handmade_all_pass.log")) or any("static organs in view have" in l for l in run("real_final2_ls.log")):
         bad.append("(a) static_levelset shown only when the key is there")
+    # (k), (r), (n), (w): -surgeo-selfcheck-tools 1. Off and no lines: not gated; on and no lines: n/a fails; the I5-like fixture fails all four
+    out = run("real_final2_ls.log", "-surgeo-selfcheck 1 -surgeo-selfcheck-tools 1")
+    if out[-1] != "GATE: FAIL (a, e, f, g, h, k n/a, r n/a, n n/a, w n/a)":
+        bad.append("tools switch on, no tool lines: %s" % out[-1])
+    out = run("handmade_tools_fail.log")
+    if not out[-1].endswith("k, r, n, w)")             or "  (k) tools Clip applier 1 | Grasper 2: worst overlap 3.10 mm (shaft x shaft; limit 0.5), closest gap -3.10 mm, 1 of 1 steps fail: FAIL" not in out             or "  (r) Clip applier 1 in an organ: worst 24.00 mm (Liver, particles round it, its shaft; limit 1.0), 1 of 1 steps fail: FAIL" not in out             or "  (r) Grasper 2 in an organ: worst 3.25 mm (Parenchyma of pancreas, static as built, its working end; limit 1.0), 1 of 1 steps fail: FAIL" not in out             or "  (n) Clip applier 1 sent 3 times to a goal with no clear way: worst 24.00 mm in Liver (particles round the shaft), 1 of 1 steps fail: FAIL" not in out             or "  (w) clip by Clip applier 1: 3 actions, 3 tested, 0 off screen, 2 hidden (most by world Gall bladder (14 particles on the line)), 1 of 1 steps fail: FAIL" not in out             or "  (w) cut by Scissors 1: 12 actions, 1 tested, 0 off screen, 0 hidden, 0 of 1 steps fail: PASS" not in out:
+        bad.append("tools fail fixture: %s" % out[-1])
+    out = run("handmade_all_pass.log")
+    if "  (n) Clip applier 1 sent 1 times to a goal with no clear way: worst 0.40 mm in Organ A (particles in the shaft), 0 of 1 steps fail: PASS" not in out             or "  (k) tool against tool: no two tools in the body together: PASS" in out or not any(l.startswith("      tool checks' cost:") for l in out):
+        bad.append("tools all-pass lines")
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d fixtures; every check of %s fails on one and passes on one)" % (len(FIXTURES), ", ".join(GATE_LETTERS)))
     return 1 if bad else 0
 

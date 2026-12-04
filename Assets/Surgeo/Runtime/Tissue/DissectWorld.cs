@@ -3281,6 +3281,7 @@ namespace Surgeo.Runtime
             for (int bi = 0; bi < _bodies.Count; bi++) if (_bodies[bi].Body == body) { mine = bi; break; }
             if (mine < 0) return;
             _sweeps.Add(new Sweep { Organ = mine, B0 = CoreConvert.ToVector3(sweep.Base0), T0 = CoreConvert.ToVector3(sweep.Tip0), B1 = CoreConvert.ToVector3(sweep.Base1), T1 = CoreConvert.ToVector3(sweep.Tip1) });
+            ToolChecksNoteAction("cut", 0.25f * CoreConvert.ToVector3(sweep.Base0 + sweep.Tip0 + sweep.Base1 + sweep.Tip1), mine);      // -surgeo-selfcheck-tools (organs [0, _bodyCount) are the bodies')
         }
 
         // -surgeo-dissect-world-cut-ms: the main thread time a step gives the blade sweeps (default 10 ms, at least one sweep
