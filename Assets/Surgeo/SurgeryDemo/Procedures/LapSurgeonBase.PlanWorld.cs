@@ -768,7 +768,9 @@ namespace Surgeo.Demo
         {
             bool engage = tool != null && x.Verb != "look";
             if (engage) tool.Engaged = true;
+            ActGuardBegin(s.World, s.Name, tool);      // -surgeo-lap-act-guard 1: the tissue this action divides (left out of the burn guard)
             yield return PlanActWorldBody(x, keep, s, tool);
+            ActGuardEnd();
             if (engage && tool != null) tool.Engaged = false;
         }
 
@@ -827,7 +829,7 @@ namespace Surgeo.Demo
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
                     _planTool = tool;
                     bool allOn = true;
-                    foreach (float share in x.Shares) { yield return WorldClip(s, share, tool, port); if (!_worldClipOn) { allOn = false; PlanFail(x, "the world took no clip at " + (share * 100f).ToString("0") + " %"); } }
+                    foreach (float share in x.Shares) { yield return WorldClip(s, share, tool, port); if (!_worldClipOn) { allOn = false; PlanFail(x, "the world took no clip at " + (share * 100f).ToString("0") + " %" + ActTakeNote()); } }
                     if (allOn) _planClosed.Add(s.Name);
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
@@ -1326,6 +1328,7 @@ namespace Surgeo.Demo
             // the pieces it is in before the first sweep: "through" is a rise above this, not pieces >= 2
             WorldBaseline before = WorldBefore(t);
             bool through = false; string numbers = "";
+            bool actRefused = false;      // -surgeo-lap-act-guard 1: the jaws were not at the tube: no cut
             // across the tube: the blade's edge along the shaft's way through it, swept across the tube's width as the
             // jaws close; again wider while it is still in one piece
             for (int round = 0; round < 3; round++)
@@ -1339,6 +1342,7 @@ namespace Surgeo.Demo
                 Vector3 u = Vector3.Cross(axis, v).normalized;
                 float half = (r + s.CutHalf) * (1f + 0.5f * round);
                 int steps = Mathf.Clamp(s.CutSteps / 3, 3, 12);
+                if (ActGuardOn && !ActJawsAtWorld(tool, "cut", s.Name, t, at, r)) { actRefused = true; break; }      // -surgeo-lap-act-guard 1: not cut where the jaws are not
                 // what is in the jaws goes too: each sheet that touches this tube (its Touches) and has points inside the cut square
                 // is cut by the same sweeps (they count as intended: the strip it left on the tube parts at the tube's own cut)
                 // a sheet with CutAcross (not Narrow) is cut across its full width; every other sheet, a Narrow one too, by the square as before
@@ -1376,7 +1380,7 @@ namespace Surgeo.Demo
             // not through means not divided: the bag and the checks trust this set
             _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
             if (through) _planDivided.Add(s.Name);
-            else PlanFail(x, "not through: " + numbers);
+            else PlanFail(x, actRefused ? "not cut: " + ActLastWhy : "not through: " + numbers);
         }
 
         /// <summary>Indices of the tissue's points near the cut plane through at (normal axis): within 3 mm along it and radius across.</summary>
@@ -1777,6 +1781,17 @@ namespace Surgeo.Demo
                 squeeze.Normalize();
                 radius = s_ClipRecount ? _slabReach / 1.8f : WorldRadius(t, centre, axis, 0.002f);
                 yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.2f);
+            }
+            if (ActGuardOn && !ActJawsAtWorld(applier, applier.Tool == LapTool.ClipApplier ? "clip" : "tie", s.Name, t, centre, radius))
+            {
+                // -surgeo-lap-act-guard 1: the jaws are not at the structure (they stopped short of it): no clip where they are; they back off
+                // from where they are, and the caller's PlanFail writes the "Plan: NOT DONE" line (the plan goes on)
+                _worldClipOn = false;
+                yield return Jaws(applier, 0.6f, 0.25f);
+                Vector3 jawsAt = applier.Tip.position;
+                yield return MoveTip(applier, port, jawsAt - (jawsAt - port.transform.position).normalized * 0.015f, 1.6f);
+                JawsViewEnd();
+                yield break;
             }
             if (openGap > 0f && DissectWorld.Instance != null) DissectWorld.Instance.ClipOpenNext(openGap, openLen);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);

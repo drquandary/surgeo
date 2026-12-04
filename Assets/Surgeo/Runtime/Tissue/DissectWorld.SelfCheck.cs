@@ -614,11 +614,13 @@ namespace Surgeo.Runtime
                 }
                 string fail = "";
                 if (n == 0) fail = "empty_group";
+                else if (ToolChecks && c.NearSq0 > TcClipPlaceLimit(c.Reach)) fail = "placed_off_tissue";      // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs)
                 else if (dGroup > c.NearSq0 + SelfCheckLimit) fail = "off_its_group";
                 else for (int i = 0; i < n && c.D0 != null && i < c.D0.Length; i++)
                     if ((x[c.Group[i]] - mean).magnitude > 2f * Mathf.Max(c.D0[i], 0.0005f)) { fail = "torn"; break; }
                 if (fail == "torn" && s_ScClipWhy) ClipTornWhy(c, x, mean, step);
                 string reason = (fail != "" ? " reason=" + fail : "") + " with_specimen=" + (withSpec ? 1 : 0) + " d_nearest_squeezed_at_placement_mm=" + (float.IsNaN(c.NearSq0) ? "none" : (c.NearSq0 * 1000f).ToString("0.00"));
+                if (ToolChecks) reason += " placed_limit_mm=" + (TcClipPlaceLimit(c.Reach) * 1000f).ToString("0.00");      // -surgeo-selfcheck-tools: (b)'s placement limit
                 bool pass = fail == "";
                 Debug.Log(head + "clip step='" + step + "' clip='" + c.Mark.name + "' tissue='" + c.Name + "' squeezed=" + n + " d_squeezed_mm=" + (n > 0 ? ((mean - p).magnitude * 1000f).ToString("0.00") : "none") + " d_nearest_squeezed_mm=" + (n > 0 ? (dGroup * 1000f).ToString("0.00") : "none") + " d_nearest_particle_mm=" + (dNear < float.MaxValue ? (dNear * 1000f).ToString("0.00") : "none") + " offset_when_placed_mm=" + (float.IsNaN(c.FirstOffset) ? "none" : (c.FirstOffset * 1000f).ToString("0.00")) + " drift_mm=" + (drift < float.MaxValue ? (drift * 1000f).ToString("0.00") : "none") + " turn_deg=" + (turnKnown ? turn.ToString("0.0") : "n/a") + reason + " " + (pass ? "PASS" : "FAIL"));
             }

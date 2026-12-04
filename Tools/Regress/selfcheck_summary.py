@@ -7,7 +7,8 @@ Shared by the chain scripts (see paper2_chain.py):
 Checks (generic; each per step in the log, one verdict here):
   (a) organs in the scope frustum not drawn by the level-set path: every step must read 0.
   (b) each placed clip: how far its drawn pivot has drifted from its squeezed group's centroid since it was placed (the pivot is off the
-      vessel by design): at most 1 mm; an empty group fails.
+      vessel by design): at most 1 mm; an empty group fails. With -surgeo-selfcheck-tools 1 a clip whose pivot at placement lies more than
+      the tube's radius + 2 mm from what it squeezes fails too (placed_off_tissue: closed where the applier stopped short, run K1).
   (c) the specimen is in the bag by the end: the world's own count (the last "SELFCHECK bag ... bagged_particles=N" line, else the
       last "particles of X and what is joined to it in the bag" line) must be > 0 and no "still held ... none bagged" or NOT DONE
       note may be the last bag line. A bag action with no world count FAILS (it used to pass as "1 particles").
@@ -263,6 +264,8 @@ def tool_lines(rows, mark, on, off, need_clip):
         for r in fails:
             by[r.get("most_by", "?")] = by.get(r.get("most_by", "?"), 0) + 1
         mark("w", not fails)
+        if t == "none":      # no tool within 40 mm of the act: it was made where no jaws were (counted off screen)
+            t = "no tool (made where no jaws were)"
         out.append("  (w) %s by %s: %d actions, %d tested, %d off screen, %d hidden%s, %d of %d steps fail: %s" % (
             a, t, tot("actions"), tot("tested"), tot("off_screen"), tot("hidden"),
             " (most by " + max(by.items(), key=lambda kv: kv[1])[0] + ")" if by else "", len(fails), len(rs), "FAIL" if fails else "PASS"))
@@ -355,8 +358,12 @@ def summary_lines(paths, flags=None):
         cb = cb or not ok
         spec = any(r.get("with_specimen") == "1" for r in rs)
         sq = rs[0].get("squeezed", "?")
-        out.append("  (b) clip %s: holds %s particles%s, pivot to nearest squeezed particle at placement %s mm, worst now %s mm, %d of %d steps fail%s%s (info: PCA drift worst %s mm, turn worst %s deg): %s"
+        # -surgeo-selfcheck-tools 1 adds placed_limit_mm (the tube's radius + 2 mm): a clip put on farther than that from what it squeezes
+        # fails with reason placed_off_tissue (run K1: clips closed where the applier stopped, 18 to 112 mm off the tube)
+        lim = rs[0].get("placed_limit_mm")
+        out.append("  (b) clip %s: holds %s particles%s, pivot to nearest squeezed particle at placement %s mm%s, worst now %s mm, %d of %d steps fail%s%s (info: PCA drift worst %s mm, turn worst %s deg): %s"
                    % (k, sq, " [few particles]" if sq.isdigit() and int(sq) < FEW_PARTICLES else "", rs[0].get("d_nearest_squeezed_at_placement_mm", "n/a"),
+                      " (limit %s mm: the tube's radius + 2)" % lim if lim else "",
                       "%.2f" % mm("d_nearest_squeezed_mm") if mm("d_nearest_squeezed_mm") != float("inf") else "n/a", fails, len(rs),
                       " [" + ", ".join("%s x%d" % kv for kv in sorted(reasons.items())) + "]" if reasons else "",
                       ", with the specimen from some step" if spec else "",
@@ -601,6 +608,7 @@ FIXTURES = [
     ("handmade_g_info_only.log", None, {"g": None}),                                     # INFO lines only: was PASS
     ("handmade_a_static_levelset.log", None, {"a": False}),                              # census with static_levelset=M, one step failing
     ("handmade_tools_fail.log", None, {"k": False, "r": False, "n": False, "w": False}),  # run I5's faults: shafts crossed, a shaft in the liver, a clip out of sight
+    ("handmade_b_placed_off.log", None, {"b": False, "w": False}),                       # run K1: a clip closed 22 mm off the tube, one by no tool
 ]
 
 
@@ -697,6 +705,11 @@ def selftest():
     out = run("handmade_tools_fail.log")
     if not out[-1].endswith("k, r, n, w)")             or "  (k) tools Clip applier 1 | Grasper 2: worst overlap 3.10 mm (shaft x shaft; limit 0.5), closest gap -3.10 mm, 1 of 1 steps fail: FAIL" not in out             or "  (r) Clip applier 1 in an organ: worst 24.00 mm (Liver, particles round it, its shaft; limit 1.0), 1 of 1 steps fail: FAIL" not in out             or "  (r) Grasper 2 in an organ: worst 3.25 mm (Parenchyma of pancreas, static as built, its working end; limit 1.0), 1 of 1 steps fail: FAIL" not in out             or "  (n) Clip applier 1 sent 3 times to a goal with no clear way: worst 24.00 mm in Liver (particles round the shaft), 1 of 1 steps fail: FAIL" not in out             or "  (w) clip by Clip applier 1: 3 actions, 3 tested, 0 off screen, 2 hidden (most by world Gall bladder (14 particles on the line)), 1 of 1 steps fail: FAIL" not in out             or "  (w) cut by Scissors 1: 12 actions, 1 tested, 0 off screen, 0 hidden, 0 of 1 steps fail: PASS" not in out:
         bad.append("tools fail fixture: %s" % out[-1])
+    # (b) placed_off_tissue and (w) by no tool (-surgeo-selfcheck-tools 1, run K1)
+    out = run("handmade_b_placed_off.log")
+    if not any(l.startswith("  (b) clip Clip on artery 1: holds 67 particles, pivot to nearest squeezed particle at placement 22.32 mm (limit 2.90 mm: the tube's radius + 2),")
+               and "[placed_off_tissue x1]" in l and l.endswith(": FAIL") for l in out)             or not any(l.startswith("  (b) clip Clip on artery 2: holds 70 particles, pivot to nearest squeezed particle at placement 0.80 mm (limit 2.90 mm") and l.endswith(": PASS") for l in out)             or not any(l.startswith("  (w) clip by no tool (made where no jaws were): 1 actions, 1 tested, 1 off screen, 0 hidden (most by no tool at the clip:") and l.endswith(": FAIL") for l in out):
+        bad.append("(b) placed off / (w) by no tool")
     out = run("handmade_all_pass.log")
     if "  (n) Clip applier 1 sent 1 times to a goal with no clear way: worst 0.40 mm in Organ A (particles in the shaft), 0 of 1 steps fail: PASS" not in out             or "  (k) tool against tool: no two tools in the body together: PASS" in out or not any(l.startswith("      tool checks' cost:") for l in out):
         bad.append("tools all-pass lines")
