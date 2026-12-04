@@ -179,6 +179,7 @@ namespace Surgeo.Demo
                 foreach (Trocar t in AllPorts()) if (t != null) t.AddCannulaCollider();
                 Debug.Log("[Surgeo] Lap surgeon: " + n + " shafts and the cannulas the soft bodies keep off.");
             }
+            SolidStart();      // -surgeo-lap-tool-solid 1: the tools are solid to each other and to the static organs (LapSurgeonBase.Solid.cs)
             if (StaticContacts)
             {
                 foreach (SoftBodyObject b in StaticContactBodies())
@@ -2599,6 +2600,7 @@ namespace Surgeo.Demo
             if (Recogniser != null) Recogniser.Measure();
             if (Director != null && LapDirector.WorldSight) Debug.Log("[Surgeo] Scope sight in '" + Phase + "': " + Director.ReadSight() + ".");
             if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
+            SolidStepReport();      // -surgeo-lap-tool-solid 1: what the checks did this step and their cost
             if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
             if (DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) { _checksumStep++; if (DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep); }      // SELFCHECK checksum and state lines
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
@@ -2664,6 +2666,7 @@ namespace Surgeo.Demo
         protected void Through(LapInstrument inst, Trocar port, Vector3 tip, float roll)
         {
             if (inst == null || port == null) return;
+            if (SolidOn) { port = SolidPort(inst, port); tip = SolidGate(inst, port, tip); }      // -surgeo-lap-tool-solid 1: not into another tool's shaft or a static organ
             Vector3 pivot = port.transform.position;
             inst.PlaceTip(tip, pivot, Anterior, roll);
             port.AlignWith(tip - pivot);
@@ -2679,6 +2682,7 @@ namespace Surgeo.Demo
         protected IEnumerator MoveTip(LapInstrument inst, Trocar port, Vector3 to, float seconds, float roll = 0f)
         {
             if (inst == null || port == null) yield break;
+            if (SolidOn) { yield return SolidMove(inst, port, to, seconds, roll, false, Vector3.zero); yield break; }      // -surgeo-lap-tool-solid 1
             Vector3 from = inst.Tip.position;
             if (HoldsAnything(inst)) to = HeldGoal(inst, from, OutOfStatic(inst, port, to));
             to = SoftClearGoal(inst, port, to);
@@ -2692,6 +2696,7 @@ namespace Surgeo.Demo
         protected IEnumerator MoveTipOriented(LapInstrument inst, Trocar port, Vector3 to, Vector3 up, float seconds)
         {
             if (inst == null || port == null) yield break;
+            if (SolidOn) { yield return SolidMove(inst, port, to, seconds, 0f, true, up); yield break; }      // -surgeo-lap-tool-solid 1
             Vector3 from = inst.Tip.position;
             Vector3 pivot = port.transform.position;
             to = SoftClearGoal(inst, port, to);
@@ -2729,6 +2734,7 @@ namespace Surgeo.Demo
         List<Vector3> Way(LapInstrument inst, Trocar port, Vector3 from, Vector3 to)
         {
             if (inst != null) inst.MustReach = false;
+            _solidFor = SolidOn ? SolidPlanFor(inst) : null;      // -surgeo-lap-tool-solid 1: ToolClear counts the other tools' shafts and the static organs
             if (StraightPaths || Director == null || Director.Clearance == null || HoldsAnything(inst)) return null;
             ScopeClearance clear = Director.Clearance;
             if (!clear.GasKnown) return null;
@@ -2814,7 +2820,8 @@ namespace Surgeo.Demo
                 var passes = new System.Text.StringBuilder();
                 foreach (var kv in byOrgan) passes.Append(passes.Length > 0 ? ", " : "").Append(kv.Key).Append(' ').Append(kv.Value * 2).Append(" mm");
                 Debug.LogWarning("[Surgeo] Lap surgeon: it passes " + passes + ".");
-                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog; " + (inTissue * 1000f).ToString("0") + " mm of its shaft in or near tissue; from the other ports: " + others + "); it goes straight.");
+                Debug.LogWarning("[Surgeo] Lap surgeon: no clear way for " + inst.name + " to its goal in '" + Phase + "' (its shaft there passes tissue " + (Vector3.Distance(atW, to) * 1000f).ToString("0") + " mm behind the tip, at " + atC.ToString("F3") + ", where " + clear.Where(atW) + (clear.OrganAt(atW).Length > 0 ? " in " + clear.OrganAt(atW) : "") + "; goal " + toC.ToString("F3") + ", catalog; " + (inTissue * 1000f).ToString("0") + " mm of its shaft in or near tissue; from the other ports: " + others + "); " + (SolidOn ? "it is not pushed through (tool-solid)." : "it goes straight."));
+                if (SolidOn) _solidNoWay = true;
                 return null;
             }
             MovesAround++;
@@ -2917,7 +2924,7 @@ namespace Surgeo.Demo
             // went 7 cm in along the epigastric port's line through the lifted gall bladder, c34).
             float reach = Vector3.Dot(SoftClearGoal(inst, port, pivot + axis * depth, false) - pivot, axis);
             if (reach < depth) depth = Mathf.Max(reach, port.Inside + 0.01f);
-            yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * Mathf.Lerp(-0.14f, depth, s) - along * tipOffset, along));
+            yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * (SolidOn ? SolidDepth(inst, port, axis, Mathf.Lerp(-0.14f, depth, s)) : Mathf.Lerp(-0.14f, depth, s)) - along * tipOffset, along));
         }
 
         /// <summary>Out of the port along its axis and back to the table (up, across and down, <see cref="Transit"/>).</summary>

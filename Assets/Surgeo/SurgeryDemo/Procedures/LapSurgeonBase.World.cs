@@ -26,6 +26,7 @@ namespace Surgeo.Demo
         float ToolClear(ScopeClearance clear, Vector3 p, float max, bool soft = true)
         {
             float c = clear.ToolClearance(p, max, soft);
+            if (_solidFor != null && c > 0f) c = Mathf.Min(c, SolidClear(p, max));      // -surgeo-lap-tool-solid 1: the other tools' shafts and the static organs too
             PointOccupancy w = WorldTools && Director != null ? Director.World : null;
             if (w == null || c <= 0f) return c;
             float d = w.Distance(new Vec3(p.x, p.y, p.z), max + WorldSkin) - WorldSkin;
