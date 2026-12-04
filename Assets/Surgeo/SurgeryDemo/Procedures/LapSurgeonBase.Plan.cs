@@ -429,10 +429,12 @@ namespace Surgeo.Demo
                 // counts 10 * PlanLiningWeight (50 mm of it as much again as being through tissue at all)
                 float behind = PlanBehindLining(p.transform.position, place, spare);
                 if (behind > 0.004f) clear = false;
+                string solid = SolidPortNote(tool, p, place, spare);      // -surgeo-lap-tool-solid 1: the other tools' shafts and the static organs on the way
+                if (solid != null) clear = false;
                 float off = Vector3.Angle(cam, (place - p.transform.position).normalized);
                 bool kept = keepFree != null && keepFree.Contains(p);
                 float score = (kept ? 5000f : 0f) + (clear ? 0f : 1000f) + Mathf.Max(0f, room) * 1000f * 20f - off + behind * 1000f * 10f * PlanLiningWeight;
-                sb.Append(' ').Append(p.Label).Append(": ").Append(kept ? "kept for a wider tool, " : "").Append(clear ? "clear" : "through tissue").Append(inParticles > 0.004f ? " (" + (inParticles * 1000f).ToString("0") + " mm of " + through + ")" : "").Append(behind > 0.004f ? " (" + (behind * 1000f).ToString("0") + " mm behind the lining)" : "").Append(", ").Append((reach * 1000f).ToString("0")).Append(" mm, ").Append(off.ToString("0")).Append(" deg off the camera;");
+                sb.Append(' ').Append(p.Label).Append(": ").Append(kept ? "kept for a wider tool, " : "").Append(clear ? "clear" : "through tissue").Append(inParticles > 0.004f ? " (" + (inParticles * 1000f).ToString("0") + " mm of " + through + ")" : "").Append(behind > 0.004f ? " (" + (behind * 1000f).ToString("0") + " mm behind the lining)" : "").Append(solid ?? "").Append(", ").Append((reach * 1000f).ToString("0")).Append(" mm, ").Append(off.ToString("0")).Append(" deg off the camera;");
                 if (score < bestScore) { bestScore = score; best = p; }
             }
             Debug.Log("[Surgeo] Plan: port for " + tool.name + ": " + (best != null ? best.Label : "none") + " (" + sb.ToString().Trim() + ")");
