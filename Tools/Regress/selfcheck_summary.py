@@ -508,6 +508,11 @@ def summary_lines(paths, flags=None):
     # required only for what the procedure attempted, this is what stops a run cut before its clip or bag step from passing.
     if PLAN["actions"] is not None:
         ok = PLAN["done"] >= PLAN["actions"]
+        # A clip, tie or cut the plan noted NOT DONE (the world refused it, or -surgeo-lap-act-guard found the jaws off the
+        # structure) is work the operation did not do: the procedure is not complete even if every action "ended".
+        work_notdone = [v for v, _, _ in PLAN["notdone"] if v in ("clip", "ligate", "divide", "divide_sheet")]
+        if work_notdone:
+            ok = False
         mark("p", ok)
         out.append("  (p) procedure: %d of %d planned actions done%s: %s" % (PLAN["done"], PLAN["actions"], ", %d NOT DONE notes (%s)" % (
             len(PLAN["notdone"]), ", ".join(sorted({v for v, _, _ in PLAN["notdone"]}))) if PLAN["notdone"] else "", "PASS" if ok else "FAIL"))
@@ -657,7 +662,7 @@ def selftest():
     if out[-1] != "GATE: PASS" or "  (b) n/a (the procedure places no clip)" not in out or "  (t) tubes in one piece until divided: n/a (no tube tissue in the procedure)" not in out:
         bad.append("no clip step / no tube tissue must not gate: %s" % out[-1])
     out = run("handmade_b_clip_refused.log")
-    if "  (b) a clip on duct was attempted and not placed (the world took no clip at 60 %): FAIL" not in out or out[-1] != "GATE: FAIL (a n/a, b, d n/a, e n/a, f n/a, g n/a, h n/a)" \
+    if "  (b) a clip on duct was attempted and not placed (the world took no clip at 60 %): FAIL" not in out or out[-1] != "GATE: FAIL (a n/a, b, d n/a, e n/a, f n/a, g n/a, h n/a, p)" \
             or not any(l.startswith("  (b) clip Clip on duct 1: holds 5 particles [few particles],") and l.endswith(": PASS") for l in out):
         bad.append("(b) refused clip: %s" % out[-1])
     if "  (b) a clip step was attempted and there are no clip lines: FAIL" not in run("handmade_b_attempted_no_lines.log"):
