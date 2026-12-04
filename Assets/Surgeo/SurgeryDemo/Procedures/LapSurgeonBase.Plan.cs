@@ -267,7 +267,9 @@ namespace Surgeo.Demo
                     bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
                     float t0 = Time.time;
                     int failedBefore = _planFailed.Count;
+                    if (ExposeOn) yield return ExposeBefore(x);     // -surgeo-lap-expose (LapSurgeonBase.Expose.cs)
                     yield return PlanAct(x, keep);
+                    if (ExposeOn) yield return ExposeAfter(x);
                     // a failed action leaves nothing in a port: its tool is withdrawn (and the port is free for the next action) unless it holds tissue
                     if (_planFailed.Count > failedBefore && !string.IsNullOrEmpty(x.Tool))
                     {
@@ -491,7 +493,8 @@ namespace Surgeo.Demo
                     Vector3 move = (PatientLeft * x.Move[0] + Cranial * x.Move[1] + Anterior * x.Move[2]) * 0.001f;
                     Vector3 tip0 = tool.Tip.position;
                     float began = Time.time, seconds = Mathf.Max(2.4f, move.magnitude / 0.012f);
-                    yield return MoveTip(tool, tool.Port, tip0 + move, seconds);
+                    if (ExposeOn) yield return ExposeRetract(tool, move, seconds);     // -surgeo-lap-expose: slides along the static anatomy
+                    else yield return MoveTip(tool, tool.Port, tip0 + move, seconds);
                     float went = Vector3.Distance(tool.Tip.position, tip0), took = Mathf.Max(1e-3f, Time.time - began);
                     Debug.Log("[Surgeo] Plan: " + tool.name + " drew what it holds " + (went * 1000f).ToString("0.0") + " mm (asked " + (move.magnitude * 1000f).ToString("0.0") + ") in " + took.ToString("0.0") + " s, " + (went / took * 1000f).ToString("0.0") + " mm/s on average.");
                     break;

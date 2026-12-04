@@ -794,6 +794,7 @@ namespace Surgeo.Demo
                     c = WorldPlanNow(s, x.Share, out _);
                     Scope(c, 0.09f);
                     _planTool = tool;
+                    if (ExposeOn) { yield return ExposeWorldGrasp(x, s, tool, port, c); break; }     // -surgeo-lap-expose: a point its port reaches clear, the grip checked
                     // the jaws open onto the tissue's surface nearest the port, then close and take its particles there
                     Vector3 toPort = (port.transform.position - c).normalized;
                     Vector3 surface = c;
