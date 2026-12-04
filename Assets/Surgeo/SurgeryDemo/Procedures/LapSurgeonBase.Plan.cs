@@ -606,12 +606,16 @@ namespace Surgeo.Demo
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
                     at = PlanNow(s, x.Share, out axis);
                     Scope(at + Anterior * 0.003f, 0.05f);
+                    JawsViewBegin(tool, port, at, "the cut of " + s.Name);      // -surgeo-lap-aim-jaws 1
                     _planTool = tool;
                     yield return Jaws(tool, 1f, 0.3f);
                     yield return MoveTip(tool, port, at, 1.2f);
+                    if (AimJawsOn) yield return JawsViewClose();
                     yield return CutAcross(s.Tissue, tool, at, axis, s.CutHalf, s.CutSteps, PlanThroughOf(s));
                     yield return Jaws(tool, 0f, 0.3f);
+                    if (AimJawsOn) yield return JawsViewHold();
                     yield return Withdraw(tool, 1.6f);
+                    JawsViewEnd();
                     _planTool = null;
                     _planDivided.Add(s.Name);
                     yield return PlanDivided(s, tool, port);

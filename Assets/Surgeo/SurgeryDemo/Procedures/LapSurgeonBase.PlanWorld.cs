@@ -1318,6 +1318,7 @@ namespace Surgeo.Demo
             at = WorldPlanNow(s, x.Share, out axis);
             WorldAim(s, "approach", x.Share, ref at, ref axis);
             Scope(at + Anterior * 0.003f, 0.05f);
+            JawsViewBegin(tool, port, at, "the cut of " + s.Name);      // -surgeo-lap-aim-jaws 1
             _planTool = tool;
             yield return Jaws(tool, 1f, 0.3f);
             yield return MoveTip(tool, port, at, 1.2f);
@@ -1328,6 +1329,7 @@ namespace Surgeo.Demo
             // jaws close; again wider while it is still in one piece
             for (int round = 0; round < 3; round++)
             {
+                if (round == 0 && AimJawsOn) yield return JawsViewClose();      // -surgeo-lap-aim-jaws 1: the scope there and its line to the jaws checked
                 at = WorldPlanNow(s, x.Share, out axis);
                 WorldAim(s, "cut round " + (round + 1), x.Share, ref at, ref axis);
                 float r = WorldRadius(t, at, axis, 0.003f);
@@ -1366,7 +1368,9 @@ namespace Surgeo.Demo
                 yield return Jaws(tool, 1f, 0.2f);
             }
             yield return Jaws(tool, 0f, 0.3f);
+            if (AimJawsOn) yield return JawsViewHold();
             yield return Withdraw(tool, 1.6f);
+            JawsViewEnd();
             _planTool = null;
             // not through means not divided: the bag and the checks trust this set
             _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
@@ -1651,6 +1655,7 @@ namespace Surgeo.Demo
             Transform model = PlanClipModel;
             bool clip = applier.Tool == LapTool.ClipApplier && model != null;
             Scope(centre + Anterior * 0.003f, 0.07f);
+            JawsViewBegin(applier, port, centre, "the " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name);      // -surgeo-lap-aim-jaws 1
             if (clip) model.gameObject.SetActive(true);
             yield return Jaws(applier, 1f, 0.3f);
             yield return MoveTipOriented(applier, port, centre - shaft * 0.006f, squeeze, 3.0f);
@@ -1672,6 +1677,7 @@ namespace Surgeo.Demo
             squeeze.Normalize();
             radius = WorldRadius(t, centre, axis, 0.002f);
             yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
+            if (AimJawsOn) yield return JawsViewClose();      // -surgeo-lap-aim-jaws 1: the jaws at the vessel: the scope there and its line to them checked (before the count and the clip)
             float openGap = 0f, openLen = 0f;      // set when this clip gathers from its open jaws (-surgeo-world-clip-open-pick, a fallback only)
             int aimCount = -1; bool unread = false;      // -surgeo-world-clip-recount: what the jaws hold at the aim they close at (-1: not counted); no positions after a re-aim
             if (s_ClipSnap && DissectWorld.Instance != null)
@@ -1736,6 +1742,7 @@ namespace Surgeo.Demo
                 _worldClipOn = false;
                 yield return Jaws(applier, 0.6f, 0.25f);
                 yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+                JawsViewEnd();
                 yield break;
             }
             if (s_ClipSpacingM > 0f && _worldClipCentres.TryGetValue(s.Name, out List<Vector3> haveC) && haveC.Count > 0 &&
@@ -1807,8 +1814,10 @@ namespace Surgeo.Demo
             }
             yield return Tween(0.5f, u => applier.Jaw = 1f - u);
             Debug.Log("[Surgeo] Plan (world): " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " % (radius " + (radius * 1000f).ToString("0.0") + " mm" + (on ? ")" : "; the world took no clip)") + ".");
+            if (AimJawsOn) yield return JawsViewHold();
             yield return Jaws(applier, 0.6f, 0.25f);
             yield return MoveTip(applier, port, centre - shaft * 0.015f, 1.6f);
+            JawsViewEnd();
             if (LapDirector.ClipView2 && on && Director != null)
             {
                 // -surgeo-scope-clip-view 2: the eye taken from where the clip, seen from the cap round it, has a clear line (no shaft, no tissue between);

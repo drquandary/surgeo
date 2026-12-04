@@ -501,6 +501,7 @@ namespace Surgeo.Runtime
                         yield return new WaitForEndOfFrame();
                         ScreenCapture.CaptureScreenshot(path);
                         Debug.Log("Surgeo: step screenshot " + path);
+                        ShotLabels.Write(path);      // -surgeo-shot-labels 1: what the still shows, next to it (off: returns at once)
                     }
                 }
                 yield return null;
@@ -512,7 +513,9 @@ namespace Surgeo.Runtime
                 if (string.IsNullOrEmpty(folder)) continue;
                 Directory.CreateDirectory(folder);
                 yield return new WaitForEndOfFrame();
-                ScreenCapture.CaptureScreenshot(Path.Combine(folder, name + ".png"));
+                string tailPath = Path.Combine(folder, name + ".png");
+                ScreenCapture.CaptureScreenshot(tailPath);
+                ShotLabels.Write(tailPath);
             }
             run.Milestone -= OnMilestone;
             if (_recording)
