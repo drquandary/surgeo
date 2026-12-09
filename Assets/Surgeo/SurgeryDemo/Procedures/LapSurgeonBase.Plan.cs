@@ -463,7 +463,7 @@ namespace Surgeo.Demo
             switch (x.Verb)
             {
                 case "effect":
-                    yield return PlanEffect(x.Effect);
+                    yield return FollowMovesOn ? PlanEffectFollow(x.Effect) : PlanEffect(x.Effect);      // -surgeo-world-follow-moves: checked and measured (LapSurgeonBase.FollowMoves.cs)
                     break;
 
                 case "look":
