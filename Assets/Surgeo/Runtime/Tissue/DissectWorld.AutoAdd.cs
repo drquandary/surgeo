@@ -266,6 +266,7 @@ namespace Surgeo.Runtime
         /// <summary>The distance (m) from a point to the nearest tool point within r, or r + 1 when none.</summary>
         static float AutoDist(Vector3 p, float r)
         {
+            if (r > BandTagMin) return BandAutoDist(p, r);      // -surgeo-world-workset-band: a crop round the band's reference points (DissectWorld.Band.cs); never when off
             if (r > ReachTag) return ReachDist(p, r - ReachTag) + ReachTag;      // -surgeo-world-auto-add-route: a crop round the reach points (DissectWorld.Reach.cs)
             if (s_AutoCells == null) return r + 1f;
             float c = Mathf.Max(1e-3f, s_AutoR);
@@ -395,6 +396,7 @@ namespace Surgeo.Runtime
                     foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
                         if (bl != null && bl.Label != "Insufflation" && bl.Label != "Table tilt")
                             foreach (MeshBlend.Entry e in bl.Entries) if (e.Filter != null) caseMoved.Add(e.Filter);
+                BandBegin(allC, give, caseMoved, R);      // -surgeo-world-workset-band: the band's reference points (DissectWorld.Band.cs); nothing when off
                 ReachWorld reachW = reachOn ? ReachWorldBuild(allC) : null;
                 var reachC = new List<ReachHit>(); int reachRefused = 0;
                 foreach (MeshFilter f in allC)
@@ -404,7 +406,7 @@ namespace Surgeo.Runtime
                     Mesh m = f.sharedMesh;
                     if (!m.isReadable) continue;
                     MeshRenderer mr = f.GetComponent<MeshRenderer>();
-                    if (mr != null && !pb.Intersects(mr.bounds) && touchCells == null && !(reachOn && ReachBoundsNear(mr.bounds, reachW))) continue;
+                    if (mr != null && !pb.Intersects(mr.bounds) && touchCells == null && !(reachOn && ReachBoundsNear(mr.bounds, reachW)) && !BandBoundsNear(mr.bounds)) continue;
                     bool reachOnlyF = reachOnly.Contains(f);
                     Vector3[] v = m.vertices; Matrix4x4 l2w = f.transform.localToWorldMatrix;
                     float nearest = float.MaxValue; int n = 0; Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
@@ -430,7 +432,7 @@ namespace Surgeo.Runtime
                         rh = ReachTest(w3, near3, R, reachW);
                         if (rh != null && rh.CropN > 0) { n = rh.CropN; nearest = R + rh.Gap; lo = rh.Lo; hi = rh.Hi; } else rh = null;
                     }
-                    if (n == 0) continue;
+                    if (n == 0 && !BandReaches(f, w3)) continue;      // BandReaches: false when -surgeo-world-workset-band is off
                     // already drawn whole as a static skin (the surgeon's Start came late): the world must not build it too
                     if (f.GetComponent<StaticSplatRenderer>() != null || f.GetComponent<CtSplatOrgan>() != null)
                     { Debug.LogWarning("[Surgeo] world auto-add: '" + f.name + "' is near the tool paths but already has a static skin; left as it is."); continue; }
@@ -489,7 +491,7 @@ namespace Surgeo.Runtime
                     else if (ex2 >= 0.3f * ex1 && thickness <= 0.1f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
-                    if (WorksetSkip(f, cls, w3)) continue;      // -surgeo-world-workset 1: sheets and pieces that support no data tissue stay static; nothing when off
+                    if (WorksetSkip(f, cls, w3, thin, vol, sp, near3, ref n, ref nearest, ref lo, ref hi, ref e)) continue;      // -surgeo-world-workset 1: sheets and pieces that support no data tissue stay static (with -surgeo-world-workset-band: the band's crop, DissectWorld.Band.cs); nothing when off
                     // -surgeo-world-sheet-mm T: a thin sheet is a slab of coarse particles, not a fine sheet (DEVIATION D-S1, at s_SheetSlabM): from here on not thin
                     bool slab = s_SheetSlabM > 0f && cls == "sheet" && thin;
                     if (touchOnly)
@@ -524,7 +526,8 @@ namespace Surgeo.Runtime
                         {
                             if (!near3[i]) continue;
                             if ((seenNear++ % stride) != 0) continue;
-                            if (!AutoNearest(w3[i], R, out Vector3 tp)) continue;
+                            Vector3 tp;
+                            if (!(BandIs(f) ? BandNearestRef(f, w3[i], out tp) : AutoNearest(w3[i], R, out tp))) continue;      // a band crop: from its nearest reference point
                             tested++;
                             Vector3 dir = w3[i] - tp; float len = dir.magnitude;
                             if (len < 1e-4f || !liningCol.Raycast(new Ray(tp, dir / len), out _, len)) reachable++;
@@ -593,7 +596,7 @@ namespace Surgeo.Runtime
                 foreach (var kv in found)
                 {
                     MeshFilter f = cands[kv.Value]; int e = est[kv.Value];
-                    bool whole = clsOf[kv.Value] == "sheet";
+                    bool whole = clsOf[kv.Value] == "sheet" && !BandIs(f);      // a band sheet is a cropped patch (DissectWorld.Band.cs)
                     if (!whole && reachC[kv.Value] != null && plainSet.Contains(f) && f.sharedMesh.vertexCount < 200) whole = true;      // route: a small plain mesh is taken whole (its remainder could not be drawn: ConvertNow's 200-vertex floor)
                     if (whole && thinOf[kv.Value] && fineDiv > 0)
                     {
@@ -615,6 +618,7 @@ namespace Surgeo.Runtime
                     }
                     if (!whole && touchSet.Contains(f))
                     { left++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (a touching sheet is taken whole or not at all);"); continue; }
+                    if (BandBudgetRefuses(f, ref e, leftOut)) { left++; continue; }      // -surgeo-world-workset-band: the band's own budget; nothing when off
                     if (MoreParts().Length + 2 + names.Count > 63 || used + e > budget)
                     {
                         left++; if (reachC[kv.Value] != null) reachLeft++; if (leftOut.Length < 600) leftOut.Append(' ').Append(f.name).Append(" (").Append((kv.Key * 1e3f).ToString("0")).Append(" mm, ~").Append(e).Append(");");
@@ -632,7 +636,7 @@ namespace Surgeo.Runtime
                     }
                     ReachHit rc = reachC[kv.Value];
                     if (rc != null) { reachTaken++; if (rc.ByRoute) reachRoute++; reachUsed += e; if (!whole) ReachAddPoints(rc.Pts); s_ReachNames.Add(nm); }
-                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : (rc != null ? R + ReachTag : R)); used += e; taken++;
+                    names.Add(nm); fine.Add(thinOf[kv.Value] ? 1 : -1); rad.Add(whole ? 0f : (rc != null ? R + ReachTag : BandRadius(f, R, e))); used += e; taken++;
                     s_AutoNearest[nm] = kv.Key;
                     Debug.Log("[Surgeo] world auto-add: '" + f.name + "': " + (plainSet.Contains(f) ? "plain mesh, " : "") + reachOf[kv.Value] + clsOf[kv.Value] + " (" + whyOf[kv.Value] + "); nearest tool point " + (kv.Key * 1e3f).ToString("0.0") + " mm, " + inside[kv.Value] + " vertices within " + (R * 1e3f).ToString("0") + " mm; " + (whole ? "taken whole, no crop" : "cropped to " + (R * 1e3f).ToString("0") + " mm of the " + (rc != null ? "route or contact points (-surgeo-world-auto-add-route)" : "tool points")) + "; whole-mesh thickness " + (thick[kv.Value] * 1e3f).ToString("0.0") + " mm, " + (isOpen[kv.Value] ? "open" : "closed") + " mesh, " + (thinOf[kv.Value] ? "fine" : "coarse") + " lattice, about " + e + " particles.");
                 }

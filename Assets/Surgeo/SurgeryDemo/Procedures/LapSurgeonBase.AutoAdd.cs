@@ -61,7 +61,7 @@ namespace Surgeo.Demo
                         if (tp.Count == 0) continue;
                         targets++;
                         pts.AddRange(tp);
-                        if (DissectWorld.ReachWanted) PlanReachRoutes(atool, x, tp, routes);
+                        if (DissectWorld.ReachWanted || DissectWorld.BandWanted) PlanReachRoutes(atool, x, tp, routes);      // -surgeo-world-workset-band uses them too
                         // the tool's straight way in: from the working port nearest the target's middle to each of its points, about every 5 mm
                         if (string.IsNullOrEmpty(x.Tool)) continue;
                         Vector3 mid = Vector3.zero; foreach (Vector3 q in tp) mid += q; mid /= tp.Count;
@@ -100,6 +100,7 @@ namespace Surgeo.Demo
             DissectWorld.SetAutoAddPivots(pivots);
             DissectWorld.SetAutoAddPaths(paths);
             if (DissectWorld.ReachWanted) DissectWorld.SetReachRoutes(routes);
+            DissectWorld.BandSetPlan(routes, CameraPort != null ? CameraPort.transform.position : Vector3.zero, CameraPort != null);      // -surgeo-world-workset-band (DissectWorld.Band.cs): nothing when off
             DissectWorld.SetAutoAddPoints(thin, "plan targets and tool paths");
         }
 

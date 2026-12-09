@@ -447,6 +447,7 @@ namespace Surgeo.Runtime
             kept = 0;
             var watch = Stopwatch.StartNew();
             int nt = tris.Length / 3;
+            float bandClip = inWorld != null ? DissectWorld.BandStaticClip(name) : 0f;      // -surgeo-world-workset-band: a band crop's remainder is cut by position (DissectWorld.Band.cs); 0 when off
             float scale = Mathf.Max(1e-6f, (transform.lossyScale.x + transform.lossyScale.y + transform.lossyScale.z) / 3f);
             float hW = Arg("-surgeo-dissect-world", 3f) * 1e-3f;      // the world's lattice spacing: the paper's particle spacing here
             // DEVIATION D-E (off unless -surgeo-static-levelset-far-h F > 1): an organ the 'every' pass added, outside the operative region, takes a particle
@@ -768,7 +769,7 @@ namespace Surgeo.Runtime
             {
                 int t = bestT[q];
                 if (t < 0) { unbound++; continue; }
-                if (inWorld != null && inWorld[t]) { skippedWorld++; continue; }      // the world draws this part (-surgeo-world-add radius clip)
+                if (bandClip != 0f ? DissectWorld.AddInside(transform.TransformPoint(kCentre[q]), bandClip) : (inWorld != null && inWorld[t])) { skippedWorld++; continue; }      // the world draws this part (-surgeo-world-add radius clip; a band crop: by the voxel's place)
                 Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
                 Vector3 tn = Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]);
                 Vector3 nUse = kN[q], pUse = kPos[q];
@@ -848,6 +849,7 @@ namespace Surgeo.Runtime
                         if (t < 0 || (inWorld != null && inWorld[t])) continue;
                         int ck = c / nxy, cj = (c - ck * nxy) / nx, ci = c - ck * nxy - cj * nx;
                         Vector3 centre = O + new Vector3(ci + 0.5f, cj + 0.5f, ck + 0.5f) * s;
+                        if (bandClip != 0f && DissectWorld.AddInside(transform.TransformPoint(centre), bandClip)) continue;      // a band crop: no remainder fill inside the world piece
                         Vector3 baseP = v[tris[3 * t]] * (1f - bestU[q] - bestV[q]) + v[tris[3 * t + 1]] * bestU[q] + v[tris[3 * t + 2]] * bestV[q];
                         bySub[triSub[t]].Add(new StaticSplat { Tri = t, U = bestU[q], V = bestV[q], Sub = triSub[t], Off = centre - baseP, Pad = 1f, N = kN[q], Rest = centre });
                         filled++;
@@ -855,6 +857,7 @@ namespace Surgeo.Runtime
                 kept += filled;
                 _fillCount = filled;
             }
+            if (bandClip != 0f) DissectWorld.BandStaticLog(name, skippedWorld, kept, filled);
             if (kept == 0 && skippedWorld > 0)
             {
                 // the world piece covers all of it (a radius-clipped organ inside the clip): the world draws this organ, nothing is left to bake
