@@ -3,8 +3,8 @@
  "Steps": [
   {"Title": "Table tilted head up, left side down", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
   {"Title": "Fundus retracted over the liver", "Actions": [
-    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "gall_bladder", "Share": 0.92},
     {"Verb": "effect", "Effect": "liver_lift"},
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "gall_bladder", "Share": 0.92},
     {"Verb": "retract", "Tool": "grasper_1", "Move": [-6, 35, 12]}]},
   {"Title": "Hartmann's pouch drawn out: Calot's triangle opened", "Actions": [
     {"Verb": "grasp", "Tool": "grasper_2", "Structure": "gall_bladder", "Share": 0.12},

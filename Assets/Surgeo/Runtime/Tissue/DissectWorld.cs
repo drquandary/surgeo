@@ -2247,12 +2247,14 @@ namespace Surgeo.Runtime
             {
                 var byFilter = new Dictionary<MeshFilter, int>();
                 for (int oi = B; oi < _organs.Count; oi++) if (_organs[oi].Filter != null && _organs[oi].Class > 1) byFilter[_organs[oi].Filter] = oi;
-                if (byFilter.Count > 0)
+                FollowMovesBegin();      // -surgeo-world-follow-moves (DissectWorld.FollowMoves.cs); off: nothing
+                if (byFilter.Count > 0 || FollowMovesOn)
                     foreach (MeshBlend bl in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
                     {
                         Vector3[] d = null;
                         foreach (MeshBlend.Entry e in bl.Entries)
                         {
+                            if (FollowMovesOn && FollowEntry(bl, e, ref d, n, h, ref driven)) continue;
                             if (e.Filter == null || !byFilter.TryGetValue(e.Filter, out int oi) || e.From == null || e.To == null || !e.From.isReadable || !e.To.isReadable) continue;
                             Organ o = _organs[oi];
                             Vector3[] from = e.From.vertices, to = e.To.vertices;
@@ -2309,6 +2311,7 @@ namespace Surgeo.Runtime
             _driveBlends = driveBlends.ToArray(); _driveD = driveD.ToArray(); _driveIdx = null; _driveW = new float[_driveBlends.Length]; _drive = new Vector3[n];
             _tiltA = Arg("-surgeo-dissect-world-tilt-gravity", 0f); _fall = new Vector3[n]; _driveMax = new float[_driveD.Length];
             for (int b = 0; b < _driveD.Length; b++) { float m = 0f; foreach (Vector3 dv in _driveD[b]) m = Mathf.Max(m, dv.magnitude); _driveMax[b] = m; }
+            if (FollowMovesOn) FollowMovesBuilt();
             _baseEase = 0f;      // the rims' offset eased in (Step): set at once it moved them up to 3 mm in one step
             // -surgeo-world-add-hold-edge 1: a world-add organ clipped to a radius round the main tissue (AddClipped) is cut from the rest
             // of its (static) organ along the clip; its particles within 1.5 spacings of that boundary are held where they were, as the
@@ -4132,7 +4135,7 @@ namespace Surgeo.Runtime
                         for (int a = 0; a < _nodes; a++)
                         {
                             int f = _info[a], oi = (f >> 16) & 0xFFF;
-                            bool skip = (f & (256 | Loose | BagBit)) != 0 || (oi < _organs.Count && _organs[oi].Lining);
+                            bool skip = (f & (Loose | BagBit)) != 0 || ((f & 256) != 0 && !FollowSeen(a)) || (oi < _organs.Count && _organs[oi].Lining);
                             og[a] = skip ? -1 - oi : oi;
                         }
                         _posVersion++;
@@ -4284,6 +4287,7 @@ namespace Surgeo.Runtime
             ShapePrevUpload(cmd, cs, shapeCount);
             {
                 bool moved = false;
+                if (FollowMovesOn) FollowMovesTick();
                 if (_driveBase != null && _baseEase < 1f) { _baseEase = Mathf.Min(1f, _baseEase + dt / 1.5f); moved = true; }
                 for (int b = 0; b < _driveBlends.Length; b++)
                 {
@@ -4296,7 +4300,7 @@ namespace Surgeo.Runtime
                     for (int b = 0; b < _driveBlends.Length && b < 4; b++)
                     {
                         w4[b] = _driveW[b];
-                        k4[b] = _tiltA > 0f && _driveMax[b] > 1e-6f ? _driveW[b] / _driveMax[b] : 0f;
+                        k4[b] = _tiltA > 0f && _driveMax[b] > 1e-6f && !FollowNoFall(b) ? _driveW[b] / _driveMax[b] : 0f;
                     }
                     float e = _driveBase != null ? _baseEase * _baseEase * (3f - 2f * _baseEase) : 0f;
                     cmd.SetComputeVectorParam(_cs, "_DriveW", w4); cmd.SetComputeVectorParam(_cs, "_DriveK", k4);
@@ -4352,7 +4356,7 @@ namespace Surgeo.Runtime
                         if (cnt > 0) Array.Clear(_fall, lo, cnt);
                         for (int b = 0; b < _driveBlends.Length; b++)
                         {
-                            float w = _driveW[b]; if (w == 0f || _driveMax[b] <= 1e-6f) continue;
+                            float w = _driveW[b]; if (w == 0f || _driveMax[b] <= 1e-6f || FollowNoFall(b)) continue;
                             Vector3[] d = _driveD[b]; int[] ix = _driveIdx[b]; float k = w / _driveMax[b];
                             for (int q = 0; q < ix.Length; q++) { int a = ix[q]; if ((_info[a] & 256) == 0) _fall[a] += k * d[a]; }
                         }
