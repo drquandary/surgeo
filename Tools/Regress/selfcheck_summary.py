@@ -559,6 +559,23 @@ def summary_lines(paths, flags=None):
     elif not pr:
         out.append("  (h) no organ_pair lines: n/a")
         mark("h", None)
+    # (x) static organs inside each other (-surgeo-selfcheck-static-pairs 1, StaticSplatRenderer.PairCheck.cs): the player's PASS|FAIL per step
+    sp = [r for r in rows if r["kind"] == "static_pair"]
+    if sp:
+        bad_sp = [r for r in sp if r["verdict"] == "FAIL"]
+        def spd(r, k):
+            try:
+                return float(r.get(k, "0"))
+            except ValueError:
+                return 0.0
+        w = max(sp, key=lambda r: spd(r, "depth_mm"))
+        wa = max(sp, key=lambda r: spd(r, "worst_any_mm"))
+        out.append("  (x) static organs inside each other, in view: worst %s %.2f mm (step '%s'); anywhere: %s %.2f mm; %d of %d steps fail: %s" % (
+            w.get("pair", "?"), spd(w, "depth_mm"), w.get("step", "?"), wa.get("worst_any_pair", "?"), spd(wa, "worst_any_mm"), len(bad_sp), len(sp), "FAIL" if bad_sp else "PASS"))
+        mark("x", not bad_sp)
+    else:
+        out.append("  (x) no static_pair lines (-surgeo-selfcheck-static-pairs off): n/a")
+        mark("x", None)
     # (d)
     tools = {}
     for r in rows:

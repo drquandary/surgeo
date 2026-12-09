@@ -637,6 +637,7 @@ namespace Surgeo.Runtime
                 foreach (var kv in _scStatic) Debug.Log(head + "static step='" + step + "' tool='" + kv.Key + "' organ='" + (kv.Value.organ ?? "none") + "' deepest_mm=" + (kv.Value.depth * 1000f).ToString("0.00") + " " + (kv.Value.depth <= SelfCheckLimit ? "PASS" : "FAIL"));
             else Debug.Log(head + "static step='" + step + "' no static organ on the paper surface kept a depth grid INFO");
             _scStatic.Clear();
+            StaticSplatRenderer.StaticPairsReport(head, step);      // (x) -surgeo-selfcheck-static-pairs 1 (StaticSplatRenderer.PairCheck.cs); off: nothing
             // (c) the bag, now
             Debug.Log(head + "bag step='" + step + "' bagged_particles=" + BaggedNow + " INFO");
         }
