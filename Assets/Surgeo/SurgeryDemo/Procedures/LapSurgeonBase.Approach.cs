@@ -124,14 +124,14 @@ namespace Surgeo.Demo
             return sites;
         }
 
-        /// <summary>A port the tool may come in through for the site: its own, or a working port that is in, free of other tools and wide enough; null when it may, else why not.</summary>
-        string ApUnusable(Trocar p, LapInstrument tool, Vector3 at)
+        /// <summary>A port the tool may come in through for the site: its own, or a working port that is in (or, measuring, not in yet), free of other tools and wide enough; null when it may, else why not.</summary>
+        string ApUnusable(Trocar p, LapInstrument tool, Vector3 at, bool measuring = false)
         {
             if (p == null) return "none";
             if (p != tool.Port)
             {
                 foreach (LapInstrument i in Tools) if (i != null && i != tool && i.Port == p) return HoldsAnything(i) ? "held by " + i.name : "taken by " + i.name;
-                if (p.Insertion < 0.99f) return "not in";
+                if (p.Insertion < 0.99f && !measuring) return "not in";      // measuring (the exposure search): a port not in yet is judged at its site, where it will go in
             }
             if (!PlanFits(tool, p)) return "too narrow";
             if (Vector3.Distance(p.transform.position, at) > tool.TipDistance - 0.02f) return "too far";
@@ -184,7 +184,7 @@ namespace Surgeo.Demo
             foreach (Trocar p in WorkingPorts)
             {
                 if (p == null) continue;
-                string no = ApUnusable(p, site.Tool, at);
+                string no = ApUnusable(p, site.Tool, at, true);
                 if (no != null) { per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(no); continue; }
                 float mm = ExposeLine(p, at, site.Tool.ShaftRadius, out string desc);
                 string block = ApPoseBlock(site.Tool, p, at, site.Organ);
