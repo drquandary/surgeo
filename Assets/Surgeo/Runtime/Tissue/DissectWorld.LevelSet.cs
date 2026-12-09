@@ -67,6 +67,7 @@ namespace Surgeo.Runtime
             _lsNames = s.ToLowerInvariant().Split('+');
             _lsAllOrgans = _lsNames.Length == 1 && _lsNames[0].Trim() == "all";
             _lsLining = Arg("-surgeo-world-levelset-lining", 0f) > 0.5f;
+            LsOwnMeshBegin();      // -surgeo-world-levelset-own-mesh (DissectWorld.OwnMesh.cs): a line when on, nothing when off
         }
 
         bool LevelSetNamed(Organ o)
@@ -151,7 +152,7 @@ namespace Surgeo.Runtime
             _kLs = _cs.FindKernel("SkinLevelSet");
             var names = new System.Text.StringBuilder();
             foreach (var kv in _ls) names.Append(names.Length > 0 ? "; " : "").Append(kv.Key.Name).Append(": ").Append(kv.Value.Band > 0 ? kv.Value.Band : kv.Value.S.Count).Append(" splats (").Append(((kv.Value.Band > 0 ? kv.Value.Band : kv.Value.S.Count) * 352L / 1048576f).ToString("0")).Append(" MB)");
-            Debug.Log("[Surgeo] levelset: N=" + _lsN + ", organs " + names + "; total " + _lsTotal + " splats (" + (_lsTotal * 352L / 1048576f).ToString("0") + " MB: 96 B splat, 16 B level set, 240 B vertices); " + _lsUnbound + " candidates unbound, " + _lsExcluded + " sub-voxels inside the mesh left out because a neighbour owns their cell (" + _lsCarved + " voxel distances carved by a neighbour mesh distance); unbound candidates by cell owner: " + WhoText() + "; skin and fill skipped.");
+            Debug.Log("[Surgeo] levelset: N=" + _lsN + ", organs " + names + "; total " + _lsTotal + " splats (" + (_lsTotal * 352L / 1048576f).ToString("0") + " MB: 96 B splat, 16 B level set, 240 B vertices); " + _lsUnbound + " candidates unbound, " + _lsExcluded + " sub-voxels inside the mesh left out because a neighbour owns their cell (" + _lsCarved + (s_LsOwnMesh ? " more kept by the own-mesh rule" : " voxel distances carved by a neighbour mesh distance") + "); unbound candidates by cell owner: " + WhoText() + "; skin and fill skipped" + (s_LsOwnMesh ? LsOwnMeshText() : "") + (SplatSurface.NormalSmoothR > 0 ? SplatSurface.NormalText(true) : "") + ".");
         }
 
         /// <summary>PaperRedistance's distance alone (no normal buffer): the same ping-pong of the PaperRedistance kernel, 8 bytes a voxel on the GPU.</summary>
@@ -499,6 +500,7 @@ namespace Surgeo.Runtime
                 }
                 surfm = null;
             }
+            if (s_LsOwnMesh) excluded -= LsOwnMeshCarve(o, organIndex, occ, nx, ny, nz, O, s, cellOf, L);      // -surgeo-world-levelset-own-mesh (DissectWorld.OwnMesh.cs)
             int R = Mathf.CeilToInt(band / s);
             // Where the PDE can be trusted: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step; the PDE leaves
             // voxels it has not reached near plus or minus one, which would read as a surface).
@@ -573,6 +575,7 @@ namespace Surgeo.Runtime
                 if (d < dMin || d > dMax) continue;
                 var g = new Vector3(Sd(i + 1, j, k) - Sd(i - 1, j, k), Sd(i, j + 1, k) - Sd(i, j - 1, k), Sd(i, j, k + 1) - Sd(i, j, k - 1));
                 if (Mathf.Abs(g.x) > 1e8f || Mathf.Abs(g.y) > 1e8f || Mathf.Abs(g.z) > 1e8f) continue;      // a neighbour past the band
+                if (SplatSurface.NormalSmoothR > 0) g = SplatSurface.SmoothGrad(dist, nx, ny, nz, i, j, k, g, s, true);      // -surgeo-levelset-normal-smooth (SplatSurface.cs)
                 float gl = g.magnitude;
                 if (gl < 1e-9f) continue;
                 Vector3 n = -g / gl;      // outward: minus the gradient of the inside positive distance
@@ -589,7 +592,7 @@ namespace Surgeo.Runtime
                     }
                 }
                 Vector3 at = O + new Vector3(i, j, k) * s;
-                if (!Bind(at, o.Group, nb8, w8, 0, o.Class, o.Fine, organIndex, 0f))
+                if (!(s_LsOwnMesh ? LsBindOwnCell(at, o, nb8, w8, organIndex, ownerAt(i, j, k)) : Bind(at, o.Group, nb8, w8, 0, o.Class, o.Fine, organIndex, 0f)))
                 {
                     unbound++;
                     int oc = occ[i + nx * j + nxy * k];
@@ -613,7 +616,7 @@ namespace Surgeo.Runtime
                     {
                         int ci = cellOf[0][i], cj = cellOf[1][j], ck = cellOf[2][k];
                         int node = ci >= 0 && cj >= 0 && ck >= 0 && ci < L.Nx && cj < L.Ny && ck < L.Nz ? L.NodeAt[ci + L.Nx * (cj + L.Ny * ck)] : -1;
-                        if (node >= 0)
+                        if (node >= 0 && (!s_LsOwnMesh || ((_info[node] >> 16) & 0xFFF) == organIndex))      // own-mesh: a sub-voxel kept in a neighbour's cell goes under Extra below
                         {
                             int sub = (m0[0] + i - ci * N) + N * ((m0[1] + j - cj * N) + N * (m0[2] + k - ck * N));
                             lo.Map[(long)node * N * N * N + sub] = lo.S.Count - 1;
