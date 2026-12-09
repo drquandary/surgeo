@@ -375,7 +375,7 @@ namespace Surgeo.Runtime
                 var caseMoved = new HashSet<MeshFilter>();
                 // -surgeo-world-auto-add-touch: the vertices of the meshes already in the world, in cells of MM
                 Dictionary<long, List<Vector3>> touchCells = null; var touchSet = new HashSet<MeshFilter>();
-                if (s_AutoTouchM > 0f)
+                if (s_AutoTouchM > 0f && !WorksetOn)      // -surgeo-world-workset 1: the touch rule off (DissectWorld.Workset.cs)
                 {
                     touchCells = new Dictionary<long, List<Vector3>>(); int tv = 0, tm = 0;
                     foreach (MeshFilter wf in allC)
@@ -489,6 +489,7 @@ namespace Surgeo.Runtime
                     else if (ex2 >= 0.3f * ex1 && thickness <= 0.1f * ex2) { cls = "tube"; why = "two large axes and thin but covers only " + areaFill.ToString("0.00") + " of its plane (a branching tree): extents " + ext3; }
                     else if (ex1 >= 3f * ex2) { cls = "tube"; why = "one long axis, extents " + ext3; }
                     else { cls = "body"; why = "extents " + ext3 + ", thickness " + (thickness * 1e3f).ToString("0.0") + " mm"; }
+                    if (WorksetSkip(f, cls, w3)) continue;      // -surgeo-world-workset 1: sheets and pieces that support no data tissue stay static; nothing when off
                     // -surgeo-world-sheet-mm T: a thin sheet is a slab of coarse particles, not a fine sheet (DEVIATION D-S1, at s_SheetSlabM): from here on not thin
                     bool slab = s_SheetSlabM > 0f && cls == "sheet" && thin;
                     if (touchOnly)

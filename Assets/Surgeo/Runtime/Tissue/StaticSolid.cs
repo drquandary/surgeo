@@ -13,7 +13,7 @@ namespace Surgeo.Runtime
     /// sdf_3d.h.glsl). DEVIATION D-F: the paper's scene SDF is an analytic box (the walls), omega relaxed; ours is a sampled grid of the static
     /// organs' meshes, projected fully (zero compliance), and a particle that starts inside an organ keeps that depth (the CT meshes overlap).
     /// </summary>
-    public static class StaticSolid
+    public static partial class StaticSolid
     {
         public const float ClampM = 0.008f;
         const float Unit = 1e-5f;
@@ -187,6 +187,7 @@ namespace Surgeo.Runtime
         public static void Follow()
         {
             if (Packed == null || s_Layers.Count == 0) return;
+            if (DissectWorld.WorksetOn) { FollowFast(); return; }      // -surgeo-world-workset 1: changed layers first, shorter gaps (StaticSolid.Workset.cs)
             Layer L = s_Layers[s_Rr++ % s_Layers.Count];
             if (L.F == null || L.Rest == null || L.T == null) return;
             Mesh m = L.F.sharedMesh;

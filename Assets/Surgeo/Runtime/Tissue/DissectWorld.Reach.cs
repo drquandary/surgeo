@@ -27,7 +27,7 @@ namespace Surgeo.Runtime
         // Geometry only, no names. Log prefix "[Surgeo] world auto-add route:".
         static readonly float s_ReachM = Arg("-surgeo-world-auto-add-route", 0f) * 1e-3f;
         static readonly float s_ReachSiteM = Arg("-surgeo-world-auto-add-route-site", 60f) * 1e-3f;
-        public static bool ReachWanted => s_ReachM > 0f && s_AutoR > 0f;
+        public static bool ReachWanted => s_ReachM > 0f && s_AutoR > 0f && !WorksetOn;      // -surgeo-world-workset 1: off (DissectWorld.Workset.cs)
         const float ReachTag = 10f;          // m: a crop radius over this is "round the reach points" (minus the tag)
         const float ReachSkipM = 0.04f;      // m: a route is tested from 40 mm in from the pivot (the wall), as the tool paths are
 

@@ -29,7 +29,7 @@ CATALOG_TSV = os.path.join(ROOT, "Assets/Surgeo/Generated/BodyParts3D/BodyPartCa
 ARGS_WORLD = os.path.join(ROOT, "Tools/Regress/args_world.txt")
 
 # Read by the harness (Tools/Regress/regress_run.py), not by Unity's JsonUtility: not unknown, just not C#.
-HARNESS_CASE_FIELDS = {"PortsNote", "World", "WorldCt"}
+HARNESS_CASE_FIELDS = {"PortsNote", "World", "WorldCt", "WorldWorkset", "WorldWorksetCt", "WorldWorksetNote"}
 CELL_LIMIT = 40_000_000
 CELL_WARN = 10_000_000
 

@@ -54,6 +54,7 @@ namespace Surgeo.Runtime
         void LevelSetBegin()
         {
             MtBegin();      // -surgeo-mem-trim (DissectWorld.MemTrim.cs): nothing when off
+            WorksetLsBegin();      // -surgeo-world-workset / -surgeo-world-levelset-preflight (DissectWorld.Workset.cs): nothing when off
             _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0; _lsExcluded = 0; _lsCarved = 0; _lsWho.Clear();
             _lsDirty.Clear(); _lsCutLogs = 0;
             _lsCutOn = Arg("-surgeo-world-levelset-cut", 0f) > 0.5f;
@@ -91,6 +92,8 @@ namespace Surgeo.Runtime
             if (o.V == null || o.V.Length == 0 || tris == null || tris.Length < 3) return false;
             var watch = Stopwatch.StartNew();
             var lo = new LsOrgan { N = o.Fine && _fine != null ? _lsFineN : _lsN };
+            lo.N = WorksetLsN(o, lo.N);      // -surgeo-world-workset 1: the far N on a -more organ; else unchanged
+            if (LsPreflightRejects(o, tris, lo)) return false;      // -surgeo-world-workset / -surgeo-world-levelset-preflight: never baked when the estimate passes the budget; nothing when off
             if (o.IsTissue)
             {
                 // a cut tissue: a map from each particle's sub-cells to its splats, and a pool of spares after them for the particles a cut reaches
