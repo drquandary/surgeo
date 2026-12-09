@@ -140,6 +140,7 @@ namespace Surgeo.Editor.BodyParts3D
                     {
                         DepenPart a = parts[i], b = parts[j];
                         if (a.Vessel || b.Vessel) continue;
+                        if (DepenPieces(a, b)) continue;      // -surgeo-static-depenetrate-both: pieces of one structure nest (DepenetrateBoth.cs)
                         if (shape == 1 && !a.Moved && !b.Moved) continue;      // the same as at rest: done there
                         Bounds bi = box[i], bj = box[j];
                         bi.Expand(0.002f);
@@ -157,6 +158,7 @@ namespace Surgeo.Editor.BodyParts3D
                         var ov = new Bounds((lo + hi) * 0.5f, hi - lo);
                         if (shape == 1 && y.Blend == null) continue;      // a part in no blend has no final shape of its own
                         int n = DepenPush(yv, sv, s.Tris, ov, out float most);
+                        if (LapDepenBoth) n += DepenBoth(yv, y.Tris, sv, s.Tris, ov, ref most);      // -surgeo-static-depenetrate-both: the other's vertices in the yielder too
                         if (n == 0) continue;
                         pairs++; verts += n;
                         if (shape == 0) { y.RestChanged = true; if (y.Blend == null) y.Final = y.Rest; }
@@ -164,6 +166,7 @@ namespace Surgeo.Editor.BodyParts3D
                         said.Add((most * 1e3f, (shape == 0 ? "rest" : "final") + ": " + y.Part.Name + " out of " + s.Part.Name + " " + n + " vertices, was " + (most * 1e3f).ToString("0.0") + " mm in"));
                     }
             }
+            DepenBothReport(said);      // -surgeo-static-depenetrate-both (nothing when off)
             string folder = assetFolder + "/Depenetrated";
             int meshes = 0;
             foreach (DepenPart p in parts)

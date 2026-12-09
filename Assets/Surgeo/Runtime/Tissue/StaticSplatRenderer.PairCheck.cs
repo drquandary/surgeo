@@ -18,7 +18,15 @@ namespace Surgeo.Runtime
     /// </summary>
     public sealed partial class StaticSplatRenderer
     {
-        internal static readonly bool PairCheckOn = SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-pairs") == "1";
+        internal static readonly bool PairCheckOn = SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-pairs") == "1" || SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-pairs") == "2";
+        // -surgeo-selfcheck-static-pairs 2: as 1, but two pieces of one structure (the same name after the id: the atlas cuts the jejunum and the ileum
+        // into pieces that nest at their joints) are counted apart (pieces_apart=N), not as organs inside each other (run N2: most of the 142 pairs)
+        static readonly bool s_PairPieces = SurgeoCommandLine.RawValue("-surgeo-selfcheck-static-pairs") == "2";
+        static bool PairPieces(string a, string b)
+        {
+            int i = a.IndexOf(' '), j = b.IndexOf(' ');
+            return i > 0 && j > 0 && a != b && string.CompareOrdinal(a, i + 1, b, j + 1, int.MaxValue) == 0;
+        }
         const float PairLimit = 0.003f, PairViewFar = 0.3f;
         const int PairMaxVerts = 3000;
         static Endoscope s_PairScope;
@@ -36,6 +44,7 @@ namespace Surgeo.Runtime
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var worst = new Dictionary<(string, string), (float depth, bool view)>();
             var near = new List<DepthGrid>();
+            var pieces = s_PairPieces ? new HashSet<(string, string)>() : null;
             foreach (DepthGrid a in s_Depth)
             {
                 if (a.T == null || a.F == null || a.R == null || a.F.sharedMesh == null || !a.F.sharedMesh.isReadable) continue;
@@ -44,7 +53,11 @@ namespace Surgeo.Runtime
                 Bounds ab = a.R.bounds;
                 near.Clear();
                 foreach (DepthGrid b in s_Depth)
-                    if (b != a && b.T != null && b.R != null && b.R.bounds.Intersects(ab)) near.Add(b);
+                    if (b != a && b.T != null && b.R != null && b.R.bounds.Intersects(ab))
+                    {
+                        if (pieces != null && PairPieces(a.Name, b.Name)) { pieces.Add(string.CompareOrdinal(a.Name, b.Name) < 0 ? (a.Name, b.Name) : (b.Name, a.Name)); continue; }
+                        near.Add(b);
+                    }
                 if (near.Count == 0) continue;
                 Vector3[] v = a.F.sharedMesh.vertices;
                 int stride = Mathf.Max(1, v.Length / PairMaxVerts);
@@ -94,7 +107,7 @@ namespace Surgeo.Runtime
             }
             bool pass = inD <= PairLimit;
             Debug.Log(head + "static_pair step='" + step + "' pair='" + inPair + "' depth_mm=" + (inD * 1000f).ToString("0.00") + " in_view=1 worst_any_pair='" + anyPair + "' worst_any_mm=" + (anyD * 1000f).ToString("0.00") +
-                      " rest_pair='" + restPair + "' rest_mm=" + (restD * 1000f).ToString("0.00") + " motion_pair='" + motPair + "' motion_mm=" + (motD * 1000f).ToString("0.00") + (first ? " baseline=this_step" : "") + " pairs_over_limit=" + over + " pairs_touching=" + worst.Count + " limit_mm=" + (PairLimit * 1000f).ToString("0.0") + " scope=" + (cam != null ? 1 : 0) + " cost_ms=" + watch.ElapsedMilliseconds + " " + (pass ? "PASS" : "FAIL"));
+                      " rest_pair='" + restPair + "' rest_mm=" + (restD * 1000f).ToString("0.00") + " motion_pair='" + motPair + "' motion_mm=" + (motD * 1000f).ToString("0.00") + (first ? " baseline=this_step" : "") + " pairs_over_limit=" + over + " pairs_touching=" + worst.Count + (pieces != null ? " pieces_apart=" + pieces.Count : "") + " limit_mm=" + (PairLimit * 1000f).ToString("0.0") + " scope=" + (cam != null ? 1 : 0) + " cost_ms=" + watch.ElapsedMilliseconds + " " + (pass ? "PASS" : "FAIL"));
             var list = new List<KeyValuePair<(string, string), (float depth, bool view)>>(worst);
             list.Sort((p, q) => q.Value.depth.CompareTo(p.Value.depth));
             for (int k = 0; k < list.Count && k < 5; k++)
