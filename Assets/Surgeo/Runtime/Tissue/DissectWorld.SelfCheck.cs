@@ -101,6 +101,7 @@ namespace Surgeo.Runtime
             PieceChecksTick();      // -surgeo-selfcheck-pieces (DissectWorld.PieceChecks.cs): before the tips' snapshot below, on the same values
             ToolChecksTick();       // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs): before this step's readback request
             CensusTick();
+            SeeThroughTick();       // -surgeo-selfcheck-holes (DissectWorld.SeeThrough.cs): after the census, which goes first in the depth pass
             if (StaticSplatRenderer.StaticDepthOrgans > 0 && _step % 10 == 0) SelfCheckStaticDepth();      // every 10th step and at each step end (SelfCheckReport)
             if (_step - _scAskedStep >= SelfCheckEvery)
             {
@@ -629,6 +630,7 @@ namespace Surgeo.Runtime
             _scTip.Clear();
             MotionChecksReport(head, step);
             ToolChecksReport(head, step);      // -surgeo-selfcheck-tools (DissectWorld.ToolChecks.cs)
+            SeeThroughNoteStep(step);          // -surgeo-selfcheck-holes (DissectWorld.SeeThrough.cs): the step's sample, taken a few frames on
             // (e) instruments in static organs
             if (StaticSplatRenderer.StaticDepthOrgans > 0) SelfCheckStaticDepth();
             if (StaticSplatRenderer.StaticDepthOrgans > 0)

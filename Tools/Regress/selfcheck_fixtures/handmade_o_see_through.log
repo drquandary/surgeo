@@ -1,0 +1,9 @@
+[Surgeo] see-through check on (-surgeo-selfcheck-holes 1): at each step end, a 48 x 48 grid of the scope's image; fails at max(3, 0.5 % of the samples) seen through a static surface, through world tissue or into nothing (seams counted, not failed).
+[Surgeo] Plan: playing 'Hand-made procedure' from its description: 3 steps, 3 actions.
+[Surgeo] SELFCHECK see_through step='Scope survey' the lens is not in the abdomen: nothing to test INFO
+[Surgeo] SELFCHECK see_through step='Retract the fundus' samples=1704 open=0 outside_cavity=2 lining=known through_static=0 through_world=1 seams=0 cracks=2 bad=3 limit=9 bad_share=0.18% unread=0 moving=0 positions_age_steps=4 cost_ms=52 PASS
+[Surgeo] SELFCHECK see_through step='Peritoneum over the triangle' samples=1700 open=1 outside_cavity=21 outside_cavity_on_world=2 lining=known through_static=4 through_world=6 seams=3 cracks=9 bad=32 limit=9 bad_share=1.88% unread=0 moving=0 positions_age_steps=2 cost_ms=61 worst='at 28 % across, 81 % down: outside the cavity: seen past the lining (6 mm or more behind it), 74 mm from the lens; behind it static Right renal artery | at 46 % across, 72 % down: static Organ D at 48 mm, seen 19 mm past it; behind it static Lumbar vein | at 61 % across, 40 % down: world Organ A at 52 mm, seen 11 mm past it; behind it world Organ B' FAIL
+[Surgeo] SELFCHECK see_through step='Clip the artery' unavailable (no depth read in 600 frames (the scope out of view, the census busy, or its self-test not passed: self_test=ok)) samples=0 FAIL
+[Surgeo] Plan: grasp with grasper_1 on organ done in 1.0 s.
+[Surgeo] Plan: retract with grasper_1 on organ done in 1.0 s.
+[Surgeo] Plan: hook with hook_1 on sheet done in 1.0 s.

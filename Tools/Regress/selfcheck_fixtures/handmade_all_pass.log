@@ -15,6 +15,7 @@
 [Surgeo] SELFCHECK tool_pair step='Step one' tools='none' no two tools in the body PASS
 [Surgeo] SELFCHECK tool_in_organ step='Step one' tool='Grasper 1' depth_mm=0.40 organ='Static organ C' how='static as built' part='shaft' static_mm=0.40 static_organ='Static organ C' tunnel_mm=0 tunnel_organ='none' overlap_mm=0.00 static_samples=40 particle_samples=8 PASS
 [Surgeo] SELFCHECK no_clear_way step='Step one' tool='Grasper 1' blocked_moves=0 blocked_samples=0 depth_mm=0.00 organ='none' how='none' PASS
+[Surgeo] SELFCHECK see_through step='Step one' samples=1702 open=0 outside_cavity=1 lining=known through_static=1 through_world=0 seams=2 cracks=5 bad=2 limit=9 bad_share=0.12% unread=0 moving=0 positions_age_steps=3 cost_ms=41 worst='at 40 % across, 55 % down: static Organ D at 61 mm, seen 5 mm past it; behind it world Organ A' PASS
 [Surgeo] SELFCHECK tools_cost step='Step one' ticks=80 mean_us=120 max_us=410 particle_chunks=64 view_tests=0 view_max_us=0 INFO
 [Surgeo] Plan: clip with clip_applier_1 on duct done in 30.0 s.
 [Surgeo] SELFCHECK checksum step=2 sim=300 n=1000 sum=4e5f6a7b
@@ -39,3 +40,4 @@
 [Surgeo] SELFCHECK action_view step='Step two' action='clip' tool='Clip applier 1' tissue='Duct (vessel)' actions=1 tested=1 off_screen=0 hidden=0 most_by='none' PASS
 [Surgeo] SELFCHECK tools_cost step='Step two' ticks=90 mean_us=150 max_us=520 particle_chunks=72 view_tests=1 view_max_us=1800 INFO
 [Surgeo] SELFCHECK checksum step=1002 sim=450 n=1000 sum=8c9d0e1f
+[Surgeo] SELFCHECK see_through step='Step two' samples=1698 open=0 outside_cavity=0 lining=known through_static=0 through_world=0 seams=0 cracks=1 bad=0 limit=9 bad_share=0.00% unread=0 moving=0 positions_age_steps=2 cost_ms=38 PASS
