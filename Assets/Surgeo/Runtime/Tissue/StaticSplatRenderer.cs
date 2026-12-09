@@ -476,6 +476,7 @@ namespace Surgeo.Runtime
             Material[] src = _renderer.sharedMaterials;
             var mats = new Material[subCount];
             for (int i = 0; i < subCount; i++) mats[i] = DissectSplatRenderer.SplatMaterial(src.Length > i ? src[i] : (src.Length > 0 ? src[src.Length - 1] : null));
+            SplatSurface.Dull(mats, name);      // -surgeo-splat-shine (SplatSurface.cs): duller copies of the wet materials; nothing when off
             mr.sharedMaterials = mats;
             var block = new MaterialPropertyBlock(); block.SetFloat("_SurgeoSplat", 2f); mr.SetPropertyBlock(block);   // UV0 = 0 as on the organ meshes
 

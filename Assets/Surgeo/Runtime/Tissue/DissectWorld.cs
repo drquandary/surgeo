@@ -3135,6 +3135,7 @@ namespace Surgeo.Runtime
             Material[] src = o.Renderer != null ? o.Renderer.sharedMaterials : new Material[0];
             var mats = new Material[o.SubCount];
             for (int i = 0; i < o.SubCount; i++) mats[i] = DissectSplatRenderer.SplatMaterial(src.Length > i ? src[i] : (src.Length > 0 ? src[src.Length - 1] : null));
+            SplatSurface.Dull(mats, o.Name);      // -surgeo-splat-shine (SplatSurface.cs): duller copies of the wet materials; nothing when off
             mr.sharedMaterials = mats;
             if (o.Renderer != null) { mr.receiveShadows = o.Renderer.receiveShadows; mr.renderingLayerMask = o.Renderer.renderingLayerMask; }
             if (!o.IsTissue) { var block = new MaterialPropertyBlock(); block.SetFloat("_SurgeoSplat", 2f); mr.SetPropertyBlock(block); }

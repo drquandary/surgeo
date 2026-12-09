@@ -724,6 +724,7 @@ namespace Surgeo.Runtime
                 if (d < 0f || d >= 0.5f) continue;
                 var g = new Vector3(Sd(i + 1, j, k) - Sd(i - 1, j, k), Sd(i, j + 1, k) - Sd(i, j - 1, k), Sd(i, j, k + 1) - Sd(i, j, k - 1));
                 if (Mathf.Abs(g.x) > 1e8f || Mathf.Abs(g.y) > 1e8f || Mathf.Abs(g.z) > 1e8f) continue;
+                if (SplatSurface.NormalSmoothR > 0) g = SplatSurface.SmoothGrad(dist, nx, ny, nz, i, j, k, g, s, false);      // -surgeo-levelset-normal-smooth (SplatSurface.cs)
                 float gl = g.magnitude;
                 if (gl < 1e-9f) continue;
                 Vector3 n = -g / gl;
@@ -731,6 +732,7 @@ namespace Surgeo.Runtime
                 keptIdx[i + nx * j + nxy * k] = kCentre.Count;
                 kCentre.Add(centre); kN.Add(n); kPos.Add(centre + 0.85f * d * rad * n); kD.Add(d);
             }
+            SplatSurface.LogStatic(name);      // -surgeo-levelset-normal-smooth: a line; nothing when off
             int nk = kCentre.Count;
             if (nk == 0)
             {
