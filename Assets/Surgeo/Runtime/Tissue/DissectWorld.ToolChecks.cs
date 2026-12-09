@@ -52,7 +52,7 @@ namespace Surgeo.Runtime
         static readonly int TcViewEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-tools-view-every", 15f));
         static readonly int TcStaticEvery = Mathf.Max(1, (int)Arg("-surgeo-selfcheck-tools-static-every", 2f));
 
-        struct TcCap { public LapInstrument Li; public string Tool; public Vector3 A, B, RB; public float R; public bool Jaws, Exempt, Blocked; }      // RB: where (r) stops (B for (k))
+        struct TcCap { public LapInstrument Li; public string Tool; public Vector3 A, B, RB; public float R; public bool Jaws, Exempt, Blocked; public int Skip; public bool TunnelOnly; }      // RB: where (r) stops (B for (k)); Skip, TunnelOnly: -surgeo-lap-shaft-guard (DissectWorld.ShaftGuard.cs)
         sealed class TcPair { public string A, B, Parts = ""; public float Overlap = float.NegativeInfinity; public int Samples, LastStep = int.MinValue; }
         sealed class TcIn
         {
@@ -187,8 +187,11 @@ namespace Surgeo.Runtime
                 // (the tissue they hold bunches round the hinge)
                 Vector3 rEnd = hinge - axis * (atWork ? 0.010f : ShaftSpare);
                 if (Vector3.Dot(rEnd - p0, axis) < 0.001f) rEnd = p0 + axis * 0.001f;
-                into.Add(new TcCap { Li = li, Tool = li.name, A = p0, B = hinge, RB = rEnd, R = r, Jaws = false, Exempt = false, Blocked = li.MustReach });
-                into.Add(new TcCap { Li = li, Tool = li.name, A = hinge, B = end, RB = end, R = r, Jaws = true, Exempt = atWork, Blocked = li.MustReach });
+                // -surgeo-lap-shaft-guard 1: a burning tool's working end at work is still measured for tunnels of the organs it is not working on
+                int workOrgan = -1;
+                bool workKnown = atWork && ShaftGuardWorkOf(li, out workOrgan);
+                into.Add(new TcCap { Li = li, Tool = li.name, A = p0, B = hinge, RB = rEnd, R = r, Jaws = false, Exempt = false, Blocked = li.MustReach, Skip = -1 });
+                into.Add(new TcCap { Li = li, Tool = li.name, A = hinge, B = end, RB = end, R = r, Jaws = true, Exempt = atWork && !workKnown, Blocked = li.MustReach, Skip = workKnown ? workOrgan : -1, TunnelOnly = workKnown });
             }
         }
 
@@ -290,6 +293,7 @@ namespace Surgeo.Runtime
                     if (q.x < pc.Lo.x || q.y < pc.Lo.y || q.z < pc.Lo.z || q.x > pc.Hi.x || q.y > pc.Hi.y || q.z > pc.Hi.z) continue;
                     int c = pc.Cap;
                     TcCap k = _tcJob[c];
+                    if (oi == k.Skip) continue;      // -surgeo-lap-shaft-guard: the organ a burning tool works on (Skip -1 otherwise: never an organ)
                     Vector3 seg = pc.B - pc.A; float l2 = seg.sqrMagnitude, len = Mathf.Sqrt(l2);
                     float t = Vector3.Dot(q - pc.A, seg) / Mathf.Max(1e-10f, l2);
                     Vector3 rad = q - (pc.A + seg * Mathf.Clamp01(t));
@@ -316,7 +320,7 @@ namespace Surgeo.Runtime
                 TunnelOf(_tcRing[c], TcRingMin, out int organ, out int slices);
                 float tunnel = slices * TcSlice;
                 if (tunnel > rec.Tunnel) { rec.Tunnel = tunnel; rec.TunnelOrgan = CleanName(OrganName(organ)); rec.TunnelPart = Part(k); }
-                float ov = _tcJobOverlap[c];
+                float ov = k.TunnelOnly ? 0f : _tcJobOverlap[c];      // TunnelOnly (-surgeo-lap-shaft-guard): a burning end touches tissue by its work; only a tunnel counts
                 if (ov > rec.Overlap) { rec.Overlap = ov; rec.OverlapOrgan = CleanName(OrganName(_tcJobOverlapOrgan[c])); rec.OverlapPart = Part(k); }
                 if (k.Blocked)
                 {
