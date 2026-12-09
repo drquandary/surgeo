@@ -77,6 +77,13 @@ namespace Surgeo.Editor.BodyParts3D
         public float RightFull = -0.02f, RightNone = 0.06f, LowFull = 0.90f, LowNone = 1.0f;
         /// <summary>What moves: small_bowel, or words a part's name contains, as the tilt's Slides.</summary>
         public string[] Slides = Array.Empty<string>();
+        /// <summary>
+        /// -surgeo-data-moves-embed 1 (scene build): parts (words their names contain) carried by the move as deep as they lie in its organs
+        /// at rest, none of it at EmbedNoneMm in, all from EmbedFullMm in (the trunks in the liver go up with it, their parts outside stay);
+        /// the lining within LiningNearMm of the moved organs in their final place is made before the move (none of it from LiningFarMm).
+        /// </summary>
+        public string[] Embedded = Array.Empty<string>();
+        public float EmbedNoneMm = 1f, EmbedFullMm = 6f, LiningNearMm = 10f, LiningFarMm = 30f;
     }
 
     [Serializable]
@@ -221,11 +228,14 @@ namespace Surgeo.Editor.BodyParts3D
                     if (m == null || string.IsNullOrEmpty(m.Label)) continue;
                     Vec3 d = m.Direction != null && m.Direction.Length == 3 ? new Vec3(m.Direction[0], m.Direction[1], m.Direction[2]).Normalized : new Vec3(0.75f, 0.6f, 0.1f).Normalized;
                     string[] slides = m.Slides;
+                    string[] embedded = m.Embedded;
                     list.Add(new LapOrganMove
                     {
                         Label = m.Label,
                         Slide = new OrganSlide { Direction = d, Distance = m.DistanceMm * 1e-3f, RightFull = m.RightFull, RightNone = m.RightNone, LowFull = m.LowFull, LowNone = m.LowNone },
-                        Parts = p => SlidesOf(p, slides)
+                        Parts = p => SlidesOf(p, slides),
+                        Embedded = LapMovesEmbed && embedded != null && embedded.Length > 0 ? (Func<BodyPartEntry, bool>)(p => SlidesOf(p, embedded)) : null,
+                        EmbedNoneMm = m.EmbedNoneMm, EmbedFullMm = m.EmbedFullMm, LiningNearMm = m.LiningNearMm, LiningFarMm = m.LiningFarMm
                     });
                     Debug.Log("Surgeo: data case '" + _f.Key + "': organ move '" + m.Label + "' (" + string.Join(", ", slides ?? Array.Empty<string>()) + "), " + m.DistanceMm.ToString("0") + " mm.");
                 }

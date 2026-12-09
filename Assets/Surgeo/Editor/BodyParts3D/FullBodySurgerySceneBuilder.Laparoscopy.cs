@@ -140,6 +140,9 @@ namespace Surgeo.Editor.BodyParts3D
             public string Label;
             public OrganSlide Slide;
             public Func<BodyPartEntry, bool> Parts;
+            /// <summary>-surgeo-data-moves-embed 1 (FullBodySurgerySceneBuilder.MoveEmbed.cs): parts carried by their depth in the moved organs (none: null), and the lining near them.</summary>
+            public Func<BodyPartEntry, bool> Embedded;
+            public float EmbedNoneMm, EmbedFullMm, LiningNearMm, LiningFarMm;
         }
 
         /// <summary>What the shared steps of BuildLaparoscopic made, for the case's own steps.</summary>
@@ -711,6 +714,7 @@ namespace Surgeo.Editor.BodyParts3D
                 foreach (LapOrganMove move in caseMoves)
                 {
                     MeshBlend b = OrganBlend(move.Label, move.Slide, move.Parts);
+                    if (LapMovesEmbed) MoveEmbedded(b, move, staticParts, movedFilters, c.AssetFolder + "/" + move.Label.Replace(' ', '_'));
                     x.Moves[move.Label] = b;
                     movesFirst.Add(b);
                     Debug.Log("Surgeo: organ move '" + move.Label + "': " + b.Entries.Count + " parts, before the table tilt (-surgeo-data-moves).");
@@ -745,6 +749,7 @@ namespace Surgeo.Editor.BodyParts3D
             s_LiningDeepReach = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-no-deep") >= 0 ? 0f : c.LiningDeepReach;
             s_SoftDeepRest = x.SoftDeepRest;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
+            if (LapMovesEmbed && LapDataMoves) LiningBeforeMoves(lining, insufflation, caseMoves, movesFirst, c.AssetFolder);
             x.Lining = lining;
             c.AfterLining(x);
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);

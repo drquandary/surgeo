@@ -301,7 +301,7 @@ namespace Surgeo.Runtime
     /// query is one array read. Built from the keys' world positions; Sample clamps to the box. Shared by StaticSolid.Remerge (keys: rest positions, values: cur - rest)
     /// and the depth check (keys: current positions, values: rest - cur).
     /// </summary>
-    internal sealed class DisplacementField
+    internal sealed partial class DisplacementField
     {
         Vector3 _min; float _b; int _bx, _by, _bz; Vector3[] _d;
 
@@ -346,6 +346,7 @@ namespace Surgeo.Runtime
                 }
                 d = nd; have = nh;
             }
+            if (FillAll) FillRest(d, have, bx, by, bz);      // -surgeo-depth-field-fill 1 (DisplacementField.FillAll.cs); off: blocks past 6 are left at 0
             f._d = d;
             return f;
         }
