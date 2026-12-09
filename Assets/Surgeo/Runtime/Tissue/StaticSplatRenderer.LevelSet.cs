@@ -459,7 +459,7 @@ namespace Surgeo.Runtime
             // N: the world's level-set N where the organ is in the operative region, 2 elsewhere; lowered until the expected count fits the cap
             bool near = s_LsRegionKnown && s_LsRegion.Intersects(_renderer.bounds);
             int worldN = Mathf.Clamp(Mathf.RoundToInt(Arg("-surgeo-world-levelset", 2f)), 1, 8);
-            int N = near ? worldN : 2;
+            int N = near && WorksetStaticNear(v) ? worldN : 2;      // -surgeo-world-workset 1: the world's N only within reach of the data tissues (StaticSplatRenderer.Workset.cs); off: always true
             double area = 0;
             for (int t = 0; t < nt; t++) area += 0.5 * Vector3.Cross(v[tris[3 * t + 1]] - v[tris[3 * t]], v[tris[3 * t + 2]] - v[tris[3 * t]]).magnitude;
             area *= (double)scale * scale;

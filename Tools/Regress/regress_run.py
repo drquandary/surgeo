@@ -169,9 +169,26 @@ def data_case(name, project=None, derived=True):
         world = merge_flags(world, flags)      # one entry per flag: the derived -fine replaces args_world's
         flags = []
     coarse = derived_coarse(scene, project or os.path.join(HERE, "..", "..")) if got is not None else None
+    # "WorldWorkset" ("WorldWorksetCt" on a patient): the case's operative world flags, merged over these only when the run has
+    # -surgeo-world-workset 1 (workset_flags; DissectWorld.Workset.cs)
+    ws = ((cf.get("WorldWorksetCt") if pat else None) or cf.get("WorldWorkset") or "").split()
     return dict(scene=scene, coarse=coarse, source="derived " + derived_path(scene, project or os.path.join(HERE, "..", "..")) if got is not None else "case.json World" + ("Ct" if pat and cf.get("WorldCt") else ""),
                 build=["-surgeo-lap-case", "data:" + rel] + (["-surgeo-patient", "SampleModels/CtPatients/" + pat] if pat else []),
-                census=False, extra=world + flags)
+                census=False, extra=world + flags, workset=ws)
+
+
+def workset_flags(k, extra):
+    """-surgeo-world-workset 1 in the run's flags (default off): the case file's "WorldWorkset" flags (organ names in data, e.g. the
+    cholecystectomy's "-surgeo-dissect-world-more none") win flag by flag over the derived and case world flags; returns (flags, note).
+    Off, or a case with no such key: the flags unchanged and no note."""
+    ws = k.get("workset") or []
+    on = "-surgeo-world-workset" in extra and extra.index("-surgeo-world-workset") + 1 < len(extra) \
+        and extra[extra.index("-surgeo-world-workset") + 1] == "1"
+    if not on:
+        return extra, None
+    if not ws:
+        return extra, "-surgeo-world-workset 1 but the case file has no WorldWorkset: the world flags are the case's own"
+    return merge_flags(extra, ws), "world workset (-surgeo-world-workset 1) from the case file: " + " ".join(ws)
 
 
 def selftest_data_case():
@@ -217,6 +234,18 @@ def selftest_data_case():
         k = data_case("data:splenectomy@p1", proj)
         check("a patient's file: its CT bed (no star), its more over WorldCt's, no fine override", has(k["extra"], "-surgeo-dissect-world-organs", "Liver_(CT") and has(k["extra"], "-surgeo-dissect-world-more", "Stomach_(CT*") and has(k["extra"], "-surgeo-dissect-world-fine", "4"))
         check("a patient's organs carry no star", all("*" not in k["extra"][k["extra"].index("-surgeo-dissect-world-organs") + 1] for _ in [0]))
+        # -surgeo-world-workset: the case file's WorldWorkset flags win only when the run has the switch
+        k = data_case("data:cholecystectomy", proj)
+        base = merge_flags(k["extra"], ["-surgeo-dissect-world-more", "Stomach+Duodenum"])
+        same, note = workset_flags(k, base)
+        check("workset off: the flags unchanged, no note", same == base and note is None)
+        on, note = workset_flags(k, merge_flags(base, ["-surgeo-world-workset", "1"]))
+        check("workset on: the case's operative list wins, once", has(on, "-surgeo-dissect-world-more", "none") and on.count("-surgeo-dissect-world-more") == 1 and note is not None)
+        same0, _ = workset_flags(k, merge_flags(base, ["-surgeo-world-workset", "0"]))
+        check("workset 0: unchanged", has(same0, "-surgeo-dissect-world-more", "Stomach+Duodenum"))
+        k = data_case("data:splenectomy", proj)
+        e2, note = workset_flags(k, merge_flags(k["extra"], ["-surgeo-world-workset", "1"]))
+        check("workset on, a case without the key: unchanged, noted", e2 == merge_flags(k["extra"], ["-surgeo-world-workset", "1"]) and note is not None)
     print("selftest-data-case: " + ("passed" if ok else "FAILED"))
     return 0 if ok else 1
 
@@ -441,6 +470,9 @@ class Run:
                     k = data_case(c, self.project, derived=(not built) or "-surgeo-world-clean" in (a.scene_extra or "").split())
                     self.log("  world flags from: " + k["source"])
                 extra = merge_flags(k["extra"], a.extra.split() if a.extra else [])
+                extra, wsnote = workset_flags(k, extra)
+                if wsnote:
+                    self.log("  " + wsnote)
                 if k.get("coarse") and "-surgeo-dissect-world" in extra:
                     run_h = extra[extra.index("-surgeo-dissect-world") + 1]
                     try:

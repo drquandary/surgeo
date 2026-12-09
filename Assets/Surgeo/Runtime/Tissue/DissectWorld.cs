@@ -2659,6 +2659,7 @@ namespace Surgeo.Runtime
             // A second world (Rearm) is checked afresh; _readbacksEver is deliberately NOT reset: it counts the whole run.
             _builtAtReal = Time.realtimeSinceStartup; _builtFrame = Time.frameCount; _readbackFailed = false; _readbackCheckAt = _builtAtReal + 1f;
             MtBuildEnd();      // -surgeo-mem-trim: pools dropped, the summary line; nothing when off
+            WorksetBuildEnd();      // -surgeo-world-workset / -surgeo-world-levelset-preflight (DissectWorld.Workset.cs): nothing when off
         }
 
         readonly Dictionary<Organ, int[]> _subStarts = new Dictionary<Organ, int[]>();

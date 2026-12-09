@@ -33,5 +33,7 @@
   {"Name": "Critical view", "At": "cystic_duct", "OffsetMm": [0, 0, -8], "DistanceMm": 65},
   {"Name": "Gall bladder", "At": "gall_bladder", "OffsetMm": [0, 0, -10], "DistanceMm": 90}
  ],
- "World": "-surgeo-dissect-world-main Gall -surgeo-dissect-world-more Stomach+Duodenum;Transverse_colon+Ascending_colon;jejunum*+ileum*"
+ "World": "-surgeo-dissect-world-main Gall -surgeo-dissect-world-more Stomach+Duodenum;Transverse_colon+Ascending_colon;jejunum*+ileum*",
+ "WorldWorkset": "-surgeo-dissect-world-more none",
+ "WorldWorksetNote": "With -surgeo-world-workset 1 in the run (default off; regress_run.py workset_flags, DissectWorld.Workset.cs) these flags win over World and the scene's derived .world.args: the particle world holds the operation's own tissues (the gall bladder, the cystic duct and artery, the peritoneum over Calot's triangle), the WHOLE liver (the derived -surgeo-dissect-world-organs: it is lifted and holds the bed; a crop would add a seam at the bed) and, from the auto-add, only the duct and vessel pieces that lie against those tissues (their joins and glue). The stomach, duodenum, colon, small bowel, mesentery and mesocolon, the diaphragm and the lining's neighbours are static scenery: the paper's static surface (-surgeo-static-levelset 1), solid to the tools (-surgeo-static-solid 1), moved by the table tilt's Slides and liver_lift's (MeshBlend). The duodenum and stomach slide by the tilt's blend as static organs; the liver lifts by -surgeo-world-follow-moves 1."
 }
