@@ -734,6 +734,7 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- the case's soft bodies
             EditorUtility.DisplayProgressBar("Surgeo", "Soft tissue", 0.3f);
             c.BuildSoft(x);
+            if (LapStaticDepenetrate) DepenetrateStatics(staticParts, organBlends, c.AssetFolder);      // FullBodySurgerySceneBuilder.StaticDepenetrate.cs
 
             // ---- the lining of the cavity, made in the final shape (domed wall, tilted organs)
             EditorUtility.DisplayProgressBar("Surgeo", "The lining of the cavity", 0.45f);
