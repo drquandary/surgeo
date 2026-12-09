@@ -132,6 +132,7 @@ namespace Surgeo.Demo
             string what = x.Verb + (string.IsNullOrEmpty(x.Tool) ? "" : " with " + x.Tool) + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ": " + why;
             _planFailed.Add(what);
             Debug.LogWarning("[Surgeo] Plan: NOT DONE: " + what);
+            ClipSeenNoteFail(x, why);      // -surgeo-lap-clip-seen 1: a clip or cut not done counted for the self-check (w)
         }
 
         bool PlanFits(LapInstrument tool, Trocar p) => p != null && p.Diameter - 2f * tool.ShaftRadius >= -0.0006f;
