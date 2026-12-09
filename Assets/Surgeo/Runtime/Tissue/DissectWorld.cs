@@ -1208,7 +1208,7 @@ namespace Surgeo.Runtime
             {
                 if (_organs[oi].Fine || _organs[oi].Lining || SheetSlabReach(_organs[oi]) > 0f) continue;      // a sheet slab takes no inside vote (an open mesh has no inside): its cells come last, below
                 Array.Clear(votes, 0, votes.Length);
-                Voxelize(_organs[oi].V, _organs[oi].Tris, votes);
+                if (!BandVoxelize(_organs[oi], votes)) Voxelize(_organs[oi].V, _organs[oi].Tris, votes);      // -surgeo-world-workset-band: a band crop's cells from its whole mesh, cut by the crop (DissectWorld.Band.cs); false when off
                 for (int c = 0; c < votes.Length; c++) if (votes[c] >= 2 && _owner[c] == 0) _owner[c] = oi + 1;
             }
             // A body of several parts (the liver's segments) is also filled as one: a part whose own surface is not closed

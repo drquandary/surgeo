@@ -18,6 +18,7 @@ namespace Surgeo.Runtime
         private bool WorksetStaticNear(Vector3[] v)
         {
             if (!DissectWorld.WorksetOn || Inward || v == null || v.Length == 0) return true;
+            if (DissectWorld.BandEntry(name)) return true;      // -surgeo-world-workset-band: a banded organ's remainder takes the world's N, as its world piece does (no seam in the splat size); false when off
             if (!s_WsBoxKnown)      // the data tissues' box, once they exist (until then the old N)
             {
                 foreach (WorldTissue t in WorldTissue.All)

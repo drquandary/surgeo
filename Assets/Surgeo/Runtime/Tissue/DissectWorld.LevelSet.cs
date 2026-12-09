@@ -361,7 +361,8 @@ namespace Surgeo.Runtime
             if (MemLog) MtNoteCells(cells);
             var votes = MemTrim ? MtWork(cells) : new byte[cells];      // -surgeo-mem-trim 1: the pooled work arrays (DissectWorld.MemTrim.cs), cleared to the grid
             int[] dims = { nx, ny, nz };
-            for (int axis = 0; axis < 3; axis++)
+            bool bandVoted = BandLsVotes(o, O, s, nx, ny, nz, votes);      // -surgeo-world-workset-band: a band crop votes with its whole mesh (DissectWorld.Band.cs); false when off
+            for (int axis = 0; axis < 3 && !bandVoted; axis++)
             {
                 int b = (axis + 1) % 3, cc = (axis + 2) % 3;
                 int nb = dims[b], nc = dims[cc], na = dims[axis];
@@ -418,6 +419,7 @@ namespace Surgeo.Runtime
                 int na2 = li >= 0 && lj >= 0 && lk >= 0 && li < L.Nx && lj < L.Ny && lk < L.Nz ? L.NodeAt[li + L.Nx * (lj + L.Ny * lk)] : -1;
                 if (na2 < 0 || ((_info[na2] >> 16) & 0xFFF) == organIndex) occ[c] = 1; else { occ[c] = 2; excluded++; }      // 2: in the mesh, another organ cell; a cell no one owns stays inside
             }
+            if (bandVoted) BandLsMask(o, occ, O, s, nx, ny, nz);      // -surgeo-world-workset-band: the label cut by the crop, by position (DissectWorld.Band.cs)
             votes = null;      // occ: 0 outside the mesh (parity failed), 1 inside and owned, 2 inside the mesh but another organ cell (or no one)
             // -surgeo-world-sheet-draw 1 (T9c, DEVIATION D-S1, the world counterpart of the static D-C4): a sheet slab's label is the sub-voxels within its
             // reach of the triangles (DissectWorld.MarkNear's rule) in its own cells, so it is drawn as the slab its particles are. Only the label changes:

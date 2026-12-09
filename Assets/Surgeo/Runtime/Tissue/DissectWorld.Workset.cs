@@ -119,18 +119,8 @@ namespace Surgeo.Runtime
             }
             WsTissueCells();
             if (s_WsTissueVerts <= 0) { Debug.LogWarning("[Surgeo] world workset: no data tissue vertices to test '" + f.name + "' against: kept (the old rule)."); return false; }
-            float c = Mathf.Max(1e-3f, WsJoinM), c2 = c * c, best = float.MaxValue;
-            int near = 0, need = WsJoinMin;
-            for (int i = 0; i < w3.Length && near < need; i++)
-            {
-                Vector3 q = w3[i];
-                if (!s_WsBox.Contains(q)) continue;
-                bool hit = false;
-                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
-                    if (s_WsCells.TryGetValue(TouchKey(q + new Vector3(dx * c, dy * c, dz * c), c), out List<Vector3> l))
-                        foreach (Vector3 w in l) { float d = (w - q).sqrMagnitude; if (d < best) best = d; if (d <= c2) hit = true; }
-                if (hit) near++;
-            }
+            float c = Mathf.Max(1e-3f, WsJoinM);
+            int need = WsJoinMin, near = WsSupportCount(w3, out float best);
             string nearest = best < float.MaxValue ? (Mathf.Sqrt(best) * 1e3f).ToString("0.0") + " mm" : "over " + (c * 1e3f).ToString("0.0") + " mm";
             if (near >= need)
             {
@@ -141,6 +131,27 @@ namespace Surgeo.Runtime
             s_WsLeft++; if (s_WsLeftNames.Length < 1200) s_WsLeftNames.Append(' ').Append(f.name).Append(" (").Append(cls).Append(");");
             Debug.Log("[Surgeo] world workset: '" + f.name + "' (" + cls + "): " + near + " vertices within " + (c * 1e3f).ToString("0.0") + " mm of the data tissues (nearest " + nearest + "): left static (scenery, solid to the tools).");
             return true;
+        }
+
+        /// <summary>The support test's count: vertices of w3 within the join distance of a data tissue's vertices (it stops at the join minimum); best: the
+        /// nearest squared distance seen. WsTissueCells must have run.</summary>
+        static int WsSupportCount(Vector3[] w3, out float best)
+        {
+            float c = Mathf.Max(1e-3f, WsJoinM), c2 = c * c;
+            best = float.MaxValue;
+            int near = 0, need = WsJoinMin;
+            if (s_WsCells == null) return 0;
+            for (int i = 0; i < w3.Length && near < need; i++)
+            {
+                Vector3 q = w3[i];
+                if (!s_WsBox.Contains(q)) continue;
+                bool hit = false;
+                for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++)
+                    if (s_WsCells.TryGetValue(TouchKey(q + new Vector3(dx * c, dy * c, dz * c), c), out List<Vector3> l))
+                        foreach (Vector3 w in l) { float d = (w - q).sqrMagnitude; if (d < best) best = d; if (d <= c2) hit = true; }
+                if (hit) near++;
+            }
+            return near;
         }
 
         // ---------------------------------------------------------------- the level set
@@ -222,6 +233,7 @@ namespace Surgeo.Runtime
             Debug.Log("[Surgeo] world workset: built: " + _organs.Count + " organs, " + total + " particles, " + splats + " splats (level set " + _lsTotal + " of " + _lsBudget + "): data tissues and bodies " + tissues + " (" + tissueN +
                       " particles); the main body's organs " + body + " (" + bodyN + "); -more organs " + more + " (" + moreN + ", " + _wsFarOrgans + " at the far N); auto-add support pieces " + added + " (" + addedN + "); lining " + lining +
                       " (" + liningN + "). World organs other than the data tissues and the lining:" + (names.Length > 0 ? names.ToString() : " none") +" Auto-add: " + s_WsKept + " kept, " + s_WsLeft + " left static (" + s_WsSheets + " sheets):" + (s_WsLeftNames.Length > 0 ? s_WsLeftNames.ToString() : " none") + ".");
+            BandBuildEnd();      // -surgeo-world-workset-band (DissectWorld.Band.cs): nothing when off
             WsMemLine("build done");
             if (isActiveAndEnabled) StartCoroutine(WsMemLater());
         }
