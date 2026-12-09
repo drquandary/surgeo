@@ -111,6 +111,7 @@ namespace Surgeo.Runtime
         {
             if (!WorksetOn || f == null) return false;
             WsAnnounce();
+            if (cls != "sheet" && WsWholeSkip(f, cls)) return true;      // -surgeo-world-workset-whole 1 (DissectWorld.WorksetWhole.cs); off: false
             if (cls == "sheet")
             {
                 s_WsSheets++; s_WsLeft++; if (s_WsLeftNames.Length < 1200) s_WsLeftNames.Append(' ').Append(f.name).Append(" (sheet);");

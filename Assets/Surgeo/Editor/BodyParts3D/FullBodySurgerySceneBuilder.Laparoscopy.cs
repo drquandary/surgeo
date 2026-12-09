@@ -734,7 +734,7 @@ namespace Surgeo.Editor.BodyParts3D
             // ---- the case's soft bodies
             EditorUtility.DisplayProgressBar("Surgeo", "Soft tissue", 0.3f);
             c.BuildSoft(x);
-            if (LapStaticDepenetrate) DepenetrateStatics(staticParts, organBlends, c.AssetFolder);      // FullBodySurgerySceneBuilder.StaticDepenetrate.cs
+            if (LapStaticDepenetrate || LapStaticContact) DepenetrateStatics(staticParts, organBlends, c.AssetFolder, movesFirst);      // FullBodySurgerySceneBuilder.StaticDepenetrate.cs / .StaticContact.cs
 
             // ---- the lining of the cavity, made in the final shape (domed wall, tilted organs)
             EditorUtility.DisplayProgressBar("Surgeo", "The lining of the cavity", 0.45f);
@@ -750,7 +750,7 @@ namespace Surgeo.Editor.BodyParts3D
             s_LiningDeepReach = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-no-deep") >= 0 ? 0f : c.LiningDeepReach;
             s_SoftDeepRest = x.SoftDeepRest;
             GameObject lining = BuildLining(staticParts, insufflation, organBlends, x.SoftRest, skin, dome, depthSpace, skinDepth, x.UmbilicusDomed, seeds, Group("Peritoneum"), liningObj, out string liningNote);
-            if (LapMovesEmbed && LapDataMoves) LiningBeforeMoves(lining, insufflation, caseMoves, movesFirst, c.AssetFolder);
+            if (LapMovesEmbed && LapDataMoves) LiningBeforeMoves(lining, insufflation, caseMoves, movesFirst, c.AssetFolder, staticParts);
             x.Lining = lining;
             c.AfterLining(x);
             Debug.Log("Surgeo: peritoneal lining: " + liningNote);

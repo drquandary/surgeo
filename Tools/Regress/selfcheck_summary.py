@@ -572,6 +572,10 @@ def summary_lines(paths, flags=None):
         wa = max(sp, key=lambda r: spd(r, "worst_any_mm"))
         out.append("  (x) static organs inside each other, in view: worst %s %.2f mm (step '%s'); anywhere: %s %.2f mm; %d of %d steps fail: %s" % (
             w.get("pair", "?"), spd(w, "depth_mm"), w.get("step", "?"), wa.get("worst_any_pair", "?"), spd(wa, "worst_any_mm"), len(bad_sp), len(sp), "FAIL" if bad_sp else "PASS"))
+        wr = max(sp, key=lambda r: spd(r, "rest_mm"))
+        wm = max(sp, key=lambda r: spd(r, "motion_mm"))
+        out.append("      (x) of it at rest (first step's overlap): worst %s %.2f mm; made by motion (the blends, the world): worst %s %.2f mm (step '%s')" % (
+            wr.get("rest_pair", "?"), spd(wr, "rest_mm"), wm.get("motion_pair", "?"), spd(wm, "motion_mm"), wm.get("step", "?")))
         mark("x", not bad_sp)
     else:
         out.append("  (x) no static_pair lines (-surgeo-selfcheck-static-pairs off): n/a")

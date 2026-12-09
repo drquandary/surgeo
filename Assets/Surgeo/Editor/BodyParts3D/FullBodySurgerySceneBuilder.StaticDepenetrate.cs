@@ -34,7 +34,7 @@ namespace Surgeo.Editor.BodyParts3D
 
         sealed class DepenPart
         {
-            public BodyPartEntry Part; public MeshFilter F; public int[] Tris;
+            public BodyPartEntry Part; public MeshFilter F; public GameObject Go; public int[] Tris; public bool Vessel;
             public Vector3[] Rest, Final;      // Final == Rest (same array) for a part in no blend
             public MeshBlend Blend; public int Entry = -1;
             public float Volume; public bool Moved, RestChanged, FinalChanged;
@@ -97,10 +97,10 @@ namespace Surgeo.Editor.BodyParts3D
             return moved;
         }
 
-        static void DepenetrateStatics(List<(BodyPartEntry part, GameObject go)> staticParts, List<MeshBlend> blends, string assetFolder)
+        static void DepenetrateStatics(List<(BodyPartEntry part, GameObject go)> staticParts, List<MeshBlend> blends, string assetFolder, List<MeshBlend> placedMoves = null)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            Debug.Log("[Surgeo] static-depenetrate: on (-surgeo-static-depenetrate 1): the cavity's organs are taken out of each other at the build, rest and final shapes.");
+            if (LapStaticDepenetrate) Debug.Log("[Surgeo] static-depenetrate: on (-surgeo-static-depenetrate 1): the cavity's organs are taken out of each other at the build, rest and final shapes.");
             var byFilter = new Dictionary<MeshFilter, (MeshBlend, int)>();
             foreach (MeshBlend bl in blends)
                 if (bl != null) for (int i = 0; i < bl.Entries.Count; i++) if (bl.Entries[i].Filter != null && !byFilter.ContainsKey(bl.Entries[i].Filter)) byFilter[bl.Entries[i].Filter] = (bl, i);
@@ -108,10 +108,11 @@ namespace Surgeo.Editor.BodyParts3D
             foreach (var (part, go) in staticParts)
             {
                 if (go == null || !go.activeInHierarchy || !LapIsOrganOrMoved(part)) continue;
-                if (part.Look == "Artery" || part.Look == "Vein" || part.Look == "Bile") continue;
+                bool vessel = part.Look == "Artery" || part.Look == "Vein" || part.Look == "Bile";
+                if (vessel && !LapStaticContact) continue;      // the contact pass moves vessels out of a placed move's organs; the vertex passes leave them
                 var f = go.GetComponent<MeshFilter>();
                 if (f == null || f.sharedMesh == null || !f.sharedMesh.isReadable) continue;
-                var p = new DepenPart { Part = part, F = f, Tris = f.sharedMesh.triangles, Rest = f.sharedMesh.vertices };
+                var p = new DepenPart { Part = part, F = f, Go = go, Vessel = vessel, Tris = f.sharedMesh.triangles, Rest = f.sharedMesh.vertices };
                 p.Final = p.Rest;
                 if (byFilter.TryGetValue(f, out var be))
                 {
@@ -130,12 +131,15 @@ namespace Surgeo.Editor.BodyParts3D
             int pairs = 0, verts = 0;
             for (int shape = 0; shape < 2; shape++)
             {
+                if (shape == 1 && LapStaticContact) StaticContact(parts, blends, placedMoves, said);      // -surgeo-static-contact 1: rigid offsets after the blends, first
+                if (!LapStaticDepenetrate) continue;
                 var box = new Bounds[parts.Count];
                 for (int i = 0; i < parts.Count; i++) box[i] = DepenBounds(shape == 0 ? parts[i].Rest : parts[i].Final);
                 for (int i = 0; i < parts.Count; i++)
                     for (int j = i + 1; j < parts.Count; j++)
                     {
                         DepenPart a = parts[i], b = parts[j];
+                        if (a.Vessel || b.Vessel) continue;
                         if (shape == 1 && !a.Moved && !b.Moved) continue;      // the same as at rest: done there
                         Bounds bi = box[i], bj = box[j];
                         bi.Expand(0.002f);
@@ -173,6 +177,13 @@ namespace Surgeo.Editor.BodyParts3D
                     m = SurgeoEditorUtil.SaveMeshAsset(m, folder, p.Part.Id + "_rest");
                     p.F.sharedMesh = m; rest = m; meshes++;
                 }
+                if (p.Blend != null && p.Entry < 0)
+                {
+                    // a part the contact pass gave a slide in a blend it was not in: a new entry
+                    p.Blend.Entries.Add(new MeshBlend.Entry { Filter = p.F, From = rest, To = rest });
+                    p.Entry = p.Blend.Entries.Count - 1;
+                    MakeBlendable(p.Go);
+                }
                 if (p.Blend != null)
                 {
                     MeshBlend.Entry e = p.Blend.Entries[p.Entry];
@@ -191,7 +202,7 @@ namespace Surgeo.Editor.BodyParts3D
             said.Sort((x, z) => z.mm.CompareTo(x.mm));
             var top = new List<string>();
             for (int i = 0; i < said.Count && i < 16; i++) top.Add(said[i].line);
-            Debug.Log("[Surgeo] static-depenetrate: " + parts.Count + " organ parts; " + pairs + " overlaps over " + (DepenMin * 1e3f).ToString("0.0") + " mm taken out (" + verts + " vertices, " + meshes + " new meshes) in " +
+            Debug.Log("[Surgeo] static-" + (LapStaticDepenetrate ? "depenetrate" : "contact") + ": " + parts.Count + " organ parts; " + pairs + " overlaps over " + (DepenMin * 1e3f).ToString("0.0") + " mm taken out (" + verts + " vertices, " + meshes + " new meshes) in " +
                       clock.ElapsedMilliseconds + " ms; deepest: " + (top.Count > 0 ? string.Join("; ", top) : "none") + ".");
         }
     }

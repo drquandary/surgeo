@@ -186,7 +186,7 @@ namespace Surgeo.Editor.BodyParts3D
         /// The lining in its shape from before the case's moves: the gas's blend makes that shape (its From and To moved back), each move's
         /// blend takes the lining from there on to the shape as built; a StackedBlend writes the sum of the blends on the drawn mesh.
         /// </summary>
-        static void LiningBeforeMoves(GameObject lining, MeshBlend insufflation, LapOrganMove[] moves, List<MeshBlend> blends, string assetFolder)
+        static void LiningBeforeMoves(GameObject lining, MeshBlend insufflation, LapOrganMove[] moves, List<MeshBlend> blends, string assetFolder, List<(BodyPartEntry part, GameObject go)> staticParts = null)
         {
             if (lining == null || insufflation == null || moves == null || blends == null) return;
             var f = lining.GetComponent<MeshFilter>();
@@ -210,6 +210,28 @@ namespace Surgeo.Editor.BodyParts3D
                 VoxelSpace s = EmbedVolume(final, LiningMoveVoxel, far + 0.004f, out bool[] solid);
                 if (s == null) { Debug.LogWarning("[Surgeo] move-embed: organ move '" + move.Label + "': no volume of its organs; the lining is not moved back for it."); continue; }
                 float[] dist = EmbedChamfer(s, solid);      // distance outside the moved organs in their final place (0 in them)
+                // the lining over a covered structure the move leaves where it is (the hilum's ducts and vessels outside the liver; the cystic
+                // duct's and artery's roots are pinned to the lining there) stays: none of the move within 3 mm of one, all of it from 8 mm
+                float[] stay = null; int stayParts = 0;
+                if (staticParts != null)
+                {
+                    var moving = new HashSet<MeshFilter>();
+                    foreach (MeshBlend.Entry e in b.Entries) if (e.Filter != null) moving.Add(e.Filter);
+                    var stayMask = new bool[s.Count];
+                    foreach (var (part, go) in staticParts)
+                    {
+                        if (go == null || !LapCovered(part)) continue;
+                        var pf = go.GetComponent<MeshFilter>();
+                        if (pf == null || pf.sharedMesh == null || moving.Contains(pf)) continue;
+                        Bounds pb = pf.sharedMesh.bounds;
+                        if (!pb.Intersects(new Bounds(CoreConvert.ToVector3((s.Origin + s.Max) * 0.5f), CoreConvert.ToVector3(s.Max - s.Origin)))) continue;
+                        Vec3[] pp = EmbedVec(pf.sharedMesh.vertices); int[] pt = pf.sharedMesh.triangles;
+                        MeshVoxels.MarkInside(pp, pt, s, stayMask, null, 0, out _);
+                        MeshVoxels.MarkSurface(pp, pt, s, stayMask, null, 0);
+                        stayParts++;
+                    }
+                    if (stayParts > 0) stay = EmbedChamfer(s, stayMask);
+                }
                 var delta = new Vector3[built.Length];
                 int moved = 0, all = 0;
                 float most = 0f;
@@ -217,6 +239,7 @@ namespace Surgeo.Editor.BodyParts3D
                 {
                     Vec3 p = CoreConvert.ToVec3(built[i]);
                     float w = EmbedFade(near, far, EmbedSample(s, dist, p, 1f));
+                    if (stay != null) w *= EmbedFade(0.008f, 0.003f, EmbedSample(s, stay, p, 1f));
                     if (w <= 0f) continue;
                     Vec3 q = p;
                     for (int it = 0; it < 8; it++) q = p - move.Slide.Shift(q) * w;
@@ -230,7 +253,7 @@ namespace Surgeo.Editor.BodyParts3D
                 if (moved == 0) continue;
                 deltas.Add(delta); used.Add(b);
                 Debug.Log("[Surgeo] move-embed: the lining before organ move '" + move.Label + "': " + moved + " of " + built.Length + " vertices taken back by the move (" + all +
-                          " all of it, within " + (near * 1e3f).ToString("0") + " mm of its organs in their final place; none from " + (far * 1e3f).ToString("0") + " mm), up to " + (most * 1e3f).ToString("0.0") + " mm.");
+                          " all of it, within " + (near * 1e3f).ToString("0") + " mm of its organs in their final place; none from " + (far * 1e3f).ToString("0") + " mm; kept still within 3 to 8 mm of " + stayParts + " covered structures the move leaves), up to " + (most * 1e3f).ToString("0.0") + " mm.");
             }
             if (used.Count == 0) { Debug.Log("[Surgeo] move-embed: the lining is not near any moved organ; left as built."); return; }
             string folder = assetFolder + "/LiningBeforeMoves";

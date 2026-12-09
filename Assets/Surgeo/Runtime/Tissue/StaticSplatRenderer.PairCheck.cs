@@ -13,6 +13,8 @@ namespace Surgeo.Runtime
     /// back to that organ's rest pose; parts the world has are skipped). One line per step: the worst pair whose vertex is in the scope's
     /// picture (in front of the lens, inside its view, within 30 cm), its depth, the worst pair anywhere, and how many pairs pass the limit;
     /// FAIL when an in-view pair is deeper than 3 mm (the grids' 2 mm cells read to the nearest cell). Up to 5 more lines name the deepest pairs (INFO).
+    /// Rest and motion apart: each pair's depth at the first report (the first step, before the tilt and the moves) is its rest overlap;
+    /// the depth over it later is motion-made (rest_mm / motion_mm on the line, the worst in-view pair of each).
     /// </summary>
     public sealed partial class StaticSplatRenderer
     {
@@ -21,6 +23,8 @@ namespace Surgeo.Runtime
         const int PairMaxVerts = 3000;
         static Endoscope s_PairScope;
         static bool s_PairSaid;
+        // the rest overlap: each pair's depth at the first report (before the tilt and the case's moves); later depth over it is motion-made
+        static Dictionary<(string, string), float> s_PairRest;
 
         public static void StaticPairsReport(string head, string step)
         {
@@ -72,18 +76,25 @@ namespace Surgeo.Runtime
                     }
                 }
             }
-            string inPair = "none", anyPair = "none";
-            float inD = 0f, anyD = 0f;
+            bool first = s_PairRest == null;
+            if (first) { s_PairRest = new Dictionary<(string, string), float>(); foreach (var kv in worst) s_PairRest[kv.Key] = kv.Value.depth; }
+            string inPair = "none", anyPair = "none", restPair = "none", motPair = "none";
+            float inD = 0f, anyD = 0f, restD = 0f, motD = 0f;
             int over = 0;
             foreach (var kv in worst)
             {
-                if (kv.Value.depth > anyD) { anyD = kv.Value.depth; anyPair = kv.Key.Item1 + " | " + kv.Key.Item2; }
-                if (kv.Value.view && kv.Value.depth > inD) { inD = kv.Value.depth; inPair = kv.Key.Item1 + " | " + kv.Key.Item2; }
+                string pn = kv.Key.Item1 + " | " + kv.Key.Item2;
+                if (kv.Value.depth > anyD) { anyD = kv.Value.depth; anyPair = pn; }
+                if (kv.Value.view && kv.Value.depth > inD) { inD = kv.Value.depth; inPair = pn; }
                 if (kv.Value.depth > PairLimit) over++;
+                s_PairRest.TryGetValue(kv.Key, out float r0);
+                float rest = Mathf.Min(r0, kv.Value.depth), mot = kv.Value.depth - rest;
+                if (kv.Value.view && rest > restD) { restD = rest; restPair = pn; }
+                if (kv.Value.view && mot > motD) { motD = mot; motPair = pn; }
             }
             bool pass = inD <= PairLimit;
             Debug.Log(head + "static_pair step='" + step + "' pair='" + inPair + "' depth_mm=" + (inD * 1000f).ToString("0.00") + " in_view=1 worst_any_pair='" + anyPair + "' worst_any_mm=" + (anyD * 1000f).ToString("0.00") +
-                      " pairs_over_limit=" + over + " pairs_touching=" + worst.Count + " limit_mm=" + (PairLimit * 1000f).ToString("0.0") + " scope=" + (cam != null ? 1 : 0) + " cost_ms=" + watch.ElapsedMilliseconds + " " + (pass ? "PASS" : "FAIL"));
+                      " rest_pair='" + restPair + "' rest_mm=" + (restD * 1000f).ToString("0.00") + " motion_pair='" + motPair + "' motion_mm=" + (motD * 1000f).ToString("0.00") + (first ? " baseline=this_step" : "") + " pairs_over_limit=" + over + " pairs_touching=" + worst.Count + " limit_mm=" + (PairLimit * 1000f).ToString("0.0") + " scope=" + (cam != null ? 1 : 0) + " cost_ms=" + watch.ElapsedMilliseconds + " " + (pass ? "PASS" : "FAIL"));
             var list = new List<KeyValuePair<(string, string), (float depth, bool view)>>(worst);
             list.Sort((p, q) => q.Value.depth.CompareTo(p.Value.depth));
             for (int k = 0; k < list.Count && k < 5; k++)
