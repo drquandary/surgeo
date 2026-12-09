@@ -111,6 +111,7 @@ namespace Surgeo.Runtime
             {
                 Entry e = Entries[i];
                 if (e.Filter == null || e.From == null || e.To == null) continue;
+                if (StackedBlend.Owns(e.Filter)) continue;      // a mesh more than one blend moves: StackedBlend writes their sum (none without -surgeo-data-moves-embed)
                 if (Weight <= 0f) { if (e.Filter.sharedMesh != e.From) e.Filter.sharedMesh = e.From; continue; }
                 if (Weight >= 1f) { if (e.Filter.sharedMesh != e.To) e.Filter.sharedMesh = e.To; continue; }
                 Blend(i, e);
