@@ -506,6 +506,7 @@ namespace Surgeo.Demo
                 int to = from + 1; float len = 0f;
                 while (to < pts.Length - 1 && len < 0.006f) { len += (rest[to] - rest[to - 1]).magnitude; to++; }
                 Vector3 a = WorldNow(s, pts[from], 0.004f), b = WorldNow(s, pts[to], 0.004f);
+                if (joins) SeamOffsetStroke(s, x.Line, rest, from, to, ref a, ref b);      // -surgeo-lap-seam-offset-mm (Uncover.cs): off, unchanged
                 Scope((a + b) * 0.5f, 0.055f);
                 yield return MoveTip(tool, port, a, 0.6f);
                 bool[] sgReached = null;      // -surgeo-lap-shaft-guard 1: the line's points the jaws reached in this stroke
@@ -1717,7 +1718,7 @@ namespace Surgeo.Demo
             if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
             squeeze.Normalize();
             radius = WorldRadius(t, centre, axis, 0.002f);
-            yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.6f);
+            yield return MoveTipOriented(applier, port, centre + shaft * ClipTipPast(applier, s), squeeze, 1.6f);
             if (AimJawsOn) yield return JawsViewClose();      // -surgeo-lap-aim-jaws 1: the jaws at the vessel: the scope there and its line to them checked (before the count and the clip)
             float openGap = 0f, openLen = 0f;      // set when this clip gathers from its open jaws (-surgeo-world-clip-open-pick, a fallback only)
             int aimCount = -1; bool unread = false;      // -surgeo-world-clip-recount: what the jaws hold at the aim they close at (-1: not counted); no positions after a re-aim
@@ -1767,7 +1768,7 @@ namespace Surgeo.Demo
                     if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
                     squeeze.Normalize();
                     radius = s_ClipRecount ? _slabReach / 1.8f : WorldRadius(t, centre, axis, 0.002f);
-                    yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 0.8f);
+                    yield return MoveTipOriented(applier, port, centre + shaft * ClipTipPast(applier, s), squeeze, 0.8f);
                 }
             }
             else if (s_ClipRecount && DissectWorld.Instance != null)
@@ -1816,7 +1817,7 @@ namespace Surgeo.Demo
                 if (squeeze.sqrMagnitude < 1e-6f) squeeze = Vector3.ProjectOnPlane(Anterior, axis);
                 squeeze.Normalize();
                 radius = s_ClipRecount ? _slabReach / 1.8f : WorldRadius(t, centre, axis, 0.002f);
-                yield return MoveTipOriented(applier, port, centre + shaft * 0.002f, squeeze, 1.2f);
+                yield return MoveTipOriented(applier, port, centre + shaft * ClipTipPast(applier, s), squeeze, 1.2f);
             }
             if (ActGuardOn && !ActJawsAtWorld(applier, applier.Tool == LapTool.ClipApplier ? "clip" : "tie", s.Name, t, centre, radius))
             {

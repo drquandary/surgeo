@@ -185,13 +185,14 @@ namespace Surgeo.Runtime
                 bool atWork = li.Holding || li.Active || li.Engaged;
                 // (r) on the shaft stops ShaftSpare short of the hinge, as check (s) and the shaft's collider do; 10 mm short when the jaws are at work
                 // (the tissue they hold bunches round the hinge)
-                Vector3 rEnd = hinge - axis * (atWork ? 0.010f : ShaftSpare);
+                Vector3 rEnd = hinge - axis * (atWork && !BurnShaftFull(li) ? 0.010f : ShaftSpare);      // -surgeo-lap-burn-shaft (JawsTrue.cs): a jawless burner to the spare
                 if (Vector3.Dot(rEnd - p0, axis) < 0.001f) rEnd = p0 + axis * 0.001f;
                 // -surgeo-lap-shaft-guard 1: a burning tool's working end at work is still measured for tunnels of the organs it is not working on
                 int workOrgan = -1;
                 bool workKnown = atWork && ShaftGuardWorkOf(li, out workOrgan);
                 into.Add(new TcCap { Li = li, Tool = li.name, A = p0, B = hinge, RB = rEnd, R = r, Jaws = false, Exempt = false, Blocked = li.MustReach, Skip = -1 });
-                into.Add(new TcCap { Li = li, Tool = li.name, A = hinge, B = end, RB = end, R = r, Jaws = true, Exempt = atWork && !workKnown, Blocked = li.MustReach, Skip = workKnown ? workOrgan : -1, TunnelOnly = workKnown });
+                float rw = r; JawsTrueEnd(li, hinge, ref end, ref rw);      // -surgeo-lap-jaws-true (JawsTrue.cs): off, unchanged
+                into.Add(new TcCap { Li = li, Tool = li.name, A = hinge, B = end, RB = end, R = rw, Jaws = true, Exempt = atWork && !workKnown, Blocked = li.MustReach, Skip = workKnown ? workOrgan : -1, TunnelOnly = workKnown });
             }
         }
 
