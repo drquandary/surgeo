@@ -82,6 +82,7 @@ namespace Surgeo.Demo
         IEnumerator ExposeOpenWay(LapInstrument inst, Vector3 to)
         {
             if (inst == null || inst.Port == null) yield break;
+            if (ExposeSearchOn) { yield return ExposeSearchWay(inst, to); yield break; }      // -surgeo-lap-expose-search 1 (LapSurgeonBase.Approach.cs)
             Vector3 a = inst.Port.transform.position;
             foreach (LapInstrument h in ExposeHolders())
             {
@@ -463,6 +464,7 @@ namespace Surgeo.Demo
         /// </summary>
         IEnumerator ExposeCheck(List<ProcedureAction> acts, string when)
         {
+            if (ExposeSearchOn) { yield return ExposeSearchActs(acts, when); yield break; }      // -surgeo-lap-expose-search 1 (LapSurgeonBase.Approach.cs)
             var sites = ExposeSites(acts);
             if (sites.Count == 0) yield break;
             var cleared = new HashSet<int>();

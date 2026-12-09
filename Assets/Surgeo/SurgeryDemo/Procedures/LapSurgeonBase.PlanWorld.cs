@@ -840,7 +840,18 @@ namespace Surgeo.Demo
                     if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.2f);
                     _planTool = tool;
                     bool allOn = true;
-                    foreach (float share in x.Shares) { yield return WorldClip(s, share, tool, port); if (!_worldClipOn) { allOn = false; PlanFail(x, "the world took no clip at " + (share * 100f).ToString("0") + " %" + ActTakeNote()); } }
+                    foreach (float share0 in x.Shares)
+                    {
+                        float share = share0;
+                        if (ApproachOn)
+                        {
+                            // -surgeo-lap-approach 1 (LapSurgeonBase.Approach.cs): a clear whole-tool approach to this share before the applier moves
+                            yield return ApproachSite(x, s, tool, port, share0, true);
+                            if (!_apOk) { allOn = false; PlanFail(x, _apWhy); continue; }
+                            share = _apShare; port = _apPort;
+                        }
+                        yield return WorldClip(s, share, tool, port); if (!_worldClipOn) { allOn = false; PlanFail(x, "the world took no clip at " + (share * 100f).ToString("0") + " %" + ActTakeNote() + ClipSeenTakeNote()); }
+                    }
                     if (allOn) _planClosed.Add(s.Name);
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
@@ -1335,6 +1346,13 @@ namespace Surgeo.Demo
             Trocar port = PlanPort(tool, at, 0.004f);
             if (port == null) { PlanFail(x, "no port"); yield break; }
             yield return PlanPortIn(port);
+            if (ApproachOn)
+            {
+                // -surgeo-lap-approach 1 (LapSurgeonBase.Approach.cs): a clear whole-tool approach to the cut before the tool moves (the share stays: it lies between its clips)
+                yield return ApproachSite(x, s, tool, port, x.Share, false);
+                if (!_apOk) { PlanFail(x, _apWhy); yield break; }
+                port = _apPort;
+            }
             if (tool.Port != port) yield return InsertInto(tool, port, 0.05f, 2.0f);
             at = WorldPlanNow(s, x.Share, out axis);
             WorldAim(s, "approach", x.Share, ref at, ref axis);
@@ -1810,6 +1828,20 @@ namespace Surgeo.Demo
                 yield return MoveTip(applier, port, jawsAt - (jawsAt - port.transform.position).normalized * 0.015f, 1.6f);
                 JawsViewEnd();
                 yield break;
+            }
+            if (ClipSeenOn)
+            {
+                // -surgeo-lap-clip-seen 1 (LapSurgeonBase.Approach.cs): closed only when the scope sees the jaws and the place; else they back off
+                yield return ClipSeenGate(applier, centre, t, "the " + (applier.Tool == LapTool.ClipApplier ? "clip" : "tie") + " on " + s.Name + " at " + (share * 100f).ToString("0") + " %");
+                if (!_clipSeen)
+                {
+                    _worldClipOn = false;
+                    yield return Jaws(applier, 0.6f, 0.25f);
+                    Vector3 jawsAt = applier.Tip.position;
+                    yield return MoveTip(applier, port, jawsAt - (jawsAt - port.transform.position).normalized * 0.015f, 1.6f);
+                    JawsViewEnd();
+                    yield break;
+                }
             }
             if (openGap > 0f && DissectWorld.Instance != null) DissectWorld.Instance.ClipOpenNext(openGap, openLen);
             bool on = t.Clip(centre, axis, squeeze, 0.0012f, radius * 1.8f);
