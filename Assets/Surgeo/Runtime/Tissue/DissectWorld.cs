@@ -2280,11 +2280,12 @@ namespace Surgeo.Runtime
                                     int best = -1; float bd = float.MaxValue;
                                     for (int v = 0; v < o.V.Length; v++) { float dd = (o.V[v] - _rest[a]).sqrMagnitude; if (dd < bd) { bd = dd; best = v; } }
                                     if (best < 0) continue;
-                                    d[a] = l2w.MultiplyVector(to[best] - from[best]);
+                                    if (RimNearM > 0f && bd > RimNearM * RimNearM) d[a] = RimNearMove(bl, e.Filter, _rest[a]);      // -surgeo-dissect-world-rim-near-mm (RimNear.cs)
+                                    else d[a] = l2w.MultiplyVector(to[best] - from[best]);
                                     if (RimFull) _driveBase[a] -= d[a];
                                     moved += d[a].magnitude;
                                 }
-                                rimHow += " the rims go with the lining in blend '" + bl.Label + "' (" + (moved / rimNodes.Count * 1e3).ToString("0.0") + " mm at full on average" + (RimFull ? ", built at full" : "") + ");";
+                                rimHow += " the rims go with the lining in blend '" + bl.Label + "' (" + (moved / rimNodes.Count * 1e3).ToString("0.0") + " mm at full on average" + (RimFull ? ", built at full" : "") + RimNearNote() + ");";
                             }
                             for (int a = 0; a < n; a++)
                             {

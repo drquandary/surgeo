@@ -205,6 +205,13 @@ namespace Surgeo.Demo
             by = ""; at = tip;
             SolidPoseOf(inst, pivot, inside, tip, out Vector3 a, out Vector3 hinge, out Vector3 end);
             float r = inst.ShaftRadius, rEnd = inst.ShaftRadius * 1.3f + 0.0005f;
+            if (DissectWorld.JawsTrueOn && DissectWorld.JawRadius(inst) > 0f)
+            {
+                // -surgeo-lap-jaws-true: the working end from the closed jaws' radius (as above), its far sphere drawn back to the jaws' far end
+                rEnd = Mathf.Min(rEnd, DissectWorld.JawRadius(inst) * 1.3f + 0.0005f);
+                Vector3 he = end - hinge; float hl = he.magnitude;
+                if (hl > 1e-5f) end = hinge + he / hl * Mathf.Max(0.001f, hl - rEnd);
+            }
             float worst = -SolidFar;
             foreach (SolidObstacle o in obs)
             {

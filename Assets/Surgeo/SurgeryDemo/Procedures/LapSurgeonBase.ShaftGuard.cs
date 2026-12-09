@@ -172,9 +172,10 @@ namespace Surgeo.Demo
             axis = axis.sqrMagnitude > 1e-12f ? axis.normalized : inst.transform.forward;
             bool holds = HoldsAnything(inst);
             bool atWork = holds || inst.Active || inst.Engaged;
-            Vector3 sb = hinge - axis * (atWork ? 0.010f : 0.003f);      // as (r): the shaft is judged to 3 mm short of the hinge, 10 mm when the jaws work
+            Vector3 sb = hinge - axis * (atWork && !DissectWorld.BurnShaftFull(inst) ? 0.010f : 0.003f);      // as (r): the shaft is judged to 3 mm short of the hinge, 10 mm when the jaws work (-surgeo-lap-burn-shaft: not for a jawless burner)
             bool shaftOk = Vector3.Dot(sb - a, axis) > 0.001f;
             float r = inst.ShaftRadius;
+            float rw = r; DissectWorld.JawsTrueEnd(inst, hinge, ref end, ref rw);      // -surgeo-lap-jaws-true: the working end as the closed jaws (off: unchanged)
             int held = ShaftHeldOrgan(inst), target = inst == _sgTargetTool ? _sgTargetOrgan : -1;
             DissectWorld w = DissectWorld.Instance;
             if (w != null)
@@ -184,7 +185,7 @@ namespace Surgeo.Demo
                     m[0] = rs.Overlap; m[1] = rs.Tunnel;
                     if (names != null) { names[0] = w.OrganName(rs.OverlapOrgan); names[1] = w.OrganName(rs.TunnelOrgan); }
                 }
-                if (!holds && w.ShaftScan(hinge, end, r, held, target, out DissectWorld.ShaftScanResult re))
+                if (!holds && w.ShaftScan(hinge, end, rw, held, target, out DissectWorld.ShaftScanResult re))
                 {
                     m[3] = re.Overlap; m[4] = re.Tunnel;
                     if (names != null) { names[3] = w.OrganName(re.OverlapOrgan); names[4] = w.OrganName(re.TunnelOrgan); }
@@ -200,7 +201,7 @@ namespace Surgeo.Demo
             if (!holds && Vector3.Dot(end - s0, axis) > 0.001f)
             {
                 Vector3 e0 = Vector3.Dot(hinge - s0, axis) > 0f ? hinge : s0;
-                m[5] = ShaftStaticPen(e0, end, r, out Vector3 at5);
+                m[5] = ShaftStaticPen(e0, end, rw, out Vector3 at5);
                 if (names != null) names[5] = ShaftStaticName(at5);
             }
         }

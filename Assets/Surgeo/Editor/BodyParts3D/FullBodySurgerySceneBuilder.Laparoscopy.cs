@@ -1341,6 +1341,9 @@ namespace Surgeo.Editor.BodyParts3D
                 MeshVoxels.MarkInside(m.Positions, m.Triangles, s, softVox, null, 0, out _);
                 MeshVoxels.MarkSurface(m.Positions, m.Triangles, s, softVox, null, 0);
             }
+            // -surgeo-lining-uncover-mm R (default off; LiningUncover.cs): the covered structures near the soft bodies are organs for the lining
+            HashSet<int> uncovered = LiningUncover(s, wall, organ, label, softVox, parts, k => LapIsOrganOrMoved(parts[k].part) &&
+                (LapCovered(parts[k].part) || (LapCoveredSheet(parts[k].part) && !moving.Contains(parts[k].go.GetComponent<MeshFilter>()))));
             bool[] deepVox = null;
             if (s_LiningDeepReach > 0f && s_SoftDeepRest != null && s_SoftDeepRest.Count > 0)
             {
@@ -1371,9 +1374,9 @@ namespace Surgeo.Editor.BodyParts3D
             }
             // The vessels in the wall keep the lining over them where it opens round the soft bodies: the cystic duct and
             // artery run along the portal vein and hepatic artery, and the 8 mm opening showed them bare and purple (mv1).
-            bool KeepCover(int k) => k >= 0 && k < parts.Count && (parts[k].part.Look == "Artery" || parts[k].part.Look == "Vein" || parts[k].part.Look == "Bile");
+            bool KeepCover(int k) => k >= 0 && k < parts.Count && (parts[k].part.Look == "Artery" || parts[k].part.Look == "Vein" || parts[k].part.Look == "Bile") && (uncovered == null || !uncovered.Contains(k));
             // Round the deep soft bodies only the veins keep their cover (the hepatic artery and the bile ducts may show).
-            bool KeepCoverDeep(int k) => k >= 0 && k < parts.Count && parts[k].part.Look == "Vein";
+            bool KeepCoverDeep(int k) => k >= 0 && k < parts.Count && parts[k].part.Look == "Vein" && (uncovered == null || !uncovered.Contains(k));
             settings.SoftDeepReach = s_LiningDeepReach;
             CavityLiningResult res = CavityLining.Build(s, wall, label, organ, seeds, settings, Allowed, softVox, KeepCover, deepVox, KeepCoverDeep);
             if (deepVox != null) Debug.Log("Surgeo: lining opened round the deep soft bodies, " + (s_LiningDeepReach * 1000f).ToString("0") + " mm: " + res.DeepOpened + " voxels.");

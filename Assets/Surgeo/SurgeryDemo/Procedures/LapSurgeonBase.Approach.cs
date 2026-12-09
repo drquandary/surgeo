@@ -81,7 +81,7 @@ namespace Surgeo.Demo
 
         // ------------------------------------------------------------------ sites and the measures
 
-        sealed class ApSite { public string Label; public Func<Vector3> At; public LapInstrument Tool; public int Organ = -1; }
+        sealed class ApSite { public string Label; public Func<Vector3> At; public LapInstrument Tool; public int Organ = -1; public float TipPast = ApTipPast; }      // TipPast: -surgeo-lap-jaws-true's clip pose (Uncover.cs)
 
         readonly float[] _apM = new float[SgN];
         readonly string[] _apNames = new string[SgN];
@@ -104,7 +104,7 @@ namespace Surgeo.Demo
                 if (s == null || tool == null) continue;
                 int organ = ApOrgan(s);
                 if ((x.Verb == "clip" || x.Verb == "ligate") && x.Shares != null)
-                    foreach (float share in x.Shares) { float sh = share; sites.Add(new ApSite { Label = x.Structure + " " + x.Verb + " site at " + (sh * 100f).ToString("0") + " %", At = () => PlanNow(s, sh, out _), Tool = tool, Organ = organ }); }
+                    foreach (float share in x.Shares) { float sh = share; sites.Add(new ApSite { Label = x.Structure + " " + x.Verb + " site at " + (sh * 100f).ToString("0") + " %", At = () => PlanNow(s, sh, out _), Tool = tool, Organ = organ, TipPast = ClipTipPast(tool, s) }); }
                 else if (x.Verb == "divide")
                     sites.Add(new ApSite { Label = x.Structure + " divide site at " + (x.Share * 100f).ToString("0") + " %", At = () => PlanNow(s, x.Share, out _), Tool = tool, Organ = organ });
                 else if (x.Verb == "divide_sheet" && s.Lines.TryGetValue(x.Line, out Vector3[] pts) && pts.Length > 0)
@@ -113,6 +113,7 @@ namespace Surgeo.Demo
                     for (int k = 0; k < n; k++)
                     {
                         Vector3 rest = W(pts[n > 1 ? k * (pts.Length - 1) / (n - 1) : 0]);
+                        if (SeamOffsetM > 0f && s.World != null) { var rl = new Vector3[pts.Length]; for (int q = 0; q < rl.Length; q++) rl[q] = W(pts[q]); rest = SeamOffsetRest(s, x.Line, rl, n > 1 ? k * (pts.Length - 1) / (n - 1) : 0); }      // -surgeo-lap-seam-offset-mm (Uncover.cs)
                         Func<Vector3> at;
                         if (s.World != null) at = () => s.World.Now(rest, 0.004f);
                         else if (s.Soft != null) { SoftBodyObject body = s.Soft; at = () => CurrentNear(body, rest, 0.003f); }
@@ -143,7 +144,7 @@ namespace Surgeo.Demo
         /// shaft-guard's measures (the act's organ left out of the working end, as during the act) and tool-solid's (the other shafts, the
         /// static organs); else what is in the way. Unknown particle positions count as not clear.
         /// </summary>
-        string ApPoseBlock(LapInstrument tool, Trocar p, Vector3 at, int organ)
+        string ApPoseBlock(LapInstrument tool, Trocar p, Vector3 at, int organ, float tipPast = ApTipPast)
         {
             DissectWorld w = DissectWorld.Instance;
             if (w != null && !w.ClearanceKnown) return "no recent particle positions";
@@ -151,7 +152,7 @@ namespace Surgeo.Demo
             float d = dir.magnitude;
             if (d < 1e-4f) return "at the port";
             dir /= d;
-            Vector3 tip = at + dir * ApTipPast;
+            Vector3 tip = at + dir * tipPast;
             LapInstrument keepTool = _sgTargetTool; int keepOrgan = _sgTargetOrgan;
             _sgTargetTool = tool; _sgTargetOrgan = organ;
             try
@@ -187,7 +188,7 @@ namespace Surgeo.Demo
                 string no = ApUnusable(p, site.Tool, at, true);
                 if (no != null) { per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(no); continue; }
                 float mm = ExposeLine(p, at, site.Tool.ShaftRadius, out string desc);
-                string block = ApPoseBlock(site.Tool, p, at, site.Organ);
+                string block = ApPoseBlock(site.Tool, p, at, site.Organ, site.TipPast);
                 per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": line ").Append(desc).Append(", whole tool ").Append(block ?? "clear");
                 if (block == null && clearPort == null) clearPort = p;
                 float score = block == null ? 0f : Mathf.Max(mm, 0.001f);
@@ -391,6 +392,7 @@ namespace Surgeo.Demo
         {
             _apOk = false; _apShare = share; _apPort = port; _apWhy = "";
             int organ = ApOrgan(s);
+            float tipPast = shift ? ClipTipPast(tool, s) : ApTipPast;      // -surgeo-lap-jaws-true: a clip or tie share's pose as WorldClip takes it (Uncover.cs)
             float lo = share, hi = share, step = 0f;
             if (shift && s.Line != null && s.Line.Length >= 2)
             {
@@ -421,7 +423,7 @@ namespace Surgeo.Demo
                             string no = ApUnusable(p, tool, at);
                             if (no != null) { per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(no); continue; }
                             tried++;
-                            string block = ApPoseBlock(tool, p, at, organ);
+                            string block = ApPoseBlock(tool, p, at, organ, tipPast);
                             per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(block ?? "clear");
                             if (block != null) continue;
                             _apOk = true; _apShare = c; _apPort = p;
@@ -437,7 +439,7 @@ namespace Surgeo.Demo
                 {
                     Debug.Log("[Surgeo] Lap approach: " + label + " (" + tool.name + "): " + why + "; the exposure search for it.");
                     float sh0 = share;
-                    yield return ExposeSearch(new List<ApSite> { new ApSite { Label = label, At = () => WorldPlanNow(s, sh0, out _), Tool = tool, Organ = organ } }, "before the " + x.Verb + " at " + (share * 100f).ToString("0") + " % on " + s.Name);
+                    yield return ExposeSearch(new List<ApSite> { new ApSite { Label = label, At = () => WorldPlanNow(s, sh0, out _), Tool = tool, Organ = organ, TipPast = tipPast } }, "before the " + x.Verb + " at " + (share * 100f).ToString("0") + " % on " + s.Name);
                     continue;
                 }
                 _apWhy = "no clear approach to the " + x.Verb + " site at " + (share * 100f).ToString("0") + " %" + (pass > 0 ? " after the exposure search" : "") + ": " + why;
