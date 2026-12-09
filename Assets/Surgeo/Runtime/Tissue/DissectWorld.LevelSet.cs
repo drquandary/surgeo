@@ -53,6 +53,7 @@ namespace Surgeo.Runtime
 
         void LevelSetBegin()
         {
+            MtBegin();      // -surgeo-mem-trim (DissectWorld.MemTrim.cs): nothing when off
             _ls.Clear(); _lsAll.Clear(); _lsTotal = 0; _lsUnbound = 0; _lsExcluded = 0; _lsCarved = 0; _lsWho.Clear();
             _lsDirty.Clear(); _lsCutLogs = 0;
             _lsCutOn = Arg("-surgeo-world-levelset-cut", 0f) > 0.5f;
@@ -96,6 +97,7 @@ namespace Surgeo.Runtime
                 lo.Cuttable = true; lo.Map = new Dictionary<long, int>(); lo.Extra = new Dictionary<int, List<int>>(); lo.Dmin = new Dictionary<long, float>();
             }
             long kept = LevelSetBake(o, tris, organIndex, lo);
+            MtAfterBake(o.Name);      // -surgeo-mem-trim: a line for a large grid (and its garbage collected); nothing when off
             if (kept < 0) return false;      // the grid was too large: warned in LevelSetBake
             if (lo.Cuttable)
             {
@@ -133,6 +135,7 @@ namespace Surgeo.Runtime
             }
             splats.AddRange(lo.S); _lsAll.AddRange(lo.L);
             o.SplatCount = lo.S.Count;
+            MtEmitted(lo);      // -surgeo-mem-trim 1: the organ's own lists emptied (copied above; Band and Pool are what is read later)
             var starts = new int[o.SubCount + 1];
             for (int sm = 1; sm <= o.SubCount; sm++) starts[sm] = lo.Band;      // only the band is drawn until a cut takes spares (LevelSetCut)
             _subStarts[o] = starts;
@@ -351,7 +354,8 @@ namespace Surgeo.Runtime
             var vc = new Vector3[o.V.Length];
             for (int i = 0; i < vc.Length; i++) vc[i] = (o.V[i] - O) / s;
             // the sign: ray parity along each axis, a point inside with two votes of three (the surface need not be closed)
-            var votes = new byte[cells];
+            if (MemLog) MtNoteCells(cells);
+            var votes = MemTrim ? MtWork(cells) : new byte[cells];      // -surgeo-mem-trim 1: the pooled work arrays (DissectWorld.MemTrim.cs), cleared to the grid
             int[] dims = { nx, ny, nz };
             for (int axis = 0; axis < 3; axis++)
             {
@@ -399,7 +403,7 @@ namespace Surgeo.Runtime
                 cellOf[a] = new int[dim[a]];
                 for (int q = 0; q < dim[a]; q++) { int m = m0[a] + q; cellOf[a][q] = m >= 0 ? m / N : -((-m + N - 1) / N); }
             }
-            var occ = new byte[cells];
+            var occ = MemTrim ? MtClear(1, cells) : new byte[cells];
             long inMesh = 0, excluded = 0;
             for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
             {
@@ -498,7 +502,7 @@ namespace Surgeo.Runtime
             int R = Mathf.CeilToInt(band / s);
             // Where the PDE can be trusted: within R voxels of the label's boundary (a 26-neighbour dilation, one voxel a step; the PDE leaves
             // voxels it has not reached near plus or minus one, which would read as a surface).
-            var mask = new byte[cells];
+            var mask = MemTrim ? MtClear(0, cells) : new byte[cells];      // the votes' pool: the votes are not read after the label
             var front = new List<int>();
             for (int k = 0; k < nz; k++) for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++)
             {
@@ -535,9 +539,11 @@ namespace Surgeo.Runtime
             // iteration count, ComputeDist.h:81-113), in DissectWorld.Redist.cs. The normals are taken below from this distance by
             // central difference (image_redist_3d_cs.glsl 36-60), only for the kept voxels.
             const float far = 1e9f;
-            var phi0 = new float[cells];
+            var phi0 = MemTrim ? MtPhi() : new float[cells];
             for (long c = 0; c < cells; c++) phi0[c] = occ[c] == 1 ? 1f : -1f;
-            PaperRedistanceDist(_cs, phi0, nx, ny, nz, 0, out float[] dist);
+            float[] dist;
+            if (MemTrim) dist = MtRedist(_cs, phi0, nx, ny, nz);      // the same kernel and iterations, pooled GPU buffers, the distance written back into the same array
+            else PaperRedistanceDist(_cs, phi0, nx, ny, nz, 0, out dist);
             phi0 = null;
             for (long c = 0; c < cells; c++) dist[c] = mask[c] != 0 ? dist[c] * s : (occ[c] == 1 ? far : -far);      // voxels to metres, positive inside
             mask = null;
