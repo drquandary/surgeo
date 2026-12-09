@@ -47,6 +47,22 @@ namespace Surgeo.Runtime
         /// <summary>The extra push on a target changed: that mesh is written again this frame (the others are not).</summary>
         public void MarkDirty(MeshFilter f) { if (f != null) _dirtyOne.Add(f); }
 
+        /// <summary>
+        /// A writer that keeps ONE working mesh on a target and writes new positions into it (StackedBlend, made only by the scene
+        /// switch -surgeo-data-moves-embed 1) calls this after each write: Step sees only another mesh put on the filter, so a dent or
+        /// push on that mesh went on being drawn over the shape its base had when the dent began (run N2: the lining drawn as it was
+        /// before the gas, from the Veress needle on, for the whole run). The base's positions are taken again and the target is
+        /// written again this frame (after this, in LateUpdate). True when a dent's work was on that mesh. Nothing else calls it.
+        /// </summary>
+        public bool BaseRewritten(MeshFilter f, Mesh m)
+        {
+            Work w = Find(f);
+            if (w == null || m == null || w.Base != m) return false;
+            if (!Rebase(w, m)) { f.sharedMesh = m; Forget(w); _easing.Remove(f); return true; }
+            _dirtyOne.Add(f);
+            return true;
+        }
+
         /// <summary>The mesh a target shows without the dents and pushes (its base): what OrganGive works from.</summary>
         public Mesh BaseMesh(MeshFilter f)
         {
