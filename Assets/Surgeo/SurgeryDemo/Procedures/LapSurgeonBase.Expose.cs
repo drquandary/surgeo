@@ -342,6 +342,8 @@ namespace Surgeo.Demo
                     foreach (float share in x.Shares) { float sh = share; sites.Add((x.Structure + " " + x.Verb + " site at " + (sh * 100f).ToString("0") + " %", () => PlanNow(s, sh, out _), tool)); }
                 else if (x.Verb == "divide")
                     sites.Add((x.Structure + " divide site at " + (x.Share * 100f).ToString("0") + " %", () => PlanNow(s, x.Share, out _), tool));
+                else if (x.Verb == "dissect_off" && s.Line != null && s.Line.Length > 0)      // only port siting asks for these (PortSiteWork); as PlanWorkPlaces: its start and 4 points on to ShareTo
+                    for (int k = 0; k <= 4; k++) { float sh = Mathf.Lerp(x.Share, x.ShareTo, k / 4f); sites.Add((x.Structure + " bed point at " + (sh * 100f).ToString("0") + " %", () => PlanNow(s, sh, out _), tool)); }
                 else if (x.Verb == "divide_sheet" && s.Lines.TryGetValue(x.Line, out Vector3[] pts) && pts.Length > 0)
                 {
                     int n = Mathf.Min(3, pts.Length);

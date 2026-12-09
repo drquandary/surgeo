@@ -81,10 +81,10 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Lap port site: on (-surgeo-lap-port-site-clear 1): the wide port is sited when its first tool needs it, and before each clip, tie or division a free port that is in is sited again when no usable port has a clear line; candidates on the wall within "
                           + (PortSiteReach * 1000f).ToString("0") + " mm of the default site, " + (PortSiteGrid * 1000f).ToString("0") + " then " + (PortSiteFine * 1000f).ToString("0") + " mm apart, " + (PortSiteApart * 1000f).ToString("0")
                           + " mm from the other ports, every line within " + PortSiteEntry.ToString("0") + " deg of the wall's normal; scored by the tissue on the straight lines to the clip and cut sites (particles, static organs twice, at most "
-                          + (ExposeClearMm * 1000f).ToString("0") + " mm counts as clear), then the distance from the default site.");
+                          + (PortSiteClear * 1000f).ToString("0") + " mm counts as clear), then the distance from the default site.");
             }
             _portSiteAct = _planFlat.IndexOf(x);
-            if (!ExposeWork(x) || string.IsNullOrEmpty(x.Tool)) yield break;
+            if (!PortSiteWork(x) || string.IsNullOrEmpty(x.Tool)) yield break;
             LapInstrument tool = PlanToolOf(x.Tool);
             if (tool == null || tool.Port != null) yield break;      // a tool already in a port: that port has a tool in it
             Trocar pick = null;
@@ -96,7 +96,7 @@ namespace Surgeo.Demo
                 LapInstrument inIt = null;
                 foreach (LapInstrument i in Tools) if (i != null && i.Port == p) { inIt = i; break; }
                 if (inIt != null) { words.Append(p.Label).Append(": ").Append(inIt.name).Append(" in it; "); continue; }
-                if (p.Insertion <= 0f) yield break;                  // a port not in yet: it is sited when it goes in (PlanSitePort)
+                if (p.Insertion <= 0f) continue;                     // a port not in yet: it is sited when it goes in (PlanSitePort); the other ports are still looked at
                 if (p.Insertion < 0.999f) continue;
                 List<PortSiteSite> own = PortSiteSites(p, _portSiteAct, true);
                 if (own.Count == 0) continue;
@@ -147,6 +147,12 @@ namespace Surgeo.Demo
             if (index + 1 < IncisionDomed.Length) IncisionDomed[index + 1] += local;
         }
 
+        /// <summary>The work port siting plans for: the clips, ties and cuts (ExposeWork) and freeing an organ from its bed (dissect_off).</summary>
+        static bool PortSiteWork(ProcedureAction x) => ExposeWork(x) || (x != null && x.Verb == "dissect_off");
+
+        /// <summary>At most this much tissue (m) on a line counts as clear: PlanPort's 4 mm, or the shaft-guard's allowance when that is on (a port called clear is then one the guard lets through).</summary>
+        static float PortSiteClear => ShaftGuardOn ? Mathf.Min(ExposeClearMm, ShaftAllow) : ExposeClearMm;
+
         /// <summary>The clip, tie and cut sites (as the tissue lies now) of the description's work from action from on whose tools fit the port; the first such action's sites weigh twice (firstOnly: only its sites).</summary>
         List<PortSiteSite> PortSiteSites(Trocar port, int from, bool firstOnly)
         {
@@ -155,7 +161,7 @@ namespace Surgeo.Demo
             for (int j = Mathf.Max(0, from); j < _planFlat.Count; j++)
             {
                 ProcedureAction y = _planFlat[j];
-                if (!ExposeWork(y) || string.IsNullOrEmpty(y.Tool)) continue;
+                if (!PortSiteWork(y) || string.IsNullOrEmpty(y.Tool)) continue;
                 LapInstrument tool = PlanToolOf(y.Tool);
                 if (tool == null || !PlanFits(tool, port)) continue;
                 var one = new List<ProcedureAction> { y };
@@ -184,14 +190,14 @@ namespace Surgeo.Demo
                     if (Vector3.Distance(q, s.At) > s.Tool.TipDistance - 0.02f) { e.Why = 'r'; return e; }
                     if (normal.sqrMagnitude > 0.5f) e.Over += Mathf.Max(0f, Vector3.Angle(s.At - q, normal) - PortSiteEntry);
                 }
-                if (WorldShaftIn(q, q + e.Aim * 0.06f, 0f, port.Diameter * 0.5f, out _) > ExposeClearMm || ExposeStaticIn(q, q + e.Aim * 0.06f, 0f, out _) > ExposeClearMm) { e.Why = 'c'; return e; }
+                if (WorldShaftIn(q, q + e.Aim * 0.06f, 0f, port.Diameter * 0.5f, out _) > PortSiteClear || ExposeStaticIn(q, q + e.Aim * 0.06f, 0f, out _) > PortSiteClear) { e.Why = 'c'; return e; }
             }
             float worst = 0f;
             foreach (PortSiteSite s in sites)
             {
                 float inM = WorldShaftIn(q, s.At, ExposeSpare, s.Tool.ShaftRadius, out string organ);
                 float st = ExposeStaticIn(q, s.At, ExposeSpare, out string stOrgan);
-                float a = inM > ExposeClearMm ? inM : 0f, b = st > ExposeClearMm ? st : 0f;
+                float a = inM > PortSiteClear ? inM : 0f, b = st > PortSiteClear ? st : 0f;
                 if (a + b <= 0f) continue;
                 e.Blocked++;
                 e.Tissue += a + b;
@@ -368,7 +374,7 @@ namespace Surgeo.Demo
                 float st = ExposeStaticIn(bestAt, s.At, ExposeSpare, out string stOrgan);
                 per.Append(per.Length > 0 ? "; " : "").Append(s.Label).Append(" (").Append(s.Tool.name).Append(", ").Append((Vector3.Distance(bestAt, s.At) * 1000f).ToString("0")).Append(" mm, ")
                    .Append(Vector3.Angle(s.At - bestAt, bestNormal).ToString("0")).Append(" deg off the wall's normal): ")
-                   .Append(inM <= ExposeClearMm && st <= ExposeClearMm ? "clear" : (inM > ExposeClearMm ? (inM * 1000f).ToString("0") + " mm of " + (organ.Length > 0 ? organ : "particle tissue") : "") + (inM > ExposeClearMm && st > ExposeClearMm ? " and " : "") + (st > ExposeClearMm ? (st * 1000f).ToString("0") + " mm of static " + stOrgan : ""));
+                   .Append(inM <= PortSiteClear && st <= PortSiteClear ? "clear" : (inM > PortSiteClear ? (inM * 1000f).ToString("0") + " mm of " + (organ.Length > 0 ? organ : "particle tissue") : "") + (inM > PortSiteClear && st > PortSiteClear ? " and " : "") + (st > PortSiteClear ? (st * 1000f).ToString("0") + " mm of static " + stOrgan : ""));
             }
             string msg = "[Surgeo] Lap port site: " + port.Label + " " + when + ": moved " + (d.magnitude * 1000f).ToString("0") + " mm (" + (Vector3.Dot(d, -Cranial) * 1000f).ToString("0") + " mm caudal, " + (Vector3.Dot(d, PatientLeft) * 1000f).ToString("0") + " mm to the patient's left, "
                          + (Vector3.Dot(d, Anterior) * 1000f).ToString("0") + " mm anterior; " + (fromHome.magnitude * 1000f).ToString("0") + " mm from its default site)" + overNote + "; from where it was " + nowWords + "; now " + bestWords + ". Each line: " + per + ".";
