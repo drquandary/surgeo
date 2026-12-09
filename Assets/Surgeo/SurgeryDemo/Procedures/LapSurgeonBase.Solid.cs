@@ -384,6 +384,7 @@ namespace Surgeo.Demo
         {
             if (!oriented) { Through(inst, port, tip, roll); return; }
             tip = SolidGate(inst, port, tip);
+            if (ShaftGuardOn) tip = ShaftGate(inst, port, tip);      // -surgeo-lap-shaft-guard 1
             Vector3 pivot = port.transform.position;
             inst.PlaceTip(tip, pivot, up, 0f);
             port.AlignWith(tip - pivot);

@@ -508,10 +508,19 @@ namespace Surgeo.Demo
                 Vector3 a = WorldNow(s, pts[from], 0.004f), b = WorldNow(s, pts[to], 0.004f);
                 Scope((a + b) * 0.5f, 0.055f);
                 yield return MoveTip(tool, port, a, 0.6f);
+                bool[] sgReached = null;      // -surgeo-lap-shaft-guard 1: the line's points the jaws reached in this stroke
+                if (ShaftGuardOn)
+                {
+                    yield return ShaftApproach(tool, port, a, b, s.Name + " '" + x.Line + "'");
+                    var sgPts = new Vector3[to - from + 1];
+                    for (int k = from; k <= to; k++) sgPts[k - from] = WorldNow(s, pts[k], 0.004f);
+                    ShaftStrokeBegin(tool, sgPts);
+                }
                 if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
                 yield return Tween(0.5f, u => { Through(tool, port, Vector3.Lerp(a, b, u), 0f); if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position; });
                 if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
-                if (joins) { var sub = new Vector3[to - from + 1]; System.Array.Copy(rest, from, sub, 0, sub.Length); broke += t.ReleaseJoins(other, sub, radius, out int sl); slivers += sl; }
+                if (ShaftGuardOn) { sgReached = ShaftStrokeEnd(s.Name + " '" + x.Line + "'"); broke += ShaftReleaseGlue(t, joins, other, rest, from, to, radius, sgReached, ref slivers); }      // only where the jaws went
+                else if (joins) { var sub = new Vector3[to - from + 1]; System.Array.Copy(rest, from, sub, 0, sub.Length); broke += t.ReleaseJoins(other, sub, radius, out int sl); slivers += sl; }
                 else for (int k = from; k < to; k++) broke += t.ReleaseBedOwn(rest[k], rest[k + 1], radius);
                 strokes++; from = to;
             }
@@ -542,9 +551,9 @@ namespace Surgeo.Demo
                 _planDivided.Add(s.Name);
                 _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(true, (joins ? "joins released along '" : "glue released along '") + x.Line + "': " + broke + " blocks");
             }
-            else if (through && joinsAll > 0) PlanFail(x, "joins to " + x.Line.Substring(5) + " still on elsewhere on " + s.Name + " after its last '" + x.Line + "': " + joinsAll);
-            else if (through) PlanFail(x, "glue still on elsewhere on " + s.Name + " after its last glue line: " + ownLeft + " joins of its own");
-            else PlanFail(x, (joins ? "joins not released along '" : "glue not released along '") + x.Line + "': " + left + " left of " + before + " (" + broke + " let go)");
+            else if (through && joinsAll > 0) PlanFail(x, "joins to " + x.Line.Substring(5) + " still on elsewhere on " + s.Name + " after its last '" + x.Line + "': " + joinsAll + ShaftTakeNote());
+            else if (through) PlanFail(x, "glue still on elsewhere on " + s.Name + " after its last glue line: " + ownLeft + " joins of its own" + ShaftTakeNote());
+            else PlanFail(x, (joins ? "joins not released along '" : "glue not released along '") + x.Line + "': " + left + " left of " + before + " (" + broke + " let go)" + ShaftTakeNote());
         }
 
         /// <summary>True when the tissue has points and every one went with the bagged specimen.</summary>
@@ -769,8 +778,10 @@ namespace Surgeo.Demo
             bool engage = tool != null && x.Verb != "look";
             if (engage) tool.Engaged = true;
             ActGuardBegin(s.World, s.Name, tool);      // -surgeo-lap-act-guard 1: the tissue this action divides (left out of the burn guard)
+            ShaftGuardBegin(s.World, tool);      // -surgeo-lap-shaft-guard 1: the tissue this action works on (left out of its working end's measure)
             yield return PlanActWorldBody(x, keep, s, tool);
             ActGuardEnd();
+            ShaftGuardEnd();
             if (engage && tool != null) tool.Engaged = false;
         }
 
@@ -889,6 +900,7 @@ namespace Surgeo.Demo
                     for (int pass = 0; pass < 3; pass++)
                     {
                         float side = pass == 0 ? 0f : (pass == 1 ? 0.0015f : -0.0015f);
+                        bool[][] sgReached = ShaftGuardOn ? new bool[pts.Length][] : null;      // -surgeo-lap-shaft-guard 1: per stroke, its start, middle and end reached by the jaws
                         // the line's points once per pass, moved along the sheet's normal onto its surface now (not along the line or
                         // across it: the overshoot past the rim stays, shared ends stay shared); strokes join the points
                         var sp = new Vector3[pts.Length]; var spOff = new float[pts.Length];
@@ -928,6 +940,7 @@ namespace Surgeo.Demo
                             Scope((p0 + p1) * 0.5f, 0.055f);
                             Vector3 toPort = Vector3.Dot(port.transform.position - (p0 + p1) * 0.5f, n) >= 0f ? n : -n;
                             yield return MoveTip(tool, port, p0 + toPort * 0.002f, 0.9f);
+                            if (ShaftGuardOn) { yield return ShaftApproach(tool, port, p0 + toPort * 0.002f, p1 + toPort * 0.001f, s.Name + " '" + x.Line + "'"); ShaftStrokeBegin(tool, p0, (p0 + p1) * 0.5f, p1); }
                             if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
                             else yield return Jaws(tool, 1f, 0.2f);
                             // the blade's edge through the sheet's thickness (+ 1 mm each way), swept along the stroke in two quads (a 6 mm quad still crosses)
@@ -944,6 +957,7 @@ namespace Surgeo.Demo
                             }
                             if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
                             else yield return Jaws(tool, 0f, 0.2f);
+                            if (sgReached != null) sgReached[k] = ShaftStrokeEnd(s.Name + " '" + x.Line + "' stroke " + k);
                         }
                         // the strokes above were each cut where the sheet was a moment before; the sheet moves as it is cut (held, drawn
                         // taut), so the whole line goes again as ONE batch of quads in a single frame, from the points' places now: the
@@ -989,6 +1003,7 @@ namespace Surgeo.Demo
                                     Vector3 qa = Vector3.Lerp(p0, p1, q * 0.5f), qb = Vector3.Lerp(p0, p1, (q + 1) * 0.5f);
                                     if (q > 0) qa -= sd * 0.0005f;
                                     if (q < 1) qb += sd * 0.0005f;
+                                    if (sgReached != null && !ShaftQuadReached(sgReached, k, q)) continue;      // -surgeo-lap-shaft-guard 1: not cut where the jaws did not go
                                     t.Cut(qa - n * hd, qa + n * hd, qb - n * hd, qb + n * hd);
                                     nq++;
                                 }
@@ -1017,7 +1032,7 @@ namespace Surgeo.Demo
                     {
                         _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(through, numbers);
                         if (through) _planDivided.Add(s.Name);
-                        else PlanFail(x, "not through: " + numbers);
+                        else PlanFail(x, "not through: " + numbers + ShaftTakeNote());
                     }
                     else Debug.Log("[Surgeo] Plan (world): " + s.Name + " opened along '" + x.Line + "' (" + numbers + "); not counted as divided through.");
                     break;
@@ -1073,6 +1088,7 @@ namespace Surgeo.Demo
                         Vector3 a = c0 + side * e0, b = c1 + side * e1;
                         Scope((a + b) * 0.5f - bedSide * 0.01f, 0.06f);
                         yield return MoveTip(tool, port, a, 0.8f);
+                        if (ShaftGuardOn) { yield return ShaftApproach(tool, port, a, b, s.Name + " off its bed"); ShaftStrokeBegin(tool, a, (a + b) * 0.5f, b); }      // -surgeo-lap-shaft-guard 1
                         tool.Active = true;
                         if (Smoke != null) { Smoke.transform.position = a; Smoke.Play(); }
                         yield return Tween(1.4f, u =>
@@ -1080,13 +1096,15 @@ namespace Surgeo.Demo
                             Through(tool, port, Vector3.Lerp(a, b, u), 0f);
                             if (Smoke != null) Smoke.transform.position = tool.Tip.position;
                         });
+                        bool[] sgReached = ShaftGuardOn ? ShaftStrokeEnd(s.Name + " off its bed, stroke " + i) : null;
                         tool.Active = false;
                         if (Smoke != null) Smoke.Stop();
                         // the glue under the stroke lets go (at rest: the structure's line there, out to its rim and the bed)
                         Vector3 ra = W(PlanRest(s.Line, s.Share(t0), out Vector3 dr0)), rb = W(PlanRest(s.Line, s.Share(t1), out Vector3 dr1));
                         // the organ's real half-width at both stations, measured at rest (where the glue is tested), no cap
                         float hw = Mathf.Max(WorldHalfWidth(t, ra, D(dr0).normalized, r0), WorldHalfWidth(t, rb, D(dr1).normalized, r0));
-                        broke += t.ReleaseBed(ra, rb, hw + 0.008f);
+                        if (ShaftGuardOn) broke += ShaftReleaseBed(t, ra, rb, hw + 0.008f, sgReached);      // -surgeo-lap-shaft-guard 1: only where the jaws went
+                        else broke += t.ReleaseBed(ra, rb, hw + 0.008f);
                         Vector3 draw = -bedSide * 0.004f + D(s.StrokeDraw) * s.StrokeDraw.magnitude;
                         foreach (var kv in _worldHeld) if (kv.Value == s && kv.Key != null && kv.Key.Port != null) StartCoroutine(MoveTip(kv.Key, kv.Key.Port, kv.Key.Tip.position + draw, 0.6f));
                     }
@@ -1094,8 +1112,8 @@ namespace Surgeo.Demo
                     bool whole = Mathf.Min(x.Share, x.ShareTo) <= 0.001f && Mathf.Max(x.Share, x.ShareTo) >= 0.999f;
                     Debug.Log("[Surgeo] Plan (world): " + s.Name + " off its bed in " + strokes + " strokes, " + broke + " joins to the organs under it let go, " + glue + " left" + (whole ? " (whole line)." : "."));
                     // measured, not assumed: nothing let go, or glue left after a pass over the whole line, is not dissected off
-                    if (broke == 0) PlanFail(x, "bed not released: no join let go in " + strokes + " strokes (" + glue + " of " + glue0 + " left)");
-                    else if (whole && glue > 0) PlanFail(x, "bed not free: " + glue + " joins left after a pass over the whole line (" + broke + " let go)");
+                    if (broke == 0) PlanFail(x, "bed not released: no join let go in " + strokes + " strokes (" + glue + " of " + glue0 + " left)" + ShaftTakeNote());
+                    else if (whole && glue > 0) PlanFail(x, "bed not free: " + glue + " joins left after a pass over the whole line (" + broke + " let go)" + ShaftTakeNote());
                     if (!keep) yield return Withdraw(tool, 1.6f);
                     break;
                 }

@@ -181,6 +181,7 @@ namespace Surgeo.Demo
             }
             SolidStart();      // -surgeo-lap-tool-solid 1: the tools are solid to each other and to the static organs (LapSurgeonBase.Solid.cs)
             ActGuardStart();      // -surgeo-lap-act-guard 1: acts only at the structure, burning tools not into other particle tissue (LapSurgeonBase.ActGuard.cs)
+            ShaftGuardStart();      // -surgeo-lap-shaft-guard 1: the whole tool (shaft and working end) kept out of the organs; work only where the jaws went (LapSurgeonBase.ShaftGuard.cs)
             if (StaticContacts)
             {
                 foreach (SoftBodyObject b in StaticContactBodies())
@@ -2603,6 +2604,7 @@ namespace Surgeo.Demo
             if (WorldTools) Debug.Log("[Surgeo] Shafts in particle tissue in '" + Phase + "': " + ReadWorldTools() + ".");
             SolidStepReport();      // -surgeo-lap-tool-solid 1: what the checks did this step and their cost
             ActGuardStepReport();      // -surgeo-lap-act-guard 1
+            ShaftGuardStepReport();      // -surgeo-lap-shaft-guard 1
             if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
             if (DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) { _checksumStep++; if (DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep); }      // SELFCHECK checksum and state lines
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
@@ -2670,10 +2672,12 @@ namespace Surgeo.Demo
             if (inst == null || port == null) return;
             if (SolidOn) { port = SolidPort(inst, port); tip = SolidGate(inst, port, tip); }      // -surgeo-lap-tool-solid 1: not into another tool's shaft or a static organ
             if (ActGuardOn) tip = ActBurnGate(inst, port, tip);      // -surgeo-lap-act-guard 1: a burning tool not into particle tissue it is not dividing
+            if (ShaftGuardOn) tip = ShaftGate(inst, port, tip);      // -surgeo-lap-shaft-guard 1: the whole tool not into particle tissue or a static organ
             Vector3 pivot = port.transform.position;
             inst.PlaceTip(tip, pivot, Anterior, roll);
             port.AlignWith(tip - pivot);
             inst.Port = port;
+            if (ShaftGuardOn) ShaftStrokeNote(inst);      // -surgeo-lap-shaft-guard 1: where the jaws went during a stroke of work
         }
 
         /// <summary>
@@ -2709,6 +2713,7 @@ namespace Surgeo.Demo
             yield return Tween(time, s =>
             {
                 Vector3 tip = guard(way == null ? Vector3.Lerp(from, to, s) : Along(from, way, s));
+                if (ShaftGuardOn) tip = ShaftGate(inst, port, tip);      // -surgeo-lap-shaft-guard 1
                 inst.PlaceTip(tip, pivot, up, 0f);
                 port.AlignWith(tip - pivot);
             });
@@ -2927,7 +2932,7 @@ namespace Surgeo.Demo
             // went 7 cm in along the epigastric port's line through the lifted gall bladder, c34).
             float reach = Vector3.Dot(SoftClearGoal(inst, port, pivot + axis * depth, false) - pivot, axis);
             if (reach < depth) depth = Mathf.Max(reach, port.Inside + 0.01f);
-            yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * (SolidOn ? SolidDepth(inst, port, axis, Mathf.Lerp(-0.14f, depth, s)) : Mathf.Lerp(-0.14f, depth, s)) - along * tipOffset, along));
+            yield return Tween(seconds * 0.55f, s => inst.transform.SetPositionAndRotation(pivot + axis * ShaftDepth(inst, port, axis, SolidOn ? SolidDepth(inst, port, axis, Mathf.Lerp(-0.14f, depth, s)) : Mathf.Lerp(-0.14f, depth, s)) - along * tipOffset, along));      // ShaftDepth: -surgeo-lap-shaft-guard 1 (the depth itself when off)
         }
 
         /// <summary>Out of the port along its axis and back to the table (up, across and down, <see cref="Transit"/>).</summary>
