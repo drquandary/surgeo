@@ -20,6 +20,13 @@ Checks (generic; each per step in the log, one verdict here):
   (k) tool against tool, (r) tools in organs, (n) moves with no clear way, (w) clips and cuts in view (-surgeo-selfcheck-tools 1,
       DissectWorld.ToolChecks.cs): the player's verdicts per step (kinds tool_pair, tool_in_organ, no_clear_way, action_view); the
       tools_cost lines are shown as info. Not the "(w) wall lining" line above, which is information about the lining's bake.
+  (o) what the scope sees through gaps (-surgeo-selfcheck-holes 1, DissectWorld.SeeThrough.cs): the player's verdict per step (kind
+      see_through: samples of the scope's image that show nothing, the outside of the cavity past the lining, or something past a static
+      surface or world tissue that should cover it); an unavailable line FAILS.
+  (i) holes and seams in the pictures (hole_image_check.py, offline): the run's scope stills and a sample of its video frames, beside the
+      log (shots_*/, video/); a still that fails, or 10 % of the sampled frames, fails it. Marked-up pictures in <run>/holecheck/.
+      Both are required when the run's flags hold -surgeo-selfcheck-holes 1 (or see_through lines are in the log); (i) only when stills
+      were saved beside the log.
 The last line is always "GATE: PASS" or "GATE: FAIL (letters)": (a) to (h) and (p) are required, and (t), (u), (s) when the run's flags
 hold -surgeo-selfcheck-pieces 1 (or their lines are in the log), and (k), (r), (n) when they hold -surgeo-selfcheck-tools 1 (or their lines
 are in the log); (w) then too when the procedure attempts a clip or there are action_view lines. (b), (c), (t) are required only when the procedure in the log attempts
@@ -36,7 +43,7 @@ LIMIT_MM = 1.0
 # (StaticSolid.cs:18), which (e) never reads: 8.00 mm in (e) is a measured depth.
 DEPTH_CLAMP_MM = 31.75
 KV = re.compile(r"(\w+)=('[^']*'|\S+)")
-GATE_LETTERS = "abcdefghptuskrnw"
+GATE_LETTERS = "abcdefghptuskrnwoi"
 TOOL_KINDS = ("tool_pair", "tool_in_organ", "no_clear_way", "action_view")
 PAIR_LIMIT_MM = 0.5      # (k): the C# limit (DissectWorld.ToolChecks.cs TcPairLimit); the verdict is the player's
 FEW_PARTICLES = 8      # a (b) group under this is tagged "[few particles]"; the verdict is unchanged (the SELFCHECK clip line has no "need" count)
@@ -180,6 +187,70 @@ def tools_on(flags):
     """True when the run's flags (a string or a list) set -surgeo-selfcheck-tools to anything but 0."""
     f = flags.split() if isinstance(flags, str) else list(flags or [])
     return any(x == "-surgeo-selfcheck-tools" and i + 1 < len(f) and f[i + 1] not in ("0", "0.0") for i, x in enumerate(f))
+
+
+def holes_on(flags):
+    """True when the run's flags (a string or a list) set -surgeo-selfcheck-holes to anything but 0."""
+    f = flags.split() if isinstance(flags, str) else list(flags or [])
+    return any(x == "-surgeo-selfcheck-holes" and i + 1 < len(f) and f[i + 1] not in ("0", "0.0") for i, x in enumerate(f))
+
+
+def see_through_lines(rows, mark, on, off):
+    """(o): -surgeo-selfcheck-holes 1 (DissectWorld.SeeThrough.cs). One line a step; a FAIL (or an unavailable line) fails it."""
+    st = [r for r in rows if r["kind"] == "see_through"]
+    if not st:
+        mark("o", None)
+        return ["  (o) what the scope sees through gaps: " + ("no see_through lines: n/a" if on else off)]
+
+    def num(r, k):
+        try:
+            return float(r.get(k, "0"))
+        except ValueError:
+            return 0.0
+    judged = [r for r in st if r["verdict"] != "INFO"]
+    fails = [r for r in judged if r["verdict"] != "PASS"]
+    unav = [r for r in st if "unavailable" in r["raw"]]
+    meas = [r for r in judged if "unavailable" not in r["raw"]]
+    for r in judged:
+        mark("o", r["verdict"] == "PASS")
+    if not judged:
+        mark("o", None)
+    w = max(meas, key=lambda r: num(r, "bad")) if meas else None
+    out = ["  (o) what the scope sees through gaps (nothing drawn, the outside of the cavity past the lining, past a static surface or world tissue that "
+           "should cover it): %d of %d steps fail%s%s%s: %s" % (
+               len(fails), len(judged), "; %d steps unavailable (the depth could not be read)" % len(unav) if unav else "",
+               "; %d steps not tested (the lens out of the abdomen or no sample)" % (len(st) - len(judged)) if len(st) > len(judged) else "",
+               ("; worst step '%s': %d of %d samples (%s) - nothing drawn %d, outside the cavity %d%s, past a static surface %d, past world tissue %d, seams %d "
+                "(cracks %d), limit %d%s" % (w.get("step", "?"), int(num(w, "bad")), int(num(w, "samples")), w.get("bad_share", "?"), int(num(w, "open")),
+                                             int(num(w, "outside_cavity")), " (%d of them on world tissue)" % int(num(w, "outside_cavity_on_world")) if num(w, "outside_cavity_on_world") else "",
+                                             int(num(w, "through_static")), int(num(w, "through_world")), int(num(w, "seams")),
+                                             int(num(w, "cracks")), int(num(w, "limit")), "; the lining's side was not known" if w.get("lining") == "unknown" else "")) if w else "",
+               "FAIL" if fails or not judged else "PASS")]
+    for r in [r for r in fails if "unavailable" not in r["raw"]][:4]:
+        if r.get("worst"):
+            out.append("        step '%s': %s" % (r.get("step", "?"), r["worst"]))
+    if unav:
+        m = re.search(r"unavailable \((.*?)\) samples", unav[0]["raw"])
+        out.append("        unavailable at step '%s': %s" % (unav[0].get("step", "?"), m.group(1) if m else unav[0]["raw"][:160]))
+    cost = [num(r, "cost_ms") for r in meas]
+    if cost:
+        out.append("      see-through cost: mean %.0f ms, worst %.0f ms a step end (info)" % (sum(cost) / len(cost), max(cost)))
+    return out
+
+
+def image_lines(paths, mark):
+    """(i): hole_image_check.py over the stills and video frames beside the log. (lines, required): required only when stills were saved there."""
+    import glob as _glob
+    import os as _os
+    run = next((_os.path.dirname(_os.path.abspath(p)) for p in paths if _os.path.exists(p)), None)
+    if run is None or not _glob.glob(_os.path.join(run, "shots_*")):
+        mark("i", None)
+        return ["  (i) holes and seams in the pictures: n/a (no stills saved beside the log)"], False
+    sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+    import hole_image_check
+    lines, ok = hole_image_check.check_run(run)
+    mark("i", ok)
+    return lines, True
 
 
 def tool_lines(rows, mark, on, off, need_clip):
@@ -572,6 +643,16 @@ def summary_lines(paths, flags=None):
     tools = tools_on(flags) or any(r["kind"] in TOOL_KINDS for r in rows)
     need_w = tools and ("clip" in PLAN["verbs"] or any(r["kind"] == "action_view" for r in rows))
     out += tool_lines(rows, mark, tools, off, "clip" in PLAN["verbs"])
+    # (o) see-through (-surgeo-selfcheck-holes 1, DissectWorld.SeeThrough.cs) and (i) the pictures (hole_image_check.py, offline)
+    holes = holes_on(flags) or any(r["kind"] == "see_through" for r in rows)
+    out += see_through_lines(rows, mark, holes, off)
+    need_i = False
+    if holes:
+        il, need_i = image_lines(paths, mark)
+        out += il
+    else:
+        out.append("  (i) holes and seams in the pictures: " + off)
+        mark("i", None)
     ck = [r for r in rows if r["kind"] == "checksum"]
     if ck:      # bench.py compares the lines themselves between runs; the end-of-run line has step = last procedure step + 1000
         out.append("  checksum: %d lines, %s (info)" % (len(ck), "with the end-of-run line" if any(num(r, "step") >= 1000 for r in ck) else "no end-of-run line"))
@@ -579,7 +660,7 @@ def summary_lines(paths, flags=None):
     bad = []
     for x in GATE_LETTERS:
         if (x in "tus" and not pieces) or (x == "b" and not need_b) or (x == "c" and not need_c) or (x == "t" and not need_t) \
-                or (x in "krn" and not tools) or (x == "w" and not need_w):
+                or (x in "krn" and not tools) or (x == "w" and not need_w) or (x == "o" and not holes) or (x == "i" and not need_i):
             continue
         v = VERDICTS.get(x, [])
         if False in v:
@@ -603,7 +684,7 @@ FIXTURES = [
     ("real_fast3_ls.log", None, {"h": True}),                                            # no organ pair over 25
     ("real_fast10_adrenal.log", None, {"c": False, "p": True}),                          # bag NOT DONE (31 joins would tear), world count 0; 20 of 20 done
     ("real_fast9_adrenal.log", None, {"p": False, "c": None}),                           # cut at the time limit: 15 of 20 actions, no bag step reached
-    ("handmade_all_pass.log", "-surgeo-selfcheck 1 -surgeo-selfcheck-pieces 1", {x: True for x in GATE_LETTERS}),
+    ("handmade_all_pass.log", "-surgeo-selfcheck 1 -surgeo-selfcheck-pieces 1", {x: True for x in GATE_LETTERS if x != "i"}),   # (i): no stills beside it, n/a and not required
     ("handmade_b_no_clip_step.log", "-surgeo-selfcheck-pieces 1", {"b": None, "t": None, "c": True, "p": True}),   # no clip step, no tube tissue
     ("handmade_b_clip_refused.log", None, {"b": False}),                                 # T6: "the world took no clip at 60 %"
     ("handmade_b_attempted_no_lines.log", None, {"b": False}),                           # a clip step, no clip lines
@@ -614,7 +695,9 @@ FIXTURES = [
     ("handmade_a_static_levelset.log", None, {"a": False}),                              # census with static_levelset=M, one step failing
     ("handmade_tools_fail.log", None, {"k": False, "r": False, "n": False, "w": False}),  # run I5's faults: shafts crossed, a shaft in the liver, a clip out of sight
     ("handmade_b_placed_off.log", None, {"b": False, "w": False}),                       # run K1: a clip closed 22 mm off the tube, one by no tool
+    ("handmade_o_see_through.log", None, {"o": False}),                                  # run L1's still 09 as the player would see it: the lining's slits; one step unavailable
 ]
+# (i) is tested on drawn scope pictures (hole_image_check._synthetic) written to a temporary run folder with a copy of a fixture log (selftest).
 
 
 def selftest():
@@ -640,6 +723,25 @@ def selftest():
                 bad.append("%s: (%s) gave %s, expected %s" % (name, x, got(x), w))
             if w is not None:
                 seen[x].add(w)
+    # (i): a temporary run folder with drawn scope stills (a slit: FAIL; plain and highlights: PASS), the (o) fixture's log beside them
+    import shutil
+    import tempfile
+    for kinds, want_i in ((("plain", "slit"), False), (("plain", "highlight"), True)):
+        tmp = tempfile.mkdtemp(prefix="holecheck_selftest_")
+        try:
+            os.makedirs(os.path.join(tmp, "shots_t"))
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import hole_image_check
+            for k, kind in enumerate(kinds):
+                hole_image_check._synthetic(kind).save(os.path.join(tmp, "shots_t", "%02d_%s.png" % (4 + k, kind)))
+            shutil.copy(os.path.join(d, "handmade_all_pass.log"), os.path.join(tmp, "lprobe_t.log"))
+            out = summary_lines([os.path.join(tmp, "lprobe_t.log")], "-surgeo-selfcheck 1 -surgeo-selfcheck-pieces 1 -surgeo-selfcheck-holes 1")
+            if got("i") != want_i or not any(l.startswith("  (i) holes and seams in the pictures (") for l in out) \
+                    or out[-1] != ("GATE: PASS" if want_i else "GATE: FAIL (i)"):
+                bad.append("(i) drawn stills %s: (i) gave %s, expected %s; %s" % ("+".join(kinds), got("i"), want_i, out[-1]))
+            seen["i"].add(want_i)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     for x in GATE_LETTERS:      # every check has been shown to fail and to pass
         if seen[x] != {True, False}:
             bad.append("(%s) lacks a %s fixture" % (x, " and a ".join(sorted({"failing", "passing"} - {("passing" if v else "failing") for v in seen[x]}))))
@@ -718,6 +820,20 @@ def selftest():
     out = run("handmade_all_pass.log")
     if "  (n) Clip applier 1 sent 1 times to a goal with no clear way: worst 0.40 mm in Organ A (particles in the shaft), 0 of 1 steps fail: PASS" not in out             or "  (k) tool against tool: no two tools in the body together: PASS" in out or not any(l.startswith("      tool checks' cost:") for l in out):
         bad.append("tools all-pass lines")
+    # (o): the player's verdict, an unavailable step fails, INFO steps are not tested; off and no lines: not gated
+    out = run("handmade_o_see_through.log")
+    if out[-1] != "GATE: FAIL (a n/a, d n/a, e n/a, f n/a, g n/a, h n/a, o)" \
+            or not any(l.startswith("  (o) what the scope sees through gaps") and "2 of 3 steps fail; 1 steps unavailable" in l and "1 steps not tested" in l
+                       and "worst step 'Peritoneum over the triangle': 32 of 1700 samples (1.88%) - nothing drawn 1, outside the cavity 21 (2 of them on world tissue), past a static surface 4, past world tissue 6, seams 3" in l
+                       and l.endswith(": FAIL") for l in out) \
+            or not any(l.startswith("        step 'Peritoneum over the triangle': at 28 % across") for l in out) \
+            or "  (i) holes and seams in the pictures: n/a (no stills saved beside the log)" not in out:
+        bad.append("(o) see-through fixture: %s" % out[-1])
+    if not any(l.startswith("  (o) what the scope sees through gaps") and l.endswith(": PASS") for l in run("handmade_all_pass.log")):
+        bad.append("(o) all-pass")
+    out = run("real_final2_ls.log", "-surgeo-selfcheck 1 -surgeo-selfcheck-holes 1")
+    if out[-1] != "GATE: FAIL (a, e, f, g, h, o n/a)":
+        bad.append("holes switch on, no see_through lines: %s" % out[-1])
     print("selftest FAIL: " + "; ".join(bad) if bad else "selftest OK (%d fixtures; every check of %s fails on one and passes on one)" % (len(FIXTURES), ", ".join(GATE_LETTERS)))
     return 1 if bad else 0
 

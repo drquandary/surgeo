@@ -18,7 +18,7 @@ namespace Surgeo.Runtime
     ///   CensusDepth.NoteConverted(MeshRenderer)   to be called by the consumer when it has put that mesh on the paper surface: the
     ///                               self-check logs how many were converted on demand in the step and after how many frames.
     /// </summary>
-    public static class CensusDepth
+    public static partial class CensusDepth
     {
         public static readonly bool On = SurgeoCommandLine.RawValue("-surgeo-census-depth") == "1";
         public const int MinSamples = 3, SamplesPerMesh = 256, PointCap = 6000;
