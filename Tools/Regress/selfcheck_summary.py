@@ -510,7 +510,7 @@ def summary_lines(paths, flags=None):
         ok = PLAN["done"] >= PLAN["actions"]
         # A clip, tie or cut the plan noted NOT DONE (the world refused it, or -surgeo-lap-act-guard found the jaws off the
         # structure) is work the operation did not do: the procedure is not complete even if every action "ended".
-        work_notdone = [v for v, _, _ in PLAN["notdone"] if v in ("clip", "ligate", "divide", "divide_sheet")]
+        work_notdone = [v for v, _, _ in PLAN["notdone"] if v in ("clip", "ligate", "divide", "divide_sheet", "dissect_off")]
         if work_notdone:
             ok = False
         mark("p", ok)
