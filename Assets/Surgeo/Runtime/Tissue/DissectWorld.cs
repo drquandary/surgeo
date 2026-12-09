@@ -864,6 +864,7 @@ namespace Surgeo.Runtime
             for (int hs = 0; hs < HoldCount; hs++) _holdSlots[hs] = default; _holdReqs.Clear();
             CtRelease();
             LevelSetRelease();
+            MtRelease();      // -surgeo-mem-trim pools (DissectWorld.MemTrim.cs); nothing held when off
             _cmd?.Release(); _cmd = null;
             foreach (Organ o in _organs)
             {
@@ -2431,6 +2432,7 @@ namespace Surgeo.Runtime
                     if (fo0 >= _organs.Count) continue;
                     (nodesOf[fo0] ??= new List<int>(1024)).Add(fa0);
                 }
+            MtPresize(splats, nodesOf, fillPer);      // -surgeo-mem-trim 1: the list made at a bound of what the loop adds (no doubling); nothing when off
             foreach (Organ o in _organs)
             {
                 if (LevelSetEmit(o, splats)) { oIndex++; continue; }
@@ -2510,6 +2512,7 @@ namespace Surgeo.Runtime
             ShadowsOnlyNearWorld("at the build");
             if (contactSkin) Debug.Log("[Surgeo] Dissect world: contact skin: " + contactKept + " extra static skin splats kept (in the body's cells or against the same Class).");
             Debug.Log("[Surgeo] Dissect world: the organs' insides: " + fillMade + " splats on the particles (" + fillPer + " a side in each particle's cell; " + fillSkipped + " at or past a surface left to the surface's own).");
+            MtGathered(splats);      // -surgeo-mem-trim: (1) garbage collected, a line; nothing when off
             // ---- GPU
             _kPredict = _cs.FindKernel("Predict"); _kRegion = _cs.FindKernel("Region"); _kGoal = _cs.FindKernel("Goal"); _kEmbed = _cs.FindKernel("Embed");
             _kGather = _cs.FindKernel("Gather"); _kShapes = _cs.FindKernel("NodeShapes"); _kClear = _cs.FindKernel("GridClear"); _kInsert = _cs.FindKernel("GridInsert");
@@ -2521,6 +2524,7 @@ namespace Surgeo.Runtime
             _gX = Make(_rest, 12); _gPrev = Make(_rest, 12); _gV = Make(new Vector3[n], 12); _gDx = Make(new Vector3[n], 12); _gRest = Make(_rest, 12); _gInfo = Make(_info, 4);
             _nodeRegA = nodeReg; _regNodesA = regNodes.ToArray(); _regAltA = regAlt.ToArray(); _regRestMeanA = regRestMean; _regMassA = regMass; _regInvAqqA = regInvAqq;
             _embNA = embN; _embWA = embW; _embInvW2A = embInvW2; _ptOffA = ptOff; _ptRestA = ptRest; _splatsA = splats.ToArray();
+            MtDropList(splats);      // -surgeo-mem-trim 1: the list emptied; its count is _splatsA.Length below
             _splatNode0 = new int[_splatsA.Length];
             for (int i = 0; i < _splatsA.Length; i++) _splatNode0[i] = _splatsA[i].N0.x >= 0 ? _splatsA[i].N0.x : _splatsA[i].N1.x;
             _nearStamp = new int[n]; _regStamp = new int[_regions]; _stamp = 0; _faced = new bool[n]; _bagged = null; _bagStays = null; _bagCount = 0; _bagNew = false; _specimenGone = false; _bagSlot = -1; _bagSlotFollow = null; _bagOrganList.Clear(); _bagTarget = -1; _bagSpread.Clear(); _bagSide.Clear(); _bagWhole = null;
@@ -2598,7 +2602,8 @@ namespace Surgeo.Runtime
             _gOut = new ComputeBuffer(Mathf.Max(1, 2 * P), 12); _gNodeF = Make(Identities(n), 36);
             _gNodeAff = new ComputeBuffer(s_PaperF ? Mathf.Max(1, 4 * n) : 1, 12); _gPaperStat = new ComputeBuffer(2, 4); _gPaperStat.SetData(new uint[2]);
             if (s_PaperF) Debug.Log($"[Surgeo] paper-f: on, {n} particles, {_regions} regions ({(4L * n * 12) >> 20} MB of affines)");
-            _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats);
+            if (MemTrim) { _gSplats = new ComputeBuffer(Mathf.Max(1, _splatsA.Length), 96); if (_splatsA.Length > 0) _gSplats.SetData(_splatsA); }      // the same splats, from the array
+            else { _gSplats = new ComputeBuffer(Mathf.Max(1, splats.Count), 96); if (splats.Count > 0) _gSplats.SetData(splats); }
             LevelSetUpload();
             CtBuild();
             _cmd = new CommandBuffer { name = "Surgeo dissect world" };
@@ -2626,7 +2631,7 @@ namespace Surgeo.Runtime
                 .Append("; ").Append(P).Append(" particles of '").Append(body != null ? body.name : "the data tissues' surfaces").Append("' ride in it (").Append(lone).Append(" with no lattice particle), sim to world scale ").Append(body != null ? body.SimToWorldScale.ToString("0.####") : "1")
                 .Append("; fields: other organs ").Append(_others.Ready ? _others.Size : "none").Append(" from ").Append(otherTris).Append(" triangles of ").Append(_otherMeshes.Count).Append(" meshes, lining ")
                 .Append(_lining != null ? _lining.Size + " from " + liningTris + " triangles" : "none").Append("; as built ").Append(deepA).Append(" particles past 1 mm in the other organs, ").Append(deepB)
-                .Append(" behind the lining and ").Append(deepLet).Append(" deeper than its field reaches (let go by it); splats ").Append(splats.Count).Append(" (").Append(culledInside).Append(" inside faces left out, ").Append(bedSplats).Append(" bed splats added, ").Append(unbound).Append(" unbound); ")
+                .Append(" behind the lining and ").Append(deepLet).Append(" deeper than its field reaches (let go by it); splats ").Append(MemTrim ? _splatsA.Length : splats.Count).Append(" (").Append(culledInside).Append(" inside faces left out, ").Append(bedSplats).Append(" bed splats added, ").Append(unbound).Append(" unbound); ")
                 .Append(_substeps).Append(" substeps, ").Append(_iters).Append(" shape passes, ").Append(_collide).Append(" collision passes, a_e ").Append(_ae).Append(", beta ").Append(_beta).Append(", omega ").Append(_omega)
                 .Append(", damping ").Append(_damp).Append(", gravity ").Append(_gravity).Append(_gridCompact ? ", the paper's collision grid (count, prefix sum, fill; no cell limit)" : "").Append(_repeat > 1 ? ", solver passes recorded " + _repeat + " times a step (bench)" : "").Append(".");
             Debug.Log(sb.ToString());
@@ -2650,6 +2655,7 @@ namespace Surgeo.Runtime
             // G2: stamped last (after the warmup), in real time: Time.unscaledTime is frozen for the frame and a clean build takes 17-50 s.
             // A second world (Rearm) is checked afresh; _readbacksEver is deliberately NOT reset: it counts the whole run.
             _builtAtReal = Time.realtimeSinceStartup; _builtFrame = Time.frameCount; _readbackFailed = false; _readbackCheckAt = _builtAtReal + 1f;
+            MtBuildEnd();      // -surgeo-mem-trim: pools dropped, the summary line; nothing when off
         }
 
         readonly Dictionary<Organ, int[]> _subStarts = new Dictionary<Organ, int[]>();
@@ -3141,20 +3147,21 @@ namespace Surgeo.Runtime
                 new VertexAttributeDescriptor(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2),
                 new VertexAttributeDescriptor(VertexAttribute.TexCoord2, VertexAttributeFormat.Float32, 2),
                 new VertexAttributeDescriptor(VertexAttribute.TexCoord3, VertexAttributeFormat.Float32, 2));
-            var idx = new int[6 * count];
+            var idx = MemTrim ? MtQuadIndex(6 * count) : new int[6 * count];      // -surgeo-mem-trim 1: one pooled array (at least 6 x count; the loop writes those)
             for (int q = 0; q < count; q++)
             {
                 int v = 4 * q, i = 6 * q;
                 idx[i] = v; idx[i + 1] = v + 1; idx[i + 2] = v + 2; idx[i + 3] = v; idx[i + 4] = v + 2; idx[i + 5] = v + 3;
             }
             var flags = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
-            o.Mesh.SetIndexBufferParams(idx.Length, IndexFormat.UInt32);
-            o.Mesh.SetIndexBufferData(idx, 0, 0, idx.Length, flags);
+            o.Mesh.SetIndexBufferParams(6 * count, IndexFormat.UInt32);
+            o.Mesh.SetIndexBufferData(idx, 0, 0, 6 * count, flags);
             int[] starts = _subStarts[o];
             o.Mesh.subMeshCount = o.SubCount;
             for (int sm = 0; sm < o.SubCount; sm++) o.Mesh.SetSubMesh(sm, new SubMeshDescriptor(6 * starts[sm], 6 * (starts[sm + 1] - starts[sm])), flags);
             Bounds b = _box; b.Expand(0.2f);
             o.Mesh.bounds = b;
+            MtMeshUpload(o);      // -surgeo-mem-trim 1: a never-cut organ's mesh keeps no CPU copy (its GPU buffer stays, written by the compute shader); nothing when off
             mf.sharedMesh = o.Mesh;
             o.Vb = o.Mesh.GetVertexBuffer(0);
             if (o.Renderer != null) o.Renderer.forceRenderingOff = true;
@@ -4530,13 +4537,14 @@ namespace Surgeo.Runtime
                 cmd.SetComputeFloatParam(cs, "_Lift", o.IsTissue && o.Fine && o.Name.Contains("Peritoneum") ? Arg("-surgeo-dissect-world-sheet-lift", 0f) * 1e-3f : 0f);
                 cmd.SetComputeIntParam(cs, "_HollowProbe", hollowLevel); cmd.SetComputeIntParam(cs, "_FillSolid", s_FillSolid ? 1 : 0); cmd.SetComputeIntParam(cs, "_FillNormalEye", s_FillNormalEye ? 1 : 0);
                 cmd.SetComputeVectorParam(cs, "_Eye", eyeAt); cmd.SetComputeIntParam(cs, "_ThinRigid", Arg("-surgeo-dissect-world-thin-rigid", 1f) > 0.5f ? 1 : 0);
-                cmd.SetComputeIntParam(cs, "_Stride", o.Mesh.GetVertexBufferStride(0));
-                cmd.SetComputeIntParam(cs, "_OffNormal", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Normal));
-                cmd.SetComputeIntParam(cs, "_OffColor", o.Mesh.GetVertexAttributeOffset(VertexAttribute.Color));
-                cmd.SetComputeIntParam(cs, "_OffUV0", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord0));
-                cmd.SetComputeIntParam(cs, "_OffUV1", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord1));
-                cmd.SetComputeIntParam(cs, "_OffUV2", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord2));
-                cmd.SetComputeIntParam(cs, "_OffUV3", o.Mesh.GetVertexAttributeOffset(VertexAttribute.TexCoord3));
+                // the layout: asked of the mesh, or (-surgeo-mem-trim 1, a mesh with no CPU copy) as read at the build (MtStride, MtOff)
+                cmd.SetComputeIntParam(cs, "_Stride", MtStride(o));
+                cmd.SetComputeIntParam(cs, "_OffNormal", MtOff(o, VertexAttribute.Normal, 1));
+                cmd.SetComputeIntParam(cs, "_OffColor", MtOff(o, VertexAttribute.Color, 2));
+                cmd.SetComputeIntParam(cs, "_OffUV0", MtOff(o, VertexAttribute.TexCoord0, 3));
+                cmd.SetComputeIntParam(cs, "_OffUV1", MtOff(o, VertexAttribute.TexCoord1, 4));
+                cmd.SetComputeIntParam(cs, "_OffUV2", MtOff(o, VertexAttribute.TexCoord2, 5));
+                cmd.SetComputeIntParam(cs, "_OffUV3", MtOff(o, VertexAttribute.TexCoord3, 6));
                 if (!LevelSetDispatch(cmd, cs, o))
                 {
                 cmd.SetComputeBufferParam(cs, _kSkin, "_Vertices", o.Vb);
