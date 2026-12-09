@@ -567,6 +567,7 @@ namespace Surgeo.Runtime
             bool eyeMoved = FillEyeMoved(); // -surgeo-static-fill: the interior splats turn with the eye
             if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented && !follow && !eyeMoved) return false;
             _lastVersion = version;
+            if (s_SrcUpload && !SrcUpload(m, version, refresh)) return false;      // -surgeo-static-src-upload (StaticSplatRenderer.Upload.cs): in-place writes reach the GPU
             if (cmd == null) { cmd = CommandBufferPool.Get("Surgeo static splats"); cmd.BeginSample(s_Sampler); }
             if (Inward && !_levelSet)
             {
