@@ -134,6 +134,18 @@ namespace Surgeo.Editor.BodyParts3D
         public bool CutAcross;
         /// <summary>How softly it is held to its rest shape (the hold lets go where it is freed).</summary>
         public float Compliance = 0.05f;
+        /// <summary>
+        /// -surgeo-data-route 1 (scene build; FullBodySurgerySceneBuilder.LapDataRoute.cs): a tube with a RouteRoot is made along a line
+        /// found outside the anatomy instead of its part's centre line or its Path: from a clear point of the part RouteRoot (the vessel
+        /// it leaves) to a clear point of its EndAt organ within RouteNeckMm of that organ's neck (the end of its long axis nearer the
+        /// root part), RouteMinMm long at least, kept RouteClearMm (surface to surface) off EndAt, the root part and each of RouteAround
+        /// (part ids or names found as the Bed is, or structures made before it; "NAME:MM" sets that one's own clearance).
+        /// </summary>
+        public string RouteRoot = "";
+        public string[] RouteAround = Array.Empty<string>();
+        public float RouteClearMm = 1.5f, RouteMinMm = 20f, RouteNeckMm = 12f;
+        /// <summary>-surgeo-data-route 1, an organ: the static vessels and ducts (Artery, Vein, Bile looks) that lie in it or within this (mm) of it are moved out to this far (0: none).</summary>
+        public float ClearStaticsMm = 0f;
     }
 
     [Serializable]
@@ -269,7 +281,7 @@ namespace Surgeo.Editor.BodyParts3D
                     {
                         switch (s.Builder)
                         {
-                            case "organ": BuildOrgan(x, s); break;
+                            case "organ": BuildOrgan(x, s); if (DataRoute) RouteClearStatics(x, s); break;      // -surgeo-data-route (LapDataRoute.cs)
                             case "tube": BuildTube(x, s); break;
                             case "sheet": BuildSheet(x, s); break;
                             default: Debug.LogError("Surgeo: data case '" + _f.Key + "': structure '" + s.Name + "' has no builder '" + s.Builder + "' (organ, tube or sheet)."); break;
@@ -377,6 +389,8 @@ namespace Surgeo.Editor.BodyParts3D
             bool TubeLine(LapContext x, DataStructureSpec s, out BodyPartEntry e, out List<Vec3> pts, out List<float> rad, out float lineLength)
             {
                 pts = null; rad = null; lineLength = 0f;
+                // -surgeo-data-route 1: a line found outside the anatomy (LapDataRoute.cs); when none is found, the part's or the Path's as before
+                if (DataRoute && !string.IsNullOrEmpty(s.RouteRoot) && RouteLine(x, s, out e, out pts, out rad, out lineLength)) return true;
                 if (s.Path != null && s.Path.Length >= 2)
                 {
                     // through its landmarks, 1 mm apart

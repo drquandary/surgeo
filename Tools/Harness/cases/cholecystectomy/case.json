@@ -25,9 +25,11 @@
  ],
  "Bed": ["FJ2820", "FJ2821"],
  "Structures": [
-  {"Name": "gall_bladder", "Builder": "organ", "Parts": ["FJ2817"], "Compliance": 0.05},
-  {"Name": "cystic_duct", "Builder": "tube", "Parts": ["FJ3080"], "EndAt": "gall_bladder", "RadiusMm": 1.5, "WallMm": 0.6, "Look": "Bile"},
-  {"Name": "cystic_artery", "Builder": "tube", "Path": ["FJ3081@top", "FJ2817@nearest:FJ3080"], "EndAt": "gall_bladder", "RadiusMm": 0.9, "WallMm": 0.4, "Look": "Artery"},
+  {"Name": "gall_bladder", "Builder": "organ", "Parts": ["FJ2817"], "Compliance": 0.05, "ClearStaticsMm": 3},
+  {"Name": "cystic_duct", "Builder": "tube", "Parts": ["FJ3080"], "EndAt": "gall_bladder", "RadiusMm": 1.5, "WallMm": 0.6, "Look": "Bile",
+   "RouteRoot": "FJ3079", "RouteAround": ["FJ2821", "FJ1853", "FJ3082", "FJ2404", "FJ1913", "FJ3081", "FJ3078", "FJ3655", "FJ2573"], "RouteClearMm": 1.5, "RouteMinMm": 22, "RouteNeckMm": 12},
+  {"Name": "cystic_artery", "Builder": "tube", "Path": ["FJ3081@top", "FJ2817@nearest:FJ3080"], "EndAt": "gall_bladder", "RadiusMm": 0.9, "WallMm": 0.4, "Look": "Artery",
+   "RouteRoot": "FJ3081", "RouteAround": ["FJ2821", "cystic_duct:1.5", "FJ1853", "FJ3082", "FJ2404", "FJ1913", "FJ3079", "FJ3655", "FJ2573"], "RouteClearMm": 1.5, "RouteMinMm": 15, "RouteNeckMm": 25},
   {"Name": "calot_peritoneum", "Builder": "sheet", "Of": "cystic_duct", "Parts": ["FJ2821"], "WidthMm": 10, "BandMm": 12}
  ],
  "Tools": ["grasper", "grasper", "hook", "clip_applier", "scissors", "bag", "suction"],
