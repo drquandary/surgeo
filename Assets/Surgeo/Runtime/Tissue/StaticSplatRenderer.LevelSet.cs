@@ -598,6 +598,14 @@ namespace Surgeo.Runtime
                     for (long c = 0; c < cells; c++) st[c] &= 0xFD;      // the background again
                     goto refill;
                 }
+                // -surgeo-static-lining-edge-mm E (StaticSplatRenderer.LiningEdge.cs; off: null): the slab tapers to 2 voxels within E of the lining's free edges
+                bool[] edgeThin = null;
+                if (liningSlab && s_LiningEdgeM > 0f)
+                {
+                    edgeThin = LiningEdgeNear(v, tris, s_LiningEdgeM / scale, out int edgeTris, out int freeEdges);
+                    Debug.Log("[Surgeo] static-lining-edge (-surgeo-static-lining-edge-mm " + (s_LiningEdgeM * 1e3f).ToString("0.#") + "): '" + name + "': " + freeEdges + " free edges; " + edgeTris + " of " + nt +
+                              " triangles within " + (s_LiningEdgeM * 1e3f).ToString("0.#") + " mm of one thickened 2 voxels, not " + thickK + ".");
+                }
                 for (int t = 0; t < nt; t++)
                 {
                     Vector3 A = (v[tris[3 * t]] - O) / s, B = (v[tris[3 * t + 1]] - O) / s, C = (v[tris[3 * t + 2]] - O) / s;
@@ -614,7 +622,7 @@ namespace Surgeo.Runtime
                     {
                         var ctr = new Vector3(i + 0.5f, j + 0.5f, k + 0.5f);
                         if (!TriBox(A, B, C, ctr, 0.501f)) continue;
-                        int steps = liningSlab ? 2 * thickK : thickK; float stepLen = liningSlab ? 0.5f : 1f;
+                        int steps = liningSlab ? 2 * (edgeThin != null && edgeThin[t] ? Mathf.Min(2, thickK) : thickK) : thickK; float stepLen = liningSlab ? 0.5f : 1f;
                         for (int kk = 1; kk <= steps; kk++)
                             for (int sd = 0; sd < (Inward ? 1 : 2); sd++)
                             {

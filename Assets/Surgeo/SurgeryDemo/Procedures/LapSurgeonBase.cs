@@ -181,6 +181,7 @@ namespace Surgeo.Demo
             }
             SolidStart();      // -surgeo-lap-tool-solid 1: the tools are solid to each other and to the static organs (LapSurgeonBase.Solid.cs)
             ActGuardStart();      // -surgeo-lap-act-guard 1: acts only at the structure, burning tools not into other particle tissue (LapSurgeonBase.ActGuard.cs)
+            PressStart();      // -surgeo-lap-press-mm N: the tools may press free world tissue (LapSurgeonBase.Press.cs)
             ShaftGuardStart();      // -surgeo-lap-shaft-guard 1: the whole tool (shaft and working end) kept out of the organs; work only where the jaws went (LapSurgeonBase.ShaftGuard.cs)
             if (StaticContacts)
             {
@@ -2605,6 +2606,7 @@ namespace Surgeo.Demo
             SolidStepReport();      // -surgeo-lap-tool-solid 1: what the checks did this step and their cost
             ActGuardStepReport();      // -surgeo-lap-act-guard 1
             ShaftGuardStepReport();      // -surgeo-lap-shaft-guard 1
+            PressStepReport();      // -surgeo-lap-press-mm N
             if (DissectWorld.SelfCheck && DissectWorld.Instance != null) DissectWorld.Instance.SelfCheckReport(Phase, Director != null && Director.Endoscope != null ? Director.Endoscope.Camera : null);
             if (DissectWorld.ReadbackWait || DissectWorld.StateLinesOn) { _checksumStep++; if (DissectWorld.Instance != null) DissectWorld.Instance.ChecksumLine(_checksumStep); }      // SELFCHECK checksum and state lines
             Debug.Log("[Surgeo] Lap surgeon finished '" + Phase + "' (" + milestone + ")" + (Recogniser != null ? ": " + Recogniser.Status() : "") + ViewPose());
