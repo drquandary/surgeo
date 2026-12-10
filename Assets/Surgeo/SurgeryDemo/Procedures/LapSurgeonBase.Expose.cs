@@ -230,8 +230,11 @@ namespace Surgeo.Demo
                           + (reach * 1000f).ToString("0.0") + " mm" + (good ? ": taken." : last ? ": too few, the last try, taken all the same." : ": too few, the next point."));
                 if (good || last)
                 {
+                    // -surgeo-lap-grasp-verify 1 (LapSurgeonBase.GraspVerify.cs): the last try is not taken "all the same"
+                    if (GraspVerifyOn && GraspVerifyRefuses(x, s, tool, idx.Count, gap, reach, Mathf.Max(GraspVerifyPoints, ExposeGripMin), "try " + (k + 1) + " of " + tries.Count)) { yield return GraspVerifyLetGo(tool); yield break; }
                     held = t.Grasp(tip, s.GrabRadius, PlanOwner(tool), tool.Tip);
                     if (held) { _worldHeld[tool] = s; _exposeGrip[tool] = (t, idx); }
+                    if (GraspVerifyOn) { yield return GraspVerifyHeld(x, s, tool, idx, reach); if (!_gvOk) yield break; }
                     break;
                 }
                 yield return Jaws(tool, 1f, 0.2f);

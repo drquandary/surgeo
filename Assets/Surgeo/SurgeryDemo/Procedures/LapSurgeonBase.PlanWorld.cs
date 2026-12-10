@@ -800,6 +800,7 @@ namespace Surgeo.Demo
 
                 case "grasp":
                 {
+                    if (AuthoredOn && AuthoredPoseOf(x) != null) { yield return AuthoredGrasp(x, s, tool); break; }     // -surgeo-lap-authored 1 (LapSurgeonBase.Authored.cs): the description's own port and poses
                     Vector3 c = WorldPlanNow(s, x.Share, out _);
                     Trocar port = PlanPort(tool, c, Mathf.Max(0.012f, s.Reach), PlanKeepFree(x));
                     if (port == null) { PlanFail(x, "no port"); break; }
@@ -809,6 +810,7 @@ namespace Surgeo.Demo
                     Scope(c, 0.09f);
                     _planTool = tool;
                     if (ExposeOn) { yield return ExposeWorldGrasp(x, s, tool, port, c); break; }     // -surgeo-lap-expose: a point its port reaches clear, the grip checked
+                    if (GraspVerifyOn) { yield return GraspVerifyPlainWorld(x, s, tool, port, c); break; }     // -surgeo-lap-grasp-verify 1 (LapSurgeonBase.GraspVerify.cs)
                     // the jaws open onto the tissue's surface nearest the port, then close and take its particles there
                     Vector3 toPort = (port.transform.position - c).normalized;
                     Vector3 surface = c;
