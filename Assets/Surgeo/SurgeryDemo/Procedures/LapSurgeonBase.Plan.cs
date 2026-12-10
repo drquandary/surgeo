@@ -254,6 +254,7 @@ namespace Surgeo.Demo
             _planFlat.Clear(); _planClosed.Clear(); _planDivided.Clear(); _planFailed.Clear(); _worldThroughSeen.Clear();
             _worldClipShares.Clear(); _worldClipCentres.Clear(); _worldCutTimedOut = false;   // a replay in the same instance starts with no clips and no stalled world
             foreach (ProcedureScriptStep step in script.Steps) _planFlat.AddRange(step.Actions);
+            if (AuthoredOn) AuthoredBind(script);      // -surgeo-lap-authored 1 (LapSurgeonBase.Authored.cs)
             yield return OpenAbdomen();
             yield return PlanAccess();
             PlanPortsAtStart();
@@ -262,16 +263,21 @@ namespace Surgeo.Demo
             {
                 Enter(index);
                 if (Phase != step.Title) Debug.Log("[Surgeo] Plan: step " + index + " of the description: " + step.Title);
+                if (SnapshotOn) yield return SnapshotTake(index, step.Title, "start");      // -surgeo-world-snapshot-dir (LapSurgeonBase.Snapshot.cs)
                 for (int a = 0; a < step.Actions.Length; a++)
                 {
                     ProcedureAction x = step.Actions[a];
                     bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
                     float t0 = Time.time;
                     int failedBefore = _planFailed.Count;
+                    if (GraspVerifyOn && GraspVerifySkips(x)) { }      // -surgeo-lap-grasp-verify 1: not played (NOT DONE logged; LapSurgeonBase.GraspVerify.cs)
+                    else
+                    {
                     if (PortSiteClearOn) yield return PortSiteBefore(x);     // -surgeo-lap-port-site-clear (LapSurgeonBase.PortSite.cs)
                     if (ExposeOn) yield return ExposeBefore(x);     // -surgeo-lap-expose (LapSurgeonBase.Expose.cs)
                     yield return PlanAct(x, keep);
                     if (ExposeOn) yield return ExposeAfter(x);
+                    }
                     // a failed action leaves nothing in a port: its tool is withdrawn (and the port is free for the next action) unless it holds tissue
                     if (_planFailed.Count > failedBefore && !string.IsNullOrEmpty(x.Tool))
                     {
@@ -288,6 +294,7 @@ namespace Surgeo.Demo
                     _planTool = null;
                     Debug.Log("[Surgeo] Plan: " + x.Verb + (string.IsNullOrEmpty(x.Tool) ? "" : " with " + x.Tool) + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + (string.IsNullOrEmpty(x.Effect) ? "" : " " + x.Effect) + " done in " + (Time.time - t0).ToString("0.0") + " s.");
                 }
+                if (SnapshotOn) yield return SnapshotTake(index, step.Title, "end");
                 Done(Tag(index, Slug(step.Title)));
                 index++;
             }
@@ -497,10 +504,13 @@ namespace Surgeo.Demo
                     Vector3 move = (PatientLeft * x.Move[0] + Cranial * x.Move[1] + Anterior * x.Move[2]) * 0.001f;
                     Vector3 tip0 = tool.Tip.position;
                     float began = Time.time, seconds = Mathf.Max(2.4f, move.magnitude / 0.012f);
-                    if (ExposeOn) yield return ExposeRetract(tool, move, seconds);     // -surgeo-lap-expose: slides along the static anatomy
+                    if (GraspVerifyOn) GraspVerifyBeforeRetract(tool);      // -surgeo-lap-grasp-verify 1: where the held tissue is
+                    if (AuthoredOn && AuthoredPoseOf(x) != null) yield return AuthoredRetract(x, tool, move, seconds);     // -surgeo-lap-authored 1: the description's own way
+                    else if (ExposeOn) yield return ExposeRetract(tool, move, seconds);     // -surgeo-lap-expose: slides along the static anatomy
                     else yield return MoveTip(tool, tool.Port, tip0 + move, seconds);
                     float went = Vector3.Distance(tool.Tip.position, tip0), took = Mathf.Max(1e-3f, Time.time - began);
                     Debug.Log("[Surgeo] Plan: " + tool.name + " drew what it holds " + (went * 1000f).ToString("0.0") + " mm (asked " + (move.magnitude * 1000f).ToString("0.0") + ") in " + took.ToString("0.0") + " s, " + (went / took * 1000f).ToString("0.0") + " mm/s on average.");
+                    if (GraspVerifyOn) yield return GraspVerifyAfterRetract(x, tool, move);      // the held tissue must have followed
                     break;
                 }
 
@@ -508,6 +518,7 @@ namespace Surgeo.Demo
                 {
                     if (Holding(tool)) { yield return Jaws(tool, 1f, 0.3f); LetGo(PlanOwner(tool)); }
                     else if (WorldHolding(tool)) { yield return Jaws(tool, 1f, 0.3f); WorldLetGo(tool); LetGo(PlanOwner(tool)); }
+                    if (AuthoredOn && tool.Port != null) yield return AuthoredWithdraw(x, tool);      // -surgeo-lap-authored 1: the description's way out first
                     if (tool.Port != null) yield return Withdraw(tool, 1.4f);
                     break;
                 }
