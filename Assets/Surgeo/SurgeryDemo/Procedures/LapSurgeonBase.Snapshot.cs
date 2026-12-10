@@ -34,6 +34,14 @@ namespace Surgeo.Demo
         bool _snapAnnounced;
         readonly Dictionary<MeshFilter, (int key, int ver, long sig)> _snapStatic = new Dictionary<MeshFilter, (int, int, long)>();
         static readonly CultureInfo SnapInv = CultureInfo.InvariantCulture;
+        // -surgeo-world-snapshot-settle S (default 0, off; with -surgeo-world-snapshot-dir): before a step's start snapshot, wait
+        // (at most S seconds) until the particles have settled, as NVIDIA's grasp qualification does (grasp_qualification.py):
+        // the fastest particle under 5 mm/s for 60 physics steps in a row. The snapshot's meta says whether it settled.
+        static readonly float SnapshotSettleSec = Mathf.Max(0f, ArgN("-surgeo-world-snapshot-settle"));
+        const float SnapSettleMmS = 5f;
+        const int SnapSettleSteps = 60;
+        bool _snapSettled;
+        float _snapSpeed = -1f, _snapSettleWait;
 
         static string SnapF(float v) => v.ToString("R", SnapInv);
         static string SnapV(Vector3 v) => "[" + SnapF(v.x) + "," + SnapF(v.y) + "," + SnapF(v.z) + "]";
@@ -80,6 +88,8 @@ namespace Surgeo.Demo
                 Debug.Log("[Surgeo] Snapshot: on (-surgeo-world-snapshot-dir " + SnapshotDir + "): the particles, data tissues, static meshes, tools, holds and pins at the start and end of each step of the description.");
             }
             DissectWorld w = DissectWorld.Instance;
+            _snapSettled = false; _snapSpeed = -1f; _snapSettleWait = 0f;
+            if (w != null && SnapshotSettleSec > 0f && phase == "start") yield return SnapshotSettle(w, index);
             int v0 = -1;
             if (w != null) w.TryPositions(out _, out _, out v0);
             float t0 = Time.unscaledTime;
@@ -93,6 +103,36 @@ namespace Surgeo.Demo
             }
             try { SnapshotWrite(index, title, phase); }
             catch (Exception e) { Debug.LogWarning("[Surgeo] Snapshot: step " + index + " " + phase + " not written: " + e.Message); }
+        }
+
+        /// <summary>Physics steps until the fastest live particle has stayed under SnapSettleMmS for SnapSettleSteps steps (at most SnapshotSettleSec).</summary>
+        IEnumerator SnapshotSettle(DissectWorld w, int index)
+        {
+            Vector3[] prev = null;
+            int pv = -1, pstep = 0, calm = 0;
+            float worst = 0f;
+            for (float e = 0f; e < SnapshotSettleSec; e += Time.fixedDeltaTime)
+            {
+                yield return _wait;
+                if (!w.TryPositions(out Vector3[] x, out int[] og, out int v) || x == null || og == null || v == pv) continue;
+                int stepNow = w.StepNow;
+                if (prev != null && prev.Length == x.Length && stepNow > pstep)
+                {
+                    float dt = (stepNow - pstep) * Time.fixedDeltaTime, m2 = 0f;
+                    for (int a = 0; a < x.Length; a++) if (og[a] >= 0) { float d2 = (x[a] - prev[a]).sqrMagnitude; if (d2 > m2) m2 = d2; }
+                    float speed = Mathf.Sqrt(m2) / Mathf.Max(1e-6f, dt) * 1000f;
+                    _snapSpeed = speed;
+                    worst = Mathf.Max(worst, speed);
+                    calm = speed < SnapSettleMmS ? calm + (stepNow - pstep) : 0;
+                    if (calm >= SnapSettleSteps) { _snapSettled = true; _snapSettleWait = e; break; }
+                }
+                if (prev == null || prev.Length != x.Length) prev = new Vector3[x.Length];
+                Array.Copy(x, prev, x.Length);
+                pv = v; pstep = stepNow;
+            }
+            if (!_snapSettled) _snapSettleWait = SnapshotSettleSec;
+            Debug.Log("[Surgeo] Snapshot: step " + index + " " + (_snapSettled ? "settled" : "NOT settled") + " after " + _snapSettleWait.ToString("0.00") + " s (the fastest particle " + _snapSpeed.ToString("0.0") + " mm/s at the end, "
+                      + worst.ToString("0.0") + " at most; under " + SnapSettleMmS.ToString("0") + " mm/s for " + SnapSettleSteps + " steps wanted).");
         }
 
         void SnapshotWrite(int index, string title, string phase)
@@ -115,7 +155,9 @@ namespace Surgeo.Demo
                 SnapWrite(Path.Combine(dir, "particles.f32"), x, n);
                 SnapWriteInts(Path.Combine(dir, "organ.i32"), og, n);
             }
-            sb.Append(" \"particles\": ").Append(n).Append(", \"positions_version\": ").Append(version).Append(",\n \"organs\": [");
+            sb.Append(" \"particles\": ").Append(n).Append(", \"positions_version\": ").Append(version)
+              .Append(", \"settle_asked\": ").Append(SnapshotSettleSec > 0f && phase == "start" ? "true" : "false").Append(", \"settled\": ").Append(_snapSettled ? "true" : "false")
+              .Append(", \"speed_mm_s\": ").Append(SnapF(_snapSpeed)).Append(", \"settle_wait_s\": ").Append(SnapF(_snapSettleWait)).Append(",\n \"organs\": [");
             for (int o = 0; w != null && o < w.OrganCount; o++) sb.Append(o > 0 ? ", " : "").Append(SnapS(w.OrganName(o)));
             sb.Append("],\n \"tissues\": [");
             // the data tissues' surface points now, and their pins

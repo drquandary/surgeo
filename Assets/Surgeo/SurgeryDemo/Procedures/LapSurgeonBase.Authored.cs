@@ -133,12 +133,13 @@ namespace Surgeo.Demo
             if (tool.Port != null && tool.Port != port) yield return Withdraw(tool, 1.6f);
             // the anchor: a surface point of the structure (rest), followed as the tissue round it moves
             Vector3 rest;
-            if (a.Vertex >= 0 && a.Vertex < t.PointCount) rest = t.RestPoint(a.Vertex);
+            int vi = -1;
+            if (a.Vertex >= 0 && a.Vertex < t.PointCount) { vi = a.Vertex; rest = t.RestPoint(a.Vertex); }
             else if (a.Rest != null && a.Rest.Length >= 3)
             {
                 Vector3 want = AuthoredV(a.Rest);
                 rest = want; float bd = float.MaxValue;
-                for (int i = 0; i < t.PointCount; i++) { float d = (t.RestPoint(i) - want).sqrMagnitude; if (d < bd) { bd = d; rest = t.RestPoint(i); } }
+                for (int i = 0; i < t.PointCount; i++) { float d = (t.RestPoint(i) - want).sqrMagnitude; if (d < bd) { bd = d; rest = t.RestPoint(i); vi = i; } }
             }
             else { PlanFail(x, "authored: the pose names no anchor (Vertex or Rest)"); yield break; }
             float radius = Mathf.Max(0.001f, a.Radius * 0.001f);
@@ -164,7 +165,13 @@ namespace Surgeo.Demo
                 yield return AuthoredGo(tool, port, () => work() + off, approach[k].sec, a.Roll, tol, "approach point " + (k + 1) + " of " + approach.Count);
                 if (!_auOk) { ok = false; why = "a guard held it " + (_auMiss * 1000f).ToString("0.0") + " mm short of approach point " + (k + 1); }
             }
-            if (ok)
+            if (ok && GraspServoOn && vi >= 0)
+            {
+                // -surgeo-lap-grasp-servo 1 (LapSurgeonBase.GraspServo.cs): the last approach a closed loop on the live surface point
+                yield return GraspServo(tool, port, t, vi, a.Roll, s.Name);
+                if (!_svOk) { ok = false; why = "grasp-servo: " + _svWhy; }
+            }
+            else if (ok)
             {
                 yield return AuthoredGo(tool, port, work, 0.8f, a.Roll, tol, "working pose on " + s.Name);
                 if (!_auOk) { ok = false; why = "a guard held it " + (_auMiss * 1000f).ToString("0.0") + " mm short of the working pose"; }
