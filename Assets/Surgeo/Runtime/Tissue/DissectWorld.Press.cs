@@ -8,9 +8,10 @@ namespace Surgeo.Runtime
     // with world tissue other than the target ("Lap approach: ... its working end 2.3 mm into CT_liver Liver (particles in it)", "act-guard:
     // held back by Gall bladder"), so the clip applier never reached the artery and the hook never reached its seams. The paper's solver
     // makes world particles give way to the tools' colliders (DissectWorld.compute NodeShapes: every shaft capsule pushes every particle that
-    // is not pinned and not held; the tip capsules, -surgeo-lap-tip-colliders 2, push the working end's tissue too unless the tool is
-    // engaged), so a planned pose a few mm into free particles is not a tool passing through an organ: after the solve the particles sit
-    // off the capsule.
+    // is not pinned and not held; the tip capsules push the working end's tissue too: -surgeo-lap-tip-colliders 1 every organ but the
+    // tissues operated on (group 1), 2 every organ unless the tool is engaged; 0 none), so a planned pose a few mm into particles that
+    // capsule pushes is not a tool passing through an organ: after the solve the particles sit off the capsule. What a part does NOT
+    // push (the group its tip capsule spares: unpushedGroup) counts as fixed.
     // Here (reading only; nothing in the simulation changes):
     //   PressScan:       ShaftScan's measures (DissectWorld.ShaftGuard.cs) with the deepest particle inside the capsule split in two:
     //                    FIXED particles (pinned, PinBit, the follow-moves' held ones included: no shaft pushes them; or within a hold's
@@ -50,10 +51,17 @@ namespace Surgeo.Runtime
             for (int k = 0; k < HoldCount; k++) if (_holdSlots[k].On && _holdSlots[k].Follow != null) _prHolds.Add(_holdSlots[k].Follow.position);
         }
 
-        /// <summary>True for a particle no tool may press: pinned (PinBit), or within the grasp's reach (+1 mm) of a hold's jaws.</summary>
-        bool PressFixed(int p, Vector3 at)
+        /// <summary>The group of the tissues operated on (the case's data tissues): the old tip capsules (He.w 1) do not push it (DissectWorld.compute NodeShapes).</summary>
+        public const int PressOperatedGroup = 1;
+
+        /// <summary>
+        /// True for a particle this part of a tool may not press: pinned (PinBit), within the grasp's reach (+1 mm) of a hold's jaws, or of
+        /// the group the part's collider does not push (unpushedGroup; -1: none).
+        /// </summary>
+        bool PressFixed(int p, Vector3 at, int unpushedGroup)
         {
             if ((_info[p] & PinBit) != 0) return true;
+            if (unpushedGroup >= 0 && (_info[p] & 255) == unpushedGroup) return true;
             float hr = GraspReachMax + HoldNearMargin, hr2 = hr * hr;
             for (int k = 0; k < _prHolds.Count; k++) if ((at - _prHolds[k]).sqrMagnitude <= hr2) return true;
             return false;
@@ -74,7 +82,7 @@ namespace Surgeo.Runtime
         /// The world's particles against a capsule (a to b, radius r), organs skipA and skipB left out: the deepest FIXED and FREE particles
         /// inside it and the longest tunnel of one organ round it (as ShaftScan). False when no recent readback is there (it is asked for).
         /// </summary>
-        public bool PressScan(Vector3 a, Vector3 b, float r, int skipA, int skipB, out PressScanResult res)
+        public bool PressScan(Vector3 a, Vector3 b, float r, int skipA, int skipB, int unpushedGroup, out PressScanResult res)
         {
             res = new PressScanResult { Fixed = float.NegativeInfinity, FixedOrgan = -1, Free = float.NegativeInfinity, FreeOrgan = -1, Tunnel = 0f, TunnelOrgan = -1 };
             _posAsked = Time.unscaledTime;
@@ -127,7 +135,7 @@ namespace Surgeo.Runtime
                                 float over = r + pr - dist;
                                 if (over > res.Fixed || over > res.Free)
                                 {
-                                    if (pinOnly || PressFixed(p, x[p])) { if (over > res.Fixed) { res.Fixed = over; res.FixedOrgan = oi; } }
+                                    if (pinOnly || PressFixed(p, x[p], unpushedGroup)) { if (over > res.Fixed) { res.Fixed = over; res.FixedOrgan = oi; } }
                                     else if (over > res.Free) { res.Free = over; res.FreeOrgan = oi; }
                                 }
                                 if (pinOnly || t < 0f || t >= len || dist > r + TcRingOut) continue;      // the tunnel as ShaftScan (pinned particles not in it)
@@ -148,7 +156,7 @@ namespace Surgeo.Runtime
         /// (pinned, or held): each the distance to the nearest such particle less its radius (ClearanceCap when none is near). False when
         /// no recent readback is there (it is asked for).
         /// </summary>
-        public bool PressClearance(Vector3 p, int skip, out float free, out int freeOrgan, out float fix, out int fixOrgan)
+        public bool PressClearance(Vector3 p, int skip, int unpushedGroup, out float free, out int freeOrgan, out float fix, out int fixOrgan)
         {
             free = fix = ClearanceCap; freeOrgan = fixOrgan = -1;
             _posAsked = Time.unscaledTime;
@@ -175,7 +183,7 @@ namespace Surgeo.Runtime
                         if (ox == skip || (ox < _organs.Count && _organs[ox].Lining)) continue;
                         float centre = (x[a] - p).magnitude;
                         float pr = (_info[a] & FineBit) != 0 && _fine != null ? 0.5f * _fine.H : _radius;
-                        if (PressFixed(a, x[a]))
+                        if (PressFixed(a, x[a], unpushedGroup))
                         {
                             if (centre - pr < fix) { fix = centre - pr; fixOrgan = ox; }
                             if (centre < bestFix) bestFix = centre;

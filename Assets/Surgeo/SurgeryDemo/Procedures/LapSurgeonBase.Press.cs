@@ -18,8 +18,10 @@ namespace Surgeo.Demo
     ///     capsule's radius) inside (the axis stays out of the tissue: the tissue is pressed, not passed through); a fixed one, as before, the
     ///     guard's own allowance (1 mm, the burner's 1 mm). The tunnel (an organ standing round the capsule, 6 of 8 sectors: a tool INSIDE
     ///     an organ) and the static organs (tool-solid, and the static measure) keep their limits; the other tools' shafts too.
-    /// (2) a working end presses only while its tip capsule pushes the tissue (-surgeo-lap-tip-colliders 2 and the tool not engaged in a
-    ///     stroke of work); a hook in its stroke, or with no tip capsules, keeps the strict allowance.
+    /// (2) a working end presses only what its tip capsule pushes: with -surgeo-lap-tip-colliders 1 every free particle but the tissues
+    ///     operated on (the case's data tissues, group 1); with 2 every free particle while the tool is not engaged in a stroke of work;
+    ///     with no tip capsules (0), a tool engaged under 2, or one that holds or burns (no tip capsule then), nothing: the working end
+    ///     keeps the strict allowance.
     /// (3) the self-checks measure what is SEEN after the solve: (r) tool_in_organ and (s) shaft pair the positions read back with the
     ///     poses they were solved against, and count pinned particles inside a capsule (no shaft pushes them) (DissectWorld.Press.cs);
     ///     (n) follows (r). Static organs (e) are as before (no press into static scenery).
@@ -43,8 +45,8 @@ namespace Surgeo.Demo
         void PressStart()
         {
             if (!PressOn) return;
-            Debug.Log("[Surgeo] Lap press on (-surgeo-lap-press-mm " + DissectWorld.PressMm.ToString("0.#", CultureInfo.InvariantCulture) + "): a tool's shaft, and its working end while its tip capsule pushes (tip colliders " +
-                      DissectWorld.TipPushMode + ", not in a stroke), may press free world tissue up to " + DissectWorld.PressMm.ToString("0.#", CultureInfo.InvariantCulture) +
+            Debug.Log("[Surgeo] Lap press on (-surgeo-lap-press-mm " + DissectWorld.PressMm.ToString("0.#", CultureInfo.InvariantCulture) + "): a tool's shaft, and its working end where its tip capsule pushes (tip colliders " +
+                      DissectWorld.TipPushMode + (DissectWorld.TipPushMode == 1 ? ": not the tissues operated on" : DissectWorld.TipPushMode >= 2 ? ": not while engaged in a stroke" : ": none, the working ends stay strict") + "), may press free world tissue up to " + DissectWorld.PressMm.ToString("0.#", CultureInfo.InvariantCulture) +
                       " mm, never past its own radius (the solver's colliders push those particles aside); pinned and held particles, an organ round the tool (a tunnel), the static organs and the other tools keep their limits; " +
                       "the self-checks (r) and (s) pair the positions with the poses they were solved against and count pinned particles in a tool.");
         }
@@ -62,8 +64,21 @@ namespace Surgeo.Demo
         /// <summary>The allowance of the shaft-guard's measure (shaft, or working end) for this tool now (as ShaftAllowances).</summary>
         float PressAllowOf(LapInstrument inst, bool end) => end && inst == _sgTargetTool && ActBurner(inst) ? ActBurnEnter : ShaftAllow;
 
-        /// <summary>True when a tool's part may press: its shaft always; its working end only while its tip capsule pushes (tip colliders 2, not engaged).</summary>
-        static bool PressPart(LapInstrument inst, bool end) => !end || (DissectWorld.TipPushMode >= 2 && !inst.Engaged);
+        /// <summary>
+        /// What the collider of a tool's part pushes now (DissectWorld.GatherShapes, DissectWorld.compute NodeShapes): its shaft every free
+        /// particle (He.w 0 or 3); its working end, with tip colliders 1, every free particle but the tissues operated on (He.w 1), with
+        /// tip colliders 2 every free particle while the tool is not engaged in a stroke of work (He.w 2), else nothing (no tip capsule).
+        /// Returns false when the part pushes nothing; unpushedGroup: the group it leaves (-1: none).
+        /// </summary>
+        static bool PressPart(LapInstrument inst, bool end, out int unpushedGroup)
+        {
+            unpushedGroup = -1;
+            if (!end) return true;
+            if (inst.Holding || inst.Active || inst.Tool == LapTool.Scope) return false;      // LapInstrument.TipCapsule: no tip capsule while it holds or burns
+            int mode = DissectWorld.TipPushMode;
+            if (mode == 1) { unpushedGroup = DissectWorld.PressOperatedGroup; return true; }
+            return mode >= 2 && !inst.Engaged;
+        }
 
         /// <summary>
         /// With the switch on, in place of ShaftScan (ShaftMeasure): the capsule against the world's particles with the free particles
@@ -73,9 +88,10 @@ namespace Surgeo.Demo
         bool PressScanPart(DissectWorld w, LapInstrument inst, bool end, Vector3 a, Vector3 b, float r, int skipA, int skipB, out DissectWorld.ShaftScanResult rs)
         {
             rs = new DissectWorld.ShaftScanResult { Overlap = float.NegativeInfinity, OverlapOrgan = -1, Tunnel = 0f, TunnelOrgan = -1 };
-            if (!w.PressScan(a, b, r, skipA, skipB, out DissectWorld.PressScanResult ps)) return false;
+            bool pushes = PressPart(inst, end, out int unpushed);
+            if (!w.PressScan(a, b, r, skipA, skipB, unpushed, out DissectWorld.PressScanResult ps)) return false;
             float allow = PressAllowOf(inst, end);
-            float extra = PressPart(inst, end) ? Mathf.Max(0f, PressLimit(r) - allow) : 0f;
+            float extra = pushes ? Mathf.Max(0f, PressLimit(r) - allow) : 0f;
             float free = ps.Free - extra;
             if (ps.Fixed >= free) { rs.Overlap = ps.Fixed; rs.OverlapOrgan = ps.FixedOrgan; }
             else { rs.Overlap = free; rs.OverlapOrgan = ps.FreeOrgan; }
@@ -96,8 +112,9 @@ namespace Surgeo.Demo
         bool PressBurnAt(DissectWorld w, LapInstrument inst, Vector3 q, int skip, float r, out float pen, out int organ)
         {
             pen = float.NegativeInfinity; organ = -1;
-            if (!w.PressClearance(q, skip, out float free, out int freeOrgan, out float fix, out int fixOrgan)) return false;
-            float extra = PressPart(inst, true) ? Mathf.Max(0f, PressLimit(r) - ActBurnEnter) : 0f;
+            bool pushes = PressPart(inst, true, out int unpushed);
+            if (!w.PressClearance(q, skip, unpushed, out float free, out int freeOrgan, out float fix, out int fixOrgan)) return false;
+            float extra = pushes ? Mathf.Max(0f, PressLimit(r) - ActBurnEnter) : 0f;
             float pf = r - free - extra, px = r - fix;
             if (px >= pf) { pen = px; organ = fixOrgan; } else { pen = pf; organ = freeOrgan; }
             return true;
