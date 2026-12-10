@@ -131,12 +131,15 @@ namespace Surgeo.Runtime
         void PieceChecksTick()
         {
             if (!PieceChecks) return;
+            PressKeepShafts();      // -surgeo-lap-press-mm (DissectWorld.Press.cs): the shafts of the step before, for the snapshot; off, nothing
             // the same moment and slot as the tips' snapshot in SelfCheckTick (this runs just before it, on the same values)
             if (_step - _scAskedStep >= SelfCheckEvery && !_posReading)
             {
                 int slot = (_posVersion + 1) & 1;
                 _pcSnapFor[slot] = _posVersion + 1;
                 var snap = _pcSnap[slot]; snap.Clear();
+                if (PressOn) PressShaftSnap(snap);      // -surgeo-lap-press-mm: the shafts the positions were solved against
+                else
                 foreach (LapInstrument li in LapInstrument.All)
                     if (ShaftCapsule(li, out Vector3 a, out Vector3 b, out float r)) snap.Add((li.name, a, b, r));
                 var hs = _pcHoldSnap[slot]; hs.Clear();
@@ -167,16 +170,18 @@ namespace Surgeo.Runtime
             int n = Mathf.Min(_nodes, Mathf.Min(x.Length, og.Length));
             for (int a = 0; a < n; a++)
             {
-                if (og[a] < 0) continue;
+                int oga = og[a];
+                bool pinOnly = oga < 0 && PressCountsPinned(a, oga);      // -surgeo-lap-press-mm: a pinned particle counts for the shaft's depth (off: never)
+                if (oga < 0 && !pinOnly) continue;
                 Vector3 q = x[a];
-                for (int h = 0; h < nh; h++) if ((q - holds[h].at).sqrMagnitude <= hr2) _pcHoldNear[holds[h].slot].Add(a);
+                if (!pinOnly) for (int h = 0; h < nh; h++) if ((q - holds[h].at).sqrMagnitude <= hr2) _pcHoldNear[holds[h].slot].Add(a);
                 if (nc == 0) continue;
                 float pr = (_info[a] & FineBit) != 0 && _fine != null ? 0.5f * _fine.H : _radius;
                 for (int c = 0; c < nc; c++)
                 {
                     if (q.x < lo[c].x || q.y < lo[c].y || q.z < lo[c].z || q.x > hi[c].x || q.y > hi[c].y || q.z > hi[c].z) continue;
                     float dd = CapsuleDepth(caps[c].p0, caps[c].p1, caps[c].r, q, pr);
-                    if (dd > deep[c]) { deep[c] = dd; deepOg[c] = og[a]; }
+                    if (dd > deep[c]) { deep[c] = dd; deepOg[c] = pinOnly ? -1 - oga : oga; }
                 }
             }
             for (int c = 0; c < nc; c++)

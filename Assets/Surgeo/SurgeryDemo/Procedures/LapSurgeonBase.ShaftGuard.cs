@@ -180,12 +180,12 @@ namespace Surgeo.Demo
             DissectWorld w = DissectWorld.Instance;
             if (w != null)
             {
-                if (shaftOk && w.ShaftScan(a, sb, r, held, -1, out DissectWorld.ShaftScanResult rs))
+                if (shaftOk && (PressOn ? PressScanPart(w, inst, false, a, sb, r, held, -1, out DissectWorld.ShaftScanResult rs) : w.ShaftScan(a, sb, r, held, -1, out rs)))      // -surgeo-lap-press-mm: free particles pressed (LapSurgeonBase.Press.cs)
                 {
                     m[0] = rs.Overlap; m[1] = rs.Tunnel;
                     if (names != null) { names[0] = w.OrganName(rs.OverlapOrgan); names[1] = w.OrganName(rs.TunnelOrgan); }
                 }
-                if (!holds && w.ShaftScan(hinge, end, rw, held, target, out DissectWorld.ShaftScanResult re))
+                if (!holds && (PressOn ? PressScanPart(w, inst, true, hinge, end, rw, held, target, out DissectWorld.ShaftScanResult re) : w.ShaftScan(hinge, end, rw, held, target, out re)))
                 {
                     m[3] = re.Overlap; m[4] = re.Tunnel;
                     if (names != null) { names[3] = w.OrganName(re.OverlapOrgan); names[4] = w.OrganName(re.TunnelOrgan); }

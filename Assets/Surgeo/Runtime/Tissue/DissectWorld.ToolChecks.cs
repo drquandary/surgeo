@@ -96,6 +96,7 @@ namespace Surgeo.Runtime
                 string st = ToolChecksSelfTest();
                 Debug.Log("[Surgeo] selfcheck tools on (-surgeo-selfcheck-tools 1): tool against tool (k), tools in organs as built and in particle tunnels (r), moves with no clear way (n), clips and cuts in view (w); ring " + TcRingMin + " of 8 sectors, static every " + TcStaticEvery + " steps, cuts tested every " + TcViewEvery + " steps a tool; self-test " + st + ".");
             }
+            PressKeepCaps();      // -surgeo-lap-press-mm (DissectWorld.Press.cs): the capsules of the step before, for (r)'s snapshot; off, nothing
             TcGather(_tcCaps, true);
             // (k) every pair of tools, every step
             for (int i = 0; i < _tcCaps.Count; i++)
@@ -144,7 +145,7 @@ namespace Surgeo.Runtime
             // the particle pass: snapshot the capsules when this step's upkeep asks for a readback (PositionsUpkeep's own test), start a pass when it arrives
             if (!_posReading && _gX != null && _step - _posStep >= PosEvery)
             {
-                _tcSnap.Clear(); _tcSnap.AddRange(_tcCaps); _tcSnapStep = _step;
+                _tcSnap.Clear(); _tcSnap.AddRange(PressSnapCaps()); _tcSnapStep = _step;      // -surgeo-lap-press-mm: the capsules the positions were solved against (off: this step's)
             }
             if (_posVersion > 0 && _posVersion != _tcLastStarted && _tcSnapStep == _posStep && _tcSnapStep >= 0)
             {
@@ -286,7 +287,12 @@ namespace Surgeo.Runtime
             for (int a = _tcJobNext; a < end; a++)
             {
                 int oi = og[a];
-                if (oi < 0) continue;
+                bool pinOnly = false;
+                if (oi < 0)
+                {
+                    if (!PressCountsPinned(a, oi)) continue;      // -surgeo-lap-press-mm: a pinned particle counts for "particles in it" (off: never)
+                    oi = -1 - oi; pinOnly = true;
+                }
                 Vector3 q = x[a];
                 for (int pi = 0; pi < np; pi++)
                 {
@@ -302,7 +308,7 @@ namespace Surgeo.Runtime
                     float pr = (_info[a] & FineBit) != 0 && _fine != null ? 0.5f * _fine.H : _radius;
                     float over = k.R + pr - dist;      // the pieces lie on one line: the most over them is the capsule's
                     if (over > _tcJobOverlap[c]) { _tcJobOverlap[c] = over; _tcJobOverlapOrgan[c] = oi; }
-                    if (t < 0f || t >= 1f || dist > k.R + TcRingOut) continue;
+                    if (pinOnly || t < 0f || t >= 1f || dist > k.R + TcRingOut) continue;
                     int slice = Mathf.Min(65535, (int)((pc.From + t * len) / TcSlice));
                     int sector = SectorOf(rad, _tcJobU[c], _tcJobV[c]);
                     long key = ((long)oi << 16) | (uint)slice;

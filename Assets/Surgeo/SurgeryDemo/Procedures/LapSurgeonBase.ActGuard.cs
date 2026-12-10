@@ -179,8 +179,10 @@ namespace Surgeo.Demo
             {
                 Vector3 q = Vector3.Lerp(hinge, end, (float)k / n);
                 if (Vector3.Dot(q - pivot, axis) < inside + 0.005f) continue;      // in its cannula or just out of it (the wall round it)
-                if (!w.ParticleClearance(q, skip, out float c, out int o)) return float.NaN;
-                if (r - c > worst) { worst = r - c; organ = o; }
+                float pen; int o;
+                if (PressOn) { if (!PressBurnAt(w, inst, q, skip, r, out pen, out o)) return float.NaN; }      // -surgeo-lap-press-mm: free particles pressed (LapSurgeonBase.Press.cs)
+                else { if (!w.ParticleClearance(q, skip, out float c, out o)) return float.NaN; pen = r - c; }
+                if (pen > worst) { worst = pen; organ = o; }
             }
             return worst;
         }
