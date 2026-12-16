@@ -15,6 +15,19 @@ namespace Surgeo.Runtime
         int _heldReadStep = -1, _heldCopyStep = -1;
         int[] _heldCopy;
 
+        void CollectHeldRead()
+        {
+            if (!_heldReading) return;
+            if (ReadbackWait) _heldRead.WaitForCompletion();
+            if (!_heldRead.done) return;
+            _heldReading = false;
+            if (_heldRead.hasError) return;
+            var d = _heldRead.GetData<int>();
+            if (_heldCopy == null || _heldCopy.Length != d.Length) _heldCopy = new int[d.Length];
+            d.CopyTo(_heldCopy);
+            _heldCopyStep = _heldReadStep;
+        }
+
         /// <summary>The world's physics step count (for HeldTry's "since").</summary>
         public int StepNow => _step;
 
@@ -27,27 +40,15 @@ namespace Surgeo.Runtime
         {
             ids = null;
             if (!_built || _gHeld == null) return false;
-            if (_heldReading)
-            {
-                if (ReadbackWait) _heldRead.WaitForCompletion();      // -surgeo-world-readback-wait (DissectWorld.Checksum.cs)
-                if (_heldRead.done)
-                {
-                    _heldReading = false;
-                    if (!_heldRead.hasError)
-                    {
-                        var d = _heldRead.GetData<int>();
-                        if (_heldCopy == null || _heldCopy.Length != d.Length) _heldCopy = new int[d.Length];
-                        d.CopyTo(_heldCopy);
-                        _heldCopyStep = _heldReadStep;
-                    }
-                }
-            }
+            // A future physics step cannot arrive while this call blocks the player.
+            if (since > _step) return false;
+            CollectHeldRead();
             if (!_heldReading && (_heldCopyStep < since || _heldCopyStep < _step - 1))
             {
                 _heldRead = AsyncGPUReadback.Request(_gHeld);
                 _heldReading = true;
                 _heldReadStep = _step;
-                if (ReadbackWait) return HeldTry(owner, since, out ids);
+                if (ReadbackWait) CollectHeldRead(); // retry errors on a later poll only
             }
             if (_heldCopy == null || _heldCopyStep < since) return false;
             var mine = new bool[HoldCount];

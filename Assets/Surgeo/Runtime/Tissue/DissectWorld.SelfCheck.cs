@@ -229,7 +229,13 @@ namespace Surgeo.Runtime
                 if (li == null || !li.isActiveAndEnabled || li.Tip == null) continue;
                 var pts = new List<(Vector3 p, float r)>(24);
                 Vector3 fwd = li.transform.forward;
-                if (li.TipCapsule(out Vector3 c0, out Vector3 c1, out float cr))
+                if (li.WireHook)
+                {
+                    var wire = li.CurrentWire;
+                    for (int k = 0; k <= 9; k++) pts.Add((Vector3.Lerp(wire.Root, wire.Bend, k / 9f), LapInstrument.WireRadius));
+                    for (int k = 1; k <= 4; k++) pts.Add((Vector3.Lerp(wire.Bend, wire.End, k / 4f), LapInstrument.WireRadius));
+                }
+                else if (li.TipCapsule(out Vector3 c0, out Vector3 c1, out float cr))
                 {
                     float len = (c1 - c0).magnitude; int ns = Mathf.Max(1, Mathf.CeilToInt(len / 0.002f));
                     for (int i = 0; i <= ns; i++) pts.Add((Vector3.Lerp(c0, c1, i / (float)ns), cr));
@@ -244,20 +250,54 @@ namespace Surgeo.Runtime
                     for (float d = 0f; d <= 1.0001f; d += 0.05f) StaticSplatRenderer.StaticOrgansNear(Vector3.Lerp(outer, inner, d), 0.003f, pierced);
                 }
                 Vector3 from = li.Port != null ? li.Port.transform.position + (li.Tip.position - li.Port.transform.position).normalized * 0.005f : li.Tip.position - fwd * 0.2f;
-                float shaftLen = (li.Tip.position - from).magnitude;
-                if (shaftLen > 0.005f) for (float d = 0f; d < shaftLen; d += 0.005f) pts.Add((Vector3.Lerp(from, li.Tip.position, d / shaftLen), li.ShaftRadius));
+                if (li.WireHook)
+                {
+                    // The tip is off axis. Only the shaft up to the wire root has shaft radius.
+                    Vector3 root = li.CurrentWire.Root;
+                    Vector3 start = li.Port != null ? li.Port.transform.position : root - fwd * 0.2f;
+                    from = root + fwd * (Vector3.Dot(start - root, fwd) + 0.005f);
+                    float length = Vector3.Dot(root - from, fwd);
+                    int n = Mathf.Max(1, Mathf.CeilToInt(length / 0.002f));
+                    if (length > 0f) for (int k = 0; k <= n; k++) pts.Add((Vector3.Lerp(from, root, k / (float)n), li.ShaftRadius));
+                }
+                else
+                {
+                    float shaftLen = (li.Tip.position - from).magnitude;
+                    if (shaftLen > 0.005f) for (float d = 0f; d < shaftLen; d += 0.005f) pts.Add((Vector3.Lerp(from, li.Tip.position, d / shaftLen), li.ShaftRadius));
+                }
+                Vector3 peak = default;
+                float peakRadius = 0f;
                 float best = 0f; string bestOrgan = null;
                 foreach (var pr in pts)
                 {
                     float depth = StaticSplatRenderer.StaticDepthAt(pr.p, out string organ, pierced);
                     if (organ == null) continue;
                     depth += pr.r;
-                    if (depth > best) { best = depth; bestOrgan = organ; }
+                    if (depth > best) { best = depth; bestOrgan = organ; peak = pr.p; peakRadius = pr.r; }
                 }
                 _scStatic.TryGetValue(li.name, out var was);
+                if (li.WireHook && best > Mathf.Max(was.depth, 0.001f))
+                    WirePeak(li, "static", peak, peakRadius, best, bestOrgan, pierced);
                 if (best > was.depth) _scStatic[li.name] = (best, bestOrgan);
                 else if (!_scStatic.ContainsKey(li.name)) _scStatic[li.name] = (0f, null);
             }
+        }
+
+        static readonly bool AuditPeakMesh = SurgeoCommandLine.RawValue("-surgeo-lap-contact-detour") == "1" &&
+            SurgeoCommandLine.RawValue("-surgeo-lap-pose-audit") == "1";
+
+        void WirePeak(LapInstrument li, string check, Vector3 point, float radius, float depth, string organ, HashSet<string> pierced)
+        {
+            float built = StaticSplatRenderer.StaticDepthAsBuiltAlong(point, point, 0.002f, radius + 0.002f, pierced, out string other, out _);
+            string mm = other == null ? "none" : ((built + radius) * 1000f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            // StaticSolid is negative inside. Convert to penetration and preserve missing samples.
+            bool guardActive = StaticSolid.Active;
+            bool guardHit = StaticSolid.Distance(point, out _, out float guard);
+            string guardMm = guardHit ? ((radius - guard) * 1000f).ToString("F2", System.Globalization.CultureInfo.InvariantCulture) : "missing";
+            if (AuditPeakMesh)
+                Debug.Log($"[Surgeo] PeakMesh frame={Time.frameCount} check={check} organ='{organ}' at={point:F6} radius_mm={radius*1000f:F2} " +
+                          StaticSplatRenderer.PeakMeshSample(organ, point));
+            Debug.Log($"[Surgeo] WirePeak check={check} step={_step} frame={Time.frameCount} tool='{li.name}' at={point:F6} radius_mm={radius * 1000f:F2} live_mm={depth * 1000f:F2} live='{organ}' built_mm={mm} built='{other}' guard_mm={guardMm} guard_active={guardActive} guard_missing={!guardHit} tip={li.Tip.position:F6} axis={li.transform.forward:F6} up={li.transform.up:F6}");
         }
 
         // ---- census v2 (-surgeo-census-depth 1): organs SEEN on a plain mesh, by the depth test of CensusDepthPass

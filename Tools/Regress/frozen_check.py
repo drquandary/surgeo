@@ -182,12 +182,22 @@ def check(a):
         print("cannot check: no project " + project)
         return 2
     fails, notes = [], []
-    for f, r in man["files"].items():
+    def verify_file(item):
+        f, r = item
         p = os.path.join(project, f)
         if not os.path.exists(p):
-            fails.append("missing: " + f)
-        elif os.path.getsize(p) != r["bytes"] or sha(p) != r["sha256"]:
-            fails.append("changed: " + f)
+            return "missing: " + f
+        if os.path.getsize(p) != r["bytes"] or sha(p) != r["sha256"]:
+            return "changed: " + f
+        return None
+
+    items = man["files"].items()
+    if getattr(a, "jobs", 1) == 1:
+        fails.extend(filter(None, map(verify_file, items)))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=a.jobs) as pool:
+            fails.extend(filter(None, pool.map(verify_file, items)))
     known = set(man["files"])
     for d in man.get("generated_dirs", []):
         for dp, _, fns in os.walk(os.path.join(project, d)):
@@ -242,6 +252,7 @@ def check(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--jobs", type=int, default=1, choices=range(1, 17), help="concurrent file checks, same SHA-256 comparison")
     ap.add_argument("--manifest", default=DEFAULT_MANIFEST)
     ap.add_argument("--project", default=None)
     ap.add_argument("--write", action="store_true")

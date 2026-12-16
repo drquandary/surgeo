@@ -135,6 +135,7 @@ namespace Surgeo.Runtime
         /// <summary>Drops the pooled work arrays and the two redistance GPU buffers (no summary line: LevelSetEnd prints that for the attach pass).</summary>
         private static void LevelSetRelease()
         {
+            FieldEnd();
             s_PoolSt = null; s_PoolMask = null; s_PoolPhi = null; s_PoolDist = null;
             s_RdA?.Release(); s_RdA = null; s_RdB?.Release(); s_RdB = null;
             GC.Collect();
@@ -144,6 +145,39 @@ namespace Surgeo.Runtime
         internal bool Extra;
         static int s_LsOrgans, s_LsFallback, s_LsMs; static long s_LsSplats;
         static Bounds s_LsRegion; static bool s_LsRegionKnown;
+
+        // Collision coverage is independent of which meshes need fine splats.
+        // Include the full bodies, lining and endpoints of their blend paths.
+        static Bounds SolidRegion()
+        {
+            Bounds region = s_LsRegion;
+            region.Expand(0.06f);
+            if (SurgeoCommandLine.RawValue("-surgeo-solid-full-bounds") != "1") return region;
+            var bodies = new HashSet<MeshFilter>();
+            foreach (OrganGive g in FindObjectsByType<OrganGive>(FindObjectsSortMode.None))
+            {
+                if (g.Lining != null) bodies.Add(g.Lining);
+                foreach (MeshFilter f in g.Organs)
+                    if (f != null && DissectWorld.ClaimsStatic(f.name)) bodies.Add(f);
+            }
+            void Include(MeshFilter filter, Mesh mesh)
+            {
+                if (mesh == null) return;
+                Bounds b = mesh.bounds;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 c = new Vector3((i & 1) == 0 ? b.min.x : b.max.x,
+                        (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z);
+                    region.Encapsulate(filter.transform.TransformPoint(c));
+                }
+            }
+            foreach (MeshFilter f in bodies) Include(f, f.sharedMesh);
+            foreach (MeshBlend blend in FindObjectsByType<MeshBlend>(FindObjectsSortMode.None))
+                foreach (MeshBlend.Entry e in blend.Entries)
+                    if (e.Filter != null && bodies.Contains(e.Filter)) { Include(e.Filter, e.From); Include(e.Filter, e.To); }
+            region.Expand(0.04f);
+            return region;
+        }
         // the work arrays are pooled: grown when an organ needs more, kept for the next organ, dropped at the end of the attach pass
         static byte[] s_PoolSt, s_PoolMask; static float[] s_PoolPhi, s_PoolDist;
         static long s_LsPeakBytes; static int s_LsOverCap;
@@ -167,6 +201,7 @@ namespace Surgeo.Runtime
         /// <summary>Reset at the start of an attach pass.</summary>
         private static void LevelSetBegin()
         {
+            FieldBegin();
             s_LsOrgans = 0; s_LsFallback = 0; s_LsOverCap = 0; s_LsMs = 0; s_LsSplats = 0; s_LsRegionKnown = false; s_LsPeakBytes = 0;
             Bounds b = new Bounds(); bool any = false;
             foreach (WorldTissue t in WorldTissue.All)
@@ -182,6 +217,7 @@ namespace Surgeo.Runtime
 
         private static void LevelSetEnd()
         {
+            FieldEnd();
             LsPeak();
             long pool = (s_PoolSt?.LongLength ?? 0) + (s_PoolMask?.LongLength ?? 0) + 4L * ((s_PoolPhi?.LongLength ?? 0) + (s_PoolDist?.LongLength ?? 0));
             Debug.Log("[Surgeo] static-levelset: " + s_LsOrgans + " organs on the paper surface, " + s_LsFallback + " organs left on the old skin, " + s_LsSplats + " splats (" +
@@ -496,9 +532,33 @@ namespace Surgeo.Runtime
             int nxy = nx * ny;
             Vector3 O = vmin - Vector3.one * (M * s);
 
+            // where the cavity is, for the lining (Inward): the operative region's centre (the lining encloses it), else the mesh's own centre; local space
+            Vector3 cavL = s_LsRegionKnown ? transform.InverseTransformPoint(s_LsRegion.center) : 0.5f * (vmin + vmax);
+            Vector3[] away = Inward && s_Thin ? OrientAway(v, tris, cavL) : null;      // per triangle: the unit normal on the side away from the cavity, consistently oriented
+            int passes = (int)Arg("-surgeo-static-levelset-passes", 0f);
+            long surf, fg, addedBack, pockets;
+            bool thickened, leaked;
+            int thickK, edgeCount = -1, freeCount = 0;
+            float pocketVox;
+            float[] phi0 = Pool(ref s_PoolPhi, cells);
+            float[] dist = Pool(ref s_PoolDist, cells);
+            string cacheKey = FieldKey(v, tris, scale, hL, s, nx, ny, nz, O, R, passes, cavL);
+            if (cacheKey != null)
+            {
+                int[] stats = LoadField(cacheKey, dist, (int)cells);
+                if (stats != null)
+                {
+                    surf = stats[0]; fg = stats[1]; addedBack = stats[2]; pockets = stats[3];
+                    thickK = stats[4]; thickened = thickK > 0; leaked = fg == surf;
+                    pocketVox = BitConverter.Int32BitsToSingle(stats[5]);
+                    edgeCount = stats[6]; freeCount = stats[7];
+                    goto fieldReady;
+                }
+            }
+
             // 1 surface voxels (bit 1)
             byte[] st = Pool(ref s_PoolSt, cells); Array.Clear(st, 0, (int)cells);
-            long surf = 0;
+            surf = 0;
             for (int t = 0; t < nt; t++)
             {
                 Vector3 A = (v[tris[3 * t]] - O) / s, B = (v[tris[3 * t + 1]] - O) / s, C = (v[tris[3 * t + 2]] - O) / s;
@@ -516,10 +576,7 @@ namespace Surgeo.Runtime
             }
 
             // 2 fill: background from the 8 corners through unmarked voxels, 26 neighbours (bit 2); the rest is foreground
-            bool thickened = false; long addedBack = 0; int thickK = 2;
-            // where the cavity is, for the lining (Inward): the operative region's centre (the lining encloses it), else the mesh's own centre; local space
-            Vector3 cavL = s_LsRegionKnown ? transform.InverseTransformPoint(s_LsRegion.center) : 0.5f * (vmin + vmax);
-            Vector3[] away = Inward && s_Thin ? OrientAway(v, tris, cavL) : null;      // per triangle: the unit normal on the side away from the cavity, consistently oriented
+            thickened = false; addedBack = 0; thickK = 2;
         refill:
             var front = new List<int>();
             for (int cz = 0; cz < 2; cz++) for (int cy = 0; cy < 2; cy++) for (int cx = 0; cx < 2; cx++)
@@ -544,9 +601,9 @@ namespace Surgeo.Runtime
                 }
                 front = next;
             }
-            long fg = 0;
+            fg = 0;
             for (long c = 0; c < cells; c++) if ((st[c] & 2) == 0) fg++;
-            bool leaked = fg == surf;      // nothing inside the surface voxels: an open mesh (or one the flood entered)
+            leaked = fg == surf;      // nothing inside the surface voxels: an open mesh (or one the flood entered)
             if (fg == 0) { Debug.LogWarning("[Surgeo] static-levelset: '" + name + "' kept no splats (no foreground voxels): old skin."); return false; }
             if (s_Thin && !thickened && (leaked || surf * 2 > fg))
             {
@@ -603,8 +660,7 @@ namespace Surgeo.Runtime
                 if (liningSlab && s_LiningEdgeM > 0f)
                 {
                     edgeThin = LiningEdgeNear(v, tris, s_LiningEdgeM / scale, out int edgeTris, out int freeEdges);
-                    Debug.Log("[Surgeo] static-lining-edge (-surgeo-static-lining-edge-mm " + (s_LiningEdgeM * 1e3f).ToString("0.#") + "): '" + name + "': " + freeEdges + " free edges; " + edgeTris + " of " + nt +
-                              " triangles within " + (s_LiningEdgeM * 1e3f).ToString("0.#") + " mm of one thickened 2 voxels, not " + thickK + ".");
+                    edgeCount = edgeTris; freeCount = freeEdges;
                 }
                 for (int t = 0; t < nt; t++)
                 {
@@ -676,10 +732,7 @@ namespace Surgeo.Runtime
             front = null;
 
             // 4 redistance (the paper's pass count unless -surgeo-static-levelset-passes K > 0: deviation D-A3)
-            int passes = (int)Arg("-surgeo-static-levelset-passes", 0f);
-            float[] phi0 = Pool(ref s_PoolPhi, cells);
             for (long c = 0; c < cells; c++) phi0[c] = (st[c] & 2) == 0 ? 1f : -1f;
-            float[] dist = Pool(ref s_PoolDist, cells);
             RedistPooled(rcs, phi0, nx, ny, nz, passes, dist);
             LsPeak();
             const float far = 1e9f;
@@ -688,7 +741,7 @@ namespace Surgeo.Runtime
             // than half the slab's thickness + 1 voxel from the drawn surface is not inside. Those cells are made outside here (a taper: dist' = 2 thr - dist, so the field stays continuous), before the depth grid and the static solid take
             // the field (a pocket there read the tools as inside the organ and would push world particles out of empty space). The splat bake is unchanged: its band is within
             // 0.5 h of the surface.
-            long pockets = 0; float pocketVox = 0f;
+            pockets = 0; pocketVox = 0f;
             if (thickened)
             {
                 float halfThick = Inward ? (thickK + 1) * 0.5f : thickK + 0.5f;
@@ -697,6 +750,14 @@ namespace Surgeo.Runtime
                 for (long c = 0; c < cells; c++)
                     if (dist[c] > thr) { dist[c] = dist[c] > 1e8f ? -far : 2f * thr - dist[c]; pockets++; }      // a taper, not a step: continuous at thr, zero at 2 thr, so no fake surface and sane gradients
             }
+            if (cacheKey != null)
+                SaveField(cacheKey, new[] { (int)surf, (int)fg, (int)addedBack, (int)pockets,
+                          thickened ? thickK : 0, BitConverter.SingleToInt32Bits(pocketVox), edgeCount, freeCount },
+                          dist, (int)cells, phi0);
+        fieldReady:
+            if (edgeCount >= 0)
+                Debug.Log("[Surgeo] static-lining-edge (-surgeo-static-lining-edge-mm " + (s_LiningEdgeM * 1e3f).ToString("0.#") + "): '" + name + "': " + freeCount + " free edges; " + edgeCount + " of " + nt +
+                              " triangles within " + (s_LiningEdgeM * 1e3f).ToString("0.#") + " mm of one thickened 2 voxels, not " + thickK + ".");
             if (s_Region && Extra && inWorld == null)
             {
                 // -surgeo-static-levelset-region: the total cap on the band's voxel count (at least the kept count below) BEFORE the depth grid and the solid field
@@ -714,7 +775,7 @@ namespace Surgeo.Runtime
                 if (!s_LsRegionKnown) { if (!s_SolidWarned) { s_SolidWarned = true; Debug.LogWarning("[Surgeo] static-solid: no operative region (no data tissues at attach): no combined field."); } }
                 else
                 {
-                    Bounds sr = s_LsRegion; sr.Expand(0.06f); StaticSolid.Ensure(sr);
+                    if (StaticSolid.Packed == null) StaticSolid.Ensure(SolidRegion());
                     // a radius-clipped organ (the world takes the part within clipR of the main tissue): the solid is only the remainder's own shape
                     bool cropped = DissectWorld.AddClipped(name, out float solidClipR);
                     StaticSolid.AddOrgan(name, dist, nx, ny, nz, O, s, transform, cropped ? (Func<Vector3, bool>)(pw => DissectWorld.AddInside(pw, solidClipR)) : null);

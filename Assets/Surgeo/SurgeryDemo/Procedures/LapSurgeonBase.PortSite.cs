@@ -52,7 +52,7 @@ namespace Surgeo.Demo
         readonly Dictionary<Trocar, float> _portSiteWall = new Dictionary<Trocar, float>();
         readonly Dictionary<Trocar, int> _portSiteMoves = new Dictionary<Trocar, int>();
 
-        struct PortSiteSite { public string Label; public Vector3 At; public LapInstrument Tool; public float Weight; }
+        struct PortSiteSite { public string Label; public Vector3 At; public LapInstrument Tool; public float Weight; public bool Contact; }
 
         struct PortSiteEval
         {
@@ -150,6 +150,33 @@ namespace Surgeo.Demo
         /// <summary>The work port siting plans for: the clips, ties and cuts (ExposeWork) and freeing an organ from its bed (dissect_off).</summary>
         static bool PortSiteWork(ProcedureAction x) => ExposeWork(x) || (x != null && x.Verb == "dissect_off");
 
+        // Rank virtual pivots with the same full shaft and bent wire as SolidGate.
+        // The old straight-line score leaves the distal working region out.
+        // This is only a ranking cost. All site and execution gates still apply.
+        float ContactSiteCost(Trocar port, Vector3 pivot, PortSiteSite site)
+        {
+            float saved = _wireRoll;
+            float best = float.PositiveInfinity;
+            Vector3 back = (pivot - site.At).normalized * (0.5f * ShaftReachTol);
+            SolidObstacles(site.Tool, _solidGateObs);
+            try
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    _wireRoll = saved + 45f * i;
+                    for (int j = 0; j < 2; j++)
+                    {
+                        Vector3 tip = site.At + j * back;
+                        float pen = SolidPen(site.Tool, pivot, port.Inside, tip, true, _solidGateObs, out _, out _);
+                        if (pen <= SolidEnter) return 0f;
+                        best = Mathf.Min(best, pen - SolidEnter);
+                    }
+                }
+                return best;
+            }
+            finally { _wireRoll = saved; }
+        }
+
         /// <summary>At most this much tissue (m) on a line counts as clear: PlanPort's 4 mm, or the shaft-guard's allowance when that is on (a port called clear is then one the guard lets through).</summary>
         static float PortSiteClear => ShaftGuardOn ? Mathf.Min(ExposeClearMm, ShaftAllow) : ExposeClearMm;
 
@@ -165,7 +192,7 @@ namespace Surgeo.Demo
                 LapInstrument tool = PlanToolOf(y.Tool);
                 if (tool == null || !PlanFits(tool, port)) continue;
                 var one = new List<ProcedureAction> { y };
-                foreach (var (label, at, t) in ExposeSites(one)) list.Add(new PortSiteSite { Label = label, At = at(), Tool = t, Weight = first ? 2f : 1f });
+                foreach (var (label, at, t) in ExposeSites(one)) list.Add(new PortSiteSite { Label = label, At = at(), Tool = t, Weight = first ? 2f : 1f, Contact = ContactSites && SolidOn && ShaftGuardOn && y.Verb == "divide_sheet" && t != null && t.WireHook });
                 if (firstOnly) break;
                 first = false;
             }
@@ -195,6 +222,7 @@ namespace Surgeo.Demo
             float worst = 0f;
             foreach (PortSiteSite s in sites)
             {
+                if (s.Contact) e.Score += s.Weight * PortSiteStaticWeight * ContactSiteCost(port, q, s);
                 float inM = WorldShaftIn(q, s.At, ExposeSpare, s.Tool.ShaftRadius, out string organ);
                 float st = ExposeStaticIn(q, s.At, ExposeSpare, out string stOrgan);
                 float a = inM > PortSiteClear ? inM : 0f, b = st > PortSiteClear ? st : 0f;

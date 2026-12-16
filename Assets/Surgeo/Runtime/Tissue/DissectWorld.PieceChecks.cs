@@ -210,6 +210,8 @@ namespace Surgeo.Runtime
                     float depth = StaticSplatRenderer.StaticDepthAt(Vector3.Lerp(p0, p1, i / (float)ns), out string organ, pierced);
                     if (organ == null) continue;
                     depth += r;
+                    if (li.WireHook && depth > Mathf.Max(s.Stat, 0.001f))
+                        WirePeak(li, "shaft", Vector3.Lerp(p0, p1, i / (float)ns), r, depth, organ, pierced);
                     if (depth > s.Stat) { s.Stat = depth; s.StatOrgan = organ; }
                 }
             }

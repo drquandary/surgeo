@@ -11,7 +11,7 @@ namespace Surgeo.Runtime
     /// puts the tip at a point with the shaft through the pivot, turned about the shaft by a roll angle.
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Lap Instrument")]
-    public sealed class LapInstrument : MonoBehaviour
+    public sealed partial class LapInstrument : MonoBehaviour
     {
         public LapTool Tool = LapTool.Grasper;
         [Tooltip("The working point between the jaws; its forward is the shaft axis.")]
@@ -23,6 +23,49 @@ namespace Surgeo.Runtime
         public bool SingleAction;
         [Range(0f, 1f)] public float Jaw;
         public float ShaftRadius = 0.0025f;
+
+        // Geometry of LapInstrumentFactory.Hook. The local Tip is on the bend,
+        // 1.5 mm off axis. Only the factory wire profile uses this opt-in path.
+        public static readonly bool WireOn = SurgeoCommandLine.RawValue("-surgeo-lap-hook-wire") == "1";
+        public const float WireRadius = 0.0006f;
+        public bool WireHook => WireOn && Tool == LapTool.Hook && Tip != null && Tip.parent == transform &&
+            JawA == null && JawB == null && Mathf.Abs(Tip.localPosition.y - 0.0015f) < 1e-5f &&
+            Mathf.Abs(Tip.localPosition.x) < 1e-5f && Mathf.Abs(ShaftRadius - 0.0025f) < 1e-5f;
+
+        public struct WirePose
+        {
+            public Vector3 Root, Bend, End;
+            public WirePose(Vector3 tip, Quaternion rotation, Vector3 localTip)
+            {
+                Bend = tip - rotation * new Vector3(localTip.x, localTip.y, 0f);
+                Root = Bend - rotation * Vector3.forward * 0.009f;
+                End = Bend + rotation * Vector3.up * 0.004f;
+            }
+        }
+        public WirePose CurrentWire => new WirePose(Tip.position, transform.rotation, Tip.localPosition);
+        // The working point is off axis. Solve for its lateral component
+        // while keeping the shaft centerline through the simulated pivot.
+        public Quaternion WireRotation(Vector3 tip, Vector3 pivot, Vector3 upHint, float roll)
+        {
+            Vector3 delta = tip - pivot;
+            float distance = delta.magnitude;
+            Vector3 line = distance > 1e-5f ? delta / distance : transform.forward;
+            Quaternion straight = TipRotation(line, upHint, roll);
+            float offset = Tip.localPosition.y;
+            if (distance <= Mathf.Abs(offset)) return straight;
+            float depth = Mathf.Sqrt(distance * distance - offset * offset);
+            Vector3 lateral = straight * Vector3.up;
+            return Quaternion.LookRotation((depth * line - offset * lateral) / distance,
+                                           (offset * line + depth * lateral) / distance);
+        }
+
+        public static Quaternion TipRotation(Vector3 axis, Vector3 upHint, float roll)
+        {
+            Vector3 up = Vector3.ProjectOnPlane(upHint, axis);
+            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.up, axis);
+            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.forward, axis);
+            return Quaternion.AngleAxis(roll, axis) * Quaternion.LookRotation(axis, up.normalized);
+        }
         [Tooltip("The port the instrument is in (null: free).")]
         public Trocar Port;
         [Tooltip("Energy: the sealer is sealing (smoke, steam; the procedure reads it).")]
@@ -59,6 +102,13 @@ namespace Surgeo.Runtime
             Vector3 axis = transform.forward;
             Vector3 hinge = transform.TransformPoint(new Vector3(0f, 0f, work));
             a[n] = transform.TransformPoint(new Vector3(0f, 0f, 0.1f)); b[n] = hinge; r[n] = ShaftRadius + 0.0008f; n++;
+            if (WireHook && n + 2 <= a.Length)
+            {
+                WirePose wire = CurrentWire;
+                a[n] = wire.Root; b[n] = wire.Bend; r[n++] = WireRadius;
+                a[n] = wire.Bend; b[n] = wire.End; r[n++] = WireRadius;
+                return n;
+            }
             if (Tool != LapTool.Scope)
             {
                 Vector3 p1 = Tip.position + axis * Mathf.Max(0.002f, JawReach());
@@ -213,10 +263,7 @@ namespace Surgeo.Runtime
             Vector3 axis = tip - pivot;
             if (axis.sqrMagnitude < 1e-10f) axis = transform.forward;
             axis.Normalize();
-            Vector3 up = Vector3.ProjectOnPlane(upHint, axis);
-            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.up, axis);
-            if (up.sqrMagnitude < 1e-8f) up = Vector3.ProjectOnPlane(Vector3.forward, axis);
-            Quaternion rot = Quaternion.AngleAxis(roll, axis) * Quaternion.LookRotation(axis, up.normalized);
+            Quaternion rot = WireHook ? WireRotation(tip, pivot, upHint, roll) : TipRotation(axis, upHint, roll);
             transform.SetPositionAndRotation(tip - rot * (Tip != null ? Tip.localPosition : Vector3.forward * TipDistance), rot);
             _placedAt = transform.position;
             _placedRot = transform.rotation;

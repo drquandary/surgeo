@@ -173,8 +173,24 @@ namespace Surgeo.Demo
             if (w == null) return float.NaN;
             SolidPoseOf(inst, pivot, inside, tip, out _, out Vector3 hinge, out Vector3 end);
             Vector3 axis = (tip - pivot).normalized;
-            float len = Vector3.Distance(hinge, end), r = inst.ShaftRadius, worst = float.NegativeInfinity;
-            int n = Mathf.Clamp(Mathf.CeilToInt(len / 0.002f), 1, 12);
+            if (inst.WireHook)
+            {
+                var wire = PredictWire(inst, pivot, tip);
+                float straight = ActSegment(w, inst, pivot, inside, skip, axis, wire.Root, wire.Bend, LapInstrument.WireRadius, out organ);
+                float bend = ActSegment(w, inst, pivot, inside, skip, axis, wire.Bend, wire.End, LapInstrument.WireRadius, out int other);
+                if (float.IsNaN(straight) || float.IsNaN(bend)) return float.NaN;
+                if (bend > straight) { organ = other; return bend; }
+                return straight;
+            }
+            return ActSegment(w, inst, pivot, inside, skip, axis, hinge, end, inst.ShaftRadius, out organ);
+        }
+
+        float ActSegment(DissectWorld w, LapInstrument inst, Vector3 pivot, float inside, int skip, Vector3 axis,
+                         Vector3 hinge, Vector3 end, float r, out int organ)
+        {
+            organ = -1;
+            float len = Vector3.Distance(hinge, end), worst = float.NegativeInfinity;
+            int n = inst.WireHook ? Mathf.CeilToInt(len / 0.0005f) : Mathf.Clamp(Mathf.CeilToInt(len / 0.002f), 1, 12);
             for (int k = 0; k <= n; k++)
             {
                 Vector3 q = Vector3.Lerp(hinge, end, (float)k / n);
@@ -197,7 +213,7 @@ namespace Surgeo.Demo
             Vector3 pivot = port.transform.position;
             float inside = port.Inside;
             if (Vector3.Distance(want, pivot) <= inside + 0.002f) return want;      // in its cannula
-            int skip = inst == _actTargetTool ? _actTargetOrgan : -1;
+            int skip = inst == _actTargetTool && ContactWorking(inst) ? _actTargetOrgan : -1;
             if (!_actTrack.TryGetValue(inst, out ActTrack tr)) _actTrack[inst] = tr = new ActTrack();
             float penWant = ActBurnPen(inst, pivot, inside, want, skip, out int organ);
             if (float.IsNaN(penWant) || penWant <= ActBurnEnter) { tr.Last = want; tr.HasLast = true; tr.Stopped = false; return want; }

@@ -31,12 +31,14 @@ namespace Surgeo.Demo
         static void UncoverAnnounce()
         {
             if (SeamOffsetM > 0f)
-                Debug.Log("[Surgeo] Lap seam-offset on (-surgeo-lap-seam-offset-mm " + (SeamOffsetM * 1000f).ToString("0.0") + "): a sheet's join line is worked " + (SeamOffsetEff * 1000f).ToString("0.0") +
+                Debug.Log("[Surgeo] Lap seam-offset on (-surgeo-lap-seam-offset-mm " + (SeamOffsetM * 1000f).ToString("0.0") + "): a sheet's join line is worked " + (SeamOffsetCap(SeamOffsetM) * 1000f).ToString("0.0") +
                           " mm into the sheet beside the seam (the joins let go only where the jaws came within " + (ShaftReachTol * 1000f).ToString("0.0") + " mm of the seam's points)" + (ShaftGuardOn ? "." : "; NOTE: without -surgeo-lap-shaft-guard 1 the joins are let go along the line wherever the jaws went."));
         }
 
         /// <summary>The offset used: SeamOffsetM, never more than the guard's reach less 0.5 mm.</summary>
-        static float SeamOffsetEff => Mathf.Min(SeamOffsetM, Mathf.Max(0f, ShaftReachTol - 0.0005f));
+        float ActiveSeamOffset => _replayTrial > 1 && _replayOffset >= 0f ? _replayOffset : SeamOffsetM;
+        static float SeamOffsetCap(float requested) => Mathf.Min(requested, Mathf.Max(0f, ShaftReachTol - 0.0005f));
+        float SeamOffsetEff => SeamOffsetCap(ActiveSeamOffset);
 
         /// <summary>
         /// -surgeo-lap-jaws-true: how far (m) past the structure's centre along the shaft the tip of a clip or tie applier goes: so its jaws'

@@ -95,15 +95,46 @@ namespace Surgeo.Demo
             }
             var patch = new List<int>();
             var side = new List<int>();
-            Vector3 r0 = t.RestPoint(vi);
-            for (int i = 0; i < t.PointCount; i++)
+            void Neighbours(int index)
             {
-                float d = Vector3.Distance(t.RestPoint(i), r0);
-                if (d <= ServoPatchMm * 0.001f) patch.Add(i);
-                if (d <= ServoSideMm * 0.001f) side.Add(i);
+                patch.Clear();
+                side.Clear();
+                Vector3 center = t.RestPoint(index);
+                for (int i = 0; i < t.PointCount; i++)
+                {
+                    float d = Vector3.Distance(t.RestPoint(i), center);
+                    if (d <= ServoPatchMm * 0.001f) patch.Add(i);
+                    if (d <= ServoSideMm * 0.001f) side.Add(i);
+                }
             }
+            Neighbours(vi);
             Vector3 pivot = port.transform.position;
             string no = ServoRefuses(t, vi, patch, side, pivot, out float facing, out float pin);
+            // A deformed patch can turn edge-on. Stay within the original contact
+            // patch in both configurations, applying the same pin and facing tests.
+            if (no != null && !t.IsGone(vi) && facing < ServoFaceDot)
+            {
+                int best = -1;
+                float score = float.NegativeInfinity;
+                Vector3 center = t.PointNow(vi);
+                foreach (int candidate in patch.ToArray())
+                {
+                    if (candidate == vi || t.IsGone(candidate)) continue;
+                    float mm = Vector3.Distance(t.PointNow(candidate), center) * 1000f;
+                    if (mm > ServoPatchMm) continue;
+                    Neighbours(candidate);
+                    if (ServoRefuses(t, candidate, patch, side, pivot, out float dot, out _) != null) continue;
+                    float quality = dot - 0.08f * mm;
+                    if (quality > score) { best = candidate; score = quality; }
+                }
+                if (best >= 0)
+                {
+                    Neighbours(best);
+                    no = ServoRefuses(t, best, patch, side, pivot, out facing, out pin);
+                    Debug.Log($"[Surgeo] Lap grasp-servo: {tool.name} local anchor {vi} -> {best}, facing {facing:F2}.");
+                    vi = best;
+                }
+            }
             if (no != null) { _svWhy = no; Debug.LogWarning("[Surgeo] Lap grasp-servo: " + tool.name + " on " + name + ": " + no + "."); yield break; }
             Func<float, Vector3> along = g => { ServoNormal(t, vi, patch, side, out Vector3 p, out Vector3 n); return p + n * g; };
             yield return AuthoredGo(tool, port, () => along(ServoPreMm * 0.001f), 1.0f, roll, 0.0015f, "pre-grasp point " + ServoPreMm.ToString("0") + " mm out along the live normal of " + name);
@@ -115,8 +146,10 @@ namespace Surgeo.Demo
                 while (Paused) yield return _wait;
                 if (!ServoNormal(t, vi, patch, side, out Vector3 p, out Vector3 n)) { _svWhy = "the target point is gone"; yield break; }
                 gap = Vector3.Dot(tool.Tip.position - p, n);
-                if (gap >= ServoCloseLoMm * 0.001f && gap <= ServoCloseHiMm * 0.001f)
+                if ((tool.Tip.position - p).sqrMagnitude <= 0.001f * 0.001f && gap >= ServoCloseLoMm * 0.001f && gap <= ServoCloseHiMm * 0.001f)
                 {
+                    facing = Vector3.Dot(n, (pivot - p).normalized);
+                    if (facing < ServoFaceDot) { _svWhy = "target turned away before closure"; yield break; }
                     _svOk = true;
                     Debug.Log("[Surgeo] Lap grasp-servo: " + tool.name + " on " + name + ": in the close window after " + steps + " steps (gap " + (gap * 1000f).ToString("0.00") + " mm, " + backs + " back-offs, normal " + facing.ToString("0.00") + " toward the port, " + (pin < 1f ? (pin * 1000f).ToString("0") + " mm from a pin" : "no pins") + ").");
                     yield break;

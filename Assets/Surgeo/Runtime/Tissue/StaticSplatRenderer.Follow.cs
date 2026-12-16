@@ -52,6 +52,14 @@ namespace Surgeo.Runtime
             version = r._fLocalVer;
             return r._fLocal;
         }
+        // Apply to a copy of the basis vertices before transforming to world space.
+        public static bool ApplyFollowOffsets(Transform t, Vector3[] vertices)
+        {
+            Vector3[] offsets = FollowLocalOf(t, out _);
+            if (offsets == null || vertices == null || offsets.Length != vertices.Length) return false;
+            for (int i = 0; i < vertices.Length; i++) vertices[i] += offsets[i];
+            return true;
+        }
         static ComputeBuffer s_FollowDummy;
         // the world's positions and drives as last read back (all following sheets share them)
         static Vector3[] s_FX, s_FD;

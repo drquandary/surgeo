@@ -60,6 +60,7 @@ namespace Surgeo.Runtime
         // At 60 mm a sealer's shaft planned 58 to 112 mm behind the lining pushed it 30.6 mm aside in a fraction of a
         // second, the fat and vessels behind it showing until it came back (meta_adrenal, step 8, frame 756); held to
         // N the rest of the shaft stays under the lining (LargestLiningLeft) instead.
+        static readonly bool s_WireShaftGive = SurgeoCommandLine.RawValue("-surgeo-wire-shaft-give") == "1";
         static readonly float s_LiningShaftMax = LiningShaftMm();
 
         static float LiningShaftMm()
@@ -798,6 +799,12 @@ namespace Surgeo.Runtime
         {
             Vector3 pivot = tool.Port.transform.position, tip = tool.Tip.position;
             Vector3 axis = tool.transform.forward;
+            // Match SelfCheckStaticDepth: the off-axis wire is not shaft.
+            if (s_WireShaftGive && tool.WireHook)
+            {
+                tip = tool.CurrentWire.Root;
+                pivot = tip + axis * Vector3.Dot(pivot - tip, axis);
+            }
             float len = Vector3.Dot(tip - pivot, axis);
             a = b = tip;
             if (!WallEnd(pivot, axis, len, out float start) || start >= len) return false;

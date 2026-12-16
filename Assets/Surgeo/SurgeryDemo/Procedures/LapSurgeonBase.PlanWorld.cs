@@ -499,7 +499,7 @@ namespace Surgeo.Demo
             if (tool.Port != port) yield return InsertInto(tool, port, 0.06f, 2.2f);
             bool energy = tool.Tool == LapTool.Hook || tool.Tool == LapTool.Sealer;
             _planTool = tool;
-            int broke = 0, strokes = 0, slivers = 0;
+            int broke = 0, strokes = 0, slivers = 0, incomplete = 0;
             int from = 0;
             while (from + 1 < pts.Length)
             {
@@ -507,26 +507,84 @@ namespace Surgeo.Demo
                 while (to < pts.Length - 1 && len < 0.006f) { len += (rest[to] - rest[to - 1]).magnitude; to++; }
                 Vector3 a = WorldNow(s, pts[from], 0.004f), b = WorldNow(s, pts[to], 0.004f);
                 if (joins) SeamOffsetStroke(s, x.Line, rest, from, to, ref a, ref b);      // -surgeo-lap-seam-offset-mm (Uncover.cs): off, unchanged
+                Vector3[] guide = null;
+                bool trace = HookTraceOn && joins && ShaftGuardOn && SolidOn && tool.Tool == LapTool.Hook;
+                if (trace && tool.WireHook)
+                {
+                    var targets = new Vector3[to - from + 1];
+                    for (int k = from; k <= to; k++) targets[k - from] = WorldNow(s, pts[k], 0.004f);
+                    yield return WireChooseRoll(tool, port, targets);
+                    a = WorldNow(s, pts[from], 0.004f);
+                    b = WorldNow(s, pts[to], 0.004f);
+                    SeamOffsetStroke(s, x.Line, rest, from, to, ref a, ref b);
+                }
+                if (trace) HookContactPose(tool, port, WorldNow(s, pts[from], 0.004f), ref a);
                 Scope((a + b) * 0.5f, 0.055f);
                 yield return MoveTip(tool, port, a, 0.6f);
+                bool connected = WorldUsesConnectedContactRoute(x, s, tool);
                 bool[] sgReached = null;      // -surgeo-lap-shaft-guard 1: the line's points the jaws reached in this stroke
                 if (ShaftGuardOn)
                 {
                     yield return ShaftApproach(tool, port, a, b, s.Name + " '" + x.Line + "'");
+                    if (trace)
+                    {
+                        // Re-score once after exposure. The initial roll may have stopped
+                        // mid-turn as tissue moved. The current angle wins equal scores.
+                        if (tool.WireHook)
+                        {
+                            var updated = new Vector3[to - from + 1];
+                            for (int k = from; k <= to; k++) updated[k - from] = WorldNow(s, pts[k], 0.004f);
+                            yield return WireChooseRoll(tool, port, updated);
+                        }
+                        // The exposure search may have displaced both ends since MoveTip.
+                        Vector3 start = WorldNow(s, pts[from], 0.004f);
+                        Vector3 finish = WorldNow(s, pts[to], 0.004f);
+                        a = start; b = finish;
+                        SeamOffsetStroke(s, x.Line, rest, from, to, ref a, ref b);
+                        bool first = HookContactPose(tool, port, start, ref a);
+                        bool last = HookContactPose(tool, port, finish, ref b);
+                        if (first && ShaftJawsFrom(tool, start) > ShaftReachTol)
+                            yield return MoveTip(tool, port, a, 0.5f);
+                        Debug.Log("[Surgeo] Hook trace " + x.Line + " clear endpoints " + first + "/" + last +
+                                  ", actual start distance mm " + SgMm(ShaftJawsFrom(tool, start)));
+                    }
                     var sgPts = new Vector3[to - from + 1];
                     for (int k = from; k <= to; k++) sgPts[k - from] = WorldNow(s, pts[k], 0.004f);
-                    ShaftStrokeBegin(tool, sgPts);
+                    if (trace && PoseAudit && SnapshotOn)
+                        AuditPose(System.IO.Path.Combine(SnapshotDir, "audit", _auditStep + "_" + _replayTrial + "_" + (++_auditStroke)), sgPts,
+                                  connected && tool.Port != null ? tool.Port.transform.position : port.transform.position);
+                    if (connected)
+                    {
+                        sgReached = new bool[sgPts.Length];
+                        yield return FollowContactRoute(tool, SolidPort(tool, port), sgPts,
+                            i => WorldNow(s, pts[from + i], 0.004f), sgReached);
+                        if (!sgReached[sgReached.Length - 1]) incomplete++;
+                    }
+                    else
+                    {
+                        ShaftStrokeBegin(tool, sgPts);
+                        if (trace && HookPathOn) guide = HookPath(tool, port, sgPts, a, b);
+                    }
                 }
-                if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
-                yield return Tween(0.5f, u => { Through(tool, port, Vector3.Lerp(a, b, u), 0f); if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position; });
-                if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
-                if (ShaftGuardOn) { sgReached = ShaftStrokeEnd(s.Name + " '" + x.Line + "'"); broke += ShaftReleaseGlue(t, joins, other, rest, from, to, radius, sgReached, ref slivers); }      // only where the jaws went
+                if (!connected)
+                {
+                    if (energy) { tool.Active = true; if (Smoke != null) { Smoke.transform.position = tool.Tip.position; Smoke.Play(); } }
+                    yield return Tween(0.5f, u => { Through(tool, port, guide == null ? Vector3.Lerp(a, b, u) : HookPathAt(guide, u), 0f); if (Smoke != null && energy) Smoke.transform.position = tool.Tip.position; });
+                    if (energy) { tool.Active = false; if (Smoke != null) Smoke.Stop(); }
+                    if (ShaftGuardOn) sgReached = ShaftStrokeEnd(s.Name + " '" + x.Line + "'");
+                }
+                if (ShaftGuardOn) broke += ShaftReleaseGlue(t, joins, other, rest, from, to, radius, sgReached, ref slivers);
                 else if (joins) { var sub = new Vector3[to - from + 1]; System.Array.Copy(rest, from, sub, 0, sub.Length); broke += t.ReleaseJoins(other, sub, radius, out int sl); slivers += sl; }
                 else for (int k = from; k < to; k++) broke += t.ReleaseBedOwn(rest[k], rest[k + 1], radius);
                 strokes++; from = to;
+                if (_replayTrial > 0)
+                {
+                    _replayStrokes++;
+                    if (ReplayStrokeLimitReached) break;
+                }
             }
             int left = joins ? t.JoinsLeft(other, rest, radius) : t.GlueLeftAlong(rest, radius);
-            bool through = left == 0 && broke > 0;
+            bool through = left == 0 && broke > 0 && incomplete == 0;
             // the sheet is never cut, so it is one piece: the bag keeps it while any glue of its own is on. After its last glue line none may be left
             int ownLeft = 0, joinsAll = 0;
             if (through && !joins)
@@ -547,7 +605,8 @@ namespace Surgeo.Demo
             Debug.Log("[Surgeo] Plan (world): " + s.Name + " along '" + x.Line + "' (" + (joins ? "join line to " + x.Line.Substring(5) : "glue line") + ", " + strokes + " strokes, radius " + (radius * 1000f).ToString("0.0") + " mm): " + (joins ? "joins" : "glue") + " before " + before + ", let go " + broke + ", left " + left + (joins ? ", slivers " + slivers : "") + (ownLeft > 0 ? "; its own glue still on elsewhere " + ownLeft : "") + (joinsAll > 0 ? "; joins elsewhere on the sheet " + joinsAll : "") + (through && ownLeft == 0 && joinsAll == 0 ? ": through." : ": not through."));
             if (!keep) yield return Withdraw(tool, 1.6f);
             _planTool = null;
-            if (through && ownLeft == 0 && joinsAll == 0)
+            if (incomplete > 0) PlanFail(x, incomplete + " strokes lacked continuous contact on " + x.Line + ShaftTakeNote());
+            else if (through && ownLeft == 0 && joinsAll == 0)
             {
                 _planDivided.Add(s.Name);
                 _worldThroughSeen[s.Name] = new KeyValuePair<bool, string>(true, (joins ? "joins released along '" : "glue released along '") + x.Line + "': " + broke + " blocks");
@@ -772,18 +831,30 @@ namespace Surgeo.Demo
             return Mathf.Clamp(hi - lo, 0.001f, 0.006f);
         }
 
+        /// <summary>True only for the connected glue/join strokes whose approach must not count as work.</summary>
+        bool WorldUsesConnectedContactRoute(ProcedureAction x, PlanStructure s, LapInstrument tool)
+        {
+            if (!ConnectedStrokes || !ShaftGuardOn || !SolidOn || x == null || s == null || tool == null) return false;
+            if (x.Verb != "divide_sheet" || (tool.Tool != LapTool.Hook && tool.Tool != LapTool.Sealer)) return false;
+            return WorldLineKind(s, x.Line) != null;
+        }
+
         /// <summary>The verbs on a structure the world holds alone (s.World set). The verbs without a structure stay with PlanAct.</summary>
         /// <summary>The action, with its tool marked as at work (no tip capsule in the world, -surgeo-lap-tip-colliders 2) until the action is over: its jaws reopened and, unless kept, withdrawn.</summary>
         IEnumerator PlanActWorld(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)
         {
-            bool engage = tool != null && x.Verb != "look";
+            // A connected contact route owns its engagement: its approach is not work.
+            // Every other action keeps the existing action-long engagement.
+            bool connectedRoute = ContactPhase && WorldUsesConnectedContactRoute(x, s, tool);
+            bool engage = tool != null && x.Verb != "look" && !connectedRoute;
             if (engage) tool.Engaged = true;
+            else if (connectedRoute) tool.Engaged = false;
             ActGuardBegin(s.World, s.Name, tool);      // -surgeo-lap-act-guard 1: the tissue this action divides (left out of the burn guard)
             ShaftGuardBegin(s.World, tool);      // -surgeo-lap-shaft-guard 1: the tissue this action works on (left out of its working end's measure)
             yield return PlanActWorldBody(x, keep, s, tool);
             ActGuardEnd();
             ShaftGuardEnd();
-            if (engage && tool != null) tool.Engaged = false;
+            if (tool != null && (engage || connectedRoute)) tool.Engaged = false;
         }
 
         IEnumerator PlanActWorldBody(ProcedureAction x, bool keep, PlanStructure s, LapInstrument tool)

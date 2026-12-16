@@ -97,7 +97,55 @@ namespace Surgeo.Runtime
         /// <summary>Every enabled one, in the order they were enabled.</summary>
         public static readonly List<WorldTissue> All = new List<WorldTissue>();
         void OnEnable() { if (!All.Contains(this)) All.Add(this); }
-        void OnDisable() { All.Remove(this); }
+        void OnDisable()
+        {
+            All.Remove(this);
+            if (_skin != null) Destroy(_skin);
+            _skin = null;
+            _skinSerial = -1;
+        }
+
+        // Uncut data tissues only. Use embedded surface readbacks, never the
+        // original rest renderer. A continuous bridge over a cut would be wrong.
+        static readonly bool DrawSkin = SurgeoCommandLine.RawValue("-surgeo-body-skin") == "1"
+            && string.IsNullOrEmpty(SurgeoCommandLine.RawValue("-surgeo-hollow-probe"));
+        Mesh _skin;
+        MeshRenderer _skinSource;
+        Material[] _skinMaterials;
+        Vector3[] _skinPoints;
+        int _skinSerial = -1;
+        internal bool SkinCut;
+
+        void LateUpdate()
+        {
+            if (!DrawSkin || !Ready || SkinCut || Gone != null || DissectWorld.ProbeHideDraw
+                || DissectWorld.Instance.StepNow - ReadStep > 2) return;
+            if (_skin == null)
+            {
+                Mesh src = GetComponent<MeshFilter>().sharedMesh;
+                _skinSource = GetComponent<MeshRenderer>();
+                if (src == null || !src.isReadable || _skinSource == null || src.vertexCount != Current.Length) return;
+                _skin = Instantiate(src);
+                _skin.MarkDynamic();
+                _skinPoints = new Vector3[Current.Length];
+                _skinMaterials = _skinSource.sharedMaterials;
+            }
+            if (_skinSource == null || !_skinSource.enabled || _skinPoints.Length != Current.Length) return;
+            if (_skinSerial != ReadSerial)
+            {
+                Matrix4x4 m = transform.worldToLocalMatrix;
+                for (int i = 0; i < Current.Length; ++i)
+                    _skinPoints[i] = m.MultiplyPoint3x4(Current[i]);
+                _skin.vertices = _skinPoints;
+                _skin.RecalculateNormals();
+                _skin.RecalculateBounds();
+                _skinSerial = ReadSerial;
+            }
+            for (int i = 0; i < _skin.subMeshCount && i < _skinMaterials.Length; ++i)
+                if (_skinMaterials[i] != null)
+                    Graphics.DrawMesh(_skin, transform.localToWorldMatrix, _skinMaterials[i], gameObject.layer,
+                        null, i, null, UnityEngine.Rendering.ShadowCastingMode.Off, true);
+        }
 
         // set by the dissect world
         internal int Organ = -1;

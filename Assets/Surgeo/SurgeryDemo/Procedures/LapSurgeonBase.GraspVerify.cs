@@ -136,12 +136,8 @@ namespace Surgeo.Demo
             }
             if (!read)
             {
-                // no held-set reading (no world, or the tissue is not in it): the old count by distance
-                yield return Wait(0.5f);
-                int c = GraspVerifyParticles(t, tool.Tip.position, reach);
-                if (c == 0) { GraspVerifyBreak(x, tool, "the hold is on but no particle of " + s.Name + " lies within the grasp's reach " + (reach * 1000f).ToString("0.0") + " mm of the jaws (by distance, the held set not read back)"); yield return GraspVerifyLetGo(tool); yield break; }
-                _gvOk = true;
-                Debug.Log("[Surgeo] Lap grasp-verify: " + tool.name + " holds " + s.Name + ": " + (idx != null ? idx.Count : 0) + " surface points in the jaws at the close, " + (c < 0 ? "particles not read back (no check)" : c + " particles within " + (reach * 1000f).ToString("0.0") + " mm of the jaws (by distance; the held set not read back)") + ".");
+                GraspVerifyBreak(x, tool, "no fresh GPU held-set sample during capture");
+                yield return GraspVerifyLetGo(tool);
                 yield break;
             }
             if (n < GraspVerifyHeldMin)
@@ -153,12 +149,14 @@ namespace Surgeo.Demo
             // 2. qualified: held, of the tissue and in the jaws, at every reading for GraspVerifyQualifySec
             string bad = null;
             float worstMed = 0f;
-            int least = n;
+            int least = n, firstSample = -1, lastSample = -1;
             for (float e = 0f; e < GraspVerifyQualifySec && bad == null; e += Time.fixedDeltaTime)
             {
                 yield return _wait;
                 if (!w.HeldTry(owner, w.StepNow - 1, out ids)) continue;
                 GraspVerifyCount(w, ids, organ, out n, out all);
+                if (firstSample < 0) firstSample = w.StepNow;
+                lastSample = w.StepNow;
                 least = Mathf.Min(least, n);
                 float med = GraspVerifyMedian(w, ids, organ, tool.Tip.position);
                 worstMed = Mathf.Max(worstMed, med);
@@ -166,15 +164,24 @@ namespace Surgeo.Demo
                 else if (n * 2 < all) bad = "wrong patch: " + n + " of the " + all + " held particles are of " + s.Name;
                 else if (med > reach + GraspVerifyKeepMm * 0.001f) bad = "not in the jaws: the held particles' median distance from them is " + (med * 1000f).ToString("0.0") + " mm (at most " + ((reach + GraspVerifyKeepMm * 0.001f) * 1000f).ToString("0.0") + ")";
             }
+            if (bad == null && (firstSample < 0 || lastSample <= firstSample || w.StepNow - lastSample > 1))
+                bad = "insufficient fresh held-set samples during qualification";
             if (bad != null) { GraspVerifyBreak(x, tool, bad); yield return GraspVerifyLetGo(tool); yield break; }
+            _gvCap.Remove(tool);
             // the capture: the held particles of the tissue and their places in the tip's frame
             if (w.HeldTry(owner, w.StepNow - 4, out ids) && w.TryPositions(out Vector3[] px, out int[] og, out _) && px != null && og != null)
             {
                 var keep = new List<int>();
-                foreach (int i in ids) if (i < og.Length && og[i] == organ) keep.Add(i);
+                foreach (int i in ids) if (i < px.Length && i < og.Length && (og[i] == organ || og[i] == -1 - organ)) keep.Add(i);
                 var local = new Vector3[keep.Count];
                 for (int k = 0; k < keep.Count; k++) local[k] = tool.Tip.InverseTransformPoint(px[keep[k]]);
-                _gvCap[tool] = (keep, local);
+                if (keep.Count >= GraspVerifyHeldMin) _gvCap[tool] = (keep, local);
+            }
+            if (!_gvCap.ContainsKey(tool))
+            {
+                GraspVerifyBreak(x, tool, "missing capture positions for retract verification");
+                yield return GraspVerifyLetGo(tool);
+                yield break;
             }
             _gvOk = true;
             Debug.Log("[Surgeo] Lap grasp-verify: " + tool.name + " holds " + s.Name + ": " + (idx != null ? idx.Count : 0) + " surface points in the jaws at the close; the GPU's held set: " + least + "+ particles of it (" + all + " held in all), re-armed " + rearms

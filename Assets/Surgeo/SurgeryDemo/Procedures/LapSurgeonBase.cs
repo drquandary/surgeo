@@ -2676,8 +2676,8 @@ namespace Surgeo.Demo
             if (ActGuardOn) tip = ActBurnGate(inst, port, tip);      // -surgeo-lap-act-guard 1: a burning tool not into particle tissue it is not dividing
             if (ShaftGuardOn) tip = ShaftGate(inst, port, tip);      // -surgeo-lap-shaft-guard 1: the whole tool not into particle tissue or a static organ
             Vector3 pivot = port.transform.position;
-            inst.PlaceTip(tip, pivot, Anterior, roll);
-            port.AlignWith(tip - pivot);
+            inst.PlaceTip(tip, pivot, Anterior, inst.WireHook ? _wireRoll : roll);
+            port.AlignWith(inst.WireHook ? inst.transform.forward : tip - pivot);
             inst.Port = port;
             if (ShaftGuardOn) ShaftStrokeNote(inst);      // -surgeo-lap-shaft-guard 1: where the jaws went during a stroke of work
         }

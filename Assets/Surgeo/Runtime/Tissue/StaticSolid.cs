@@ -23,6 +23,17 @@ namespace Surgeo.Runtime
         public static Vector3Int Dims { get; private set; }
         public static int Version { get; private set; }
         public static bool Active => Packed != null;
+
+        // Diagnostic copy of the vertices used for the last layer placement.
+        // The packed field is a resampled grid, not an exact triangle distance.
+        public static Vector3[] CopyPlacedVertices(MeshFilter filter)
+        {
+            if (!Active || filter == null) return null;
+            foreach (Layer layer in s_Layers)
+                if (layer.F == filter && layer.Merged != null)
+                    return (Vector3[])layer.Merged.Clone();
+            return null;
+        }
         static long[] s_SlabMin, s_SlabMax; static long s_SlabCells;      // the changed cells of each z slab (first, last)
         // Each organ keeps its band cells (the cells that are not the outside plateau) as a sparse list, so that an organ OrganGive has moved can be placed again:
         // Follow() watches each layer's drawn mesh against the pose it was last placed at (round robin, one a frame) and, when it has moved more than 1 mm, scatters

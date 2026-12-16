@@ -1,0 +1,5 @@
+# coarse spacing (mm) the divisor was derived for: 2
+-surgeo-dissect-world-organs Liver_(CT
+-surgeo-dissect-world-more Ascending_colon+Descending_colon+Transverse_colon;Duodenum_(CT*+Stomach_(CT*;Right_kidney_(CT*;Pancreas_(CT*;Esophagus;jejunum*
+-surgeo-dissect-world-cut-fine-reach
+-surgeo-dissect-world-substeps 3

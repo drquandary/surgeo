@@ -1,0 +1,5 @@
+# coarse spacing (mm) the divisor was derived for: 2
+-surgeo-dissect-world-organs Hepatovenous_segment_IV;Hepatovenous_segment_V;Hepatovenous_segment_IX;Hepatovenous_segment_VII;Caudate_lobe_of_liver;Hepatovenous_segment_II;Hepatovenous_segment_III;Hepatovenous_segment_VI;Hepatovenous_segment_VIII
+-surgeo-dissect-world-more Stomach+Duodenum;Transverse_colon+Ascending_colon+Descending_colon;Esophagus;jejunum*
+-surgeo-dissect-world-cut-fine-reach
+-surgeo-dissect-world-substeps 3

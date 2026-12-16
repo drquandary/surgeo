@@ -75,6 +75,36 @@ namespace Surgeo.Demo
         // -surgeo-world-readback-wait: the scope pose's timers on game time (the pose moves the lens, and the world's SetSight pushes
         // particles off its line); off, each keeps the clock it always read
         static float BlendClock => DissectWorld.ReadbackWait ? Time.time : Time.realtimeSinceStartup;
+        // In-process replay keeps the settled pose and its relative cache ages. Do not reuse
+        // an occupancy task from the trial that just ended, even if its version happens to match.
+        internal Action CaptureReplayView()
+        {
+            if (_worldTask != null) { _world = _worldTask.GetAwaiter().GetResult(); _worldTask = null; }
+            var grid = (_world, _worldVersion, _worldTaskVersion);
+            var pose = (_hasPose, _poseTarget, _posePivot, _poseShaft, _poseInside, _poseClear);
+            var motion = (_applied, _snap, _appliedRot, _appliedShaft, _appliedInside, LastLensClearance);
+            var axis = (_bapFloor, _bapTarget, _bapShaft, _bapInside, _bapAxis, _bapOk);
+            var view = (_floorNow, _needFront, _agTarget, _agShaft, _strictView, _lastViewWon);
+            var hold = (_forceOn, _forceLens, _worldHeld, _worldHeldTarget);
+            float age = PoseClock - _poseTime, lastAxis = PoseClock - _bapT;
+            float open = _worldOpenSince, blocked = _blockedSince, clock = Time.time;
+            int frames = _agUntil - Time.frameCount;
+            return () =>
+            {
+                if (_worldTask != null) { _worldTask.GetAwaiter().GetResult(); _worldTask = null; }
+                (_world, _worldVersion, _worldTaskVersion) = grid;
+                (_hasPose, _poseTarget, _posePivot, _poseShaft, _poseInside, _poseClear) = pose;
+                (_applied, _snap, _appliedRot, _appliedShaft, _appliedInside, LastLensClearance) = motion;
+                (_bapFloor, _bapTarget, _bapShaft, _bapInside, _bapAxis, _bapOk) = axis;
+                (_floorNow, _needFront, _agTarget, _agShaft, _strictView, _lastViewWon) = view;
+                (_forceOn, _forceLens, _worldHeld, _worldHeldTarget) = hold;
+                _poseTime = PoseClock - age; _bapT = PoseClock - lastAxis;
+                _agUntil = Time.frameCount + frames;
+                _worldOpenSince = open < 0f ? open : open + (Time.time - clock);
+                _blockedSince = blocked < 0f ? blocked : blocked + (Time.time - clock);
+            };
+        }
+
         static float PoseClock => DissectWorld.ReadbackWait ? Time.time : Time.unscaledTime;
 
         /// <summary>

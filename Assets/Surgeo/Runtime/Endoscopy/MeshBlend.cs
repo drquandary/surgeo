@@ -47,7 +47,76 @@ namespace Surgeo.Runtime
         int[][] _moved;
         Coroutine _animation;
 
-        void OnEnable() => Apply(true);
+        readonly List<Mesh> _tiltCopies = new List<Mesh>();
+
+        void OnEnable()
+        {
+            string path = SurgeoCommandLine.RawValue("-surgeo-tilt-file");
+            if (Label == "Table tilt" && _tiltCopies.Count == 0 && !string.IsNullOrEmpty(path))
+                LoadTilt(path);
+            Apply(true);
+        }
+
+        // Replace all targets together, before either the simulation or the
+        // renderer caches them. A mismatched file leaves every asset unchanged.
+        void LoadTilt(string path)
+        {
+            try
+            {
+                var replacements = new Dictionary<int, Vector3[]>();
+                using (var r = new System.IO.BinaryReader(System.IO.File.OpenRead(path)))
+                {
+                    if (r.ReadUInt32() != 0x31305453 || r.ReadInt32() != Entries.Count)
+                        throw new System.IO.InvalidDataException("unexpected version or count");
+                    Vector3 ReadPoint() => new Vector3(r.ReadSingle(),r.ReadSingle(),r.ReadSingle());
+                    for (int j = 0; j < Entries.Count; j++)
+                    {
+                        int len = r.ReadInt32();
+                        if (len <= 0 || len > 1024) throw new System.IO.InvalidDataException("name length");
+                        string label = System.Text.Encoding.UTF8.GetString(r.ReadBytes(len));
+                        int i = Entries.FindIndex(x => x.Filter != null && x.Filter.name == label);
+                        if (i < 0 || replacements.ContainsKey(i))
+                            throw new System.IO.InvalidDataException("unknown or duplicate organ " + label);
+                        Entry e = Entries[i];
+                        int n = r.ReadInt32();
+                        if (e.From.vertexCount != n || e.To.vertexCount != n)
+                            throw new System.IO.InvalidDataException("topology changed on " + label);
+                        Vector3[] a = e.From.vertices, b = e.To.vertices, target = new Vector3[n];
+                        Transform frame = e.Filter.transform;
+                        for (int k = 0; k < n; k++)
+                        {
+                            Vector3 start = ReadPoint(), old = ReadPoint(), end = ReadPoint();
+                            if (!(Vector3.Distance(frame.TransformPoint(a[k]), start) < 0.00005f &&
+                                  Vector3.Distance(frame.TransformPoint(b[k]), old) < 0.00005f &&
+                                  Vector3.Distance(end, start) <= 0.06f))
+                                throw new System.IO.InvalidDataException("endpoint mismatch on " + label);
+                            target[k] = frame.InverseTransformPoint(end);
+                        }
+                        replacements.Add(i, target);
+                    }
+                    if (r.BaseStream.Position != r.BaseStream.Length) throw new System.IO.InvalidDataException("extra data");
+                }
+                var updated = new List<Entry>(Entries);
+                foreach (var item in replacements)
+                {
+                    Entry e = Entries[item.Key];
+                    e.To = Instantiate(e.To);
+                    _tiltCopies.Add(e.To);
+                    e.To.vertices = item.Value;
+                    e.To.RecalculateNormals();
+                    e.To.RecalculateBounds();
+                    updated[item.Key] = e;
+                }
+                Entries = updated;
+                Debug.Log("[Surgeo] Shared tilt installed for " + updated.Count + " meshes.");
+            }
+            catch (Exception e)
+            {
+                foreach (Mesh mesh in _tiltCopies) Destroy(mesh);
+                _tiltCopies.Clear();
+                Debug.LogError("[Surgeo] Shared tilt rejected, original targets retained: " + e.Message);
+            }
+        }
 
         float _lastSeen = -1f;
 
@@ -231,6 +300,7 @@ namespace Surgeo.Runtime
 
         void OnDestroy()
         {
+            foreach (Mesh mesh in _tiltCopies) if (mesh != null) Destroy(mesh);
             if (_work == null) return;
             foreach (Mesh m in _work) if (m != null) { s_Versions.Remove(m); Destroy(m); }
         }

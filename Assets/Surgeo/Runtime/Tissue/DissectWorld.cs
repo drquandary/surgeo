@@ -848,6 +848,7 @@ namespace Surgeo.Runtime
 
         void Release()
         {
+            ReleaseCheckpoint();
             if (_afterStep != null) { SoftBodyManager.RemoveAfterStep(_afterStep); _afterStep = null; }
             _pending.Clear();
             void R(ref ComputeBuffer b) { b?.Release(); b = null; }
@@ -989,7 +990,7 @@ namespace Surgeo.Runtime
                 o.ToLocal = t.transform.worldToLocalMatrix;
                 o.Fine = _fineDiv > 0 && t.Fine;
                 t.Organ = _organs.Count;
-                t.Rest = (Vector3[])o.V.Clone(); t.Current = (Vector3[])o.V.Clone(); t.Built = false; t.Read = false;
+                t.Rest = (Vector3[])o.V.Clone(); t.Current = (Vector3[])o.V.Clone(); t.SkinCut = false; t.Built = false; t.Read = false;
                 _organs.Add(o);
                 _bodies.Add(new BodyRef { Data = t, Organ = o, Count = o.V.Length });
                 if (_bodyOrgan == null) _bodyOrgan = o;
@@ -4123,6 +4124,15 @@ namespace Surgeo.Runtime
             DumpUpkeep();
             // -surgeo-world-readback-wait: every PosEvery steps, asked for or not (no real-time gate), and taken below in this step
             if (ReadbackWait && !_posReading && _gX != null && _step - _posStep >= PosEvery) { _posRead = AsyncGPUReadback.Request(_gX); _posReading = true; _posStep = _step; _posRead.WaitForCompletion(); }
+            CollectPositionReadback();
+            if (!_posReading && _gX != null && Time.unscaledTime - _posAsked < 1f && _step - _posStep >= PosEvery)
+            {
+                _posRead = AsyncGPUReadback.Request(_gX); _posReading = true; _posStep = _step;
+            }
+        }
+
+        void CollectPositionReadback()
+        {
             if (_posReading && _posRead.done)
             {
                 _posReading = false;
@@ -4144,10 +4154,6 @@ namespace Surgeo.Runtime
                         _posVersion++;
                     }
                 }
-            }
-            if (!_posReading && _gX != null && Time.unscaledTime - _posAsked < 1f && _step - _posStep >= PosEvery)
-            {
-                _posRead = AsyncGPUReadback.Request(_gX); _posReading = true; _posStep = _step;
             }
         }
 
@@ -4562,6 +4568,7 @@ namespace Surgeo.Runtime
             Graphics.ExecuteCommandBuffer(cmd);
 
             _step++;
+            if (_checkpoint != null) ReplaySample();
             // six requests pending: the new one is skipped, the queue kept (dropping the oldest, still in flight, left none to
             // finish and the state fell behind without bound); ApplyReadback takes the newest finished one
             if (_pending.Count >= 6) _readbacksSkipped++;
@@ -4793,6 +4800,23 @@ namespace Surgeo.Runtime
                 foreach (LapInstrument li in LapInstrument.All)
                 {
                     if (li == null || !li.isActiveAndEnabled || (TipMode >= 2 && li.Engaged) || !li.TipCapsule(out Vector3 q0, out Vector3 q1, out float qr)) continue;
+                    if (li.WireHook)
+                    {
+                        var wire = li.CurrentWire;
+                        for (int part = 0; part < 2; part++)
+                        {
+                            Vector3 start = part == 0 ? wire.Root : wire.Bend;
+                            Vector3 stop = part == 0 ? wire.Bend : wire.End;
+                            if (!box.Contains(start) && !box.Contains(stop)) continue;
+                            if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
+                            ShapeKey(n, unchecked(1000003 * li.GetInstanceID() + part));
+                            _shapes[n++] = new GpuShape { A = new float4(start.x, start.y, start.z, 1f),
+                                B = new float4(stop.x, stop.y, stop.z, LapInstrument.WireRadius),
+                                He = new float4(0f, 0f, 0f, TipMode >= 2 ? 2f : 1f), Rot = new float4(0, 0, 0, 1) };
+                            tips++;
+                        }
+                        continue;
+                    }
                     if (!box.Contains(q1) && !box.Contains(q0)) continue;
                     if (n >= _shapes.Length) Array.Resize(ref _shapes, _shapes.Length * 2);
                     ShapeKey(n, 1000003 * li.GetInstanceID());

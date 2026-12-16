@@ -27,6 +27,296 @@ namespace Surgeo.Runtime
             // once per 10 frames and only for a grid that is asked about a point near it (its renderer's bounds + 20 mm) and whose mesh has changed since the bake
             public MeshFilter F; public Renderer R; public Vector3[] Rest; public Mesh BakeMesh; public int BakeVer;
             public DisplacementField Field; public Mesh FieldMesh; public int FieldVer = int.MinValue, FieldFrame = -1000;
+            public DrawnSurface Drawn;
+        }
+
+        // CPU copy of the organ's CURRENT mesh (OrganGive and the blends included), in world space, with a BVH over its triangles.
+        // Keyed by the mesh and MeshBlend.VersionOf plus the local-to-world matrix: a query never rebuilds it while those are unchanged.
+        sealed class DrawnSurface
+        {
+            public Mesh Mesh;
+            public int Version;
+            public Matrix4x4 L2W;
+            public bool Tried, Ready, BvhReady;
+            public Vector3[] V;                 // world vertices
+            public int[] T;                     // triangle indices
+            public Bounds[] TB;                 // world triangle bounds
+            public Vector3[] Center;            // world triangle centroids (the crop rule uses these)
+            public Bounds Bounds;               // exact world bounds of all triangles
+            public int[] Order;                 // triangle order of the BVH leaves
+            public DrawnNode[] Nodes;
+            public bool[] Skip;                 // triangle centroid in the world's crop (null: no crop)
+            public int ActiveState = int.MinValue;
+            public float ActiveClip;
+        }
+
+        struct DrawnNode
+        {
+            public Bounds Box;
+            public int Left, Right, Start, Count;      // Count > 0: leaf [Start, Start+Count); else children
+        }
+
+        struct DrawnTriComparer : IComparer<int>
+        {
+            public Vector3[] Center; public int Axis;
+            public int Compare(int x, int y) { return Center[x][Axis].CompareTo(Center[y][Axis]); }
+        }
+
+        const int DrawnLeafSize = 8;
+        static readonly int[] s_DrawnStack = new int[128];
+
+        // Diagnostic only. Unsigned distance cannot tell inside from outside.
+        internal static string PeakMeshSample(string organ, Vector3 point)
+        {
+            foreach (DepthGrid g in s_Depth)
+            {
+                if (g.Name != organ || g.F == null || g.T == null) continue;
+                Mesh mesh = g.F.sharedMesh;
+                if (mesh == null || !mesh.isReadable || mesh.vertexCount == 0) continue;
+                for (int k = 0; k < mesh.subMeshCount; k++)
+                    if (mesh.GetTopology(k) != MeshTopology.Triangles) return "mesh=unsupported";
+                var v = mesh.vertices;
+                var tri = mesh.triangles;
+                if (tri.Length == 0) continue;
+                var matrix = g.F.transform.localToWorldMatrix;
+                for (int j = 0; j < v.Length; j++) v[j] = matrix.MultiplyPoint3x4(v[j]);
+                float best = float.PositiveInfinity;
+                for (int j = 0; j < tri.Length; j += 3)
+                {
+                    float sq = TissueBed.PointTriangleDistanceSq(point, v[tri[j]], v[tri[j+1]], v[tri[j+2]]);
+                    if (sq < best) best = sq;
+                }
+                int age = g.Field == null ? -1 : Time.frameCount - g.FieldFrame;
+                return FormattableString.Invariant($"mesh_unsigned_mm={Mathf.Sqrt(best)*1000f:F3} field_age_frames={age} mesh_version={MeshBlend.VersionOf(mesh)} field_version={g.FieldVer}");
+            }
+            return "mesh=unavailable";
+        }
+
+        /// <summary>Maximum radius minus unsigned distance to a nearby displayed triangle.
+        /// Additional surface check only. Keep signed fields for containment.</summary>
+        public static float DrawnSegmentOverlap(Vector3 a, Vector3 b, float radius)
+        {
+            float reach = Mathf.Max(0f, radius);
+            float best = float.PositiveInfinity;
+            Bounds query = DrawnSegmentBounds(a, b, reach);
+            for (int i = 0; i < s_Depth.Count; i++)
+            {
+                DepthGrid g = s_Depth[i];
+                if (g.T == null || g.F == null || g.R == null) continue;
+                if (!g.R.enabled || !g.R.gameObject.activeInHierarchy) continue;      // what Frame draws (forceRenderingOff is always set)
+                DepthState(g);
+                if (g.Whole) continue;
+                Mesh m = g.F.sharedMesh;
+                if (m == null || !m.isReadable) continue;
+                DrawnSurface d = g.Drawn;
+                if (d == null) g.Drawn = d = new DrawnSurface();
+                int ver = MeshBlend.VersionOf(m);
+                Matrix4x4 l2w = g.F.transform.localToWorldMatrix;
+                bool same = d.Tried && d.Mesh == m && d.Version == ver && d.L2W.Equals(l2w);
+                if (!same)
+                {
+                    // Lazy broadphase: renderer bounds only decide whether to read/build a changed mesh. Once built, the
+                    // exact world bounds of the displaced triangles are used. The margin covers bounds quantization.
+                    Bounds coarse = g.R.bounds;
+                    coarse.Expand(0.01f);
+                    if (!coarse.Intersects(query)) continue;
+                    DrawnRefresh(d, m, ver, l2w);
+                }
+                if (!d.Ready || !d.Bounds.Intersects(query)) continue;
+                DrawnActiveUpdate(g, d);
+                best = Mathf.Min(best, DrawnBvhDistanceSq(d, a, b, query));
+                if (best == 0f) break;
+            }
+            return reach - Mathf.Sqrt(best);
+        }
+
+        static Bounds DrawnSegmentBounds(Vector3 a, Vector3 b, float reach)
+        {
+            Vector3 lo = Vector3.Min(a, b) - Vector3.one * reach, hi = Vector3.Max(a, b) + Vector3.one * reach;
+            return new Bounds((lo + hi) * 0.5f, hi - lo);
+        }
+
+        /// <summary>Reads the current mesh once per mesh version / transform and makes its world-space triangle bounds.</summary>
+        static void DrawnRefresh(DrawnSurface d, Mesh m, int version, Matrix4x4 l2w)
+        {
+            d.Mesh = m; d.Version = version; d.L2W = l2w; d.Tried = true;
+            d.Ready = false; d.ActiveState = int.MinValue;
+            var tl = new List<int>();
+            for (int sm = 0; sm < m.subMeshCount; sm++)
+            {
+                if (m.GetTopology(sm) != MeshTopology.Triangles) continue;       // the static bake draws the triangle submeshes
+                tl.AddRange(m.GetTriangles(sm));
+            }
+            Vector3[] lv = m.vertices;
+            if (lv.Length == 0 || tl.Count < 3) return;
+            var wv = d.V != null && d.V.Length == lv.Length ? d.V : new Vector3[lv.Length];
+            for (int i = 0; i < lv.Length; i++) wv[i] = l2w.MultiplyPoint3x4(lv[i]);
+            int[] tri = tl.ToArray();
+            int nt = tri.Length / 3;
+            var tb = d.TB != null && d.TB.Length == nt ? d.TB : new Bounds[nt];
+            var centre = d.Center != null && d.Center.Length == nt ? d.Center : new Vector3[nt];
+            Bounds all = default;
+            for (int t = 0; t < nt; t++)
+            {
+                Vector3 A = wv[tri[3 * t]], B = wv[tri[3 * t + 1]], C = wv[tri[3 * t + 2]];
+                Vector3 lo = Vector3.Min(A, Vector3.Min(B, C)), hi = Vector3.Max(A, Vector3.Max(B, C));
+                Bounds box = new Bounds((lo + hi) * 0.5f, hi - lo);
+                tb[t] = box; centre[t] = (A + B + C) / 3f;
+                if (t == 0) all = box; else all.Encapsulate(box);
+            }
+            d.V = wv; d.T = tri; d.TB = tb; d.Center = centre; d.Bounds = all; d.Ready = true;
+            // A permutation of triangle indices stays valid at equal count.
+            // Refit every leaf and ancestor after movement, without sorting again.
+            if (d.Order == null || d.Order.Length != nt) d.BvhReady = false;
+            if (d.BvhReady)
+            {
+                for (int i = d.Nodes.Length - 1; i >= 0; --i)
+                {
+                    DrawnNode node = d.Nodes[i];
+                    Bounds b;
+                    if (node.Count > 0)
+                    {
+                        b = tb[d.Order[node.Start]];
+                        for (int j = 1; j < node.Count; j++) b.Encapsulate(tb[d.Order[node.Start + j]]);
+                    }
+                    else
+                    {
+                        b = d.Nodes[node.Left].Box;
+                        b.Encapsulate(d.Nodes[node.Right].Box);
+                    }
+                    d.Nodes[i].Box = b;
+                }
+            }
+        }
+
+        /// <summary>The static splat crop: a triangle is not drawn when its centroid is in the world's part (StaticSplatRenderer.cs inWorld).</summary>
+        static void DrawnActiveUpdate(DepthGrid g, DrawnSurface d)
+        {
+            if (!g.Cropped) { d.Skip = null; d.ActiveState = int.MinValue; return; }
+            int nt = d.T.Length / 3;
+            if (d.Skip != null && d.ActiveState == g.StateFrame && d.ActiveClip == g.ClipR) return;
+            d.ActiveState = g.StateFrame; d.ActiveClip = g.ClipR;
+            if (d.Skip == null || d.Skip.Length != nt) d.Skip = new bool[nt];
+            for (int t = 0; t < nt; t++) d.Skip[t] = DissectWorld.AddInside(d.Center[t], g.ClipR);
+        }
+
+        static void DrawnBvhBuild(DrawnSurface d)
+        {
+            int n = d.T.Length / 3;
+            var order = new int[n];
+            for (int i = 0; i < n; i++) order[i] = i;
+            var nodes = new List<DrawnNode>(Mathf.Max(16, 2 * n / DrawnLeafSize));
+            DrawnBvhSplit(d, order, 0, n, nodes);
+            d.Order = order; d.Nodes = nodes.ToArray(); d.BvhReady = true;
+        }
+
+        static void DrawnBvhSplit(DrawnSurface d, int[] order, int start, int count, List<DrawnNode> nodes)
+        {
+            int at = nodes.Count;
+            nodes.Add(new DrawnNode());
+            Bounds box = d.TB[order[start]], centres = new Bounds(d.Center[order[start]], Vector3.zero);
+            for (int i = 1; i < count; i++)
+            {
+                int t = order[start + i];
+                box.Encapsulate(d.TB[t]); centres.Encapsulate(d.Center[t]);
+            }
+            Vector3 ext = centres.size;
+            int axis = ext.x >= ext.y && ext.x >= ext.z ? 0 : ext.y >= ext.z ? 1 : 2;
+            if (count <= DrawnLeafSize || ext[axis] <= 1e-12f)
+            {
+                nodes[at] = new DrawnNode { Box = box, Left = -1, Right = -1, Start = start, Count = count };
+                return;
+            }
+            Array.Sort(order, start, count, new DrawnTriComparer { Center = d.Center, Axis = axis });
+            int mid = start + count / 2;
+            DrawnBvhSplit(d, order, start, mid - start, nodes);
+            int right = nodes.Count;
+            DrawnBvhSplit(d, order, mid, start + count - mid, nodes);
+            DrawnNode node = nodes[at];
+            node.Box = box; node.Left = at + 1; node.Right = right; node.Start = 0; node.Count = 0;
+            nodes[at] = node;
+        }
+
+        static float DrawnBvhDistanceSq(DrawnSurface d, Vector3 a, Vector3 b, Bounds query)
+        {
+            float best = float.PositiveInfinity;
+            if (!d.BvhReady) DrawnBvhBuild(d);
+            DrawnNode[] nodes = d.Nodes;
+            if (nodes == null || nodes.Length == 0) return best;
+            int[] stack = s_DrawnStack;
+            int sp = 0;
+            stack[sp++] = 0;
+            while (sp > 0)
+            {
+                DrawnNode n = nodes[stack[--sp]];
+                if (!n.Box.Intersects(query)) continue;
+                if (n.Count == 0)
+                {
+                    stack[sp++] = n.Left;
+                    stack[sp++] = n.Right;
+                    continue;
+                }
+                int end = n.Start + n.Count;
+                for (int i = n.Start; i < end; i++)
+                {
+                    int t = d.Order[i];
+                    if (d.Skip != null && d.Skip[t]) continue;
+                    if (!d.TB[t].Intersects(query)) continue;
+                    int k = 3 * t;
+                    best = Mathf.Min(best, DrawnSegTriDistanceSq(a, b, d.V[d.T[k]], d.V[d.T[k + 1]], d.V[d.T[k + 2]]));
+                    if (best == 0f) return best;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Squared distance from segment p-q to triangle a-b-c: a plane crossing inside the triangle is zero, else the
+        /// closest pair is an endpoint of the segment on the triangle or the segment against one of the triangle's edges.</summary>
+        static float DrawnSegTriDistanceSq(Vector3 p, Vector3 q, Vector3 a, Vector3 b, Vector3 c)
+        {
+            Vector3 n = Vector3.Cross(b - a, c - a);
+            if (n.sqrMagnitude > 1e-24f)
+            {
+                float dp = Vector3.Dot(n, p - a), dq = Vector3.Dot(n, q - a);
+                if ((dp < 0f && dq > 0f) || (dp > 0f && dq < 0f))
+                {
+                    Vector3 hit = p + (q - p) * (dp / (dp - dq));
+                    if (TissueBed.PointTriangleDistanceSq(hit, a, b, c) <= 1e-12f) return 0f;
+                }
+            }
+            float best = TissueBed.PointTriangleDistanceSq(p, a, b, c);
+            float d = TissueBed.PointTriangleDistanceSq(q, a, b, c);
+            if (d < best) best = d;
+            d = DrawnSegSegDistanceSq(p, q, a, b); if (d < best) best = d;
+            d = DrawnSegSegDistanceSq(p, q, b, c); if (d < best) best = d;
+            d = DrawnSegSegDistanceSq(p, q, c, a); if (d < best) best = d;
+            return best;
+        }
+
+        /// <summary>Squared closest distance between segments p1-q1 and p2-q2 (Ericson 5.1.9, as DissectWorld.ToolChecks' SegSegDist).</summary>
+        static float DrawnSegSegDistanceSq(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2)
+        {
+            Vector3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+            float a = Vector3.Dot(d1, d1), e = Vector3.Dot(d2, d2), f = Vector3.Dot(d2, r);
+            const float Eps = 1e-14f;
+            float s, t;
+            if (a <= Eps && e <= Eps) { s = 0f; t = 0f; }
+            else if (a <= Eps) { s = 0f; t = Mathf.Clamp01(f / e); }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= Eps) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2), denom = a * e - b * b;
+                    s = denom > 1e-7f * a * e ? Mathf.Clamp01((b * f - c * e) / denom) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f) { t = 0f; s = Mathf.Clamp01(-c / a); }
+                    else if (t > 1f) { t = 1f; s = Mathf.Clamp01((b - c) / a); }
+                }
+            }
+            Vector3 d = (p1 + d1 * s) - (p2 + d2 * t);
+            return d.sqrMagnitude;
         }
 
         static bool DepthNear(DepthGrid g, Vector3 world)

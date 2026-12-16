@@ -20,7 +20,7 @@ namespace Surgeo.Runtime
     /// </summary>
     [AddComponentMenu("Surgeo/Endoscopy/Wall Dent")]
     [DefaultExecutionOrder(250)]
-    public sealed class WallDent : MonoBehaviour
+    public sealed partial class WallDent : MonoBehaviour
     {
         /// <summary>Another push on a target mesh, added after the dents (local positions of the mesh as built or blended).</summary>
         public interface IMeshPush

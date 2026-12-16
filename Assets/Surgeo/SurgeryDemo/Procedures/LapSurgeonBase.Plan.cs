@@ -255,6 +255,8 @@ namespace Surgeo.Demo
             _worldClipShares.Clear(); _worldClipCentres.Clear(); _worldCutTimedOut = false;   // a replay in the same instance starts with no clips and no stalled world
             foreach (ProcedureScriptStep step in script.Steps) _planFlat.AddRange(step.Actions);
             if (AuthoredOn) AuthoredBind(script);      // -surgeo-lap-authored 1 (LapSurgeonBase.Authored.cs)
+            int stopAfter = Mathf.RoundToInt(ArgN("-surgeo-lap-stop-after-step"));
+            if (!ReplayConfigure(script, stopAfter)) yield break;
             yield return OpenAbdomen();
             yield return PlanAccess();
             PlanPortsAtStart();
@@ -263,39 +265,77 @@ namespace Surgeo.Demo
             {
                 Enter(index);
                 if (Phase != step.Title) Debug.Log("[Surgeo] Plan: step " + index + " of the description: " + step.Title);
-                if (SnapshotOn) yield return SnapshotTake(index, step.Title, "start");      // -surgeo-world-snapshot-dir (LapSurgeonBase.Snapshot.cs)
-                for (int a = 0; a < step.Actions.Length; a++)
+                bool repeat = index == _replayStep;
+                if (SnapshotOn) yield return SnapshotTake(index, step.Title, "start", repeat);
+                int trials = repeat ? _replayCount : 1;
+                try
                 {
-                    ProcedureAction x = step.Actions[a];
-                    bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
-                    float t0 = Time.time;
-                    int failedBefore = _planFailed.Count;
-                    if (GraspVerifyOn && GraspVerifySkips(x)) { }      // -surgeo-lap-grasp-verify 1: not played (NOT DONE logged; LapSurgeonBase.GraspVerify.cs)
-                    else
+                    for (int trial = 1; trial <= trials; trial++)
                     {
-                    if (PortSiteClearOn) yield return PortSiteBefore(x);     // -surgeo-lap-port-site-clear (LapSurgeonBase.PortSite.cs)
-                    if (ExposeOn) yield return ExposeBefore(x);     // -surgeo-lap-expose (LapSurgeonBase.Expose.cs)
-                    yield return PlanAct(x, keep);
-                    if (ExposeOn) yield return ExposeAfter(x);
-                    }
-                    // a failed action leaves nothing in a port: its tool is withdrawn (and the port is free for the next action) unless it holds tissue
-                    if (_planFailed.Count > failedBefore && !string.IsNullOrEmpty(x.Tool))
-                    {
-                        LapInstrument stuck = PlanToolOf(x.Tool);
-                        if (stuck != null && stuck.Port != null && HoldsAnything(stuck))
-                            Debug.Log("[Surgeo] Plan: " + stuck.name + " left in " + stuck.Port.Label + ": it holds tissue (failed " + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
-                        else if (stuck != null && stuck.Port != null)
+                        if (repeat)
                         {
-                            string portName = stuck.Port.Label;
-                            yield return Withdraw(stuck, 1.6f);
-                            Debug.Log("[Surgeo] Plan: withdrew " + stuck.name + " from " + portName + " after the failed action (" + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
+                            if (trial > 1) yield return null; // let the prior milestone finish its frame
+                            if (!ReplayBegin(step, index, trial)) yield break;
                         }
+                        for (int a = 0; a < step.Actions.Length; a++)
+                        {
+                            if (ReplayStrokeLimitReached) break;
+                            ProcedureAction x = step.Actions[a];
+                            bool keep = a + 1 < step.Actions.Length && !string.IsNullOrEmpty(x.Tool) && step.Actions[a + 1].Tool == x.Tool;
+                            float t0 = Time.time;
+                            int failedBefore = _planFailed.Count;
+                            if (GraspVerifyOn && GraspVerifySkips(x)) { }      // -surgeo-lap-grasp-verify 1: not played (NOT DONE logged; LapSurgeonBase.GraspVerify.cs)
+                            else
+                            {
+                            if (PortSiteClearOn) yield return PortSiteBefore(x);     // -surgeo-lap-port-site-clear (LapSurgeonBase.PortSite.cs)
+                            if (ExposeOn) yield return ExposeBefore(x);     // -surgeo-lap-expose (LapSurgeonBase.Expose.cs)
+                            if (SnapshotOn && x.Verb == "grasp" && AuthoredPoseOf(x) != null)
+                                yield return SnapshotTake(index, step.Title, "grasp_" + a.ToString("00"));
+                            yield return PlanAct(x, keep);
+                            if (ExposeOn) yield return ExposeAfter(x);
+                            }
+                            // a failed action leaves nothing in a port: its tool is withdrawn (and the port is free for the next action) unless it holds tissue
+                            if (_planFailed.Count > failedBefore && !string.IsNullOrEmpty(x.Tool))
+                            {
+                                LapInstrument stuck = PlanToolOf(x.Tool);
+                                if (stuck != null && stuck.Port != null && HoldsAnything(stuck))
+                                    Debug.Log("[Surgeo] Plan: " + stuck.name + " left in " + stuck.Port.Label + ": it holds tissue (failed " + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
+                                else if (stuck != null && stuck.Port != null)
+                                {
+                                    string portName = stuck.Port.Label;
+                                    yield return Withdraw(stuck, 1.6f);
+                                    Debug.Log("[Surgeo] Plan: withdrew " + stuck.name + " from " + portName + " after the failed action (" + x.Verb + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + ").");
+                                }
+                            }
+                            _planTool = null;
+                            Debug.Log("[Surgeo] Plan: " + x.Verb + (string.IsNullOrEmpty(x.Tool) ? "" : " with " + x.Tool) + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + (string.IsNullOrEmpty(x.Effect) ? "" : " " + x.Effect) + " done in " + (Time.time - t0).ToString("0.0") + " s.");
+                        }
+                        string suffix = trial == 1 ? "" : "_replay_" + trial.ToString("00");
+                        if (SnapshotOn) yield return SnapshotTake(index, step.Title, trial == 1 ? "end" : suffix.Substring(1) + "_end");
+                        if (repeat && _replaySnapshotFailed) { ReplayAbort("end snapshot failed"); yield break; }
+                        Done(Tag(index, Slug(step.Title)) + suffix);
+                        if (repeat) ReplayEnd(index, trial);
                     }
-                    _planTool = null;
-                    Debug.Log("[Surgeo] Plan: " + x.Verb + (string.IsNullOrEmpty(x.Tool) ? "" : " with " + x.Tool) + (string.IsNullOrEmpty(x.Structure) ? "" : " on " + x.Structure) + (string.IsNullOrEmpty(x.Effect) ? "" : " " + x.Effect) + " done in " + (Time.time - t0).ToString("0.0") + " s.");
                 }
-                if (SnapshotOn) yield return SnapshotTake(index, step.Title, "end");
-                Done(Tag(index, Slug(step.Title)));
+                finally
+                {
+                    if (repeat) ReplayRelease();
+                }
+                if (repeat)
+                {
+                    Debug.Log("[Surgeo] Plan: partial run stopped after checkpoint trials at step " + index + ".");
+                    yield break;
+                }
+                if (_planFailed.Count > 0 && Arg1("-surgeo-lap-stop-on-failure"))
+                {
+                    Debug.LogWarning("[Surgeo] Plan: partial run stopped at failed step " + index + " after recording its end state.");
+                    yield break;
+                }
+                if (stopAfter > 0 && index == stopAfter)
+                {
+                    Debug.Log("[Surgeo] Plan: partial run stopped after requested step " + index + ".");
+                    yield break;
+                }
                 index++;
             }
             Debug.Log("[Surgeo] Plan: '" + script.Name + "' played: " + (_planFlat.Count - _planFailed.Count) + " of " + _planFlat.Count + " actions done" + (_planFailed.Count > 0 ? "; not done: " + string.Join(" | ", _planFailed) : "") + ".");

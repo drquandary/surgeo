@@ -204,6 +204,13 @@ namespace Surgeo.Demo
             _solidChecks++;
             by = ""; at = tip;
             SolidPoseOf(inst, pivot, inside, tip, out Vector3 a, out Vector3 hinge, out Vector3 end);
+            bool bent = inst.WireHook;
+            if (bent)
+            {
+                var wire = PredictWire(inst, pivot, tip);
+                a = pivot + inside * (wire.Bend - wire.Root).normalized;
+                hinge = wire.Root;
+            }
             float r = inst.ShaftRadius, rEnd = inst.ShaftRadius * 1.3f + 0.0005f;
             if (DissectWorld.JawsTrueOn && DissectWorld.JawRadius(inst) > 0f)
             {
@@ -217,12 +224,13 @@ namespace Surgeo.Demo
             {
                 float pen = r + o.R - SolidSegSeg(a, hinge, o.A, o.B, out Vector3 c);
                 if (pen > worst) { worst = pen; by = "the shaft of " + o.Tool.name; at = c; }
-                if (!workEnd) continue;
+                if (!workEnd || bent) continue;
                 pen = rEnd + o.R - SolidSegSeg(hinge, end, o.A, o.B, out c);
                 if (pen > worst) { worst = pen; by = "the shaft of " + o.Tool.name; at = c; }
             }
             // The static organs: marched from the cannula's end, steps as long as the clearance allows (1 to 6 mm).
-            Vector3 stop = workEnd ? end : hinge;
+            if (bent && workEnd) worst = WireSolidPen(inst, pivot, tip, obs, worst, ref by, ref at);
+            Vector3 stop = workEnd && !bent ? end : hinge;
             Vector3 d = stop - a;
             float len = d.magnitude, hingeAt = Vector3.Distance(a, hinge);
             if (len < 1e-5f) return worst;

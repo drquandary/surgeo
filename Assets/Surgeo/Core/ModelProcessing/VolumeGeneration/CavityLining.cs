@@ -13,6 +13,9 @@ namespace Surgeo.Core.Processing
         public float CloseRadius = 0.007f;
         /// <summary>A seed that lies in a part is moved to the nearest open voxel within this distance.</summary>
         public float SeedSearch = 0.03f;
+        // Keep the gas mask intact for volume measurements. Only the enclosing
+        // surface includes adjacent organs and deformable tissue.
+        public bool ClosedEnvelope;
         public int BlurPasses = 1;
         public int SmoothPasses = 4;
         /// <summary>Pieces of the lining with fewer triangles are left out.</summary>
@@ -221,6 +224,29 @@ namespace Surgeo.Core.Processing
             // field).
             var outside = new bool[n];
             for (int i = 0; i < n; i++) outside[i] = !cavity[i];
+            if (settings.ClosedEnvelope)
+            {
+                // Extend only through tissue connected to the gas space. Unrelated
+                // anatomy elsewhere in the voxel box must not become a second shell.
+                for (int i = 0; i < n; ++i)
+                    if (cavity[i]) stack.Push(i);
+                while (stack.Count > 0)
+                {
+                    int i = stack.Pop();
+                    s.Coords(i, out int x, out int y, out int z);
+                    void Extend(int a, int b, int c)
+                    {
+                        if (a <= 0 || b <= 0 || c <= 0 || a >= s.Nx-1 || b >= s.Ny-1 || c >= s.Nz-1) return;
+                        int k = s.Index(a,b,c);
+                        if (!outside[k] || !(organ[k] || (hasSoft && soft[k]))) return;
+                        if (allowed != null && !allowed(s.Centre(k))) return;
+                        outside[k] = false;
+                        stack.Push(k);
+                    }
+                    Extend(x-1,y,z); Extend(x+1,y,z); Extend(x,y-1,z);
+                    Extend(x,y+1,z); Extend(x,y,z-1); Extend(x,y,z+1);
+                }
+            }
             float[] field = GapFill.Blur(outside, s.Nx, s.Ny, s.Nz, Math.Max(0, settings.BlurPasses));
             MeshData surface = GapFill.SurfaceNets(field, s.Nx, s.Ny, s.Nz, 0.5f, s.Origin, v, settings.SmoothPasses);
 
@@ -241,7 +267,8 @@ namespace Surgeo.Core.Processing
             Vec3[] spos = surface.Positions;
             int[] stris = surface.Triangles;
             int dropped = 0;
-            if (settings.SmoothClip)
+            if (settings.ClosedEnvelope) { /* keep the complete isosurface */ }
+            else if (settings.SmoothClip)
             {
                 // The keep value at the vertices (> 0 kept): on no organ, and nearer the wall than an organ or within
                 // the bridge's reach of the wall.
@@ -309,6 +336,21 @@ namespace Surgeo.Core.Processing
                     verts[k] = verts[k] - nrm[k] * push[k];
                     result.SoftCleared++;
                 }
+            }
+            if (settings.ClosedEnvelope)
+            {
+                var edges = new Dictionary<long, (int count, int balance)>();
+                for (int i = 0; i < tris.Length; i += 3)
+                    for (int j = 0; j < 3; j++)
+                    {
+                        int a = tris[i+j], b = tris[i+(j+1)%3];
+                        long key = ((long)Math.Min(a,b) << 32) | (uint)Math.Max(a,b);
+                        edges.TryGetValue(key, out var edge);
+                        edges[key] = (edge.count + 1, edge.balance + (a < b ? 1 : -1));
+                    }
+                foreach (var edge in edges.Values)
+                    if (edge.count != 2 || edge.balance != 0)
+                        throw new InvalidOperationException("Closed lining failed edge incidence or winding. Scene build stopped.");
             }
             var mesh = new MeshData(verts, tris, "cavity lining");
             result.Mesh = mesh;

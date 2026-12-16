@@ -1,6 +1,6 @@
 """Surgeo regression run, in Python (same steps and outputs as regress.ps1, which stays; this one needs no PowerShell).
 
-    python regress_run.py TAG [cases] [build|nobuild|scene|player|buildonly] [accept] [--extra "FLAGS"] [--project DIR]
+    python regress_run.py TAG [cases] [build|nobuild|scene|player|playeronly|buildonly] [accept] [--extra "FLAGS"] [--project DIR]
                           [--frames N] [--no-probe] [--no-perf] [--busy NAME]
 
   cases    comma list of chole, ct, app (default chole,ct,app)
@@ -8,6 +8,7 @@
   nobuild  run the players already built
   scene    regenerate the scenes and bake only (no player build, no runs)
   player   build the players from the scenes as they are, then run
+  playeronly  build a player from the current scene without running the simulation
   buildonly  scene, bake and player build for every case, no runs (then edit sources freely and run with nobuild)
   accept   lock better numbers into baseline.json (never loosens)
   --extra  flags added to every player run (for A/B tests of a new switch)
@@ -374,6 +375,8 @@ class Run:
         p = subprocess.Popen([exe] + a)
         tail = LogTail(log)
         died = None
+        min_headroom = outside_first = None
+        peak_system = peak_player = outside_growth = 0.0
         deadline = time.time() + 5400
         rc = None
         while rc is None:
@@ -381,6 +384,24 @@ class Run:
                 rc = p.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 if died is None:
+                    if self.a.commit_reserve > 0:
+                        _, _, used, limit = pcutil.memory()
+                        headroom = limit - used
+                        min_headroom = headroom if min_headroom is None else min(headroom, min_headroom)
+                        peak_system = max(peak_system, used)
+                        counters = pcutil.process_memory(p.pid)
+                        if counters is not None:
+                            private = counters[1] / (1024 ** 3)
+                            peak_player = max(peak_player, private)
+                            if outside_first is None:
+                                outside_first = used - private
+                            outside_growth = max(outside_growth, used - private - outside_first)
+                        if headroom < self.a.commit_reserve:
+                            died = "low commit headroom (%.2f GB), stopping only this diagnostic player" % (limit - used)
+                            self.log("  " + died)
+                            p.terminate()
+                            rc = p.wait(timeout=20)
+                            break
                     died = tail.poll()
                     if died:
                         # the player quits itself on these lines; give it 20 s, then stop this exact process (never by name)
@@ -392,6 +413,11 @@ class Run:
                         break
                 if time.time() > deadline:
                     pcutil.kill(p.pid); rc = "timeout (90 min)"
+        if min_headroom is not None:
+            msg = "  sampled commit GiB (2s): min free %.2f, peak system %.2f" % (min_headroom, peak_system)
+            if outside_first is not None:
+                msg += ", peak player %.2f, max growth outside player %.2f" % (peak_player, outside_growth)
+            self.log(msg)
         if died is None and isinstance(rc, int):
             died = tail.poll()                    # a line written just before it quit
             if died is None and rc == 3:          # SurgeoPlayerAutomation.FailFastExitCode: it quit on purpose
@@ -450,7 +476,7 @@ class Run:
                     self.log("  mats exit %s %s" % (e, datetime.datetime.now()))
                     if a.mode == "scene":
                         continue
-                if a.mode in ("build", "player", "buildonly"):
+                if a.mode in ("build", "player", "playeronly", "buildonly"):
                     lg = os.path.join(self.od, "unity_build_%s.log" % cn)
                     e = self.unity(lg, ["-quit", "-executeMethod",
                                         "Surgeo.Editor.Rendering.SurgeoDesktopBuild.BuildFromCommandLine",
@@ -458,7 +484,7 @@ class Run:
                     if e != 0 or self.has(lg, "error CS", "Build Finished, Result: Failure"):
                         self.log("  FAIL: player build (exit %s)" % e); worst = 1; continue
                     self.log("  build done %s" % datetime.datetime.now())
-                    if a.mode == "buildonly":
+                    if a.mode in ("buildonly", "playeronly"):
                         continue
                 exe = os.path.join(out, "Surgeo.exe")
                 if not os.path.exists(exe):
@@ -525,7 +551,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tag")
     ap.add_argument("cases", nargs="?", default="chole,ct,app")
-    ap.add_argument("mode", nargs="?", default="build", choices=["build", "nobuild", "scene", "player", "buildonly"])
+    ap.add_argument("mode", nargs="?", default="build", choices=["build", "nobuild", "scene", "player", "playeronly", "buildonly"])
     ap.add_argument("accept", nargs="?", default="")
     ap.add_argument("--extra", default="")
     ap.add_argument("--probe-extra", default="")      # flags for the probe run only (e.g. -surgeo-record, which the warm and timing runs must not write)
@@ -539,6 +565,8 @@ def main():
     ap.add_argument("--no-probe", action="store_true")
     ap.add_argument("--busy", default="world")
     ap.add_argument("--unity-timeout", dest="unity_timeout", type=int, default=3600, help="seconds a batch Unity step may take")
+    ap.add_argument("--commit-reserve", type=float, default=0,
+                    help="stop this player if available commit falls below this many GiB (default disabled)")
     ap.add_argument("--ram-min", dest="ram_min", type=float, default=pcutil.RAM_MIN_GB,
                     help="GB of free physical memory needed to start (default %(default)s; 0 turns the check off); under it exit " + str(pcutil.RAM_EXIT))
     # "--extra -flag" would read as an option to argparse (a value starting with "-" and holding no space): glue it

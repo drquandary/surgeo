@@ -80,7 +80,7 @@ namespace Surgeo.Demo
         }
 
         /// <summary>RunPlan: one snapshot (see the class's summary) of the step's start or end.</summary>
-        IEnumerator SnapshotTake(int index, string title, string phase)
+        IEnumerator SnapshotTake(int index, string title, string phase, bool waitOnly = false)
         {
             if (!_snapAnnounced)
             {
@@ -89,7 +89,7 @@ namespace Surgeo.Demo
             }
             DissectWorld w = DissectWorld.Instance;
             _snapSettled = false; _snapSpeed = -1f; _snapSettleWait = 0f;
-            if (w != null && SnapshotSettleSec > 0f && phase == "start") yield return SnapshotSettle(w, index);
+            if (w != null && SnapshotSettleSec > 0f && (phase == "start" || phase.StartsWith("grasp_", StringComparison.Ordinal))) yield return SnapshotSettle(w, index);
             int v0 = -1;
             if (w != null) w.TryPositions(out _, out _, out v0);
             float t0 = Time.unscaledTime;
@@ -101,8 +101,9 @@ namespace Surgeo.Demo
                 frames++;
                 yield return null;
             }
+            if (waitOnly) yield break; // control snapshot follows the checkpoint readback drain
             try { SnapshotWrite(index, title, phase); }
-            catch (Exception e) { Debug.LogWarning("[Surgeo] Snapshot: step " + index + " " + phase + " not written: " + e.Message); }
+            catch (Exception e) { if (_replayTrial > 0) _replaySnapshotFailed = true; Debug.LogWarning("[Surgeo] Snapshot: step " + index + " " + phase + " not written: " + e.Message); }
         }
 
         /// <summary>Physics steps until the fastest live particle has stayed under SnapSettleMmS for SnapSettleSteps steps (at most SnapshotSettleSec).</summary>
@@ -135,6 +136,67 @@ namespace Surgeo.Demo
                       + worst.ToString("0.0") + " at most; under " + SnapSettleMmS.ToString("0") + " mm/s for " + SnapSettleSteps + " steps wanted).");
         }
 
+        static readonly bool PoseAudit = Arg1("-surgeo-lap-pose-audit");
+        int _auditStep;
+        int _auditStroke;
+
+        // Keep the original clearance mesh and its indices for existing readers.
+        // Sidecars contain only differing layers, always in world space.
+        void AuditPose(string folder, Vector3[] samples = null, Vector3 pivot = default)
+        {
+            if (!SnapshotOn || !PoseAudit) return;
+            try
+            {
+                Directory.CreateDirectory(folder);
+                var rows = new List<string> { "key,placed,shown_delta_mm,placed_delta_mm,lag_mm" };
+                foreach (var pair in _snapStatic)
+                {
+                    MeshFilter f = pair.Key;
+                    if (f == null || f.sharedMesh == null || !f.sharedMesh.isReadable) continue;
+                    Mesh shown = f.sharedMesh;
+                    Mesh basis = Director.Clearance.MeshOf?.Invoke(f) ?? shown;
+                    if (basis.vertexCount != shown.vertexCount) throw new InvalidDataException(f.name + " topology changed");
+                    Vector3[] v = basis.vertices;
+                    StaticSplatRenderer.ApplyFollowOffsets(f.transform, v);
+                    Vector3[] draw = samples == null ? v : (Vector3[])v.Clone();
+                    if (shown != basis)
+                    {
+                        draw = shown.vertices;
+                        StaticSplatRenderer.ApplyFollowOffsets(f.transform, draw);
+                    }
+                    Vector3[] placed = StaticSolid.CopyPlacedVertices(f);
+                    if (placed != null && placed.Length != v.Length) throw new InvalidDataException(f.name + " placement mismatch");
+                    Matrix4x4 mat = f.transform.localToWorldMatrix;
+                    float ds = 0f, dp = 0f, lag = 0f;
+                    for (int i = 0; i < v.Length; i++)
+                    {
+                        Vector3 b = mat.MultiplyPoint3x4(v[i]);
+                        draw[i] = mat.MultiplyPoint3x4(draw[i]);
+                        if (samples != null) v[i] = b;
+                        ds = Mathf.Max(ds, (draw[i] - b).sqrMagnitude);
+                        if (placed == null) continue;
+                        placed[i] = mat.MultiplyPoint3x4(placed[i]);
+                        dp = Mathf.Max(dp, (placed[i] - b).sqrMagnitude);
+                        lag = Mathf.Max(lag, (placed[i] - draw[i]).sqrMagnitude);
+                    }
+                    string prefix = Path.Combine(folder, pair.Value.key.ToString());
+                    if (samples != null) SnapWrite(prefix + "_basis.f32", v, v.Length);
+                    if (ds > 0f) SnapWrite(prefix + "_shown.f32", draw, draw.Length);
+                    if (dp > 0f) SnapWrite(prefix + "_placed.f32", placed, placed.Length);
+                    rows.Add(pair.Value.key + "," + (placed == null ? "0" : "1") + "," + SnapF(Mathf.Sqrt(ds)*1000f) +
+                        "," + SnapF(Mathf.Sqrt(dp)*1000f) + "," + SnapF(Mathf.Sqrt(lag)*1000f));
+                }
+                if (samples != null)
+                {
+                    SnapWrite(Path.Combine(folder, "points.f32"), samples, samples.Length);
+                    SnapWrite(Path.Combine(folder, "pivot.f32"), new[] { pivot }, 1);
+                }
+                File.WriteAllLines(Path.Combine(folder, "layers.csv"), rows);
+                Debug.Log("[Surgeo] Pose audit frame=" + Time.frameCount + " field=" + StaticSolid.Version + " path=" + folder);
+            }
+            catch (Exception e) { Debug.LogWarning("[Surgeo] Pose audit unavailable " + e.Message); }
+        }
+
         void SnapshotWrite(int index, string title, string phase)
         {
             long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -156,7 +218,7 @@ namespace Surgeo.Demo
                 SnapWriteInts(Path.Combine(dir, "organ.i32"), og, n);
             }
             sb.Append(" \"particles\": ").Append(n).Append(", \"positions_version\": ").Append(version)
-              .Append(", \"settle_asked\": ").Append(SnapshotSettleSec > 0f && phase == "start" ? "true" : "false").Append(", \"settled\": ").Append(_snapSettled ? "true" : "false")
+              .Append(", \"settle_asked\": ").Append(SnapshotSettleSec > 0f && (phase == "start" || phase.StartsWith("grasp_", StringComparison.Ordinal)) ? "true" : "false").Append(", \"settled\": ").Append(_snapSettled ? "true" : "false")
               .Append(", \"speed_mm_s\": ").Append(SnapF(_snapSpeed)).Append(", \"settle_wait_s\": ").Append(SnapF(_snapSettleWait)).Append(",\n \"organs\": [");
             for (int o = 0; w != null && o < w.OrganCount; o++) sb.Append(o > 0 ? ", " : "").Append(SnapS(w.OrganName(o)));
             sb.Append("],\n \"tissues\": [");
@@ -209,10 +271,11 @@ namespace Surgeo.Demo
                     Mesh mesh = clear.MeshOf != null ? (clear.MeshOf(f) ?? f.sharedMesh) : f.sharedMesh;
                     if (mesh == null || !mesh.isReadable) continue;
                     Vector3[] v = mesh.vertices;
+                    bool followed = StaticSplatRenderer.ApplyFollowOffsets(f.transform, v);
                     Matrix4x4 m = f.transform.localToWorldMatrix;
                     for (int i = 0; i < v.Length; i++) v[i] = m.MultiplyPoint3x4(v[i]);
                     long sig = v.Length;
-                    for (int i = 0; i < v.Length; i += Mathf.Max(1, v.Length / 16))
+                    for (int i = 0; i < v.Length; i++)
                         sig = sig * 31 + Mathf.RoundToInt(v[i].x * 1e5f) * 7 + Mathf.RoundToInt(v[i].y * 1e5f) * 13 + Mathf.RoundToInt(v[i].z * 1e5f) * 17;
                     if (!_snapStatic.TryGetValue(f, out var rec))
                     {
@@ -227,12 +290,19 @@ namespace Surgeo.Demo
                         written++;
                     }
                     _snapStatic[f] = rec;
-                    sb.Append(k > 0 ? ",\n  " : "\n  ").Append("{\"name\": ").Append(SnapS(f.name)).Append(", \"lining\": ").Append(k == 0 ? "true" : "false").Append(", \"vertices\": ").Append(v.Length)
+                    sb.Append(k > 0 ? ",\n  " : "\n  ").Append("{\"name\": ").Append(SnapS(f.name)).Append(", \"lining\": ").Append(k == 0 ? "true" : "false").Append(", \"vertices\": ").Append(v.Length).Append(", \"followed\": ").Append(followed ? "true" : "false")
                       .Append(", \"tris\": ").Append(SnapS("statics/" + rec.key + ".i32")).Append(", \"file\": ").Append(SnapS("statics/" + rec.key + "_v" + rec.ver + ".f32")).Append("}");
                     k++;
                 }
             sb.Append("]\n}\n");
             File.WriteAllText(Path.Combine(dir, "meta.json"), sb.ToString());
+            if (PoseAudit && phase.EndsWith("start", StringComparison.Ordinal))
+            {
+                _auditStep = index;
+                _auditStroke = 0;
+            }
+            if (PoseAudit && (phase.EndsWith("start", StringComparison.Ordinal) || phase.EndsWith("end", StringComparison.Ordinal)))
+                AuditPose(Path.Combine(dir, "pose"));
             double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - c0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             Debug.Log("[Surgeo] Snapshot: " + name + ": " + n + " particles, " + WorldTissue.All.Count + " data tissues, " + k + " static meshes (" + written + " written again), in " + ms.ToString("0") + " ms.");
         }

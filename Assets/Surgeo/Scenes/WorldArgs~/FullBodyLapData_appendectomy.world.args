@@ -1,0 +1,5 @@
+# coarse spacing (mm) the divisor was derived for: 2
+-surgeo-dissect-world-organs Ileocecal_junction;Ascending_colon
+-surgeo-dissect-world-more ileum*+jejunum*;Descending_colon;Rectum
+-surgeo-dissect-world-cut-fine-reach
+-surgeo-dissect-world-substeps 3

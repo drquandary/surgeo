@@ -626,7 +626,7 @@ namespace Surgeo.Runtime
 
         static long CellKey(int x, int y, int z) => ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
 
-        static float PointTriangleDistanceSq(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
+        internal static float PointTriangleDistanceSq(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
         {
             // Ericson, closest point on a triangle.
             Vector3 ab = b - a, ac = c - a, ap = p - a;

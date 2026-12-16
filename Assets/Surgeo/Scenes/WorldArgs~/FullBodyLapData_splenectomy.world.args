@@ -1,0 +1,5 @@
+# coarse spacing (mm) the divisor was derived for: 2
+-surgeo-dissect-world-organs none
+-surgeo-dissect-world-more Stomach+Duodenum;Descending_colon+Transverse_colon;Hepatovenous_segment_II+Hepatovenous_segment_III;jejunum*;Esophagus
+-surgeo-dissect-world-cut-fine-reach
+-surgeo-dissect-world-substeps 3

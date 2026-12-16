@@ -1364,6 +1364,7 @@ namespace Surgeo.Editor.BodyParts3D
             }
             var seeds = seedPoints.Select(sp => CoreConvert.ToVec3(sp)).ToList();
             var settings = new CavityLiningSettings();
+            settings.ClosedEnvelope = Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-closed") >= 0;
             settings.SoftOpenReach = s_LiningSoftReach;
             // The lining as it was, through the soft bodies where wall parts overlap them (to compare).
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-surgeo-lining-through-soft") >= 0) settings.SoftOpensWall = false;

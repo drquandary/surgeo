@@ -58,7 +58,7 @@ namespace Surgeo.Demo
         static readonly int SearchTries = ArgN("-surgeo-lap-expose-search-tries") >= 1f ? Mathf.Min(10, (int)ArgN("-surgeo-lap-expose-search-tries")) : 5;
         static readonly float ApproachShift = ArgN("-surgeo-lap-approach-shift-mm") > 0f ? ArgN("-surgeo-lap-approach-shift-mm") * 0.001f : 0.006f;
         const float SearchStep = 0.004f;        // each try's move (m)
-        const float SearchGain = 0.001f;        // a try is kept when the blocked lines lose at least this much tissue (m)
+        const float SearchGain = 0.001f;        // a try is kept when combined obstruction drops by at least this much tissue (m)
         const float SearchMoved = 0.001f;       // a try whose jaws moved less than this achieved nothing
         const int SearchRounds = 2;
         const float ApStep = 0.0015f;           // the site's shifts along its structure (m)
@@ -70,7 +70,7 @@ namespace Surgeo.Demo
         {
             if (ExposeSearchOn)
                 Debug.Log("[Surgeo] Lap expose search: on (-surgeo-lap-expose-search 1" + (ExposeOn ? "" : "; NOTHING RUNS without -surgeo-lap-expose 1") + "): the holders try up to " + SearchTries + " directions each, " + (SearchStep * 1000f).ToString("0") +
-                          " mm a try, and keep a try only when the blocked lines lose at least " + (SearchGain * 1000f).ToString("0") + " mm of tissue (else it is backed out; a direction the jaws cannot move in is dropped); at most " + SearchRounds + " rounds.");
+                          " mm a try, and keep a try only when combined obstruction drops by at least " + (SearchGain * 1000f).ToString("0") + " mm of tissue (else it is backed out; a direction the jaws cannot move in is dropped); at most " + SearchRounds + " rounds.");
             if (ApproachOn)
                 Debug.Log("[Surgeo] Lap approach: on (-surgeo-lap-approach 1): each clip or tie share and each tube division is checked before the tool moves: the whole tool's pose at the site from each port it can use (the shaft-guard's measures and the other shafts), the site shifted up to " +
                           (ApproachShift * 1000f).ToString("0") + " mm along its structure; none clear: the exposure search, then NOT DONE without moving into tissue.");
@@ -113,12 +113,12 @@ namespace Surgeo.Demo
                     for (int k = 0; k < n; k++)
                     {
                         Vector3 rest = W(pts[n > 1 ? k * (pts.Length - 1) / (n - 1) : 0]);
-                        if (SeamOffsetM > 0f && s.World != null) { var rl = new Vector3[pts.Length]; for (int q = 0; q < rl.Length; q++) rl[q] = W(pts[q]); rest = SeamOffsetRest(s, x.Line, rl, n > 1 ? k * (pts.Length - 1) / (n - 1) : 0); }      // -surgeo-lap-seam-offset-mm (Uncover.cs)
+                        if (ActiveSeamOffset > 0f && s.World != null) { var rl = new Vector3[pts.Length]; for (int q = 0; q < rl.Length; q++) rl[q] = W(pts[q]); rest = SeamOffsetRest(s, x.Line, rl, n > 1 ? k * (pts.Length - 1) / (n - 1) : 0); }      // -surgeo-lap-seam-offset-mm (Uncover.cs)
                         Func<Vector3> at;
                         if (s.World != null) at = () => s.World.Now(rest, 0.004f);
                         else if (s.Soft != null) { SoftBodyObject body = s.Soft; at = () => CurrentNear(body, rest, 0.003f); }
                         else at = () => rest;
-                        sites.Add(new ApSite { Label = x.Structure + " '" + x.Line + "' point " + (k + 1) + " of " + n, At = at, Tool = tool, Organ = organ });
+                        sites.Add(new ApSite { Label = x.Structure + " '" + x.Line + "' point " + (k + 1) + " of " + n, At = at, Tool = tool, Organ = organ, TipPast = HookTraceOn && tool.Tool == LapTool.Hook ? 0f : ApTipPast });
                     }
                 }
             }
@@ -144,8 +144,9 @@ namespace Surgeo.Demo
         /// shaft-guard's measures (the act's organ left out of the working end, as during the act) and tool-solid's (the other shafts, the
         /// static organs); else what is in the way. Unknown particle positions count as not clear.
         /// </summary>
-        string ApPoseBlock(LapInstrument tool, Trocar p, Vector3 at, int organ, float tipPast = ApTipPast)
+        string ApPoseBlock(LapInstrument tool, Trocar p, Vector3 at, int organ, float tipPast, out float excess)
         {
+            excess = 1f; // missing evidence cannot be scored as a clear path
             DissectWorld w = DissectWorld.Instance;
             if (w != null && !w.ClearanceKnown) return "no recent particle positions";
             Vector3 pivot = p.transform.position, dir = at - pivot;
@@ -162,10 +163,12 @@ namespace Surgeo.Demo
                 if (!ShaftWithin(_apM, null))
                 {
                     int wi = ShaftWorst(_apM, null);
+                    excess = Mathf.Max(0f, _apM[wi] - _sgAllow[wi]);
                     return "its " + SgPart[wi] + " " + SgMm(_apM[wi]) + " mm into " + (_apNames[wi] ?? "tissue") + " (" + SgHow[wi] + ")";
                 }
                 SolidObstacles(tool, _apObs);
                 float pen = SolidPen(tool, pivot, p.Inside, tip, !HoldsAnything(tool), _apObs, out string by, out Vector3 at2);
+                excess = Mathf.Max(0f, pen - SolidEnter);
                 if (pen > SolidEnter) return SgMm(pen) + " mm into " + SolidWhat(by, at2);
                 return null;
             }
@@ -174,7 +177,7 @@ namespace Surgeo.Demo
 
         /// <summary>
         /// One site now: clear (a port whose whole-tool pose is clear: clearPort), and the least tissue on a usable port's straight line
-        /// (ExposeLine, m; 1 mm when the lines are clear but the whole tool is not). per: each port's word.
+        /// (ExposeLine, m; 1 mm floor plus excess penetration when blocked). per: each port's word.
         /// </summary>
         float ApSiteNow(ApSite site, out Trocar clearPort, out Vector3 lineA, out Vector3 lineB, StringBuilder per)
         {
@@ -188,10 +191,13 @@ namespace Surgeo.Demo
                 string no = ApUnusable(p, site.Tool, at, true);
                 if (no != null) { per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(no); continue; }
                 float mm = ExposeLine(p, at, site.Tool.ShaftRadius, out string desc);
-                string block = ApPoseBlock(site.Tool, p, at, site.Organ, site.TipPast);
+                string block = ApPoseBlock(site.Tool, p, at, site.Organ, site.TipPast, out float excess);
                 per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": line ").Append(desc).Append(", whole tool ").Append(block ?? "clear");
                 if (block == null && clearPort == null) clearPort = p;
-                float score = block == null ? 0f : Mathf.Max(mm, 0.001f);
+                // The centre line misses side contacts on the jaws. Keep the full
+                // tool penalty even on a clear line, so a 4 mm obstruction is
+                // distinguishable from a 1 mm obstruction.
+                float score = block == null ? 0f : Mathf.Max(mm, 0.001f) + excess;
                 if (score < best) { best = score; lineA = p.transform.position; lineB = at; }
             }
             return best == float.MaxValue ? 1f : best;
@@ -204,7 +210,10 @@ namespace Surgeo.Demo
             blocked = 0; la = lb = Vector3.zero; worst = null;
             foreach (ApSite s in sites)
             {
-                float m = ApSiteNow(s, out Trocar cp, out Vector3 a, out Vector3 b, null);
+                var audit = PoseAudit && _replayTrial > 0 ? new System.Text.StringBuilder() : null;
+                float m = ApSiteNow(s, out Trocar cp, out Vector3 a, out Vector3 b, audit);
+                if (audit != null) Debug.Log("[Surgeo] Replay site trial=" + _replayTrial + " site=" + s.Label +
+                    " blocked=" + (cp == null) + " score_mm=" + SnapF(m * 1000f) + " " + audit);
                 if (cp != null) continue;
                 blocked++;
                 sum += m;
@@ -279,13 +288,15 @@ namespace Surgeo.Demo
             if (sites == null || sites.Count == 0) { _searchClear = true; yield break; }
             yield return ApFresh();
             float base0 = ApMeasure(sites, out int blocked, out Vector3 la, out Vector3 lb, out string worst);
+            // A missing path or unreadable pose contributes a one-metre sentinel.
+            if (!(base0 < 1f)) { Debug.LogWarning("[Surgeo] Lap expose search: no measurable path for " + when); yield break; }
             if (blocked == 0) { _searchClear = true; Debug.Log("[Surgeo] Lap expose search: " + when + ": every site has a clear whole-tool pose; nothing to do."); yield break; }
             Vector3 centroid = Vector3.zero;
             foreach (ApSite s in sites) centroid += s.At();
             centroid /= sites.Count;
             List<LapInstrument> holders = ExposeHolders();
             holders.RemoveAll(h => sites.Exists(s => s.Tool == h));      // the tool that is to work is not moved to open its own way
-            Debug.Log("[Surgeo] Lap expose search: " + when + ": " + blocked + " of " + sites.Count + " sites blocked, " + (base0 * 1000f).ToString("0") + " mm of tissue on their best lines (worst " + worst + "); holders: " +
+            Debug.Log("[Surgeo] Lap expose search: " + when + ": " + blocked + " of " + sites.Count + " sites blocked, " + (base0 * 1000f).ToString("0") + " mm combined obstruction on their best paths (worst " + worst + "); holders: " +
                       (holders.Count > 0 ? string.Join(", ", holders.ConvertAll(h => h.name)) : "none") + ".");
             float baseNow = base0;
             for (int round = 0; round < SearchRounds && holders.Count > 0; round++)
@@ -321,9 +332,10 @@ namespace Surgeo.Demo
                         Vector3 tipMove = h.Tip.position - t0;
                         float followed = pts > 0 ? Vector3.Dot(ExposeGripCentre(h, out _) - g0, tipMove.normalized) : float.NaN;
                         float now = ApMeasure(sites, out int bNow, out Vector3 na, out Vector3 nb, out string nWorst);
-                        bool keep = bNow == 0 || now <= baseNow - SearchGain;
+                        // Never increase the number of blocked sites for a shorter line.
+                        bool keep = bNow == 0 || (bNow <= blocked && now <= baseNow - SearchGain);
                         Debug.Log("[Surgeo] Lap expose search: " + h.name + " try " + (k + 1) + " (" + name + ": " + SearchWords(d, Cranial, PatientLeft, Anterior) + "): the jaws went " + (got * 1000f).ToString("0.0") + " of " + (step * 1000f).ToString("0.0") + " mm" +
-                                  (float.IsNaN(followed) ? "" : ", the held tissue followed " + (followed * 1000f).ToString("0.0") + " mm") + "; blocked sites " + bNow + ", tissue on their lines " + (baseNow * 1000f).ToString("0") + " -> " + (now * 1000f).ToString("0") + " mm" +
+                                  (float.IsNaN(followed) ? "" : ", the held tissue followed " + (followed * 1000f).ToString("0.0") + " mm") + "; blocked sites " + bNow + ", combined obstruction " + (baseNow * 1000f).ToString("0") + " -> " + (now * 1000f).ToString("0") + " mm" +
                                   (nWorst != null ? " (worst " + nWorst + ")" : "") + ": " + (keep ? "KEPT." : "no better, backed out."));
                         if (keep)
                         {
@@ -332,7 +344,7 @@ namespace Surgeo.Demo
                             _exposeTravel.TryGetValue(h, out float tr);
                             _exposeTravel[h] = tr + got;
                             _searchLastDir[h] = d;
-                            baseNow = now; la = na; lb = nb;
+                            baseNow = now; blocked = bNow; la = na; lb = nb;
                             if (bNow == 0) { _searchClear = true; Debug.Log("[Surgeo] Lap expose search: " + when + ": every site clear after " + ExposeTravelWords() + "."); yield break; }
                         }
                         else
@@ -372,7 +384,7 @@ namespace Surgeo.Demo
         {
             int organ = -1;
             if (_sgTargetTool == inst) organ = _sgTargetOrgan;
-            var site = new ApSite { Label = inst.name + "'s goal", At = () => to, Tool = inst, Organ = organ };
+            var site = new ApSite { Label = inst.name + "'s goal", At = () => to, Tool = inst, Organ = organ, TipPast = HookTraceOn && inst.Tool == LapTool.Hook ? 0f : ApTipPast };
             yield return ExposeSearch(new List<ApSite> { site }, "to open the way for " + inst.name);
         }
 
@@ -423,7 +435,7 @@ namespace Surgeo.Demo
                             string no = ApUnusable(p, tool, at);
                             if (no != null) { per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(no); continue; }
                             tried++;
-                            string block = ApPoseBlock(tool, p, at, organ, tipPast);
+                            string block = ApPoseBlock(tool, p, at, organ, tipPast, out _);
                             per?.Append(per.Length > 0 ? "; " : "").Append(p.Label).Append(": ").Append(block ?? "clear");
                             if (block != null) continue;
                             _apOk = true; _apShare = c; _apPort = p;

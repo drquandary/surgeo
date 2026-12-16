@@ -100,7 +100,7 @@ MOVES_IN_ORDER = ("Insufflation", "Table tilt")     # the scene's own blends, at
 def _scene_hash(project, scene_rel):
     p = os.path.join(project, scene_rel)
     st = os.stat(p)
-    return hashlib.sha1(("%s|%d|%d|v3" % (p, st.st_size, int(st.st_mtime))).encode()).hexdigest()[:16]
+    return hashlib.sha1(("%s|%d|%d|v4" % (p, st.st_size, int(st.st_mtime))).encode()).hexdigest()[:16]
 
 
 def load_scene(project, scene_rel, effects, flags):
@@ -210,13 +210,14 @@ def load_scene(project, scene_rel, effects, flags):
     organ_ids = [int(re.search(r"fileID: (-?\d+)", s).group(1)) for s in (give or {}).get("Organs", [])]
     lining_id = int(re.search(r"fileID: (-?\d+)", give["Lining"]).group(1)) if give and isinstance(give.get("Lining"), str) else 0
     order = list(MOVES_IN_ORDER) + list(effects)
-    to_guid = {}
+    to_guid, move_label = {}, {}
     for label in order:
         for lb, ents in blends:
             if lb == label:
                 for fid, _, tg in ents:
                     if tg:
                         to_guid[fid] = tg
+                        move_label[fid] = label
     want = set(to_guid.values()) | {mfs[i]["guid"] for i in organ_ids + [lining_id] if i in mfs and mfs[i]["guid"]}
     paths = wbc.guid_paths(project, want)
     args = wbc.Args(dict(flags))
@@ -237,7 +238,7 @@ def load_scene(project, scene_rel, effects, flags):
         name = gos[mfs[fid]["go"]]
         V, T = mesh(fid, True)
         V0, _ = mesh(fid, False)
-        statics.append(dict(name=name, V=V, T=T, V0=V0, particle=wbc.class_of(name, args) > 0, moved=fid in to_guid))
+        statics.append(dict(name=name, V=V, T=T, V0=V0, particle=wbc.class_of(name, args) > 0, moved=fid in to_guid, move=move_label.get(fid)))
     lining = None
     if lining_id in mfs:
         V, T = mesh(lining_id, True)
@@ -394,6 +395,7 @@ class World:
         self.surfaces = []          # (Surface|Cloud, class): class 'static', 'particle', 'lining', 'tissue:<name>'
         self.tissue_now = {k: v["V"].copy() for k, v in scene["tissues"].items()}
         self.snapshot = snapshot
+        self.other_tools = []       # (name, [(role, p0, p1, r)])
         if snapshot is None:
             for s in scene["statics"]:
                 self.surfaces.append((Surface(s["name"], s["V"], s["T"], "particle" if s["particle"] else "static"), "particle" if s["particle"] else "static"))
@@ -403,7 +405,6 @@ class World:
         else:
             self._from_snapshot(snapshot)
         self._tissue_surfaces = {}
-        self.other_tools = []       # (name, [(role, p0, p1, r)])
 
     def _carry_with_lift(self):
         """The data tissues carried by the moved particle organs they lie on (the liver lift): the move of the nearest moved
@@ -427,7 +428,12 @@ class World:
         meta, base = snap["meta"], snap["dir"]
         root = os.path.dirname(base)
         self.axes = dict(left=np.array(meta["frame_axes"]["left"]), cranial=np.array(meta["frame_axes"]["cranial"]), anterior=np.array(meta["frame_axes"]["anterior"]))
+        # The static inventory includes meshes whose active owner is the
+        # particle world. Do not collide with both the obsolete mesh and its cloud.
+        active = set(meta.get("organs", [])) if meta["particles"] > 0 else set()
         for st in meta["statics"]:
+            if st["name"] in active and not st.get("lining"):
+                continue
             V = np.fromfile(os.path.join(root, st["file"]), "<f4").reshape(-1, 3).astype(np.float64)
             T = np.fromfile(os.path.join(root, st["tris"]), "<i4").reshape(-1, 3).astype(np.int64)
             if st.get("lining"):
@@ -622,6 +628,21 @@ def check_grasp(world, spec, out):
         facing = float(sn @ unit(pivot - sp))
         pins = world.scene["tissues"][target].get("pinned", np.zeros((0, 3)))
         pin = float(np.linalg.norm(pins - rest_all[spec["vertex"]], axis=1).min()) if len(pins) else 1.0
+        if facing < SERVO_FACE:
+            now = world.tissue_now[target]
+            best = -np.inf
+            anchor = spec["vertex"]
+            d = np.linalg.norm(now - now[anchor], axis=1)
+            for vi in np.flatnonzero((d <= SERVO_PATCH) &
+                    (np.linalg.norm(rest_all - rest_all[anchor], axis=1) <= SERVO_PATCH)):
+                if vi == anchor: continue
+                cp, cn = servo_normal(rest_all, now, vi)
+                dot = float(cn @ unit(pivot - cp))
+                clearance = float(np.linalg.norm(pins - rest_all[vi], axis=1).min()) if len(pins) else 1.0
+                score = dot - 80 * d[vi]
+                if dot >= SERVO_FACE and clearance >= SERVO_PIN and score > best:
+                    best, sp, sn, facing, pin = score, cp, cn, dot, clearance
+                    out["local_anchor"] = int(vi)
         out["facing"], out["pin_mm"] = round(facing, 2), round(pin * 1000, 1)
         if facing < SERVO_FACE:
             fails.append("servo: the target faces away from the port (normal %.2f toward it, at least %.2f)" % (facing, SERVO_FACE))
@@ -780,7 +801,9 @@ def specs_from_authored(scene, desc, tool_map):
                 break
             if b.get("Verb") == "grasp":
                 break
-        specs.append(dict(tool=tn, desc_tool=a["Tool"], g=scene["tools"][tn], port=p["Port"], anchor_rest=rest, vertex=vi, servo=SERVO, radius=p.get("Radius", 4.0) * 0.001,
+        snapshot_key = next((step["Title"], "grasp_%02d" % j) for step in desc["Steps"]
+                            for j, action in enumerate(step["Actions"]) if action is a)
+        specs.append(dict(snapshot_key=snapshot_key, tool=tn, desc_tool=a["Tool"], g=scene["tools"][tn], port=p["Port"], anchor_rest=rest, vertex=vi, servo=SERVO, radius=p.get("Radius", 4.0) * 0.001,
                           offset=p.get("Offset", [0, 0, 0]), roll=p.get("Roll", 0.0), approach=[w["At"] for w in p.get("Approach", [])],
                           way=way or [], target=a["Structure"], min_points=p.get("MinPoints", 0) or GRIP_MIN,
                           label="authored %s %s on %s from %s" % (a["Verb"], a["Tool"], a["Structure"], p["Port"]),
@@ -830,13 +853,11 @@ def specs_from_n7(scene, log, desc, tool_map):
 
 
 def run_specs(scene, specs, snapshots=None, verbose=True):
-    world = World(scene, load_snapshot(snapshots, 0) if snapshots else None)
+    world = None if snapshots else World(scene)
     results = []
     for k, spec in enumerate(specs):
-        if snapshots and k > 0:
-            snap = load_snapshot(snapshots, k)
-            if snap:
-                world = World(scene, snap)
+        if snapshots:
+            world = World(scene, spec["snapshot"])
         out = {}
         check_grasp(world, spec, out)
         if spec.get("qualify"):
@@ -880,8 +901,9 @@ def load_snapshot(d, k):
     starts = sorted(x for x in os.listdir(d) if x.endswith("_start") and os.path.exists(os.path.join(d, x, "meta.json")))
     if not starts:
         return None
-    # the steps with a grasp: the description's grasp steps in order; take the k-th start that has no tool holding the target yet
-    sel = starts[min(k, len(starts) - 1)]
+    if k >= len(starts):
+        return None
+    sel = starts[k]
     with open(os.path.join(d, sel, "meta.json"), encoding="utf-8") as fh:
         meta = json.load(fh)
     return dict(meta=meta, dir=os.path.join(d, sel))
@@ -1081,17 +1103,6 @@ def main():
         if not os.path.isdir(a.snapshots):
             print("cannot check: no snapshot folder " + a.snapshots)
             return 2
-        bad = []
-        for d in sorted(os.listdir(a.snapshots)):
-            mp = os.path.join(a.snapshots, d, "meta.json")
-            if d.endswith("_start") and os.path.exists(mp):
-                with open(mp, encoding="utf-8") as fh:
-                    m = json.load(fh)
-                if not m.get("settled"):
-                    bad.append("%s (%s)" % (d, "settle not asked" if not m.get("settle_asked") else "%.1f mm/s" % m.get("speed_mm_s", -1)))
-        if bad and not a.unsettled_ok:
-            print("cannot check: start snapshots not settled (run with -surgeo-world-snapshot-settle S, or --unsettled-ok): " + ", ".join(bad[:6]))
-            return 2
     if not os.path.exists(a.manifest):
         print("cannot check: no manifest " + a.manifest)
         return 2
@@ -1116,6 +1127,33 @@ def main():
         if not specs:
             print("  FAIL no authored grasp (no action with a Pose)")
             ok = False
+        if a.snapshots:
+            records = {}
+            for name in sorted(os.listdir(a.snapshots)):
+                base = os.path.join(a.snapshots, name)
+                mp = os.path.join(base, "meta.json")
+                if not os.path.isfile(mp): continue
+                with open(mp, encoding="utf-8") as f:
+                    meta = json.load(f)
+                key = (meta["title"], meta["phase"])
+                if key in records:
+                    print("cannot check: ambiguous snapshot", key)
+                    return 2
+                records[key] = dict(meta=meta, dir=base)
+            for spec in specs:
+                key = spec["snapshot_key"]
+                snap = records.get(key)
+                # Legacy start frames may precede an organ move: diagnostic only.
+                if not snap and a.unsettled_ok:
+                    snap = records.get((key[0], "start"))
+                    if snap: ok = False
+                if not snap or (not snap["meta"].get("settled") and not a.unsettled_ok):
+                    print("cannot check: missing or unsettled grasp snapshot", key)
+                    return 2
+                if not snap["meta"].get("settled") or snap["meta"].get("phase") == "start":
+                    print("DIAGNOSTIC ONLY: missing settled pre-grasp evidence", key)
+                    ok = False
+                spec["snapshot"] = snap
         res = run_specs(scene, specs, a.snapshots)
         report["authored"] = [{k: v for k, v in r.items() if k not in ("final_caps", "moved_by", "work_np")} for r in res]
         if not all(r["pass"] for r in res):

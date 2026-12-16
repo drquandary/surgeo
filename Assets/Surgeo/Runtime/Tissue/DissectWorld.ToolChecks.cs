@@ -192,6 +192,19 @@ namespace Surgeo.Runtime
                 int workOrgan = -1;
                 bool workKnown = atWork && ShaftGuardWorkOf(li, out workOrgan);
                 into.Add(new TcCap { Li = li, Tool = li.name, A = p0, B = hinge, RB = rEnd, R = r, Jaws = false, Exempt = false, Blocked = li.MustReach, Skip = -1 });
+                if (li.WireHook)
+                {
+                    var wire = li.CurrentWire;
+                    for (int part = 0; part < 2; part++)
+                    {
+                        Vector3 stop = part == 0 ? wire.Bend : wire.End;
+                        into.Add(new TcCap { Li = li, Tool = li.name, A = part == 0 ? wire.Root : wire.Bend,
+                            B = stop, RB = stop, R = LapInstrument.WireRadius, Jaws = true,
+                            Exempt = atWork && !workKnown, Blocked = li.MustReach,
+                            Skip = workKnown ? workOrgan : -1, TunnelOnly = workKnown });
+                    }
+                    continue;
+                }
                 float rw = r; JawsTrueEnd(li, hinge, ref end, ref rw);      // -surgeo-lap-jaws-true (JawsTrue.cs): off, unchanged
                 into.Add(new TcCap { Li = li, Tool = li.name, A = hinge, B = end, RB = end, R = rw, Jaws = true, Exempt = atWork && !workKnown, Blocked = li.MustReach, Skip = workKnown ? workOrgan : -1, TunnelOnly = workKnown });
             }

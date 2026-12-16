@@ -606,7 +606,9 @@ def summary_lines(paths, flags=None):
         if work_notdone:
             ok = False
         mark("p", ok)
-        out.append("  (p) procedure: %d of %d planned actions done%s: %s" % (PLAN["done"], PLAN["actions"], ", %d NOT DONE notes (%s)" % (
+        # Plan.cs logs timing after failure handling too. Failure notes may
+        # repeat for an action, so do not infer successes by subtraction.
+        out.append("  (p) procedure: %d of %d planned actions attempted%s: %s" % (PLAN["done"], PLAN["actions"], ", %d NOT DONE notes (%s)" % (
             len(PLAN["notdone"]), ", ".join(sorted({v for v, _, _ in PLAN["notdone"]}))) if PLAN["notdone"] else "", "PASS" if ok else "FAIL"))
     else:
         out.append("  (p) procedure: no \"Plan: playing\" line (no planned procedure in the log): n/a")
@@ -791,7 +793,7 @@ def selftest():
     if "  (b) a clip step was attempted and there are no clip lines: FAIL" not in run("handmade_b_attempted_no_lines.log"):
         bad.append("(b) attempted, no lines")
     out = run("real_fast9_adrenal.log")
-    if "  (p) procedure: 15 of 20 planned actions done: FAIL" not in out or "c" in out[-1].replace("GATE: FAIL (", "").rstrip(")").split(", "):
+    if "  (p) procedure: 15 of 20 planned actions attempted: FAIL" not in out or "c" in out[-1].replace("GATE: FAIL (", "").rstrip(")").split(", "):
         bad.append("(p) cut run: %s" % out[-1])
     if not any(l.startswith("  (b) clip Clip on cystic_artery 3: holds 1 particles [few particles],") and l.endswith(": PASS") for l in run("real_final2_ls.log")):
         bad.append("(b) final2_ls clip 3 must show holds 1 [few particles], verdict unchanged")

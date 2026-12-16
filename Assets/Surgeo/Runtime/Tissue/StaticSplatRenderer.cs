@@ -68,6 +68,11 @@ namespace Surgeo.Runtime
         private int _srcStride, _srcPosOff, _srcVertexCount;
         private GameObject _drawObject, _shadowObject;
         private MeshFilter _shadowFilter;
+        private MeshRenderer _skinRenderer;
+        // Use the same source triangles and material as the shadow proxy. Never
+        // expose a stale mesh under splats displaced independently on the GPU.
+        static readonly bool s_StaticSkin = SurgeoCommandLine.RawValue("-surgeo-static-skin") == "1";
+        bool CanCover => s_StaticSkin && !s_HollowProbe && !s_Dent && !_followOn && !Inward;
         private int _count;
         private float _halfLocal;
         private bool _active;
@@ -462,7 +467,7 @@ namespace Surgeo.Runtime
             mr.shadowCastingMode = ShadowCastingMode.Off;
             if (s_RtClean) mr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
             mr.receiveShadows = _renderer.receiveShadows;
-            if (_renderer.shadowCastingMode != ShadowCastingMode.Off && !Inward)
+            if ((_renderer.shadowCastingMode != ShadowCastingMode.Off || CanCover) && !Inward)
             {
                 _shadowObject = new GameObject(name + " (shadow)");
                 _shadowObject.transform.SetParent(transform, false);
@@ -472,6 +477,12 @@ namespace Surgeo.Runtime
                 var sr = _shadowObject.AddComponent<MeshRenderer>();
                 sr.sharedMaterials = _renderer.sharedMaterials;
                 sr.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+                if (CanCover)
+                {
+                    _skinRenderer = sr;
+                    sr.receiveShadows = _renderer.receiveShadows;
+                    if (s_RtClean) sr.rayTracingMode = UnityEngine.Experimental.Rendering.RayTracingMode.Off;
+                }
             }
             Material[] src = _renderer.sharedMaterials;
             var mats = new Material[subCount];
@@ -564,6 +575,12 @@ namespace Surgeo.Runtime
             int version = MeshBlend.VersionOf(m);
             int nDent = DentPrepare();      // -surgeo-static-dent: the instruments' capsules that touch this organ (0: no cost)
             bool follow = FollowPrepare();  // -surgeo-static-follow-mm: a following sheet is skinned when its field changed
+            if (_skinRenderer != null)
+            {
+                bool casts = _renderer.shadowCastingMode != ShadowCastingMode.Off;
+                _skinRenderer.enabled = CanCover || casts;
+                _skinRenderer.shadowCastingMode = CanCover ? _renderer.shadowCastingMode : ShadowCastingMode.ShadowsOnly;
+            }
             bool eyeMoved = FillEyeMoved(); // -surgeo-static-fill: the interior splats turn with the eye
             if (!swapped && !refresh && version == _lastVersion && !s_HollowProbe && !(Inward && !_levelSet && (Time.frameCount & 3) == 0) && nDent == 0 && !_wasDented && !follow && !eyeMoved) return false;
             _lastVersion = version;
