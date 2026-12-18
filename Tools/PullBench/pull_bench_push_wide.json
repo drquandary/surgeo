@@ -1,0 +1,12 @@
+{
+ "Name": "Bench (wide hold, 22 mm: stands in for a stiff gall bladder top): the push of run benchR6 (the top of the gall bladder toward the head, 57 mm in three moves) with no instrument: the hold jaws use, on a handle. If the tissue comes back here and did not in benchR6, the instrument caused that; if it does not come back here either, the tissue did.",
+ "Steps": [
+  {"Title": "Pull 1 of 3, 19 mm toward the head", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "gall_bladder", "Share": 0.92, "Distance": 22, "Move": [-4.5, 18, 4.5]}]},
+  {"Title": "Pull 2 of 3, to 38 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "gall_bladder", "Share": 0.92, "Distance": 22, "Move": [-4.5, 18, 4.5]}]},
+  {"Title": "Pull 3 of 3, to 57 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "gall_bladder", "Share": 0.92, "Distance": 22, "Move": [-4.5, 18, 4.5]}]},
+  {"Title": "Held 5 s", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "Let go", "Actions": [{"Verb": "effect", "Effect": "pull_bench_release"}]},
+  {"Title": "5 s after letting go", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "15 s after letting go", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 10}]}
+ ]
+}

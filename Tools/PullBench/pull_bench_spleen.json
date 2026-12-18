@@ -1,0 +1,11 @@
+{
+ "Name": "Bench: the same pull as pull_bench.json, on another surgery's organ (the spleen, by its lower pole). No instrument. 30 mm in the direction free_room.py found the most room.",
+ "Steps": [
+  {"Title": "Hold taken and pulled 15 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "spleen", "Share": 0.12, "Distance": 4, "Move": [-8.7, -8.7, 8.7]}]},
+  {"Title": "Pulled to 30 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "spleen", "Share": 0.12, "Distance": 4, "Move": [-8.7, -8.7, 8.7]}]},
+  {"Title": "Held 5 s", "Actions": [{"Verb": "look", "Structure": "spleen", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "Let go", "Actions": [{"Verb": "effect", "Effect": "pull_bench_release"}]},
+  {"Title": "5 s after letting go", "Actions": [{"Verb": "look", "Structure": "spleen", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "15 s after letting go", "Actions": [{"Verb": "look", "Structure": "spleen", "Share": 0.5, "Distance": 90, "Seconds": 10}]}
+ ]
+}

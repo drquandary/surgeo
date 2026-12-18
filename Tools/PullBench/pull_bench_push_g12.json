@@ -1,0 +1,101 @@
+{
+ "Name": "Bench (hold 12 mm: the size of the grip the paper takes, about 8 particles out through connected tissue): the 57 mm push of the top of the gall bladder toward the head in three moves, with no instrument.",
+ "Steps": [
+  {
+   "Title": "Pull 1 of 3, 19 mm toward the head",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench",
+     "Structure": "gall_bladder",
+     "Share": 0.92,
+     "Distance": 12,
+     "Move": [
+      -4.5,
+      18,
+      4.5
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Pull 2 of 3, to 38 mm",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench",
+     "Structure": "gall_bladder",
+     "Share": 0.92,
+     "Distance": 12,
+     "Move": [
+      -4.5,
+      18,
+      4.5
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Pull 3 of 3, to 57 mm",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench",
+     "Structure": "gall_bladder",
+     "Share": 0.92,
+     "Distance": 12,
+     "Move": [
+      -4.5,
+      18,
+      4.5
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Held 5 s",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 5
+    }
+   ]
+  },
+  {
+   "Title": "Let go",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench_release"
+    }
+   ]
+  },
+  {
+   "Title": "5 s after letting go",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 5
+    }
+   ]
+  },
+  {
+   "Title": "15 s after letting go",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 10
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,84 @@
+{
+ "Name": "Bench (free room, hold 16 mm: the size of the grip the paper takes): Bench: a pull on tissue with no instrument (the hold jaws use, on a handle). Does the tissue beside the held particles follow, does anything stop following without a trace, does it come back when let go. The top of the gall bladder is drawn 30 mm toward the feet and the patient's left, where it has free room (benchR6 start snapshot).",
+ "Steps": [
+  {
+   "Title": "Hold taken and pulled 15 mm",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench",
+     "Structure": "gall_bladder",
+     "Share": 0.92,
+     "Distance": 16,
+     "Move": [
+      10.6,
+      -10.6,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Pulled to 30 mm",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench",
+     "Structure": "gall_bladder",
+     "Share": 0.92,
+     "Distance": 16,
+     "Move": [
+      10.6,
+      -10.6,
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "Title": "Held 5 s",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 5
+    }
+   ]
+  },
+  {
+   "Title": "Let go",
+   "Actions": [
+    {
+     "Verb": "effect",
+     "Effect": "pull_bench_release"
+    }
+   ]
+  },
+  {
+   "Title": "5 s after letting go",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 5
+    }
+   ]
+  },
+  {
+   "Title": "15 s after letting go",
+   "Actions": [
+    {
+     "Verb": "look",
+     "Structure": "gall_bladder",
+     "Share": 0.5,
+     "Distance": 90,
+     "Seconds": 10
+    }
+   ]
+  }
+ ]
+}

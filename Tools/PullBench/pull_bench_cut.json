@@ -1,0 +1,12 @@
+{
+ "Name": "Bench: a pull on tissue that has been cut, with no instrument. The gall bladder is cut across at the middle of its line (one blade sweep, the call a blade makes), then its top is drawn 30 mm the way pull_bench.json draws it. Does the held piece still follow as one piece, is the other piece left alone, does it come back when let go.",
+ "Steps": [
+  {"Title": "Cut across the middle", "Actions": [{"Verb": "effect", "Effect": "pull_bench_cut", "Structure": "gall_bladder", "Share": 0.5, "Distance": 40}]},
+  {"Title": "Hold taken and pulled 15 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "gall_bladder", "Share": 0.92, "Distance": 4, "Move": [10.6, -10.6, 0]}]},
+  {"Title": "Pulled to 30 mm", "Actions": [{"Verb": "effect", "Effect": "pull_bench", "Structure": "gall_bladder", "Share": 0.92, "Distance": 4, "Move": [10.6, -10.6, 0]}]},
+  {"Title": "Held 5 s", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "Let go", "Actions": [{"Verb": "effect", "Effect": "pull_bench_release"}]},
+  {"Title": "5 s after letting go", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "15 s after letting go", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 10}]}
+ ]
+}

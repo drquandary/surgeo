@@ -1,0 +1,16 @@
+{
+ "Name": "Bench: retraction with no scripted organ move (the grasper has to lift the liver edge itself). One grasper, through the port that has a clear line to the top of the gall bladder with the liver unlifted (reach_check.py).",
+ "Steps": [
+  {"Title": "Table tilted head up, left side down", "Actions": [{"Verb": "effect", "Effect": "table_tilt"}]},
+  {"Title": "Top of the gall bladder grasped and pushed 20 mm", "Actions": [
+    {"Verb": "grasp", "Tool": "grasper_1", "Structure": "gall_bladder", "Share": 0.92,
+     "Pose": {"Port": "Midclavicular port 5 mm", "Vertex": 3820, "Radius": 4, "Offset": [0, 0, 0], "Roll": 0, "MinPoints": 3, "Tolerance": 2,
+              "Approach": [{"At": [-10.6, -14.2, 3.2]}]}},
+    {"Verb": "retract", "Tool": "grasper_1", "Move": [-5, 20, 5]}]},
+  {"Title": "Pushed to 40 mm", "Actions": [{"Verb": "retract", "Tool": "grasper_1", "Move": [-5, 20, 5]}]},
+  {"Title": "Pushed to 60 mm", "Actions": [{"Verb": "retract", "Tool": "grasper_1", "Move": [-5, 20, 5]}]},
+  {"Title": "Held 5 s after the push", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]},
+  {"Title": "Grasper lets go", "Actions": [{"Verb": "release", "Tool": "grasper_1"}]},
+  {"Title": "5 s after letting go", "Actions": [{"Verb": "look", "Structure": "gall_bladder", "Share": 0.5, "Distance": 90, "Seconds": 5}]}
+ ]
+}
