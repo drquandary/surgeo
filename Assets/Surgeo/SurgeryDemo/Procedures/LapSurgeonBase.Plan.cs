@@ -212,6 +212,7 @@ namespace Surgeo.Demo
         {
             ProcedureInventory inv = PlanInventoryOf();
             if (inv == null) { Debug.LogWarning("[Surgeo] Plan: this case gives no inventory; its own script plays."); return null; }
+            PullBenchInventory(inv);      // -surgeo-lap-pull-bench 1 (LapSurgeonBase.PullBench.cs): the bench's two effects
             ProcedureScript script = PlanBuiltIn();
             string dump = SurgeoCommandLine.RawValue("-surgeo-agent-plan-dump");
             if (!string.IsNullOrEmpty(dump))
@@ -339,6 +340,7 @@ namespace Surgeo.Demo
                 index++;
             }
             Debug.Log("[Surgeo] Plan: '" + script.Name + "' played: " + (_planFlat.Count - _planFailed.Count) + " of " + _planFlat.Count + " actions done" + (_planFailed.Count > 0 ? "; not done: " + string.Join(" | ", _planFailed) : "") + ".");
+            ScriptedMoveTotal();      // -surgeo-selfcheck-scripted-moves 1
             PlanChecks();
             yield return CloseAbdomen(index, index + 1, index + 2);
         }
@@ -511,6 +513,8 @@ namespace Surgeo.Demo
             switch (x.Verb)
             {
                 case "effect":
+                    ScriptedMoveNote(x.Effect);      // -surgeo-selfcheck-scripted-moves 1 (LapSurgeonBase.PullBench.cs)
+                    if (PullBenchEffect(x.Effect)) { yield return PullBench(x, s); break; }      // -surgeo-lap-pull-bench 1
                     yield return FollowMovesOn ? PlanEffectFollow(x.Effect) : PlanEffect(x.Effect);      // -surgeo-world-follow-moves: checked and measured (LapSurgeonBase.FollowMoves.cs)
                     break;
 

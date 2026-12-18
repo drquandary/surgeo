@@ -175,6 +175,7 @@ namespace Surgeo.Runtime
                 c.Buffer<int>("Held", () => _gHeld);
                 c.Buffer<Vector3>("HeldOff", () => _gHeldOff);
                 c.Buffer<Vector4>("HoldPose", () => _gHoldPose);
+                c.Buffer<Vector4>("Carry", () => _gCarry);      // -surgeo-dissect-world-grasp-spread: the carried particles (null until the first step binds it)
                 c.Buffer<Vector3>("Drive", () => _gDrive);
                 c.Buffer<Vector3>("Fall", () => _gFall);
                 c.Buffer<float>("GasBase", () => _gGasBase);

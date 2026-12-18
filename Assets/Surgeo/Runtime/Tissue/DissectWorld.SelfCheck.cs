@@ -545,6 +545,7 @@ namespace Surgeo.Runtime
         {
             PieceChecksReport(step);      // -surgeo-selfcheck-pieces (DissectWorld.PieceChecks.cs): first, so step=<n> counts every call (the n-th Done)
             if (!SelfCheck || !_built) return;
+            LetGoReport(step);      // -surgeo-selfcheck-letgo 1 (DissectWorld.LetGo.cs)
             string head = "[Surgeo] SELFCHECK ";
             // (a) organs in view not drawn the paper's way
             var names = new SortedSet<string>();

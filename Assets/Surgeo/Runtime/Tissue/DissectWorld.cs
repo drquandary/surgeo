@@ -727,7 +727,7 @@ namespace Surgeo.Runtime
         GpuAtt[] _att = new GpuAtt[1024]; int[] _attStart, _attItems = new int[1024], _attFill, _attOwner = new int[1024];
         GpuShape[] _shapes = new GpuShape[64];
         readonly Collider[] _colliders = new Collider[256];
-        readonly uint[] _zero = new uint[12];
+        readonly uint[] _zero = new uint[16];      // 12 to 14: -surgeo-selfcheck-letgo (DissectWorld.LetGo.cs)
         StaticDistanceField _others, _lining;
         int _othersVersion = int.MinValue, _liningVersion = int.MinValue, _fieldFrame, _fieldBuilds;
         long _fieldHash;
@@ -856,6 +856,7 @@ namespace Surgeo.Runtime
             R(ref _gRegParent); R(ref _gRegInvAqq); R(ref _gRegOn); R(ref _gRegAlt); R(ref _gRegXMean); R(ref _gRegF); R(ref _gRegQ); R(ref _gEmbN); R(ref _gEmbW); R(ref _gEmbInvW2); R(ref _gKind);
             R(ref _gKin); R(ref _gDp); R(ref _gNodePtStart); R(ref _gNodePtItems); R(ref _gAtt); R(ref _gAttStart); R(ref _gAttItems); R(ref _gShapes); R(ref _gShapesPrev); R(ref _gDistA); R(ref _gDistB);
             SolidRelease();
+            WholeRelease(); CarryRelease();
             R(ref _gBaseA); R(ref _gBaseB); R(ref _gGridCount); R(ref _gGridSlots); R(ref _gStats); R(ref _gPairs); R(ref _gPairsDummy); R(ref _gGasBase); R(ref _gGasOrg); R(ref _gGasDummy); R(ref _gOut); R(ref _gNodeF); R(ref _gNodeAff); R(ref _gPaperStat); _paperReqOn = false; R(ref _gSplats); R(ref _gPtOff); R(ref _gDrive);
             R(ref _gGridStart); R(ref _gGridFill); R(ref _gGridItems); R(ref _gScan1); R(ref _gScan2); R(ref _gScan3);
             _clipReads.Clear(); Array.Clear(_clipStepAt, 0, _clipStepAt.Length); LastClipSlot = -1; _splitCache.Clear();      // clip-follow, cut-split state
@@ -2142,17 +2143,19 @@ namespace Surgeo.Runtime
                         float3 w = _rest[a] + new Vector3(di, dj, dk) * h;
                         if (!StaticDistanceField.Sample(_lining.Dist, _lining.Origin, _lining.Dims, _lining.Cell, w, out float dl) || dl > -0.4f * h) continue;
                         if (StaticDistanceField.Sample(_others.Dist, _others.Origin, _others.Dims, _others.Cell, w, out float dorg) && dorg < 0.2f * h) continue;
+                        if (PinUnderSkips(a, n, di, dj, dk)) continue;      // -surgeo-dissect-world-pin-under 1 (DissectWorld.PinUnder.cs); off: never
                         pin[a] = true;
                     }
                     if (edge) { surface++; if (slabP == null || !slabP[a]) surfaceC[(_info[a] >> 10) & 63]++; }
                     if (pin[a]) { pinned++; if (slabP == null || !slabP[a]) pinnedC[(_info[a] >> 10) & 63]++; }
                 }
             string pinHow = "their free side behind the lining";
+            PinUnderLog(pin, n);
             int staticNodes = n;
             for (int bi = 0; bi < B; bi++) staticNodes -= _organs[bi].Nodes;
             for (int cl = 1; cl <= maxClass; cl++)
             {
-                if (nodesC[cl] == 0 || pinnedC[cl] >= Mathf.Max(8, surfaceC[cl] / 50)) continue;
+                if (nodesC[cl] == 0 || pinnedC[cl] >= (PinUnder ? 8 : Mathf.Max(8, surfaceC[cl] / 50))) continue;
                 // none found that way: the fifth of this body's particles farthest from the gall bladder stays
                 Vector3 cb = Vector3.zero, cs = Vector3.zero; int nb = 0, ns = 0;
                 for (int a = 0; a < n; a++)
@@ -2591,7 +2594,7 @@ namespace Surgeo.Runtime
                 _gGridStart = new ComputeBuffer(1, 4); _gGridFill = new ComputeBuffer(1, 4); _gGridItems = new ComputeBuffer(1, 4);
                 _gScan1 = new ComputeBuffer(1, 4); _gScan2 = new ComputeBuffer(1, 4); _gScan3 = new ComputeBuffer(1, 4);
             }
-            _gStats = new ComputeBuffer(12, 4); _gStats.SetData(_zero);
+            _gStats = new ComputeBuffer(16, 4); _gStats.SetData(_zero);
             MotionChecksCreate();
             {
                 var none = new int[Mathf.Max(1, n)];
@@ -3294,6 +3297,7 @@ namespace Surgeo.Runtime
             int mine = -1;
             for (int bi = 0; bi < _bodies.Count; bi++) if (_bodies[bi].Body == body) { mine = bi; break; }
             if (mine < 0) return;
+            WholeNoteCut(mine);      // -surgeo-dissect-world-whole: a cut organ goes on without the whole-piece term
             _sweeps.Add(new Sweep { Organ = mine, B0 = CoreConvert.ToVector3(sweep.Base0), T0 = CoreConvert.ToVector3(sweep.Tip0), B1 = CoreConvert.ToVector3(sweep.Base1), T1 = CoreConvert.ToVector3(sweep.Tip1) });
             ToolChecksNoteAction("cut", 0.25f * CoreConvert.ToVector3(sweep.Base0 + sweep.Tip0 + sweep.Base1 + sweep.Tip1), mine);      // -surgeo-selfcheck-tools (organs [0, _bodyCount) are the bodies')
         }
@@ -4394,7 +4398,8 @@ namespace Surgeo.Runtime
             float hfine = _fine != null ? _fine.H : _h;
             cmd.SetComputeVectorParam(cs, "_GridOriginF", new Vector4(_gridOriginF.x, _gridOriginF.y, _gridOriginF.z, hfine));
             cmd.SetComputeIntParams(cs, "_GridDimsF", _fgx, _fgy, _fgz, gridCells);
-            cmd.SetComputeIntParam(cs, "_GridTotal", gridCells + fineCells); cmd.SetComputeIntParam(cs, "_FineOnly", 0); cmd.SetComputeFloatParam(cs, "_Break", 3f * _h);
+            cmd.SetComputeIntParam(cs, "_GridTotal", gridCells + fineCells); cmd.SetComputeIntParam(cs, "_FineOnly", 0); cmd.SetComputeFloatParam(cs, "_Break", BreakDistance());      // -surgeo-dissect-world-break-mm (DissectWorld.LetGo.cs); 3 spacings by default
+            cmd.SetComputeIntParam(cs, "_LetGoOn", 0);
             cmd.SetComputeFloatParam(cs, "_RadiusF", 0.5f * hfine); cmd.SetComputeFloatParam(cs, "_RestSkipF", 0.25f * hfine);
             bool fa = _others != null && _others.Ready && _othersVersion == _others.Version, fb = _lining != null && _lining.Ready && _liningVersion == _lining.Version;
             cmd.SetComputeFloatParam(cs, "_DeepSkip", 0.0075f); cmd.SetComputeFloatParam(cs, "_PullMax", _pullMax); cmd.SetComputeIntParam(cs, "_HasA", fa ? 1 : 0); cmd.SetComputeIntParam(cs, "_HasB", fb ? 1 : 0);
@@ -4433,7 +4438,10 @@ namespace Surgeo.Runtime
                 B(k, "_Held", _gHeld);
             B(_kPredict, "_HeldOff", _gHeldOff); B(_kPredict, "_HoldPose", _gHoldPose);
             B(_kGoal, "_HeldOff", _gHeldOff); B(_kGoal, "_HoldPose", _gHoldPose);      // soft holds pull in Goal
+            B(_kGoal, "_Stats", _gStats);      // -surgeo-selfcheck-letgo: Goal counts what its far-off rule leaves out (off: bound, not written)
+            WholeBind(cmd, cs, nodes);      // -surgeo-dissect-world-whole (DissectWorld.Whole.cs): the paper's whole-piece fit; off: bound, not used
             B(_kHoldPick, "_HeldOff", _gHeldOff); B(_kHoldPick, "_HoldPose", _gHoldPose); B(_kHoldPick, "_X", _gX); B(_kHoldPick, "_Info", _gInfo);
+            CarryBind(cmd, cs, nodes);      // -surgeo-dissect-world-grasp-spread (DissectWorld.Carry.cs): the paper's spreading grip; off: bound, not read
             HoldUpkeep(cmd, cs, nodes);
             ClipUpkeep(cmd, cs, nodes);
             B(_kApply, "_X", _gX); B(_kApply, "_Dx", _gDx);
@@ -4459,7 +4467,11 @@ namespace Surgeo.Runtime
                 for (int it = 0; it < _iters; it++)
                 {
                     cmd.DispatchCompute(cs, _kRegion, rx, ry, 1);
+                    WholeDispatch(cmd, cs, nodeGroups);      // -surgeo-dissect-world-whole: the pieces' fits for this pass (off: nothing)
+                    bool letGoCount = LetGoCheck && s == _substeps * _repeat - 1 && it == _iters - 1;      // -surgeo-selfcheck-letgo: the step's last pass is counted
+                    if (letGoCount) cmd.SetComputeIntParam(cs, "_LetGoOn", 1);
                     cmd.DispatchCompute(cs, _kGoal, nodeGroups, 1, 1);
+                    if (letGoCount) cmd.SetComputeIntParam(cs, "_LetGoOn", 0);
                     if (_clips > 0) cmd.DispatchCompute(cs, _kClipMatch, _clips, 1, 1);
                 }
                 if (bodyOn && P > 0)
@@ -4574,7 +4586,7 @@ namespace Surgeo.Runtime
             if (_pending.Count >= 6) _readbacksSkipped++;
             else
             {
-                var pend = new Pending { Step = _step, Stats = AsyncGPUReadback.Request(_gStats, 12 * 4, 0) };
+                var pend = new Pending { Step = _step, Stats = AsyncGPUReadback.Request(_gStats, 16 * 4, 0) };
                 if (bodyOn && P > 0) { pend.Out = AsyncGPUReadback.Request(_gOut, 2 * P * 12, 0); pend.HasOut = true; }
                 _pending.Add(pend);
                 if (ReadbackWait) { pend.Stats.WaitForCompletion(); if (pend.HasOut) pend.Out.WaitForCompletion(); }      // -surgeo-world-readback-wait: ApplyReadback (next) takes this step's state (DissectWorld.Checksum.cs)
@@ -4740,6 +4752,7 @@ namespace Surgeo.Runtime
                 Debug.Log("[Surgeo] Dissect world: main thread by part, mean over " + _frames + " steps (ms): holds " + (_partMs[0] / _frames).ToString("0.00") + ", shapes " + (_partMs[1] / _frames).ToString("0.00") + ", fields " + (_partMs[2] / _frames).ToString("0.00") + ", bed " + (_partMs[3] / _frames).ToString("0.00") + ", cuts " + (_partMs[4] / _frames).ToString("0.00") + ", bag " + (_partMs[5] / _frames).ToString("0.00") + ", checks " + (_partMs[6] / _frames).ToString("0.00") + ", solver commands " + (_partMs[7] / _frames).ToString("0.00") + ".");
             Debug.Log("[Surgeo] Dissect world: readbacks applied " + _readbacksEver + ", requests skipped " + _readbacksSkipped + " (whole run, step " + _step + ").");
             SplatCensus();
+            LetGoLog();
             Array.Clear(_partMs, 0, _partMs.Length);
             _mainMs = _gpuMs = _applyMs = 0; _frames = _gpuFrames = 0; _lagSum = 0; _statSteps = 0; _deepest = 0; _overfull = 0; _farStatic = 0; _farBody = 0; _nan = 0; _pushA = 0; _pushB = 0;
             for (int i = 0; i < 4; i++) _pairSum[i] = 0;
@@ -5328,6 +5341,7 @@ namespace Surgeo.Runtime
                         _overfull += s[5];
                         if (s.Length >= 8) { if (s[6] > _farStatic) _farStatic = s[6]; if (s[7] > _farBody) _farBody = s[7]; }
                         if (s.Length >= 12) { if (s[8] > _nan) _nan = s[8]; _pushA += s[9]; _pushB += s[10]; SolidCount(s[11]); }
+                        if (s.Length >= 15) LetGoApply(s[12], s[13], s[14]);
                         _statSteps++;
                     }
                 }

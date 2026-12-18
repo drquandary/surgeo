@@ -37,6 +37,7 @@ namespace Surgeo.Runtime
             int organ = LiveOrgan(tissue);
             if (!_built || organ < 0) return;
             tissue.SkinCut = true;
+            WholeNoteCut(organ);      // -surgeo-dissect-world-whole: a cut organ goes on without the whole-piece term
             _sweeps.Add(new Sweep { Organ = organ, B0 = base0, T0 = tip0, B1 = base1, T1 = tip1 });
             PieceChecksNoteCut(organ, base0, tip0, base1, tip1);      // -surgeo-selfcheck-pieces: a divide in this step, and where it cut
             ToolChecksNoteAction("cut", 0.25f * (base0 + tip0 + base1 + tip1), organ);      // -surgeo-selfcheck-tools: is the cut seen

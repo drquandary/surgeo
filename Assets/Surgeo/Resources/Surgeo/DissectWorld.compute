@@ -38,6 +38,8 @@
 #pragma kernel ClipMatch
 #pragma kernel ClipGather
 #pragma kernel DriveSum
+#pragma kernel WholeSum
+#pragma kernel WholeFit
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -121,6 +123,12 @@ float4 _PickAt;                            // xyz the jaws' point, w reach
 float _SubT;                               // how far through the step this substep ends (0..1]
 float _HoldStep;                           // the most a held particle moves to its place in the jaws in a substep (m; 0: all the way)
 float _HoldSoft;                           // > 0: a held particle is not fixed; each iteration it goes this share of the way to its place in the jaws
+// -surgeo-dissect-world-grasp-spread (DissectWorld.Carry.cs): the paper's spreading grip. Round what the jaws hold, the
+// grasped organ's particles within _CarrySpread more of the jaws' point are carried: free particles, drawn in Goal a share
+// of the way to their place in the jaws' frame, the share 1 at the jaws' reach and 0 at the edge.
+RWStructuredBuffer<float4> _Carry;         // a particle: xyz its place in the jaws' frame; w 0 none, else its hold + 1 + half its share
+StructuredBuffer<float4> _CarryRead;       // the same buffer, read only (Goal)
+float _CarrySpread, _CarryK;               // m (0 off: _Carry is not read), and the share at the jaws' reach
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 // -surgeo-world-paper-f 1: the paper's per particle affine (skinning_update: Fsplat, tsplat), 4 float3 a particle: the columns
@@ -144,6 +152,23 @@ int _HasA, _HasB, _StatsShapes, _ClearRow, _GridTotal, _FineOnly;
 float4 _GridOriginF;                       // the fine particles' grid: xyz origin, w cell
 int4 _GridDimsF;                           // xyz cells (0: none), w its first cell in the grid buffers
 float _RadiusF, _RestSkipF, _Break;
+// -surgeo-selfcheck-letgo 1 (DissectWorld.LetGo.cs): in the last Goal pass of a step, what the "not followed" rule of Goal
+// leaves out is counted: _Stats 12 the block goals left out, 13 the particles with one or more left out, 14 the particles
+// left no block at all. Before, the rule dropped them with no trace (run benchR6: tissue let go of the jaws' particles).
+int _LetGoOn;
+// -surgeo-dissect-world-whole W (DissectWorld.Whole.cs; default off): the paper's component shape term, which the port
+// left out (xpbd_3d_component_shape_update_cs.glsl, and the component part of xpbd_3d_lsm_compact_skinning_update_cs.glsl).
+// Each whole piece has one best fit of its own, F = beta A + (1 - beta) R about its mean, and that fit's place for a
+// particle is one more goal among its blocks', at weight W against the blocks' one. The blocks alone carry a pull only
+// from block to block: held at a few particles, an organ gave way round the hold and the pull was gone 40 mm on (the
+// pull bench, 2026-12-17). A piece is an organ here; the paper's pieces after a cut (its connected components) are not
+// ported, so an organ that is cut loses the term (DissectWorld.Whole.cs says so in the log).
+StructuredBuffer<float4> _WholeRest;       // 4 an organ: the inverse rest moment's columns (w: its rest mean's x, y, z); then (particles, weight, scale of the place sums, scale of the moment sums)
+RWStructuredBuffer<int> _WholeAcc;         // 12 an organ, fixed point: the sum of x - rest (3), the sum of (x - rest)(rest - rest mean)^T by column (9)
+RWStructuredBuffer<float4> _WholeFitOut;   // 4 an organ: F's columns (w: its mean now, x, y, z); then its turn (warm start)
+StructuredBuffer<float4> _WholeFitRead;    // the same buffer, read only (Goal)
+int _WholeOn, _WholeOrgans;
+float _WholeBeta;
 float4 _OriginA, _OriginB;                 // xyz origin, w cell
 int4 _DimsA, _DimsB;
 float _TolA, _TolB, _MaxStepA, _MaxStepB, _DeepSkip, _PullMax;
@@ -318,6 +343,7 @@ void Goal(uint3 id : SV_DispatchThreadID)
     float3 r = _Rest[i];
     float3 x0 = _X[i];
     float3 goal = 0; float ws = 0;
+    int dropped = 0;
     for (int j = 0; j < NR; j++)
     {
         int reg = LiveRegion(i, j);
@@ -325,19 +351,49 @@ void Goal(uint3 id : SV_DispatchThreadID)
         float3 gk = MulM(_RegF[reg], r - _RegRestMean[reg]) + _RegXMean[reg];
         // a block whose place for this particle is far off has come apart (its other particles have gone with a
         // specimen: liver particles were drawn 449 mm after the gall bladder in run dw14): not followed
+        // (_Break: 3 particle spacings, or -surgeo-dissect-world-break-mm)
         float3 off = gk - x0;
-        if (dot(off, off) > _Break * _Break) continue;
+        if (dot(off, off) > _Break * _Break) { dropped++; continue; }
         goal += gk;
         ws += 1;
+    }
+    // the whole piece's place for this particle (-surgeo-dissect-world-whole; the paper: g_e += wc (Fc (rest - r_mean) + x_mean),
+    // w_sum += wc, its blocks' weights summing to one). The far-off rule holds for it as for a block, and is counted.
+    float3 gw = 0; float wc = 0;
+    if (_WholeOn != 0 && ws > 0)
+    {
+        int o = (_Info[i] >> 16) & 0xFFF;
+        if (o < _WholeOrgans) wc = _WholeRest[o * 4 + 3].y;
+        if (wc > 0)
+        {
+            float4 f0 = _WholeFitRead[o * 4], f1 = _WholeFitRead[o * 4 + 1], f2 = _WholeFitRead[o * 4 + 2];
+            float3 d = r - float3(_WholeRest[o * 4].w, _WholeRest[o * 4 + 1].w, _WholeRest[o * 4 + 2].w);
+            gw = f0.xyz * d.x + f1.xyz * d.y + f2.xyz * d.z + float3(f0.w, f1.w, f2.w);
+            float3 offw = gw - x0;
+            if (dot(offw, offw) > _Break * _Break) { dropped++; wc = 0; }
+        }
+    }
+    if (_LetGoOn != 0 && dropped > 0 && (_Info[i] & 0x40000000) == 0 && !Out(i))
+    {
+        InterlockedAdd(_Stats[12], (uint)dropped);
+        InterlockedAdd(_Stats[13], 1);
+        if (ws <= 0) InterlockedAdd(_Stats[14], 1);
     }
     int held = _Held[i];
     if (ws <= 0 && !(held >= 0 && _HoldSoft > 0)) return;
     float3 x = _X[i];
-    if (ws > 0) x += _AE * (goal / ws - x);
+    if (ws > 0) x += _AE * ((goal / ws + wc * gw) / (1 + wc) - x);
     // a soft hold (-surgeo-dissect-world-grasp-soft): the jaws draw the particle towards its place in them, one more
     // constraint among the block's and the fields', so tissue pressed against the wall gives there instead of being
     // carried through it as a fixed part (the fundus 11 mm behind the lining with fixed holds, w3graspchole, w4graspchole)
     if (held >= 0 && _HoldSoft > 0) x += _HoldSoft * (HoldTarget(held, _HeldOff[i]) - x);
+    if (_CarrySpread > 0 && held < 0)
+    {
+        // the spreading grip: a carried particle goes a share of the way to its place in the jaws (it stays a free particle)
+        float4 cw = _CarryRead[i];
+        int ch = (int)floor(cw.w) - 1;
+        if (ch >= 0 && ch < HOLDS && _HoldPose[ch * 4].w != 0) x += _CarryK * 2 * frac(cw.w) * (HoldTarget(ch, cw.xyz) - x);
+    }
     if ((_Info[i] & 512) != 0 && _TiltA <= 0)
     {
         // a body the table's tilt slides: drawn to its place there, no faster than the ceiling (it still collides)
@@ -346,6 +402,72 @@ void Goal(uint3 id : SV_DispatchThreadID)
         if (l > 1e-7) x += e * (min(l, _PullMax) / l);
     }
     _X[i] = x;
+}
+
+// The whole pieces' sums: each particle of an organ that has the term adds its move from rest and that move against its
+// rest place about the organ's rest mean. With the sum of (rest - rest mean) zero, the moment is
+// Apq = Aqq + sum (x - rest)(rest - rest mean)^T, so only moves are summed and the fixed point keeps its precision.
+[numthreads(64, 1, 1)]
+void WholeSum(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    int o = (_Info[i] >> 16) & 0xFFF;
+    if (o >= _WholeOrgans) return;
+    float4 k = _WholeRest[o * 4 + 3];
+    if (k.y <= 0) return;
+    float3 d = _Rest[i] - float3(_WholeRest[o * 4].w, _WholeRest[o * 4 + 1].w, _WholeRest[o * 4 + 2].w);
+    float3 u = clamp(_X[i] - _Rest[i], -0.25, 0.25);
+    int3 a = (int3)round(u * k.z);
+    int3 c0 = (int3)round(u * (d.x * k.w)), c1 = (int3)round(u * (d.y * k.w)), c2 = (int3)round(u * (d.z * k.w));
+    int b = o * 12;
+    InterlockedAdd(_WholeAcc[b + 0], a.x); InterlockedAdd(_WholeAcc[b + 1], a.y); InterlockedAdd(_WholeAcc[b + 2], a.z);
+    InterlockedAdd(_WholeAcc[b + 3], c0.x); InterlockedAdd(_WholeAcc[b + 4], c0.y); InterlockedAdd(_WholeAcc[b + 5], c0.z);
+    InterlockedAdd(_WholeAcc[b + 6], c1.x); InterlockedAdd(_WholeAcc[b + 7], c1.y); InterlockedAdd(_WholeAcc[b + 8], c1.z);
+    InterlockedAdd(_WholeAcc[b + 9], c2.x); InterlockedAdd(_WholeAcc[b + 10], c2.y); InterlockedAdd(_WholeAcc[b + 11], c2.z);
+}
+
+// A whole piece's best fit from its sums (a thread an organ), as the paper's component shape update: A = Apq Aqq^-1,
+// its turn R, F = beta A + (1 - beta) R. The sums are cleared for the next pass. No piece stretches more than 2.5 times,
+// as no block does.
+[numthreads(1, 1, 1)]
+void WholeFit(uint3 id : SV_DispatchThreadID)
+{
+    int o = (int)id.x;
+    if (o >= _WholeOrgans) return;
+    float4 k = _WholeRest[o * 4 + 3];
+    if (k.y <= 0 || k.x < 8) return;
+    int b = o * 12;
+    float3 um = float3(_WholeAcc[b + 0], _WholeAcc[b + 1], _WholeAcc[b + 2]) / (k.z * k.x);
+    M3 m;
+    m.c0 = float3(_WholeAcc[b + 3], _WholeAcc[b + 4], _WholeAcc[b + 5]) / k.w;
+    m.c1 = float3(_WholeAcc[b + 6], _WholeAcc[b + 7], _WholeAcc[b + 8]) / k.w;
+    m.c2 = float3(_WholeAcc[b + 9], _WholeAcc[b + 10], _WholeAcc[b + 11]) / k.w;
+    for (int j = 0; j < 12; j++) _WholeAcc[b + j] = 0;
+    M3 inv; inv.c0 = _WholeRest[o * 4].xyz; inv.c1 = _WholeRest[o * 4 + 1].xyz; inv.c2 = _WholeRest[o * 4 + 2].xyz;
+    M3 a = MulMM(m, inv);
+    a.c0.x += 1; a.c1.y += 1; a.c2.z += 1;
+    float4 q = _WholeFitOut[o * 4 + 3];
+    if (!(dot(q, q) > 0.5)) q = float4(0, 0, 0, 1);
+    q = ExtractRotation(a, q, 8);
+    if (any(isnan(q))) q = float4(0, 0, 0, 1);
+    M3 rot = QToM3(q), f;
+    f.c0 = _WholeBeta * a.c0 + (1 - _WholeBeta) * rot.c0;
+    f.c1 = _WholeBeta * a.c1 + (1 - _WholeBeta) * rot.c1;
+    f.c2 = _WholeBeta * a.c2 + (1 - _WholeBeta) * rot.c2;
+    float l0 = length(f.c0), l1 = length(f.c1), l2 = length(f.c2);
+    if (!(l0 + l1 + l2 < 1e6)) f = rot;
+    else
+    {
+        if (l0 > 2.5) f.c0 *= 2.5 / l0;
+        if (l1 > 2.5) f.c1 *= 2.5 / l1;
+        if (l2 > 2.5) f.c2 *= 2.5 / l2;
+    }
+    float3 xm = float3(_WholeRest[o * 4].w, _WholeRest[o * 4 + 1].w, _WholeRest[o * 4 + 2].w) + um;
+    _WholeFitOut[o * 4 + 0] = float4(f.c0, xm.x);
+    _WholeFitOut[o * 4 + 1] = float4(f.c1, xm.y);
+    _WholeFitOut[o * 4 + 2] = float4(f.c2, xm.z);
+    _WholeFitOut[o * 4 + 3] = q;
 }
 
 // Each embedded particle at its lattice place takes its holds; its correction goes to Dp, already divided by its sum of
@@ -1321,10 +1443,22 @@ void HoldPick(uint3 id : SV_DispatchThreadID)
     if (_PickOrgan == -2) { if ((f & 0x10000000) == 0) return; }
     else if (((f >> 16) & 0xFFF) != _PickOrgan) return;
     float3 x = _X[i], d = x - _PickAt.xyz;
-    if (dot(d, d) > _PickAt.w * _PickAt.w) return;
+    float dd = dot(d, d);
     float4 p0 = _HoldPose[_PickSlot * 4 + 2], q0 = _HoldPose[_PickSlot * 4 + 3];
+    if (dd > _PickAt.w * _PickAt.w)
+    {
+        // not between the jaws: carried, if within the spread of them and not carried already (the first hold keeps it)
+        float outer = _PickAt.w + _CarrySpread;
+        if (_CarrySpread > 0 && _PickOrgan >= 0 && dd < outer * outer && _Carry[i].w == 0)
+        {
+            float share = 1 - (sqrt(dd) - _PickAt.w) / _CarrySpread;
+            if (share > 0.02) _Carry[i] = float4(QRotate(float4(-q0.xyz, q0.w), x - p0.xyz), _PickSlot + 1 + 0.5 * min(share, 0.998));
+        }
+        return;
+    }
     _HeldOff[i] = QRotate(float4(-q0.xyz, q0.w), x - p0.xyz);
     _Held[i] = _PickSlot;
+    if (_CarrySpread > 0) _Carry[i] = 0;      // held now: no longer carried
 }
 
 // Hold _PickSlot lets go: its particles go on as the solver takes them (from rest: their speed was the jaws').
@@ -1334,6 +1468,7 @@ void HoldDrop(uint3 id : SV_DispatchThreadID)
     int i = (int)id.x;
     if (i >= _Nodes) return;
     if (_Held[i] == _PickSlot) _Held[i] = -1;
+    if (_CarrySpread > 0 && (int)floor(_Carry[i].w) - 1 == _PickSlot) _Carry[i] = 0;
 }
 
 // ---------------------------------------------------------------- clips on the particles (-surgeo-dissect-world-clip-squeeze)
