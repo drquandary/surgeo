@@ -180,6 +180,7 @@ namespace Surgeo.Runtime
                 if (r.Drop)
                 {
                     cmd.DispatchCompute(cs, _kHoldDrop, groups, 1, 1); _holdDrops++;
+                    CarryNoteDrop(r.Slot);      // -surgeo-dissect-world-grasp-spread-connected (off: nothing)
                     // Option C: HoldPick skips particles another hold has, so what the grasper still held when the pouch took the
                     // specimen was bagged but not taken. Now that one let go, the pouch takes the bagged particles again.
                     if (r.Slot != _bagSlot && BagSlotLive())
@@ -196,6 +197,7 @@ namespace Surgeo.Runtime
                 cmd.SetComputeVectorParam(cs, "_PickAt", new Vector4(r.At.x, r.At.y, r.At.z, r.Reach));
                 cmd.DispatchCompute(cs, _kHoldPick, groups, 1, 1);
                 _holdPicks++;
+                CarryNotePick(r.Slot, r.Organ);      // -surgeo-dissect-world-grasp-spread-connected (off: nothing)
             }
             _holdReqs.Clear();
         }
@@ -3354,6 +3356,7 @@ namespace Surgeo.Runtime
                     if (s_CutRegionB) RegionBLog(done);
                     _cutMs[5] = Ms(tf);
                     _cutSweeps += done;
+                    WholeAfterCut();      // -surgeo-dissect-world-whole-pieces: the pieces are found again (off: nothing)
                     if (_cutLogs++ < 60)
                         Debug.Log("[Surgeo] Dissect world: " + done + " blade sweeps (" + _cutSweeps + " so far): " + (_cutRegions - reg0) + " blocks let go of " + (_cutLeft - left0) + " particles across the cut, " + (_cutSplats - sp0) + " splats and " + (_cutPoints - pt0) + " old particles rebound to their side, " + _cutLoose + " slivers cut loose and taken away, " + _cutKerf + " splats in the cut's width gone and " + _cutFaces + " splats of cut faces made so far, in " + ((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency).ToString("0.0") + " ms (finding blocks " + _cutMs[0].ToString("0.0") + ", parting " + _cutMs[1].ToString("0.0") + ", faces " + _cutMs[2].ToString("0.0") + ", splats " + _cutMs[3].ToString("0.0") + ", riding particles " + _cutMs[4].ToString("0.0") + ", upload " + _cutMs[5].ToString("0.0") + "; near the blade " + _cutNearN + " particles, " + _cutCandN + " blocks, " + _cutSplatN + " splats looked at, " + _cutFaceSkipN + " of them cut faces).");
                     _sweeps.RemoveRange(0, done);
@@ -4443,6 +4446,7 @@ namespace Surgeo.Runtime
             B(_kHoldPick, "_HeldOff", _gHeldOff); B(_kHoldPick, "_HoldPose", _gHoldPose); B(_kHoldPick, "_X", _gX); B(_kHoldPick, "_Info", _gInfo);
             CarryBind(cmd, cs, nodes);      // -surgeo-dissect-world-grasp-spread (DissectWorld.Carry.cs): the paper's spreading grip; off: bound, not read
             HoldUpkeep(cmd, cs, nodes);
+            CarryUpkeep(cmd, cs, nodes);      // -surgeo-dissect-world-grasp-spread-connected (off: nothing)
             ClipUpkeep(cmd, cs, nodes);
             B(_kApply, "_X", _gX); B(_kApply, "_Dx", _gDx);
             B(_kVelocity, "_X", _gX); B(_kVelocity, "_Prev", _gPrev); B(_kVelocity, "_V", _gV); B(_kVelocity, "_Info", _gInfo);

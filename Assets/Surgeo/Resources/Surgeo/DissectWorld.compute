@@ -40,6 +40,7 @@
 #pragma kernel DriveSum
 #pragma kernel WholeSum
 #pragma kernel WholeFit
+#pragma kernel CarryTake
 #pragma target 5.0
 
 struct M3 { float3 c0; float3 c1; float3 c2; };
@@ -129,6 +130,8 @@ float _HoldSoft;                           // > 0: a held particle is not fixed;
 RWStructuredBuffer<float4> _Carry;         // a particle: xyz its place in the jaws' frame; w 0 none, else its hold + 1 + half its share
 StructuredBuffer<float4> _CarryRead;       // the same buffer, read only (Goal)
 float _CarrySpread, _CarryK;               // m (0 off: _Carry is not read), and the share at the jaws' reach
+int _CarryBall;                            // 1: HoldPick carries a ball about the jaws' point; 0: CarryTake does, through joined tissue (-surgeo-dissect-world-grasp-spread-connected)
+StructuredBuffer<float> _CarryAsk;         // connected: a particle's hold + 1 + half its share, 0 none
 RWStructuredBuffer<M3> _NodeF;
 StructuredBuffer<M3> _NodeFRead;           // the same buffer, read only (Embed, Output, SkinWorld)
 // -surgeo-world-paper-f 1: the paper's per particle affine (skinning_update: Fsplat, tsplat), 4 float3 a particle: the columns
@@ -161,8 +164,9 @@ int _LetGoOn;
 // Each whole piece has one best fit of its own, F = beta A + (1 - beta) R about its mean, and that fit's place for a
 // particle is one more goal among its blocks', at weight W against the blocks' one. The blocks alone carry a pull only
 // from block to block: held at a few particles, an organ gave way round the hold and the pull was gone 40 mm on (the
-// pull bench, 2026-12-17). A piece is an organ here; the paper's pieces after a cut (its connected components) are not
-// ported, so an organ that is cut loses the term (DissectWorld.Whole.cs says so in the log).
+// pull bench, 2026-12-17). A piece is a slot: an organ, or with -surgeo-dissect-world-whole-pieces 1 one connected piece
+// of an organ (the paper's connected components, found on the CPU when the blocks change: DissectWorld.Whole.cs).
+StructuredBuffer<int> _WholeId;            // a particle's slot, -1 none
 StructuredBuffer<float4> _WholeRest;       // 4 an organ: the inverse rest moment's columns (w: its rest mean's x, y, z); then (particles, weight, scale of the place sums, scale of the moment sums)
 RWStructuredBuffer<int> _WholeAcc;         // 12 an organ, fixed point: the sum of x - rest (3), the sum of (x - rest)(rest - rest mean)^T by column (9)
 RWStructuredBuffer<float4> _WholeFitOut;   // 4 an organ: F's columns (w: its mean now, x, y, z); then its turn (warm start)
@@ -362,8 +366,8 @@ void Goal(uint3 id : SV_DispatchThreadID)
     float3 gw = 0; float wc = 0;
     if (_WholeOn != 0 && ws > 0)
     {
-        int o = (_Info[i] >> 16) & 0xFFF;
-        if (o < _WholeOrgans) wc = _WholeRest[o * 4 + 3].y;
+        int o = _WholeId[i];
+        if (o >= 0 && o < _WholeOrgans) wc = _WholeRest[o * 4 + 3].y;
         if (wc > 0)
         {
             float4 f0 = _WholeFitRead[o * 4], f1 = _WholeFitRead[o * 4 + 1], f2 = _WholeFitRead[o * 4 + 2];
@@ -412,8 +416,8 @@ void WholeSum(uint3 id : SV_DispatchThreadID)
 {
     int i = (int)id.x;
     if (i >= _Nodes) return;
-    int o = (_Info[i] >> 16) & 0xFFF;
-    if (o >= _WholeOrgans) return;
+    int o = _WholeId[i];
+    if (o < 0 || o >= _WholeOrgans) return;
     float4 k = _WholeRest[o * 4 + 3];
     if (k.y <= 0) return;
     float3 d = _Rest[i] - float3(_WholeRest[o * 4].w, _WholeRest[o * 4 + 1].w, _WholeRest[o * 4 + 2].w);
@@ -448,8 +452,9 @@ void WholeFit(uint3 id : SV_DispatchThreadID)
     M3 a = MulMM(m, inv);
     a.c0.x += 1; a.c1.y += 1; a.c2.z += 1;
     float4 q = _WholeFitOut[o * 4 + 3];
-    if (!(dot(q, q) > 0.5)) q = float4(0, 0, 0, 1);
-    q = ExtractRotation(a, q, 8);
+    bool fresh = !(dot(q, q) > 0.5);      // no turn yet (a piece just found): more passes for its first fit
+    if (fresh) q = float4(0, 0, 0, 1);
+    q = ExtractRotation(a, q, fresh ? 40 : 8);
     if (any(isnan(q))) q = float4(0, 0, 0, 1);
     M3 rot = QToM3(q), f;
     f.c0 = _WholeBeta * a.c0 + (1 - _WholeBeta) * rot.c0;
@@ -1449,7 +1454,7 @@ void HoldPick(uint3 id : SV_DispatchThreadID)
     {
         // not between the jaws: carried, if within the spread of them and not carried already (the first hold keeps it)
         float outer = _PickAt.w + _CarrySpread;
-        if (_CarrySpread > 0 && _PickOrgan >= 0 && dd < outer * outer && _Carry[i].w == 0)
+        if (_CarrySpread > 0 && _CarryBall != 0 && _PickOrgan >= 0 && dd < outer * outer && _Carry[i].w == 0)
         {
             float share = 1 - (sqrt(dd) - _PickAt.w) / _CarrySpread;
             if (share > 0.02) _Carry[i] = float4(QRotate(float4(-q0.xyz, q0.w), x - p0.xyz), _PickSlot + 1 + 0.5 * min(share, 0.998));
@@ -1469,6 +1474,21 @@ void HoldDrop(uint3 id : SV_DispatchThreadID)
     if (i >= _Nodes) return;
     if (_Held[i] == _PickSlot) _Held[i] = -1;
     if (_CarrySpread > 0 && (int)floor(_Carry[i].w) - 1 == _PickSlot) _Carry[i] = 0;
+}
+
+// -surgeo-dissect-world-grasp-spread-connected: the particles the walk reached from a hold's particles (DissectWorld.Carry.cs)
+// take their place in that hold's jaws as the jaws stood at the step's start, and are carried from then on (Goal).
+[numthreads(64, 1, 1)]
+void CarryTake(uint3 id : SV_DispatchThreadID)
+{
+    int i = (int)id.x;
+    if (i >= _Nodes) return;
+    float a = _CarryAsk[i];
+    if (a <= 0 || _Held[i] >= 0) return;
+    int ch = (int)floor(a) - 1;
+    if (ch < 0 || ch >= HOLDS || _HoldPose[ch * 4].w == 0) return;
+    float4 p0 = _HoldPose[ch * 4 + 2], q0 = _HoldPose[ch * 4 + 3];
+    _Carry[i] = float4(QRotate(float4(-q0.xyz, q0.w), _X[i] - p0.xyz), a);
 }
 
 // ---------------------------------------------------------------- clips on the particles (-surgeo-dissect-world-clip-squeeze)

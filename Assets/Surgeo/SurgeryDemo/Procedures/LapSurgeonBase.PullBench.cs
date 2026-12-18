@@ -19,6 +19,10 @@ namespace Surgeo.Demo
     ///       the retractions of run benchR6). Asked again while it holds, the handle goes on by Move.
     ///   {"Verb": "effect", "Effect": "pull_bench_release"}
     ///       the hold lets go.
+    ///   {"Verb": "effect", "Effect": "pull_bench_cut", "Structure": S, "Share": t, "Distance": half mm}
+    ///       one blade sweep across S at its line's point at t: a square of that half size (default 40 mm) at right
+    ///       angles to the line, the same call a blade makes (ITissue.Cut). It waits until the world has applied it and
+    ///       says how many pieces S is in. So a pull can be tried on tissue that has been cut, with no instrument.
     /// With step snapshots (-surgeo-world-snapshot-dir) a step's start and end give the particles before and after.
     /// What it answers: does tissue beside held particles follow them, does anything stop following without a trace
     /// (-surgeo-selfcheck-letgo), and does the tissue come back when the hold lets go. Logs start "[Surgeo] Pull bench".
@@ -31,7 +35,7 @@ namespace Surgeo.Demo
     {
         static readonly bool PullBenchOn = SurgeoCommandLine.RawValue("-surgeo-lap-pull-bench") == "1";
         static readonly bool ScriptedMoveCheck = SurgeoCommandLine.RawValue("-surgeo-selfcheck-scripted-moves") == "1";
-        const string PullBenchPull = "pull_bench", PullBenchRelease = "pull_bench_release";
+        const string PullBenchPull = "pull_bench", PullBenchRelease = "pull_bench_release", PullBenchCut = "pull_bench_cut";
         const float PullBenchSpeed = 0.0075f;      // m/s
 
         Transform _pullHandle;
@@ -39,7 +43,7 @@ namespace Surgeo.Demo
         ITissue _pullTissue;
         int _scriptedMoves, _scriptedEffects;
 
-        static bool PullBenchEffect(string effect) => PullBenchOn && (effect == PullBenchPull || effect == PullBenchRelease);
+        static bool PullBenchEffect(string effect) => PullBenchOn && (effect == PullBenchPull || effect == PullBenchRelease || effect == PullBenchCut);
 
         /// <summary>The bench's effects join the inventory's, so a description that asks for them is playable.</summary>
         void PullBenchInventory(ProcedureInventory inv)
@@ -48,6 +52,7 @@ namespace Surgeo.Demo
             var list = new List<string>(inv.Effects ?? Array.Empty<string>());
             if (!list.Contains(PullBenchPull)) list.Add(PullBenchPull);
             if (!list.Contains(PullBenchRelease)) list.Add(PullBenchRelease);
+            if (!list.Contains(PullBenchCut)) list.Add(PullBenchCut);
             inv.Effects = list.ToArray();
         }
 
@@ -67,6 +72,25 @@ namespace Surgeo.Demo
                 yield break;
             }
             if (w == null) { PlanFail(x, "pull bench: no particle world"); yield break; }
+            if (x.Effect == PullBenchCut)
+            {
+                if (s == null || s.World == null) { PlanFail(x, "pull bench: '" + x.Structure + "' is not a structure the particle world holds"); yield break; }
+                Vector3 cat = WorldPlanNow(s, x.Share, out Vector3 axis);
+                float half = (x.Distance > 0f ? x.Distance : 40f) * 0.001f;
+                Vector3 cu = Vector3.Cross(axis, Anterior);
+                if (cu.sqrMagnitude < 1e-6f) cu = Vector3.Cross(axis, Cranial);
+                cu.Normalize();
+                Vector3 cv = Vector3.Cross(axis, cu).normalized;
+                s.World.Cut(cat - cu * half - cv * half, cat - cu * half + cv * half, cat + cu * half - cv * half, cat + cu * half + cv * half);
+                float cutAsked = Time.time;
+                yield return null;
+                while (Time.time - cutAsked < 5f && w.CutsPending) yield return null;
+                yield return Wait(0.5f);
+                int pieces = s.World is WorldTissue wt ? w.TissuePieces(wt) : -1;
+                Debug.Log("[Surgeo] Pull bench: cut across " + s.Name + " at share " + x.Share.ToString("0.00") + ", a square of half " + (half * 1e3f).ToString("0") + " mm at " + cat.ToString("F4")
+                          + ", normal " + axis.ToString("F3") + ": " + (pieces < 0 ? "pieces not counted" : pieces + (pieces == 1 ? " piece" : " pieces")) + (w.CutsPending ? " (the cut was still being applied)" : "") + ".");
+                yield break;
+            }
             if (x.Move == null || x.Move.Length != 3) { PlanFail(x, "pull bench: Move needs 3 numbers (mm left, cranial, anterior)"); yield break; }
             if (_pullOwner < 0)
             {
